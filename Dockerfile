@@ -13,7 +13,6 @@ ENV PORT=4317
 ENV DATA_DIR=/app/data
 
 RUN mkdir -p /app/data
-VOLUME /app/data
 EXPOSE 4317
 
 CMD ["node", "server/index.js"]
