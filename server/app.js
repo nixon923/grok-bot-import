@@ -1,0 +1,604 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import cors from 'cors';
+import express from 'express';
+import { keysMatch } from './crypto.js';
+import {
+  activeJob,
+  createJob,
+  createPrompt,
+  createStore,
+  deletePrompt,
+  getCandidate,
+  getJob,
+  findCandidateBySupplier,
+  getPrompt,
+  getStore,
+  getSupplierCache,
+  latestJob,
+  listActivePrompts,
+  listCandidates,
+  listPrompts,
+  listStores,
+  putCandidate,
+  readBrand,
+  saveSupplierCache,
+  setCandidateStatus,
+  toPublicCandidate,
+  toPublicJob,
+  toPublicStore,
+  updateBrand,
+  updatePrompt,
+  updateStore,
+} from './db.js';
+import { docsHtml } from './docs.js';
+import { enqueueJob } from './jobs.js';
+import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
+import { openapi } from './openapi.js';
+import { generateCopy } from './copy.js';
+import { priceFor } from './pricing.js';
+import { applySettings, presentSettings, resolveBotKey, resolveGemini, resolveModel, resolveVertex } from './settings.js';
+import { normalizeShopDomain } from './shopify.js';
+import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
+import { validateCandidateInput, validateStoreDraft } from './validate.js';
+
+const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
+
+function asyncRoute(fn) {
+  return (req, res, next) => {
+    try {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+function knownError(res, error) {
+  const message = String(error.message || 'Request failed.');
+  if (/UNIQUE constraint failed: stores\.slug/.test(message)) {
+    return res.status(409).json({ error: 'A shop with that slug already exists.' });
+  }
+  return res.status(400).json({ error: message });
+}
+
+export function createApp(db) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', true);
+  app.use(cors({
+    origin: true,
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password'],
+  }));
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'moar-import',
+      admin_password: Boolean((process.env.ADMIN_PASSWORD || '').trim()),
+    });
+  });
+
+  app.get('/openapi.json', (_req, res) => {
+    res.json(openapi);
+  });
+
+  app.get('/docs', (req, res) => {
+    res.type('html').send(docsHtml(`${req.protocol}://${req.get('host')}`));
+  });
+
+  const bot = express.Router();
+  bot.use((req, res, next) => requireBot(db, req, res, next));
+  bot.get('/stores', (_req, res) => {
+    res.json({ stores: listStores(db).map(toPublicStore) });
+  });
+  bot.get('/candidates', (req, res) => listHandler(db, req, res));
+  bot.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
+  bot.post('/candidates/batch', (req, res) => batchHandler(db, req, res));
+  bot.post('/candidates', (req, res) => createHandler(db, req, res));
+  bot.post('/candidates/:id/approve', (req, res) => transition(db, req, res, 'approve'));
+  bot.post('/candidates/:id/reject', (req, res) => transition(db, req, res, 'reject'));
+  bot.post('/jobs', (req, res) => createJobHandler(db, req, res));
+  bot.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  app.use('/bot/v1', bot);
+
+  const api = express.Router();
+  api.use((req, res, next) => requireAdmin(req, res, next));
+  api.get('/stores', (_req, res) => {
+    res.json({ stores: listStores(db).map(toPublicStore), market_defaults: MARKETS });
+  });
+  api.post('/stores', (req, res) => {
+    try {
+      const draft = validateStoreDraft(req.body);
+      const store = createStore(db, draft);
+      res.status(201).json({ store: toPublicStore(store) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.put('/stores/:slug', (req, res) => {
+    try {
+      const current = getStore(db, req.params.slug);
+      if (!current) return res.status(404).json({ error: 'Store not found.' });
+      const patch = cleanStorePatch(req.body || {});
+      const store = updateStore(db, current.slug, patch);
+      res.json({ store: toPublicStore(store) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.get('/brands/:slug', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json({ brand: readBrand(db, store), store: toPublicStore(store) });
+  });
+  api.put('/brands/:slug', (req, res) => {
+    try {
+      const store = getStore(db, req.params.slug);
+      if (!store) return res.status(404).json({ error: 'Store not found.' });
+      const brand = cleanBrand(req.body || {});
+      res.json({ brand: updateBrand(db, store.slug, brand) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/stores/:slug/preview', asyncRoute(async (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+    const saved = readBrand(db, store);
+    const incoming = req.body?.brand ? cleanBrand({ ...saved, ...req.body.brand }) : saved;
+    const candidate = {
+      id: 'preview',
+      keyword_title: String(req.body?.keyword_title || "Women's Wool Blend Crewneck Sweater").slice(0, 300),
+      cost_cny: numberOr(req.body?.cost_cny, 45),
+      margin_pct: numberOr(req.body?.margin_pct, 55),
+      variant_map: req.body?.variant_map && typeof req.body.variant_map === 'object'
+        ? req.body.variant_map
+        : { Color: ['Black', 'Gray'], Size: ['S', 'M'] },
+      notes: String(req.body?.notes || ''),
+      category: String(req.body?.category || incoming.category || ''),
+      aspect_ratio: incoming.aspect_ratio || '1:1',
+      supplier_url: 'https://detail.1688.com/preview',
+      supplier_image_url: '',
+      size_chart_url: '',
+    };
+    const prompts = listActivePrompts(db, store.slug);
+    const pricing = priceFor(candidate, store);
+    const copy = await generateCopy({
+      candidate,
+      brand: incoming,
+      store,
+      prompts,
+      pricing,
+      gemini: resolveGemini(db),
+      vertex: resolveVertex(db),
+      model: resolveModel(db),
+      forceStub: req.body?.force_stub !== false,
+    });
+    res.json({
+      store: store.slug,
+      market: store.market,
+      language: store.language,
+      copy,
+      pricing,
+      prompts: prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store })),
+    });
+    } catch (error) {
+      if (!res.headersSent) knownError(res, error);
+      else throw error;
+    }
+  }));
+  api.get('/prompts', (_req, res) => {
+    res.json({ prompts: listPrompts(db) });
+  });
+  api.post('/prompts', (req, res) => {
+    try {
+      const prompt = cleanPrompt(req.body || {}, listStores(db));
+      res.status(201).json({ prompt: createPrompt(db, prompt) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.put('/prompts/:id', (req, res) => {
+    try {
+      if (!getPrompt(db, req.params.id)) return res.status(404).json({ error: 'Prompt not found.' });
+      const prompt = cleanPrompt(req.body || {}, listStores(db));
+      res.json({ prompt: updatePrompt(db, req.params.id, prompt) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.delete('/prompts/:id', (req, res) => {
+    if (!deletePrompt(db, req.params.id)) return res.status(404).json({ error: 'Prompt not found.' });
+    res.json({ ok: true });
+  });
+  api.get('/candidates', (req, res) => listHandler(db, req, res));
+  api.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
+  api.post('/candidates/batch', (req, res) => batchHandler(db, req, res));
+  api.post('/candidates', (req, res) => createHandler(db, req, res));
+  api.post('/candidates/:id/approve', (req, res) => transition(db, req, res, 'approve'));
+  api.post('/candidates/:id/reject', (req, res) => transition(db, req, res, 'reject'));
+  api.post('/jobs', (req, res) => createJobHandler(db, req, res));
+  api.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  api.get('/settings', (req, res) => {
+    res.json({ settings: presentSettings(db, req) });
+  });
+  api.put('/settings', (req, res) => {
+    try {
+      const warnings = applySettings(db, req.body || {});
+      res.json({ ok: true, warnings, settings: presentSettings(db, req) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  app.use('/api', api);
+
+  if (process.env.NODE_ENV === 'production') {
+    const dist = path.resolve('dist');
+    if (fs.existsSync(path.join(dist, 'index.html'))) {
+      app.use(express.static(dist, { index: false }));
+      app.use((req, res, next) => {
+        if (req.method !== 'GET') return next();
+        if (req.path.startsWith('/api') || req.path.startsWith('/bot') || req.path === '/health' || req.path === '/docs' || req.path === '/openapi.json') {
+          return next();
+        }
+        res.sendFile(path.join(dist, 'index.html'));
+      });
+    } else {
+      console.error('dist/ is missing. Run npm run build before npm start.');
+    }
+  }
+
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
+  app.use('/bot', (_req, res) => res.status(404).json({ error: 'Not found.' }));
+  app.use((error, _req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error?.type === 'entity.parse.failed') {
+      return res.status(400).json({ error: 'Request body is not valid JSON.' });
+    }
+    if (error?.status === 413) return res.status(413).json({ error: 'Request body is too large.' });
+    console.error(error);
+    res.status(500).json({ error: 'Internal error.' });
+  });
+
+  return app;
+}
+
+function requireBot(db, req, res, next) {
+  const resolved = resolveBotKey(db);
+  if (!resolved.value) return res.status(503).json({ error: 'BOT_API_KEY is not configured.' });
+  const header = String(req.get('authorization') || '');
+  const match = header.match(/^Bearer\s+(\S+)\s*$/i);
+  if (!match) return res.status(401).json({ error: 'Missing Authorization: Bearer token.' });
+  if (!keysMatch(match[1], resolved.value)) return res.status(401).json({ error: 'Invalid bearer token.' });
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  const expected = (process.env.ADMIN_PASSWORD || '').trim();
+  if (!expected) return next();
+  const got = String(req.get('x-admin-password') || '');
+  if (keysMatch(got, expected)) return next();
+  return res.status(401).json({ error: 'Admin password required.', admin_auth: true });
+}
+
+function presentCandidate(db, candidate) {
+  return toPublicCandidate(candidate, getStore(db, candidate.store_slug), latestJob(db, candidate.id));
+}
+
+function listHandler(db, req, res) {
+  const status = String(req.query.status || '').trim();
+  const store = String(req.query.store || '').trim();
+  if (status && !STATUSES.includes(status)) {
+    return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}.` });
+  }
+  const rows = listCandidates(db, { status, store });
+  res.json({ candidates: rows.map((row) => presentCandidate(db, row)) });
+}
+
+function createHandler(db, req, res) {
+  try {
+    const input = validateCandidateInput(req.body);
+    input.supplier_url = canonicalSupplierUrl(input.supplier_url);
+    assertStore(db, input.store);
+    const { candidate, created } = putCandidate(db, input);
+    res.status(created ? 201 : 200).json({
+      ...presentCandidate(db, candidate),
+      idempotent: !created,
+    });
+  } catch (error) {
+    knownError(res, error);
+  }
+}
+
+async function fromUrlHandler(db, req, res) {
+  try {
+    const body = req.body || {};
+    const store = String(body.store || '').trim().toLowerCase();
+    if (!store) throw new Error('store is required.');
+    assertStore(db, store);
+    const keyword = String(body.keyword_title || '').trim().slice(0, 300);
+    const margin = body.margin_pct == null || body.margin_pct === '' ? 55 : Number(body.margin_pct);
+    if (!Number.isFinite(margin) || margin < 0 || margin > 90) throw new Error('margin_pct must be a number from 0 to 90.');
+    const resolved = await resolveSupplier(db, body.supplier_url, {
+      cacheApi: { getSupplierCache, saveSupplierCache },
+    });
+    const existing = findCandidateBySupplier(db, store, resolved.canonical);
+    if (existing) {
+      return res.status(200).json({
+        ...presentCandidate(db, existing),
+        idempotent: true,
+        cache: resolved.cache,
+        fetch_error: resolved.ok ? null : (resolved.error || null),
+      });
+    }
+    const title = keyword || resolved.title;
+    if (!title) {
+      return res.status(422).json({
+        error: resolved.error || 'No keyword_title and the supplier page did not include one.',
+        supplier_url: resolved.canonical,
+        cache: resolved.cache,
+        fetch_error: resolved.error || null,
+      });
+    }
+    const notes = resolved.ok
+      ? `Supplier page cached (${resolved.cache}).`
+      : `Supplier page was not usable (${resolved.error}). Title came from the request.`;
+    const { candidate, created } = putCandidate(db, {
+      store,
+      supplier_url: resolved.canonical,
+      supplier_image_url: resolved.image_url || '',
+      cost_cny: resolved.price_cny || 0,
+      cost_currency: 'CNY',
+      keyword_title: title,
+      variant_map: {},
+      size_chart_url: '',
+      aspect_ratio: '',
+      margin_pct: margin,
+      keyword_volume: null,
+      trend_score: null,
+      notes,
+      category: '',
+    });
+    res.status(created ? 201 : 200).json({
+      ...presentCandidate(db, candidate),
+      idempotent: !created,
+      cache: resolved.cache,
+      fetch_error: resolved.ok ? null : (resolved.error || null),
+    });
+  } catch (error) {
+    knownError(res, error);
+  }
+}
+
+function assertStore(db, slug) {
+  if (!getStore(db, slug)) {
+    const slugs = listStores(db).map((store) => store.slug);
+    const error = new Error(`Unknown store "${slug}". Use one of: ${slugs.join(', ')}.`);
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+function transition(db, req, res, action) {
+  const row = getCandidate(db, req.params.id);
+  if (!row) return res.status(404).json({ error: 'Candidate not found.' });
+  const allowed = action === 'approve'
+    ? ['candidate', 'rejected', 'approved', 'failed']
+    : ['candidate', 'approved', 'rejected', 'failed'];
+  if (!allowed.includes(row.status)) {
+    return res.status(409).json({ error: `Cannot ${action} a candidate that is ${row.status}.` });
+  }
+  const next = action === 'approve' ? 'approved' : 'rejected';
+  const updated = setCandidateStatus(db, row.id, next);
+  res.json(presentCandidate(db, updated));
+}
+
+function batchHandler(db, req, res) {
+  try {
+    const body = req.body || {};
+    const action = String(body.action || 'approve');
+    if (action !== 'approve' && action !== 'reject') {
+      return res.status(400).json({ error: 'action must be approve or reject.' });
+    }
+    const rows = selectBatch(db, body, action === 'approve' ? 'candidate' : 'candidate');
+    const updated = [];
+    for (const row of rows) {
+      const allowed = action === 'approve'
+        ? ['candidate', 'rejected', 'failed']
+        : ['candidate', 'approved', 'failed'];
+      if (!allowed.includes(row.status)) continue;
+      setCandidateStatus(db, row.id, action === 'approve' ? 'approved' : 'rejected');
+      updated.push(row.id);
+    }
+    res.json({ action, updated: updated.length, ids: updated });
+  } catch (error) {
+    knownError(res, error);
+  }
+}
+
+function selectBatch(db, body, fallbackStatus) {
+  if (Array.isArray(body.ids)) {
+    if (body.ids.length > 200) throw new Error('At most 200 ids per batch.');
+    return body.ids.map((id) => getCandidate(db, String(id))).filter(Boolean);
+  }
+  const store = String(body.store || '').trim();
+  if (!store) throw new Error('Send ids or store.');
+  assertStore(db, store);
+  const limit = Math.min(200, Math.max(1, Number(body.limit) || 100));
+  const status = String(body.status || fallbackStatus);
+  return listCandidates(db, { store, status }).slice(0, limit);
+}
+
+function createJobHandler(db, req, res) {
+  const body = req.body || {};
+  const single = body.candidate_id && !body.candidate_ids && !body.store;
+  try {
+    let rows = [];
+    if (Array.isArray(body.candidate_ids) || body.candidate_id) {
+      const ids = Array.isArray(body.candidate_ids) ? body.candidate_ids : [body.candidate_id];
+      if (ids.length > 200) return res.status(400).json({ error: 'At most 200 jobs per request.' });
+      rows = ids.map((id) => ({ id: String(id || '').trim(), candidate: getCandidate(db, String(id || '').trim()) }));
+    } else if (body.store) {
+      const store = String(body.store).trim();
+      assertStore(db, store);
+      const limit = Math.min(200, Math.max(1, Number(body.limit) || 50));
+      rows = listCandidates(db, { store, status: 'approved' }).slice(0, limit).map((candidate) => ({
+        id: candidate.id,
+        candidate,
+      }));
+    } else {
+      return res.status(400).json({ error: 'Send candidate_id, candidate_ids, or store.' });
+    }
+    const jobs = [];
+    const errors = [];
+    for (const row of rows) {
+      if (!row.candidate) {
+        errors.push({ candidate_id: row.id, error: 'Candidate not found.' });
+        continue;
+      }
+      const queued = queueCandidate(db, row.candidate);
+      if (queued.error) errors.push(queued);
+      else jobs.push(queued);
+    }
+    if (single) {
+      if (!jobs[0]) {
+        const message = errors[0]?.error || 'Candidate not found.';
+        const status = /not found/i.test(message) ? 404 : 409;
+        return res.status(status).json({ error: message });
+      }
+      return res.status(202).json(jobs[0]);
+    }
+    res.status(202).json({ jobs, errors });
+  } catch (error) {
+    knownError(res, error);
+  }
+}
+
+function queueCandidate(db, candidate) {
+  if (!['approved', 'failed', 'published'].includes(candidate.status)) {
+    return {
+      candidate_id: candidate.id,
+      store: candidate.store_slug,
+      error: `Approve the candidate before running a job. Current status: ${candidate.status}.`,
+    };
+  }
+  const inflight = activeJob(db, candidate.id);
+  if (inflight) {
+    return { job_id: inflight.id, candidate_id: candidate.id, status: inflight.status, store: candidate.store_slug };
+  }
+  const job = createJob(db, candidate);
+  enqueueJob(db, job.id);
+  return { job_id: job.id, candidate_id: candidate.id, status: job.status, store: candidate.store_slug };
+}
+
+function jobHandler(db, req, res) {
+  const job = getJob(db, req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job not found.' });
+  res.json(toPublicJob(job));
+}
+
+function cleanStorePatch(body) {
+  const patch = {};
+  if (body.name != null) {
+    const name = String(body.name).trim();
+    if (!name || name.length > 80) throw new Error('Shop name is required (max 80).');
+    patch.name = name;
+  }
+  if (body.niche != null) patch.niche = String(body.niche).trim().slice(0, 160);
+  if (body.market != null) {
+    const market = String(body.market).trim().toUpperCase();
+    if (!MARKET_CODES.includes(market)) throw new Error('market must be US, CA, UK, or DE.');
+    patch.market = market;
+  }
+  if (body.language != null) {
+    const language = String(body.language).trim();
+    if (!LANGUAGES.includes(language)) throw new Error('language must be en, en-GB, or de.');
+    patch.language = language;
+  }
+  if (body.currency != null) {
+    const currency = String(body.currency).trim().toUpperCase();
+    if (!CURRENCIES.includes(currency)) throw new Error('currency must be USD, CAD, GBP, or EUR.');
+    patch.currency = currency;
+  }
+  if (body.currency_symbol != null) {
+    const symbol = String(body.currency_symbol).trim();
+    if (!symbol || symbol.length > 4) throw new Error('Currency symbol is required (max 4).');
+    patch.currency_symbol = symbol;
+  }
+  if (body.shopify_domain != null) {
+    patch.shopify_domain = body.shopify_domain ? normalizeShopDomain(body.shopify_domain) : '';
+  }
+  if (body.shipping_local != null) patch.shipping_local = bounded(body.shipping_local, 0, 100000, 'Shipping');
+  if (body.duty_pct != null) patch.duty_pct = bounded(body.duty_pct, 0, 100, 'Duty');
+  if (body.vat_pct != null) patch.vat_pct = bounded(body.vat_pct, 0, 100, 'VAT');
+  if (body.cny_per_currency != null) {
+    patch.cny_per_currency = bounded(body.cny_per_currency, 0.0001, 1000, 'CNY per currency');
+  }
+  if (typeof body.access_token === 'string' && body.access_token.trim()) {
+    patch.access_token = body.access_token.trim();
+  }
+  if (body.clear_access_token) patch.clear_access_token = true;
+  return patch;
+}
+
+function cleanBrand(body) {
+  const names = Array.isArray(body.names)
+    ? body.names
+    : String(body.names || '').split('\n');
+  const cleaned = names.map((name) => String(name).trim()).filter(Boolean).slice(0, 12);
+  if (!cleaned.length) throw new Error('Add at least one brand name.');
+  const aspect = String(body.aspect_ratio || '1:1').trim();
+  if (!/^\d{1,2}:\d{1,2}$/.test(aspect)) throw new Error('aspect_ratio must look like 1:1.');
+  const seo = String(body.seo_pattern || '{title} | {brand}').trim();
+  if (!seo || seo.length > 160) throw new Error('SEO pattern is required (max 160).');
+  return {
+    names: cleaned,
+    title_rules: String(body.title_rules || '').trim().slice(0, 2000),
+    description_tone: String(body.description_tone || '').trim().slice(0, 2000),
+    seo_pattern: seo,
+    category: String(body.category || 'Apparel').trim().slice(0, 80) || 'Apparel',
+    aspect_ratio: aspect,
+    variant_sort: String(body.variant_sort || '').trim().slice(0, 500),
+  };
+}
+
+function cleanPrompt(body, stores) {
+  const kind = String(body.kind || '').trim();
+  if (!['copy', 'seo', 'image'].includes(kind)) throw new Error('kind must be copy, seo, or image.');
+  const name = String(body.name || '').trim();
+  if (!name || name.length > 80) throw new Error('Prompt name is required (max 80).');
+  const promptBody = String(body.body || '').trim();
+  if (!promptBody || promptBody.length > 8000) throw new Error('Prompt body is required (max 8000).');
+  const store = body.store ? String(body.store).trim() : null;
+  if (store && !stores.some((item) => item.slug === store)) {
+    throw new Error(`Unknown store "${store}" on prompt.`);
+  }
+  const tags = Array.isArray(body.tags)
+    ? body.tags
+    : String(body.tags || '').split(',');
+  return {
+    kind,
+    name,
+    body: promptBody,
+    store,
+    tags: tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12),
+    active: body.active !== false,
+  };
+}
+
+function bounded(value, min, max, label) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) {
+    throw new Error(`${label} must be between ${min} and ${max}.`);
+  }
+  return n;
+}
+
+function numberOr(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}

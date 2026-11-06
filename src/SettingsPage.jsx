@@ -1,0 +1,393 @@
+import { useEffect, useState } from 'react';
+import { api } from './api.js';
+import { Banner, Field } from './ui.jsx';
+
+function storeDraft(store) {
+  return {
+    name: store.name,
+    niche: store.niche,
+    market: store.market,
+    language: store.language,
+    currency: store.currency,
+    currency_symbol: store.currency_symbol,
+    shopify_domain: store.shopify_domain || '',
+    shipping_local: store.shipping_local,
+    duty_pct: store.duty_pct,
+    vat_pct: store.vat_pct,
+    cny_per_currency: store.cny_per_currency,
+    access_token: '',
+    clear_access_token: false,
+    access_token_set: store.access_token_set,
+  };
+}
+
+export function SettingsPage() {
+  const [settings, setSettings] = useState(null);
+  const [stores, setStores] = useState([]);
+  const [drafts, setDrafts] = useState({});
+  const [defaults, setDefaults] = useState({});
+  const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '' });
+  const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false });
+  const [model, setModel] = useState('gemini-2.5-flash');
+  const [project, setProject] = useState('');
+  const [location, setLocation] = useState('us-central1');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [newShop, setNewShop] = useState({ slug: '', name: '', market: 'US' });
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+
+  async function load() {
+    const [settingsData, storeData] = await Promise.all([api('/api/settings'), api('/api/stores')]);
+    setSettings(settingsData.settings);
+    setStores(storeData.stores);
+    setDefaults(storeData.market_defaults);
+    setDrafts(Object.fromEntries(storeData.stores.map((store) => [store.slug, storeDraft(store)])));
+    setModel(settingsData.settings.gemini_model);
+    setProject(settingsData.settings.vertex_project);
+    setLocation(settingsData.settings.vertex_location);
+    setBaseUrl(settingsData.settings.public_base_url || '');
+    setSecrets({ gemini: '', vertex: '', openai: '' });
+    setClear({ gemini: false, vertex: false, openai: false });
+  }
+
+  useEffect(() => {
+    load().catch((err) => setError(err.message));
+  }, []);
+
+  function patchDraft(slug, partial) {
+    setDrafts((current) => ({ ...current, [slug]: { ...current[slug], ...partial } }));
+  }
+
+  async function saveKeys(event) {
+    event.preventDefault();
+    setBusy('keys');
+    setError('');
+    setNotice('');
+    const body = {
+      gemini_model: model,
+      vertex_project: project,
+      vertex_location: location,
+      public_base_url: baseUrl,
+    };
+    if (secrets.gemini) body.gemini_api_key = secrets.gemini;
+    if (secrets.vertex) body.vertex_api_key = secrets.vertex;
+    if (secrets.openai) body.openai_api_key = secrets.openai;
+    if (clear.gemini) body.clear_gemini_api_key = true;
+    if (clear.vertex) body.clear_vertex_api_key = true;
+    if (clear.openai) body.clear_openai_api_key = true;
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body });
+      setSettings(data.settings);
+      setNotice(data.warnings?.[0] || 'Keys saved.');
+      setSecrets({ gemini: '', vertex: '', openai: '' });
+      setClear({ gemini: false, vertex: false, openai: false });
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function rotate() {
+    setBusy('rotate');
+    setError('');
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body: { rotate_bot_key: true } });
+      setSettings(data.settings);
+      setNotice('New bot key saved. Update the bots that call this desk.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function copyKey() {
+    const value = settings?.bot_api_key;
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice('Bot key copied.');
+    } catch {
+      setNotice('Clipboard blocked. Select the key and copy it.');
+    }
+  }
+
+  async function saveStore(slug) {
+    setBusy(slug);
+    setError('');
+    setNotice('');
+    const draft = drafts[slug];
+    const body = {
+      name: draft.name,
+      niche: draft.niche,
+      market: draft.market,
+      language: draft.language,
+      currency: draft.currency,
+      currency_symbol: draft.currency_symbol,
+      shopify_domain: draft.shopify_domain,
+      shipping_local: Number(draft.shipping_local),
+      duty_pct: Number(draft.duty_pct),
+      vat_pct: Number(draft.vat_pct),
+      cny_per_currency: Number(draft.cny_per_currency),
+    };
+    if (draft.access_token) body.access_token = draft.access_token;
+    if (draft.clear_access_token) body.clear_access_token = true;
+    try {
+      await api(`/api/stores/${slug}`, { method: 'PUT', body });
+      setNotice(`${draft.name} saved.`);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function addShop(event) {
+    event.preventDefault();
+    setBusy('new');
+    setError('');
+    try {
+      await api('/api/stores', { method: 'POST', body: newShop });
+      setNewShop({ slug: '', name: '', market: 'US' });
+      setNotice('Shop added with that market’s language, currency, and cost defaults.');
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const curlKey = settings?.bot_api_key_source === 'settings' ? settings.bot_api_key : '$BOT_API_KEY';
+
+  return (
+    <div>
+      <header className="page-head">
+        <div>
+          <p className="kicker">04 — Keys</p>
+          <h1>Settings</h1>
+          <p className="deck">Paste the bot key, Gemini or Vertex, and each shop’s Shopify token. Nothing on this page is written into the repo.</p>
+        </div>
+      </header>
+      <Banner>{error}</Banner>
+      <Banner kind="ok">{notice}</Banner>
+      {!settings ? <p className="muted">Loading settings…</p> : (
+        <>
+          <section className="panel">
+            <h2>Bot API key</h2>
+            <p className="muted">Bots send <span className="mono">Authorization: Bearer …</span> on <span className="mono">/bot/v1</span>. The desk UI does not use this key.</p>
+            {settings.bot_api_key_source === 'env' ? (
+              <p>BOT_API_KEY is set in the environment. That value wins over anything saved here.</p>
+            ) : (
+              <div className="key-row">
+                <input readOnly value={settings.bot_api_key} aria-label="Bot API key" />
+                <button className="btn ghost" type="button" onClick={copyKey}>Copy</button>
+                <button className="btn" type="button" disabled={busy === 'rotate'} onClick={rotate}>Rotate</button>
+              </div>
+            )}
+            <pre className="log">{`curl -s ${origin}/bot/v1/stores \\
+  -H "Authorization: Bearer ${curlKey}"`}</pre>
+            <p className="muted"><a href="/docs">Full bot API</a> · <a href="/openapi.json">OpenAPI</a></p>
+          </section>
+
+          <form className="panel" onSubmit={saveKeys}>
+            <h2>Copy</h2>
+            <p className="muted">Order: Gemini, then Vertex, then a market template. A saved OpenAI key is kept with the other secrets and is not called.</p>
+            <Field label="Gemini model">
+              <input value={model} onChange={(event) => setModel(event.target.value)} />
+            </Field>
+            <Field
+              label="Gemini API key"
+              hint={settings.gemini_api_key_source === 'env'
+                ? 'A Gemini key is set in the environment.'
+                : settings.gemini_api_key_set
+                  ? `Saved ${settings.gemini_api_key_hint}. Leave blank to keep it.`
+                  : 'Google AI Studio key. Leave blank to use templates.'}
+            >
+              <input
+                type="password"
+                autoComplete="off"
+                value={secrets.gemini}
+                disabled={settings.gemini_api_key_source === 'env'}
+                onChange={(event) => setSecrets((current) => ({ ...current, gemini: event.target.value }))}
+              />
+            </Field>
+            {settings.gemini_api_key_source === 'settings' && settings.gemini_api_key_set ? (
+              <label className="check">
+                <input type="checkbox" checked={clear.gemini} onChange={(event) => setClear((current) => ({ ...current, gemini: event.target.checked }))} />
+                Remove saved Gemini key
+              </label>
+            ) : null}
+            <div className="form-grid">
+              <Field label="Vertex project" hint="Required together with the Vertex key.">
+                <input value={project} onChange={(event) => setProject(event.target.value)} disabled={settings.vertex_project_source === 'env'} />
+              </Field>
+              <Field label="Vertex location">
+                <input value={location} onChange={(event) => setLocation(event.target.value)} disabled={settings.vertex_location_source === 'env'} />
+              </Field>
+            </div>
+            <Field
+              label="Vertex API key"
+              hint={settings.vertex_api_key_source === 'env'
+                ? 'VERTEX_API_KEY is set in the environment.'
+                : settings.vertex_api_key_set
+                  ? `Saved ${settings.vertex_api_key_hint}. Leave blank to keep it.`
+                  : 'Used only when Gemini is unset and a project is set.'}
+            >
+              <input
+                type="password"
+                autoComplete="off"
+                value={secrets.vertex}
+                disabled={settings.vertex_api_key_source === 'env'}
+                onChange={(event) => setSecrets((current) => ({ ...current, vertex: event.target.value }))}
+              />
+            </Field>
+            <Field
+              label="OpenAI key (stored, not called)"
+              hint={settings.openai_api_key_set ? 'A key is already stored.' : 'Optional. Copy generation will not send it anywhere.'}
+            >
+              <input
+                type="password"
+                autoComplete="off"
+                value={secrets.openai}
+                disabled={settings.openai_api_key_source === 'env'}
+                onChange={(event) => setSecrets((current) => ({ ...current, openai: event.target.value }))}
+              />
+            </Field>
+            {settings.openai_api_key_source === 'settings' && settings.openai_api_key_set ? (
+              <label className="check">
+                <input type="checkbox" checked={clear.openai} onChange={(event) => setClear((current) => ({ ...current, openai: event.target.checked }))} />
+                Remove saved OpenAI key
+              </label>
+            ) : null}
+            <Field label="Public base URL" hint={settings.suggested_base_url ? `This browser is on ${settings.suggested_base_url}.` : ''}>
+              <input value={baseUrl} placeholder="https://import.example.com" onChange={(event) => setBaseUrl(event.target.value)} />
+            </Field>
+            <button className="btn" type="submit" disabled={busy === 'keys'}>Save keys</button>
+          </form>
+
+          {stores.map((store) => {
+            const draft = drafts[store.slug];
+            if (!draft) return null;
+            return (
+              <form
+                key={store.slug}
+                className="panel"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveStore(store.slug);
+                }}
+              >
+                <header className="row">
+                  <h2>{store.name}</h2>
+                  <span className="mono">{store.slug}</span>
+                </header>
+                <div className="form-grid">
+                  <Field label="Shop name">
+                    <input value={draft.name} onChange={(event) => patchDraft(store.slug, { name: event.target.value })} />
+                  </Field>
+                  <Field label="Niche">
+                    <input value={draft.niche} onChange={(event) => patchDraft(store.slug, { niche: event.target.value })} />
+                  </Field>
+                  <Field label="Market">
+                    <select value={draft.market} onChange={(event) => patchDraft(store.slug, { market: event.target.value })}>
+                      {Object.keys(defaults).map((code) => <option key={code}>{code}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Language">
+                    <select value={draft.language} onChange={(event) => patchDraft(store.slug, { language: event.target.value })}>
+                      <option value="en">en</option>
+                      <option value="en-GB">en-GB</option>
+                      <option value="de">de</option>
+                    </select>
+                  </Field>
+                  <Field label="Currency">
+                    <select value={draft.currency} onChange={(event) => patchDraft(store.slug, { currency: event.target.value })}>
+                      {['USD', 'CAD', 'GBP', 'EUR'].map((code) => <option key={code}>{code}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Symbol">
+                    <input value={draft.currency_symbol} onChange={(event) => patchDraft(store.slug, { currency_symbol: event.target.value })} />
+                  </Field>
+                  <Field label="Shipping (local)">
+                    <input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => patchDraft(store.slug, { shipping_local: event.target.value })} />
+                  </Field>
+                  <Field label="Duty %">
+                    <input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => patchDraft(store.slug, { duty_pct: event.target.value })} />
+                  </Field>
+                  <Field label="VAT %">
+                    <input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => patchDraft(store.slug, { vat_pct: event.target.value })} />
+                  </Field>
+                  <Field label="CNY per 1 currency unit">
+                    <input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => patchDraft(store.slug, { cny_per_currency: event.target.value })} />
+                  </Field>
+                  <Field label="Shopify domain" className="span-2" hint="myshopify.com host, or the shop handle.">
+                    <input value={draft.shopify_domain} placeholder="adler-house.myshopify.com" onChange={(event) => patchDraft(store.slug, { shopify_domain: event.target.value })} />
+                  </Field>
+                  <Field
+                    label="Admin API access token"
+                    className="span-2"
+                    hint={draft.access_token_set ? 'A token is saved. Leave blank to keep it. Needs write_products.' : 'Empty. Jobs will fail clearly until this is set.'}
+                  >
+                    <input type="password" autoComplete="off" value={draft.access_token} onChange={(event) => patchDraft(store.slug, { access_token: event.target.value })} />
+                  </Field>
+                </div>
+                <div className="actions">
+                  <button
+                    className="btn ghost"
+                    type="button"
+                    onClick={() => {
+                      const market = defaults[draft.market];
+                      if (!market) return;
+                      patchDraft(store.slug, {
+                        language: market.language,
+                        currency: market.currency,
+                        currency_symbol: market.currency_symbol,
+                        shipping_local: market.shipping_local,
+                        duty_pct: market.duty_pct,
+                        vat_pct: market.vat_pct,
+                        cny_per_currency: market.cny_per_currency,
+                      });
+                    }}
+                  >
+                    Use {draft.market} defaults
+                  </button>
+                  {draft.access_token_set ? (
+                    <label className="check">
+                      <input type="checkbox" checked={draft.clear_access_token} onChange={(event) => patchDraft(store.slug, { clear_access_token: event.target.checked })} />
+                      Remove token
+                    </label>
+                  ) : null}
+                  <button className="btn" type="submit" disabled={busy === store.slug}>Save {store.name}</button>
+                </div>
+              </form>
+            );
+          })}
+
+          <form className="panel" onSubmit={addShop}>
+            <h2>Add a shop</h2>
+            <p className="muted">A new shop gets the market’s language, currency, and cost defaults, plus a starter brand voice.</p>
+            <div className="form-grid">
+              <Field label="Slug">
+                <input value={newShop.slug} placeholder="adler-nord" onChange={(event) => setNewShop((current) => ({ ...current, slug: event.target.value }))} />
+              </Field>
+              <Field label="Name">
+                <input value={newShop.name} placeholder="Adler Nord" onChange={(event) => setNewShop((current) => ({ ...current, name: event.target.value }))} />
+              </Field>
+              <Field label="Market">
+                <select value={newShop.market} onChange={(event) => setNewShop((current) => ({ ...current, market: event.target.value }))}>
+                  {['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}
+                </select>
+              </Field>
+            </div>
+            <button className="btn" type="submit" disabled={busy === 'new'}>Add shop</button>
+          </form>
+        </>
+      )}
+    </div>
+  );
+}

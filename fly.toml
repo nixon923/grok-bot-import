@@ -1,0 +1,29 @@
+# Change `app` before the first deploy, or let `fly launch` rewrite this file.
+app = "moar-brands-import"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "4317"
+  NODE_ENV = "production"
+  DATA_DIR = "/app/data"
+
+[http_service]
+  internal_port = 4317
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    method = "GET"
+
+[[mounts]]
+  source = "moar_data"
+  destination = "/app/data"

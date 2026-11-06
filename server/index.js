@@ -1,0 +1,29 @@
+import './silence.js';
+import { createApp } from './app.js';
+import { openDatabase } from './db.js';
+import { copyMode } from './settings.js';
+
+const major = Number(process.versions.node.split('.')[0]);
+if (major < 22) {
+  console.error('MOAR Import needs Node.js 22 or newer (built-in SQLite).');
+  process.exit(1);
+}
+
+const db = openDatabase();
+const app = createApp(db);
+const port = Number(process.env.PORT) || 4317;
+const server = app.listen(port, '0.0.0.0', () => {
+  console.log(`MOAR Import API  http://127.0.0.1:${port}`);
+  console.log(`Health           http://127.0.0.1:${port}/health`);
+  console.log(`Bot docs         http://127.0.0.1:${port}/docs`);
+  console.log(`Copy mode        ${copyMode(db)}`);
+  console.log(`Admin password   ${(process.env.ADMIN_PASSWORD || '').trim() ? 'on' : 'off'}`);
+});
+
+function shutdown() {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 1500).unref();
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

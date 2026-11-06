@@ -1,0 +1,902 @@
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { decrypt, encrypt, initCrypto } from './crypto.js';
+import { defaultBrand, MARKETS } from './markets.js';
+import { priceFor } from './pricing.js';
+
+const SEED_STORES = [
+  {
+    slug: 'adler-house',
+    name: 'Adler House',
+    niche: 'Fashion, with some home',
+    market: 'US',
+    brand: {
+      names: ['Adler House', 'House of Adler'],
+      title_rules:
+        'Lead with the product, not the brand. Title case, never all caps. 80 characters maximum. US spelling (sweater, pants, sneakers, gray, fall). Keep a material or a silhouette when the source title has one.',
+      description_tone:
+        'Warm, precise, quietly confident. Short sentences. Speak to someone dressing for a real winter or setting a table, not chasing a drop. Name the cloth, the season, and how the piece sits on the body or in the room.',
+      seo_pattern: '{title} | {brand}',
+      category: 'Apparel',
+      aspect_ratio: '1:1',
+      variant_sort: 'Size: XS,S,M,L,XL,XXL,One Size; Color: as listed',
+    },
+  },
+  {
+    slug: 'adler-bay',
+    name: 'Adler Bay',
+    niche: 'Fashion, with some home',
+    market: 'UK',
+    brand: {
+      names: ['Adler Bay', 'Adler Bay Studio'],
+      title_rules:
+        'Lead with the product, not the brand. Title case, never all caps. 80 characters maximum. British spelling and vocabulary: jumper, trousers, trainers, autumn, colour, grey. Do not use sweater, pants, sneakers, or fall.',
+      description_tone:
+        'Calm and specific. British English. Short sentences. Talk about cloth, the season, and how it is worn. No hype and no Americanisms.',
+      seo_pattern: '{title} | {brand}',
+      category: 'Apparel',
+      aspect_ratio: '1:1',
+      variant_sort: 'Size: XS,S,M,L,XL,XXL,One Size; Color: as listed; Colour: as listed',
+    },
+  },
+];
+
+const SEED_PROMPTS = [
+  {
+    id: 'p_catalog_description',
+    store_slug: null,
+    kind: 'copy',
+    name: 'Catalog description',
+    tags: ['description', 'pdp'],
+    body: 'Write the product description in the shop language. Two short paragraphs and a list of three concrete details drawn only from the keyword, variants, and notes. Do not invent waterproofing, materials, or origins that are not in the source. No emojis. No prices. No welcome-to-our-store lines.',
+  },
+  {
+    id: 'p_search_title',
+    store_slug: null,
+    kind: 'seo',
+    name: 'Search title',
+    tags: ['seo'],
+    body: 'Choose a title that follows the brand title rules. Then write an SEO title from the SEO pattern and a meta description of 150 characters or fewer in the shop language. Match the market vocabulary exactly.',
+  },
+  {
+    id: 'p_square_photo',
+    store_slug: null,
+    kind: 'image',
+    name: 'Square product photo',
+    tags: ['image', 'hero'],
+    body: 'Square catalog photograph on a warm off-white ground. The product only: no person, no text, no logo, no props that change the scale. Soft daylight. Keep the supplier silhouette and color. Use the aspect ratio on the candidate.',
+  },
+  {
+    id: 'p_adler_house_spelling',
+    store_slug: 'adler-house',
+    kind: 'copy',
+    name: 'Adler House US spelling',
+    tags: ['spelling', 'us'],
+    body: 'Shop: Adler House, United States, English. Use sweater, pants, sneakers, color, gray, and fall. This is a fashion shop that also sells some home goods. Home pieces should sound like objects for a room, not apparel.',
+  },
+  {
+    id: 'p_adler_bay_spelling',
+    store_slug: 'adler-bay',
+    kind: 'copy',
+    name: 'Adler Bay British spelling',
+    tags: ['spelling', 'uk'],
+    body: 'Shop: Adler Bay, United Kingdom, British English. Use jumper, trousers, trainers, colour, grey, and autumn. Never write sweater, pants, sneakers, color, gray, or fall. Same niche as Adler House: fashion, with some home.',
+  },
+];
+
+function now() {
+  return new Date().toISOString();
+}
+
+function plain(row) {
+  if (!row) return null;
+  return { ...row };
+}
+
+function all(db, sql, ...params) {
+  return db.prepare(sql).all(...params).map((row) => ({ ...row }));
+}
+
+function get(db, sql, ...params) {
+  return plain(db.prepare(sql).get(...params));
+}
+
+function run(db, sql, ...params) {
+  return db.prepare(sql).run(...params);
+}
+
+export function openDatabase() {
+  const dataDir = process.env.DATA_DIR
+    ? path.resolve(process.env.DATA_DIR)
+    : path.join(process.cwd(), 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  initCrypto(dataDir);
+  const db = new DatabaseSync(path.join(dataDir, 'moar.sqlite'));
+  db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.exec('PRAGMA busy_timeout = 4000');
+  migrate(db);
+  seed(db);
+  return db;
+}
+
+function migrate(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stores (
+      slug TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      niche TEXT NOT NULL DEFAULT '',
+      market TEXT NOT NULL,
+      language TEXT NOT NULL,
+      currency TEXT NOT NULL,
+      currency_symbol TEXT NOT NULL,
+      shopify_domain TEXT NOT NULL DEFAULT '',
+      access_token_enc TEXT NOT NULL DEFAULT '',
+      shipping_local REAL NOT NULL DEFAULT 0,
+      duty_pct REAL NOT NULL DEFAULT 0,
+      vat_pct REAL NOT NULL DEFAULT 0,
+      cny_per_currency REAL NOT NULL DEFAULT 7.2,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS brands (
+      store_slug TEXT PRIMARY KEY REFERENCES stores(slug),
+      names_json TEXT NOT NULL,
+      title_rules TEXT NOT NULL,
+      description_tone TEXT NOT NULL,
+      seo_pattern TEXT NOT NULL,
+      category TEXT NOT NULL,
+      aspect_ratio TEXT NOT NULL,
+      variant_sort TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS prompts (
+      id TEXT PRIMARY KEY,
+      store_slug TEXT,
+      kind TEXT NOT NULL,
+      name TEXT NOT NULL,
+      tags_json TEXT NOT NULL,
+      body TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS candidates (
+      id TEXT PRIMARY KEY,
+      store_slug TEXT NOT NULL REFERENCES stores(slug),
+      supplier_url TEXT NOT NULL,
+      supplier_image_url TEXT NOT NULL DEFAULT '',
+      cost_cny REAL NOT NULL DEFAULT 0,
+      cost_currency TEXT NOT NULL DEFAULT 'CNY',
+      keyword_title TEXT NOT NULL,
+      variant_map_json TEXT NOT NULL DEFAULT '{}',
+      size_chart_url TEXT NOT NULL DEFAULT '',
+      aspect_ratio TEXT NOT NULL DEFAULT '',
+      margin_pct REAL NOT NULL DEFAULT 55,
+      keyword_volume INTEGER,
+      trend_score REAL,
+      notes TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('candidate','approved','rejected','generating','published','failed')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY,
+      candidate_id TEXT NOT NULL REFERENCES candidates(id),
+      store_slug TEXT NOT NULL REFERENCES stores(slug),
+      status TEXT NOT NULL CHECK (status IN ('queued','running','published','failed')),
+      logs_json TEXT NOT NULL DEFAULT '[]',
+      result_json TEXT,
+      shopify_product_id TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value_enc TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_cache (
+      url TEXT PRIMARY KEY,
+      fetched_at TEXT NOT NULL,
+      ok INTEGER NOT NULL,
+      status_code INTEGER,
+      error TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      price_cny REAL,
+      excerpt TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_candidates_store_status ON candidates(store_slug, status);
+    CREATE INDEX IF NOT EXISTS idx_jobs_candidate ON jobs(candidate_id, created_at);
+  `);
+  collapseDuplicateCandidates(db);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_store_url ON candidates(store_slug, supplier_url)');
+}
+
+function collapseDuplicateCandidates(db) {
+  const rows = all(db, 'SELECT id, store_slug, supplier_url, created_at FROM candidates ORDER BY created_at ASC, id ASC');
+  const seen = new Set();
+  for (const row of rows) {
+    const key = `${row.store_slug}\n${row.supplier_url}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      continue;
+    }
+    run(db, 'DELETE FROM jobs WHERE candidate_id = ?', row.id);
+    run(db, 'DELETE FROM candidates WHERE id = ?', row.id);
+  }
+}
+
+function seed(db) {
+  const stamp = now();
+  db.exec('BEGIN');
+  try {
+    for (const entry of SEED_STORES) {
+      const economics = MARKETS[entry.market];
+      run(
+        db,
+        `INSERT OR IGNORE INTO stores (
+          slug, name, niche, market, language, currency, currency_symbol,
+          shopify_domain, access_token_enc, shipping_local, duty_pct, vat_pct,
+          cny_per_currency, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
+        entry.slug,
+        entry.name,
+        entry.niche,
+        entry.market,
+        economics.language,
+        economics.currency,
+        economics.currency_symbol,
+        economics.shipping_local,
+        economics.duty_pct,
+        economics.vat_pct,
+        economics.cny_per_currency,
+        stamp,
+        stamp,
+      );
+      const brand = { ...defaultBrand({ name: entry.name, market: entry.market }), ...entry.brand };
+      run(
+        db,
+        `INSERT OR IGNORE INTO brands (
+          store_slug, names_json, title_rules, description_tone, seo_pattern,
+          category, aspect_ratio, variant_sort, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        entry.slug,
+        JSON.stringify(brand.names),
+        brand.title_rules,
+        brand.description_tone,
+        brand.seo_pattern,
+        brand.category,
+        brand.aspect_ratio,
+        brand.variant_sort,
+        stamp,
+      );
+    }
+    for (const prompt of SEED_PROMPTS) {
+      run(
+        db,
+        `INSERT OR IGNORE INTO prompts (
+          id, store_slug, kind, name, tags_json, body, active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        prompt.id,
+        prompt.store_slug,
+        prompt.kind,
+        prompt.name,
+        JSON.stringify(prompt.tags),
+        prompt.body,
+        stamp,
+        stamp,
+      );
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  ensureBotKey(db);
+  failInterrupted(db);
+}
+
+function ensureBotKey(db) {
+  if ((process.env.BOT_API_KEY || '').trim()) return;
+  if (getSetting(db, 'bot_api_key')) return;
+  setSetting(db, 'bot_api_key', randomBytes(24).toString('hex'));
+}
+
+function failInterrupted(db) {
+  const jobs = all(db, `SELECT id, candidate_id FROM jobs WHERE status IN ('queued', 'running')`);
+  const stamp = now();
+  for (const job of jobs) {
+    const logs = JSON.parse(get(db, 'SELECT logs_json FROM jobs WHERE id = ?', job.id).logs_json || '[]');
+    logs.push({
+      t: stamp,
+      level: 'error',
+      message: 'Server restarted before this job finished. Run generate again.',
+    });
+    run(
+      db,
+      `UPDATE jobs SET status = 'failed', error = ?, logs_json = ?, updated_at = ? WHERE id = ?`,
+      'Server restarted before this job finished. Run generate again.',
+      JSON.stringify(logs),
+      stamp,
+      job.id,
+    );
+    const candidate = get(db, 'SELECT status FROM candidates WHERE id = ?', job.candidate_id);
+    if (candidate?.status === 'generating') {
+      run(db, `UPDATE candidates SET status = 'failed', updated_at = ? WHERE id = ?`, stamp, job.candidate_id);
+    }
+  }
+}
+
+export function getSetting(db, key) {
+  const row = get(db, 'SELECT value_enc FROM settings WHERE key = ?', key);
+  if (!row) return '';
+  return decrypt(row.value_enc);
+}
+
+export function setSetting(db, key, value) {
+  if (value == null || value === '') {
+    run(db, 'DELETE FROM settings WHERE key = ?', key);
+    return;
+  }
+  run(
+    db,
+    `INSERT INTO settings (key, value_enc, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
+    key,
+    encrypt(String(value)),
+    now(),
+  );
+}
+
+function hydrateStore(row) {
+  if (!row) return null;
+  return {
+    slug: row.slug,
+    name: row.name,
+    niche: row.niche,
+    market: row.market,
+    language: row.language,
+    currency: row.currency,
+    currency_symbol: row.currency_symbol,
+    shopify_domain: row.shopify_domain,
+    access_token: decrypt(row.access_token_enc),
+    shipping_local: row.shipping_local,
+    duty_pct: row.duty_pct,
+    vat_pct: row.vat_pct,
+    cny_per_currency: row.cny_per_currency,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function toPublicStore(store) {
+  return {
+    slug: store.slug,
+    name: store.name,
+    niche: store.niche,
+    market: store.market,
+    language: store.language,
+    currency: store.currency,
+    currency_symbol: store.currency_symbol,
+    shopify_domain: store.shopify_domain,
+    shopify_connected: Boolean(store.shopify_domain && store.access_token),
+    access_token_set: Boolean(store.access_token),
+    shipping_local: store.shipping_local,
+    duty_pct: store.duty_pct,
+    vat_pct: store.vat_pct,
+    cny_per_currency: store.cny_per_currency,
+  };
+}
+
+export function listStores(db) {
+  return all(db, 'SELECT * FROM stores ORDER BY name COLLATE NOCASE').map(hydrateStore);
+}
+
+export function getStore(db, slug) {
+  return hydrateStore(get(db, 'SELECT * FROM stores WHERE slug = ?', slug));
+}
+
+export function createStore(db, { slug, name, market }) {
+  const economics = MARKETS[market];
+  const stamp = now();
+  const brand = defaultBrand({ name, market });
+  db.exec('BEGIN');
+  try {
+    run(
+      db,
+      `INSERT INTO stores (
+        slug, name, niche, market, language, currency, currency_symbol,
+        shopify_domain, access_token_enc, shipping_local, duty_pct, vat_pct,
+        cny_per_currency, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`,
+      slug,
+      name,
+      'Fashion, with some home',
+      market,
+      economics.language,
+      economics.currency,
+      economics.currency_symbol,
+      economics.shipping_local,
+      economics.duty_pct,
+      economics.vat_pct,
+      economics.cny_per_currency,
+      stamp,
+      stamp,
+    );
+    saveBrand(db, slug, brand, stamp);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return getStore(db, slug);
+}
+
+export function updateStore(db, slug, patch) {
+  const current = getStore(db, slug);
+  if (!current) return null;
+  const next = {
+    name: patch.name ?? current.name,
+    niche: patch.niche ?? current.niche,
+    market: patch.market ?? current.market,
+    language: patch.language ?? current.language,
+    currency: patch.currency ?? current.currency,
+    currency_symbol: patch.currency_symbol ?? current.currency_symbol,
+    shopify_domain: patch.shopify_domain ?? current.shopify_domain,
+    shipping_local: patch.shipping_local ?? current.shipping_local,
+    duty_pct: patch.duty_pct ?? current.duty_pct,
+    vat_pct: patch.vat_pct ?? current.vat_pct,
+    cny_per_currency: patch.cny_per_currency ?? current.cny_per_currency,
+    access_token: current.access_token,
+  };
+  if (typeof patch.access_token === 'string' && patch.access_token.trim()) {
+    next.access_token = patch.access_token.trim();
+  }
+  if (patch.clear_access_token) next.access_token = '';
+  run(
+    db,
+    `UPDATE stores SET
+      name = ?, niche = ?, market = ?, language = ?, currency = ?, currency_symbol = ?,
+      shopify_domain = ?, access_token_enc = ?, shipping_local = ?, duty_pct = ?, vat_pct = ?,
+      cny_per_currency = ?, updated_at = ?
+     WHERE slug = ?`,
+    next.name,
+    next.niche,
+    next.market,
+    next.language,
+    next.currency,
+    next.currency_symbol,
+    next.shopify_domain,
+    encrypt(next.access_token),
+    Number(next.shipping_local),
+    Number(next.duty_pct),
+    Number(next.vat_pct),
+    Number(next.cny_per_currency),
+    now(),
+    slug,
+  );
+  return getStore(db, slug);
+}
+
+function hydrateBrand(row) {
+  if (!row) return null;
+  return {
+    store: row.store_slug,
+    names: JSON.parse(row.names_json || '[]'),
+    title_rules: row.title_rules,
+    description_tone: row.description_tone,
+    seo_pattern: row.seo_pattern,
+    category: row.category,
+    aspect_ratio: row.aspect_ratio,
+    variant_sort: row.variant_sort,
+    updated_at: row.updated_at,
+    persisted: true,
+  };
+}
+
+export function getBrand(db, slug) {
+  return hydrateBrand(get(db, 'SELECT * FROM brands WHERE store_slug = ?', slug));
+}
+
+export function readBrand(db, store) {
+  return getBrand(db, store.slug) || { ...defaultBrand(store), store: store.slug, persisted: false, updated_at: null };
+}
+
+function saveBrand(db, slug, brand, stamp = now()) {
+  const names = (brand.names || []).map((n) => String(n).trim()).filter(Boolean);
+  run(
+    db,
+    `INSERT INTO brands (
+      store_slug, names_json, title_rules, description_tone, seo_pattern,
+      category, aspect_ratio, variant_sort, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(store_slug) DO UPDATE SET
+      names_json = excluded.names_json,
+      title_rules = excluded.title_rules,
+      description_tone = excluded.description_tone,
+      seo_pattern = excluded.seo_pattern,
+      category = excluded.category,
+      aspect_ratio = excluded.aspect_ratio,
+      variant_sort = excluded.variant_sort,
+      updated_at = excluded.updated_at`,
+    slug,
+    JSON.stringify(names),
+    brand.title_rules || '',
+    brand.description_tone || '',
+    brand.seo_pattern || '{title} | {brand}',
+    brand.category || 'Apparel',
+    brand.aspect_ratio || '1:1',
+    brand.variant_sort || '',
+    stamp,
+  );
+}
+
+export function updateBrand(db, slug, brand) {
+  if (!getStore(db, slug)) return null;
+  const names = (brand.names || []).map((n) => String(n).trim()).filter(Boolean);
+  if (!names.length) throw new Error('Add at least one brand name.');
+  saveBrand(db, slug, { ...brand, names });
+  return getBrand(db, slug);
+}
+
+function hydratePrompt(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    store: row.store_slug,
+    kind: row.kind,
+    name: row.name,
+    tags: JSON.parse(row.tags_json || '[]'),
+    body: row.body,
+    active: Boolean(row.active),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function listPrompts(db) {
+  return all(db, 'SELECT * FROM prompts ORDER BY kind, name COLLATE NOCASE').map(hydratePrompt);
+}
+
+export function getPrompt(db, id) {
+  return hydratePrompt(get(db, 'SELECT * FROM prompts WHERE id = ?', id));
+}
+
+export function listActivePrompts(db, storeSlug) {
+  return all(
+    db,
+    `SELECT * FROM prompts
+     WHERE active = 1 AND (store_slug IS NULL OR store_slug = ?)
+     ORDER BY kind, name COLLATE NOCASE`,
+    storeSlug,
+  ).map(hydratePrompt);
+}
+
+export function createPrompt(db, prompt) {
+  const id = prompt.id || `p_${randomId()}`;
+  const stamp = now();
+  run(
+    db,
+    `INSERT INTO prompts (id, store_slug, kind, name, tags_json, body, active, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    id,
+    prompt.store || null,
+    prompt.kind,
+    prompt.name,
+    JSON.stringify(prompt.tags || []),
+    prompt.body,
+    prompt.active === false ? 0 : 1,
+    stamp,
+    stamp,
+  );
+  return getPrompt(db, id);
+}
+
+export function updatePrompt(db, id, prompt) {
+  if (!getPrompt(db, id)) return null;
+  run(
+    db,
+    `UPDATE prompts SET store_slug = ?, kind = ?, name = ?, tags_json = ?, body = ?, active = ?, updated_at = ?
+     WHERE id = ?`,
+    prompt.store || null,
+    prompt.kind,
+    prompt.name,
+    JSON.stringify(prompt.tags || []),
+    prompt.body,
+    prompt.active === false ? 0 : 1,
+    now(),
+    id,
+  );
+  return getPrompt(db, id);
+}
+
+export function deletePrompt(db, id) {
+  const info = run(db, 'DELETE FROM prompts WHERE id = ?', id);
+  return info.changes > 0;
+}
+
+function hydrateCandidate(row) {
+  return {
+    id: row.id,
+    store_slug: row.store_slug,
+    supplier_url: row.supplier_url,
+    supplier_image_url: row.supplier_image_url,
+    cost_cny: row.cost_cny,
+    cost_currency: row.cost_currency,
+    keyword_title: row.keyword_title,
+    variant_map: JSON.parse(row.variant_map_json || '{}'),
+    size_chart_url: row.size_chart_url,
+    aspect_ratio: row.aspect_ratio,
+    margin_pct: row.margin_pct,
+    keyword_volume: row.keyword_volume,
+    trend_score: row.trend_score,
+    notes: row.notes,
+    category: row.category,
+    status: row.status,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function toPublicCandidate(candidate, store, latestJob) {
+  return {
+    id: candidate.id,
+    status: candidate.status,
+    store: candidate.store_slug,
+    store_name: store?.name || candidate.store_slug,
+    market: store?.market || null,
+    language: store?.language || null,
+    niche: store?.niche || '',
+    shopify_connected: Boolean(store?.shopify_domain && store?.access_token),
+    supplier_url: candidate.supplier_url,
+    supplier_image_url: candidate.supplier_image_url,
+    cost_cny: candidate.cost_cny,
+    currency: candidate.cost_currency,
+    store_currency: store?.currency || null,
+    currency_symbol: store?.currency_symbol || '',
+    keyword_title: candidate.keyword_title,
+    variant_map: candidate.variant_map,
+    size_chart_url: candidate.size_chart_url,
+    aspect_ratio: candidate.aspect_ratio,
+    margin_pct: candidate.margin_pct,
+    keyword_volume: candidate.keyword_volume,
+    trend_score: candidate.trend_score,
+    notes: candidate.notes,
+    category: candidate.category,
+    pricing: store ? priceFor(candidate, store) : null,
+    created_at: candidate.created_at,
+    updated_at: candidate.updated_at,
+    latest_job: latestJob ? toPublicJob(latestJob) : null,
+  };
+}
+
+export function findCandidateBySupplier(db, storeSlug, supplierUrl) {
+  const row = get(db, 'SELECT * FROM candidates WHERE store_slug = ? AND supplier_url = ?', storeSlug, supplierUrl);
+  return row ? hydrateCandidate(row) : null;
+}
+
+export function putCandidate(db, input) {
+  const existing = findCandidateBySupplier(db, input.store, input.supplier_url);
+  if (existing) return { candidate: existing, created: false };
+  try {
+    return { candidate: createCandidate(db, input), created: true };
+  } catch (error) {
+    if (/UNIQUE constraint failed/.test(String(error.message))) {
+      const again = findCandidateBySupplier(db, input.store, input.supplier_url);
+      if (again) return { candidate: again, created: false };
+    }
+    throw error;
+  }
+}
+
+export function getSupplierCache(db, url) {
+  const row = get(db, 'SELECT * FROM supplier_cache WHERE url = ?', url);
+  if (!row) return null;
+  return {
+    url: row.url,
+    fetched_at: row.fetched_at,
+    ok: Boolean(row.ok),
+    status_code: row.status_code,
+    error: row.error,
+    title: row.title,
+    image_url: row.image_url,
+    price_cny: row.price_cny,
+    excerpt: row.excerpt,
+  };
+}
+
+export function saveSupplierCache(db, row) {
+  run(
+    db,
+    `INSERT INTO supplier_cache (
+      url, fetched_at, ok, status_code, error, title, image_url, price_cny, excerpt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(url) DO UPDATE SET
+      fetched_at = excluded.fetched_at,
+      ok = excluded.ok,
+      status_code = excluded.status_code,
+      error = excluded.error,
+      title = excluded.title,
+      image_url = excluded.image_url,
+      price_cny = excluded.price_cny,
+      excerpt = excluded.excerpt`,
+    row.url,
+    now(),
+    row.ok ? 1 : 0,
+    row.status_code || null,
+    row.error || '',
+    row.title || '',
+    row.image_url || '',
+    row.price_cny == null ? null : row.price_cny,
+    row.excerpt || '',
+  );
+}
+
+export function createCandidate(db, input) {
+  const id = `c_${randomId()}`;
+  const stamp = now();
+  run(
+    db,
+    `INSERT INTO candidates (
+      id, store_slug, supplier_url, supplier_image_url, cost_cny, cost_currency,
+      keyword_title, variant_map_json, size_chart_url, aspect_ratio, margin_pct,
+      keyword_volume, trend_score, notes, category, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+    id,
+    input.store,
+    input.supplier_url,
+    input.supplier_image_url,
+    input.cost_cny,
+    input.cost_currency,
+    input.keyword_title,
+    JSON.stringify(input.variant_map || {}),
+    input.size_chart_url,
+    input.aspect_ratio,
+    input.margin_pct,
+    input.keyword_volume,
+    input.trend_score,
+    input.notes,
+    input.category,
+    stamp,
+    stamp,
+  );
+  return getCandidate(db, id);
+}
+
+export function getCandidate(db, id) {
+  const row = get(db, 'SELECT * FROM candidates WHERE id = ?', id);
+  return row ? hydrateCandidate(row) : null;
+}
+
+export function listCandidates(db, { status, store } = {}) {
+  const where = [];
+  const params = [];
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  if (store) {
+    where.push('store_slug = ?');
+    params.push(store);
+  }
+  const sql = `SELECT * FROM candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 200`;
+  return all(db, sql, ...params).map(hydrateCandidate);
+}
+
+export function setCandidateStatus(db, id, status) {
+  run(db, 'UPDATE candidates SET status = ?, updated_at = ? WHERE id = ?', status, now(), id);
+  return getCandidate(db, id);
+}
+
+function hydrateJob(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    candidate_id: row.candidate_id,
+    store_slug: row.store_slug,
+    status: row.status,
+    logs: JSON.parse(row.logs_json || '[]'),
+    result: row.result_json ? JSON.parse(row.result_json) : null,
+    shopify_product_id: row.shopify_product_id,
+    error: row.error,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function toPublicJob(job) {
+  return {
+    id: job.id,
+    candidate_id: job.candidate_id,
+    store: job.store_slug,
+    status: job.status,
+    logs: job.logs,
+    result: job.result,
+    shopify_product_id: job.shopify_product_id,
+    error: job.error,
+    created_at: job.created_at,
+    updated_at: job.updated_at,
+  };
+}
+
+export function createJob(db, candidate) {
+  const id = `j_${randomId()}`;
+  const stamp = now();
+  run(
+    db,
+    `INSERT INTO jobs (
+      id, candidate_id, store_slug, status, logs_json, result_json, shopify_product_id, error, created_at, updated_at
+    ) VALUES (?, ?, ?, 'queued', '[]', NULL, NULL, NULL, ?, ?)`,
+    id,
+    candidate.id,
+    candidate.store_slug,
+    stamp,
+    stamp,
+  );
+  return getJob(db, id);
+}
+
+export function getJob(db, id) {
+  return hydrateJob(get(db, 'SELECT * FROM jobs WHERE id = ?', id));
+}
+
+export function latestJob(db, candidateId) {
+  return hydrateJob(
+    get(db, 'SELECT * FROM jobs WHERE candidate_id = ? ORDER BY created_at DESC LIMIT 1', candidateId),
+  );
+}
+
+export function activeJob(db, candidateId) {
+  return hydrateJob(
+    get(
+      db,
+      `SELECT * FROM jobs WHERE candidate_id = ? AND status IN ('queued', 'running') ORDER BY created_at DESC LIMIT 1`,
+      candidateId,
+    ),
+  );
+}
+
+export function appendJobLog(db, id, message, level = 'info') {
+  const job = getJob(db, id);
+  if (!job) return null;
+  const logs = job.logs.concat({ t: now(), level, message });
+  run(db, 'UPDATE jobs SET logs_json = ?, updated_at = ? WHERE id = ?', JSON.stringify(logs), now(), id);
+  return logs;
+}
+
+export function patchJob(db, id, patch) {
+  const job = getJob(db, id);
+  if (!job) return null;
+  const status = patch.status ?? job.status;
+  const error = patch.error === undefined ? job.error : patch.error;
+  const result = patch.result === undefined ? job.result : patch.result;
+  const shopifyId = patch.shopify_product_id === undefined ? job.shopify_product_id : patch.shopify_product_id;
+  run(
+    db,
+    `UPDATE jobs SET status = ?, error = ?, result_json = ?, shopify_product_id = ?, updated_at = ? WHERE id = ?`,
+    status,
+    error,
+    result ? JSON.stringify(result) : null,
+    shopifyId,
+    now(),
+    id,
+  );
+  return getJob(db, id);
+}
+
+function randomId() {
+  return randomBytes(6).toString('hex');
+}

@@ -1,0 +1,26 @@
+{
+  "name": "moar-brands-import",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MOAR Brands product-import desk. Bots submit candidates; a person approves; the desk writes copy and pushes a Shopify draft.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "node server/index.js",
+    "build": "vite build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.7.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1",
+    "vite": "^6.3.5"
+  }
+}
