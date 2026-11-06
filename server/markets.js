@@ -64,6 +64,17 @@ export function marketVocabGuide(market) {
 }
 
 export function defaultBrand(store) {
+  const brand = baseBrand(store);
+  brand.contexts = [{
+    contextKey: '',
+    brandNames: [...brand.names],
+    productTitles: [],
+    descriptions: [],
+  }];
+  return brand;
+}
+
+function baseBrand(store) {
   const market = store.market;
   const name = store.name || 'Shop';
   if (market === 'UK') {

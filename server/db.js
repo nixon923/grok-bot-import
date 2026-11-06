@@ -2,8 +2,17 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import {
+  ADLER_CONTEXTS,
+  LEGACY_SEED_NAMES,
+  blankContext,
+  flattenBrandNames,
+  normalizeContexts,
+  sameNameList,
+} from './brandProfiles.js';
 import { decrypt, encrypt, initCrypto } from './crypto.js';
 import { defaultBrand, MARKETS } from './markets.js';
+import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 import { priceFor } from './pricing.js';
 
 const SEED_STORES = [
@@ -13,7 +22,8 @@ const SEED_STORES = [
     niche: 'Fashion, with some home',
     market: 'US',
     brand: {
-      names: ['Adler House', 'House of Adler'],
+      names: flattenBrandNames(ADLER_CONTEXTS),
+      contexts: ADLER_CONTEXTS,
       title_rules:
         'Lead with the product, not the brand. Title case, never all caps. 80 characters maximum. US spelling (sweater, pants, sneakers, gray, fall). Keep a material or a silhouette when the source title has one.',
       description_tone:
@@ -30,7 +40,8 @@ const SEED_STORES = [
     niche: 'Fashion, with some home',
     market: 'UK',
     brand: {
-      names: ['Adler Bay', 'Adler Bay Studio'],
+      names: flattenBrandNames(ADLER_CONTEXTS),
+      contexts: ADLER_CONTEXTS,
       title_rules:
         'Lead with the product, not the brand. Title case, never all caps. 80 characters maximum. British spelling and vocabulary: jumper, trousers, trainers, autumn, colour, grey. Do not use sweater, pants, sneakers, or fall.',
       description_tone:
@@ -45,22 +56,6 @@ const SEED_STORES = [
 
 const SEED_PROMPTS = [
   {
-    id: 'p_catalog_description',
-    store_slug: null,
-    kind: 'copy',
-    name: 'Catalog description',
-    tags: ['description', 'pdp'],
-    body: 'Write the product description in the shop language. Two short paragraphs and a list of three concrete details drawn only from the keyword, variants, and notes. Do not invent waterproofing, materials, or origins that are not in the source. No emojis. No prices. No welcome-to-our-store lines.',
-  },
-  {
-    id: 'p_search_title',
-    store_slug: null,
-    kind: 'seo',
-    name: 'Search title',
-    tags: ['seo'],
-    body: 'Choose a title that follows the brand title rules. Then write an SEO title from the SEO pattern and a meta description of 150 characters or fewer in the shop language. Match the market vocabulary exactly.',
-  },
-  {
     id: 'p_square_photo',
     store_slug: null,
     kind: 'image',
@@ -68,20 +63,24 @@ const SEED_PROMPTS = [
     tags: ['image', 'hero'],
     body: 'Square catalog photograph on a warm off-white ground. The product only: no person, no text, no logo, no props that change the scale. Soft daylight. Keep the supplier silhouette and color. Use the aspect ratio on the candidate.',
   },
+];
+
+// Unedited copy/seo rows from the first desk. Left in SQLite, hidden from Prompts.
+const RETIRED_COPY_PROMPTS = [
+  {
+    id: 'p_catalog_description',
+    body: 'Write the product description in the shop language. Two short paragraphs and a list of three concrete details drawn only from the keyword, variants, and notes. Do not invent waterproofing, materials, or origins that are not in the source. No emojis. No prices. No welcome-to-our-store lines.',
+  },
+  {
+    id: 'p_search_title',
+    body: 'Choose a title that follows the brand title rules. Then write an SEO title from the SEO pattern and a meta description of 150 characters or fewer in the shop language. Match the market vocabulary exactly.',
+  },
   {
     id: 'p_adler_house_spelling',
-    store_slug: 'adler-house',
-    kind: 'copy',
-    name: 'Adler House US spelling',
-    tags: ['spelling', 'us'],
     body: 'Shop: Adler House, United States, English. Use sweater, pants, sneakers, color, gray, and fall. This is a fashion shop that also sells some home goods. Home pieces should sound like objects for a room, not apparel.',
   },
   {
     id: 'p_adler_bay_spelling',
-    store_slug: 'adler-bay',
-    kind: 'copy',
-    name: 'Adler Bay British spelling',
-    tags: ['spelling', 'uk'],
     body: 'Shop: Adler Bay, United Kingdom, British English. Use jumper, trousers, trainers, colour, grey, and autumn. Never write sweater, pants, sneakers, color, gray, or fall. Same niche as Adler House: fashion, with some home.',
   },
 ];
@@ -107,10 +106,12 @@ function run(db, sql, ...params) {
   return db.prepare(sql).run(...params);
 }
 
-export function openDatabase() {
-  const dataDir = process.env.DATA_DIR
-    ? path.resolve(process.env.DATA_DIR)
-    : path.join(process.cwd(), 'data');
+export function openDatabase(options = {}) {
+  const dataDir = options.dataDir
+    ? path.resolve(options.dataDir)
+    : process.env.DATA_DIR
+      ? path.resolve(process.env.DATA_DIR)
+      : path.join(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
   initCrypto(dataDir);
   const db = new DatabaseSync(path.join(dataDir, 'moar.sqlite'));
@@ -151,6 +152,7 @@ function migrate(db) {
       category TEXT NOT NULL,
       aspect_ratio TEXT NOT NULL,
       variant_sort TEXT NOT NULL,
+      contexts_json TEXT NOT NULL DEFAULT '[]',
       updated_at TEXT NOT NULL
     );
 
@@ -200,6 +202,14 @@ function migrate(db) {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS copy_prompts (
+      id TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      system_prompt TEXT NOT NULL,
+      user_prompt TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value_enc TEXT NOT NULL,
@@ -223,6 +233,12 @@ function migrate(db) {
   `);
   collapseDuplicateCandidates(db);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_store_url ON candidates(store_slug, supplier_url)');
+  ensureColumn(db, 'brands', 'contexts_json', "TEXT NOT NULL DEFAULT '[]'");
+}
+
+function ensureColumn(db, table, column, definition) {
+  const cols = all(db, `PRAGMA table_info(${table})`).map((col) => col.name);
+  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
 function collapseDuplicateCandidates(db) {
@@ -267,20 +283,23 @@ function seed(db) {
         stamp,
       );
       const brand = { ...defaultBrand({ name: entry.name, market: entry.market }), ...entry.brand };
+      const contexts = normalizeContexts(brand.contexts);
+      const names = contexts.length ? flattenBrandNames(contexts) : brand.names;
       run(
         db,
         `INSERT OR IGNORE INTO brands (
           store_slug, names_json, title_rules, description_tone, seo_pattern,
-          category, aspect_ratio, variant_sort, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          category, aspect_ratio, variant_sort, contexts_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         entry.slug,
-        JSON.stringify(brand.names),
+        JSON.stringify(names),
         brand.title_rules,
         brand.description_tone,
         brand.seo_pattern,
         brand.category,
         brand.aspect_ratio,
         brand.variant_sort,
+        JSON.stringify(contexts.length ? contexts : [blankContext(names)]),
         stamp,
       );
     }
@@ -300,13 +319,67 @@ function seed(db) {
         stamp,
       );
     }
+    for (const prompt of COPY_PROMPT_DEFAULTS) {
+      run(
+        db,
+        `INSERT OR IGNORE INTO copy_prompts (id, label, system_prompt, user_prompt, updated_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        prompt.id,
+        prompt.label,
+        prompt.system_prompt,
+        prompt.user_prompt,
+        stamp,
+      );
+    }
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
+  upgradeLegacyBrands(db);
+  retireLegacyCopyPrompts(db);
   ensureBotKey(db);
   failInterrupted(db);
+}
+
+function upgradeLegacyBrands(db) {
+  const rows = all(db, 'SELECT store_slug, names_json, contexts_json FROM brands');
+  const stamp = now();
+  for (const row of rows) {
+    const parsed = parseJson(row.contexts_json, []);
+    if (Array.isArray(parsed) && parsed.some((ctx) => (ctx?.brandNames || ctx?.names || []).length)) continue;
+    const names = parseJson(row.names_json, []);
+    const legacy = LEGACY_SEED_NAMES[row.store_slug];
+    const next = legacy && sameNameList(names, legacy)
+      ? ADLER_CONTEXTS
+      : [blankContext(names.length ? names : [row.store_slug])];
+    run(
+      db,
+      `UPDATE brands SET names_json = ?, contexts_json = ?, updated_at = ? WHERE store_slug = ?`,
+      JSON.stringify(flattenBrandNames(next)),
+      JSON.stringify(next),
+      stamp,
+      row.store_slug,
+    );
+  }
+}
+
+function retireLegacyCopyPrompts(db) {
+  const stamp = now();
+  for (const prompt of RETIRED_COPY_PROMPTS) {
+    const row = get(db, 'SELECT kind, body FROM prompts WHERE id = ?', prompt.id);
+    if (!row || row.kind === 'image' || row.body !== prompt.body) continue;
+    run(db, `UPDATE prompts SET kind = 'retired', active = 0, updated_at = ? WHERE id = ?`, stamp, prompt.id);
+  }
+}
+
+function parseJson(text, fallback) {
+  try {
+    const value = JSON.parse(text || '');
+    return value ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function ensureBotKey(db) {
@@ -493,9 +566,13 @@ export function updateStore(db, slug, patch) {
 
 function hydrateBrand(row) {
   if (!row) return null;
+  const storedNames = parseJson(row.names_json, []);
+  let contexts = normalizeContexts(parseJson(row.contexts_json, []));
+  if (!contexts.length && storedNames.length) contexts = [blankContext(storedNames)];
   return {
     store: row.store_slug,
-    names: JSON.parse(row.names_json || '[]'),
+    names: contexts.length ? flattenBrandNames(contexts) : storedNames,
+    contexts,
     title_rules: row.title_rules,
     description_tone: row.description_tone,
     seo_pattern: row.seo_pattern,
@@ -516,13 +593,17 @@ export function readBrand(db, store) {
 }
 
 function saveBrand(db, slug, brand, stamp = now()) {
-  const names = (brand.names || []).map((n) => String(n).trim()).filter(Boolean);
+  const contexts = normalizeContexts(brand.contexts);
+  const names = contexts.length
+    ? flattenBrandNames(contexts)
+    : (brand.names || []).map((name) => String(name).trim()).filter(Boolean);
+  const stored = contexts.length ? contexts : [blankContext(names)];
   run(
     db,
     `INSERT INTO brands (
       store_slug, names_json, title_rules, description_tone, seo_pattern,
-      category, aspect_ratio, variant_sort, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      category, aspect_ratio, variant_sort, contexts_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(store_slug) DO UPDATE SET
       names_json = excluded.names_json,
       title_rules = excluded.title_rules,
@@ -531,6 +612,7 @@ function saveBrand(db, slug, brand, stamp = now()) {
       category = excluded.category,
       aspect_ratio = excluded.aspect_ratio,
       variant_sort = excluded.variant_sort,
+      contexts_json = excluded.contexts_json,
       updated_at = excluded.updated_at`,
     slug,
     JSON.stringify(names),
@@ -540,16 +622,73 @@ function saveBrand(db, slug, brand, stamp = now()) {
     brand.category || 'Apparel',
     brand.aspect_ratio || '1:1',
     brand.variant_sort || '',
+    JSON.stringify(stored),
     stamp,
   );
 }
 
 export function updateBrand(db, slug, brand) {
   if (!getStore(db, slug)) return null;
-  const names = (brand.names || []).map((n) => String(n).trim()).filter(Boolean);
+  const contexts = normalizeContexts(brand.contexts);
+  const names = contexts.length
+    ? flattenBrandNames(contexts)
+    : (brand.names || []).map((name) => String(name).trim()).filter(Boolean);
   if (!names.length) throw new Error('Add at least one brand name.');
-  saveBrand(db, slug, { ...brand, names });
+  saveBrand(db, slug, { ...brand, names, contexts: contexts.length ? contexts : [blankContext(names)] });
   return getBrand(db, slug);
+}
+
+export function readCopyPrompts(db) {
+  const rows = all(db, 'SELECT * FROM copy_prompts');
+  const byId = Object.fromEntries(rows.map((row) => [row.id, row]));
+  const pack = (id) => {
+    const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
+    const saved = byId[id];
+    if (!saved) return { ...fallback, updated_at: null };
+    return {
+      id: saved.id,
+      label: saved.label || fallback.label,
+      system_prompt: saved.system_prompt,
+      user_prompt: saved.user_prompt,
+      updated_at: saved.updated_at,
+    };
+  };
+  return { listing: pack('listing'), seo: pack('seo') };
+}
+
+export function updateCopyPrompts(db, patch) {
+  const stamp = now();
+  for (const id of ['listing', 'seo']) {
+    const next = patch?.[id];
+    if (!next) continue;
+    const system = String(next.system_prompt || '').trim();
+    const user = String(next.user_prompt || '').trim();
+    const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
+    if (!system || !user) throw new Error(`${fallback.label} needs both a system prompt and a user prompt.`);
+    if (system.length > 200000 || user.length > 200000) throw new Error(`${fallback.label} prompt is too long.`);
+    run(
+      db,
+      `INSERT INTO copy_prompts (id, label, system_prompt, user_prompt, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         label = excluded.label,
+         system_prompt = excluded.system_prompt,
+         user_prompt = excluded.user_prompt,
+         updated_at = excluded.updated_at`,
+      id,
+      String(next.label || fallback.label).slice(0, 40),
+      system,
+      user,
+      stamp,
+    );
+  }
+  return readCopyPrompts(db);
+}
+
+export function restoreCopyPrompt(db, id) {
+  const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
+  if (!fallback) throw new Error('Unknown copy prompt.');
+  return updateCopyPrompts(db, { [id]: fallback });
 }
 
 function hydratePrompt(row) {
@@ -792,8 +931,24 @@ export function listCandidates(db, { status, store } = {}) {
     where.push('store_slug = ?');
     params.push(store);
   }
-  const sql = `SELECT * FROM candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 200`;
+  const sql = `SELECT * FROM candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 500`;
   return all(db, sql, ...params).map(hydrateCandidate);
+}
+
+export function candidateCounts(db, store) {
+  const params = [];
+  let sql = 'SELECT status, COUNT(*) AS n FROM candidates';
+  if (store) {
+    sql += ' WHERE store_slug = ?';
+    params.push(store);
+  }
+  sql += ' GROUP BY status';
+  const counts = { all: 0 };
+  for (const row of all(db, sql, ...params)) {
+    counts[row.status] = row.n;
+    counts.all += row.n;
+  }
+  return counts;
 }
 
 export function setCandidateStatus(db, id, status) {

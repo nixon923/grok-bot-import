@@ -153,6 +153,18 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
     assert.equal(bay.currency, 'GBP');
     assert.equal(bay.currency_symbol, '£');
 
+    const houseBrand = await request(base, '/api/brands/adler-house');
+    const tops = houseBrand.brand.contexts.find((ctx) => ctx.contextKey === 'women:tops:All:All');
+    assert.deepEqual(tops.brandNames, ['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa']);
+    assert.ok(houseBrand.brand.contexts.some((ctx) => ctx.brandNames.includes('A%lise')));
+    assert.ok(houseBrand.brand.names.includes('Blake Holloway'));
+    const bayBrand = await request(base, '/api/brands/adler-bay');
+    assert.ok(bayBrand.brand.contexts.some((ctx) => ctx.contextKey === 'men:tops:All:All'));
+    const copySets = await request(base, '/api/copy-prompts');
+    assert.match(copySets.listing.system_prompt, /You write complete product listings/);
+    assert.match(copySets.seo.system_prompt, /ONLY job is seo_title/);
+    assert.match(copySets.listing.user_prompt, /\{\{BRAND_NAME\}\}/);
+
     const badKey = await fetch(`${base}/bot/v1/stores`, { headers: { Authorization: 'Bearer nope' } });
     assert.equal(badKey.status, 401);
 
@@ -189,7 +201,11 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
     assert.equal(jacket.result.pricing.currency, 'USD');
     assert.ok(jacket.result.pricing.retail > jacket.result.pricing.landed);
     assert.ok(jacket.logs.some((line) => /market US/.test(line.message)));
-    assert.ok(jacket.result.prompts.some((prompt) => prompt.name === 'Adler House US spelling'));
+    assert.match(jacket.result.copy.prompts_used.listing_system, /You write complete product listings/);
+    assert.match(jacket.result.copy.prompts_used.seo_system, /seo_title/);
+    assert.ok(jacket.result.prompts.some((prompt) => prompt.id === 'listing'));
+    assert.ok(jacket.result.prompts.some((prompt) => prompt.id === 'seo'));
+    assert.ok(jacket.result.prompts.some((prompt) => prompt.name === 'Square product photo'));
     assert.equal(jacket.result.prompts.some((prompt) => prompt.name === 'Adler Bay British spelling'), false);
 
     const knit = await runCandidate(base, key, {
@@ -206,7 +222,9 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
     assert.match(knit.result.copy.description_html, /Colour: Black, Grey/);
     assert.equal(knit.result.pricing.currency, 'GBP');
     assert.ok(knit.logs.some((line) => /market UK/.test(line.message)));
-    assert.ok(knit.result.prompts.some((prompt) => prompt.name === 'Adler Bay British spelling'));
+    assert.match(knit.result.copy.prompts_used.listing_system, /British English|United Kingdom|UK/);
+    assert.equal(knit.result.copy.brand_context, 'women:tops:All:All');
+    assert.ok(['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa'].includes(knit.result.copy.brand_name));
 
     const rejected = await request(base, '/bot/v1/candidates', {
       method: 'POST',
@@ -251,7 +269,7 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
       method: 'POST',
       body: {
         name: 'Bay extra',
-        kind: 'copy',
+        kind: 'image',
         store: 'adler-bay',
         tags: ['extra'],
         body: 'Mention the hem.',

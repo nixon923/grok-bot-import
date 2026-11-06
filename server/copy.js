@@ -1,4 +1,6 @@
+import { matchBrandContext } from './brandProfiles.js';
 import { languageName, marketVocabGuide } from './markets.js';
+import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 
 const RULES = {
   UK: [
@@ -141,9 +143,11 @@ function tagsFrom(title, brand, store, category) {
 
 export function stubCopy({ candidate, brand, store }) {
   const market = store.market;
+  const matched = matchBrandContext(brand, candidate);
   const localized = applyMarketLanguage(candidate.keyword_title, market);
   const title = clip(market === 'DE' ? localized : titleCase(localized), 80);
-  const brandName = pickBrandName(brand.names, candidate.keyword_title);
+  const namePool = matched.brandNames.length ? matched.brandNames : brand.names;
+  const brandName = pickBrandName(namePool, candidate.keyword_title);
   const category = candidate.category || brand.category || 'Apparel';
   const altBrand = clip(`${title} — ${brandName}`, 80);
   const altCategory = clip(`${category}: ${title}`, 80);
@@ -167,6 +171,8 @@ export function stubCopy({ candidate, brand, store }) {
   } else {
     description = `<p>${title}.</p><p>${tone}</p><p>Offered by ${brandName}.${variants ? ` ${variants}.` : ''}${sizeNote}</p>`;
   }
+  const example = (matched.descriptions || [])[0];
+  if (example) description += `<p>${escapeHtml(example)}</p>`;
   const plain = description.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   return {
     source: 'stub',
@@ -177,42 +183,171 @@ export function stubCopy({ candidate, brand, store }) {
     seo_description: clip(plain, 155),
     tags: tagsFrom(title, brandName, store, category),
     brand_name: brandName,
+    brand_context: matched.contextKey || '',
     category,
   };
+}
+
+function escapeHtml(text) {
+  return String(text || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+export function fillTemplate(template, vars) {
+  return String(template || '').replace(/\{\{([A-Z0-9_]+)\}\}/g, (_full, key) => (
+    vars[key] == null ? '' : String(vars[key])
+  ));
+}
+
+export function seoTitleBounds(variantMap) {
+  let longest = 0;
+  for (const values of Object.values(variantMap || {})) {
+    for (const value of values || []) longest = Math.max(longest, String(value).length);
+  }
+  const max = Math.max(70, Math.min(120, 150 - longest - 3));
+  const min = Math.min(95, Math.max(40, max - 12));
+  return { min, max };
+}
+
+function copyPromptPair(copyPrompts, id) {
+  const saved = copyPrompts?.[id];
+  const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
+  return {
+    system: String(saved?.system_prompt || fallback?.system_prompt || ''),
+    user: String(saved?.user_prompt || fallback?.user_prompt || ''),
+  };
+}
+
+function customInstructions(matched, candidate) {
+  const lines = [];
+  if (matched.contextKey) lines.push(`Brand context: ${matched.contextKey}`);
+  if (matched.brandNames?.length) lines.push(`Allowed brand names: ${matched.brandNames.join(', ')}`);
+  if (matched.productTitles?.length) {
+    lines.push('Product title examples (match this shape; do not copy them onto a different product):');
+    for (const row of matched.productTitles.slice(0, 12)) lines.push(`- ${row.brandName}: ${row.title}`);
+  }
+  if (matched.descriptions?.length) {
+    lines.push('Description examples:');
+    for (const text of matched.descriptions.slice(0, 4)) lines.push(text);
+  }
+  if (candidate.notes) lines.push(`Notes: ${brief(candidate.notes, 500)}`);
+  if (!lines.length) lines.push('None.');
+  return lines.join('\n');
 }
 
 function brief(text, max) {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-export function buildCopyPrompt({ candidate, brand, store, prompts, pricing }) {
-  const names = (brand.names || []).filter(Boolean).slice(0, 4).join(', ') || store.name;
-  const picked = [];
-  for (const kind of ['copy', 'seo', 'image']) {
-    const matches = (prompts || []).filter((prompt) => prompt.kind === kind);
-    picked.push(...matches.slice(0, kind === 'image' ? 1 : 2));
-  }
-  const system = [
-    `Write ecommerce copy for ${store.name}. Market ${store.market}, ${languageName(store.language)}, ${store.currency}.`,
-    marketVocabGuide(store.market),
-    `Title rules: ${brief(brand.title_rules, 360)}`,
-    `Tone: ${brief(brand.description_tone, 280)}`,
-    `SEO pattern: ${brief(brand.seo_pattern, 120)}. Category: ${brand.category}. Names: ${names}.`,
-    picked.length
-      ? `Templates: ${picked.map((prompt) => `[${prompt.kind}] ${prompt.name}: ${brief(prompt.body, 220)}`).join(' | ')}`
-      : 'Templates: none.',
-    'Return JSON keys titles, chosen_title, description_html, seo_title, seo_description, tags.',
-    'description_html may use p, ul, li. No prices. No claims that are not in the source.',
-  ].join('\n');
+export function buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing }) {
+  const matched = matchBrandContext(brand, candidate);
+  const brandName = pickBrandName(matched.brandNames.length ? matched.brandNames : brand.names, candidate.keyword_title);
+  const category = candidate.category || matched.contextKey || brand.category || 'Apparel';
+  const bounds = seoTitleBounds(candidate.variant_map);
+  const listing = copyPromptPair(copyPrompts, 'listing');
+  const seo = copyPromptPair(copyPrompts, 'seo');
+  const keywords = candidate.keyword_title || '';
+  const attributes = JSON.stringify(candidate.variant_map || {});
+  const vars = {
+    BRAND_NAME: brandName,
+    STORE_BRAND: store.name,
+    TARGET_MARKET: store.market,
+    LANGUAGE: languageName(store.language),
+    MARKET_VOCABULARY: marketVocabGuide(store.market),
+    MIN_TITLE_CHARS: String(bounds.min),
+    MAX_TITLE_CHARS: String(bounds.max),
+    PRODUCT_TITLE: keywords,
+    RAW_TITLE: keywords,
+    TITLE_KEYWORDS: keywords,
+    TITLE_KEYWORDS_JSON: JSON.stringify(keywords ? [keywords] : []),
+    CATEGORY: category,
+    CATEGORY_GUESS: category,
+    SUPPLIER_CATEGORY: candidate.category || '',
+    TAGS: String(matched.contextKey || brand.category || '').replaceAll(':', ' '),
+    MATERIAL: '',
+    KNOWN_ATTRIBUTES_JSON: attributes,
+    VARIANT_SUMMARY: variantSentence(candidate.variant_map, store.market) || attributes,
+    CUSTOM_INSTRUCTIONS: customInstructions(matched, candidate),
+    ECONOMICS_JSON: JSON.stringify({
+      currency: pricing?.currency || store.currency,
+      retail: pricing?.retail ?? null,
+      landed: pricing?.landed ?? null,
+      margin_pct: candidate.margin_pct ?? null,
+    }),
+    IMPORT_BRAIN_JSON: '{}',
+  };
+  return {
+    brandName,
+    contextKey: matched.contextKey || '',
+    listing: {
+      system: fillTemplate(listing.system, vars),
+      user: fillTemplate(listing.user, vars),
+    },
+    seo: {
+      system: fillTemplate(seo.system, vars),
+      user: fillTemplate(seo.user, vars),
+    },
+  };
+}
 
-  const user = [
-    `store ${store.slug}`,
-    `keyword: ${candidate.keyword_title}`,
-    candidate.notes ? `notes: ${brief(candidate.notes, 240)}` : '',
-    `variants: ${JSON.stringify(candidate.variant_map || {})}`,
-    `retail ${pricing.currency_symbol}${pricing.retail} ${pricing.currency}`,
-  ].filter(Boolean).join('\n');
-  return { system, user };
+function promptUse(bundle) {
+  return {
+    listing_system: bundle.listing.system.slice(0, 220),
+    seo_system: bundle.seo.system.slice(0, 220),
+  };
+}
+
+function proseToHtml(prose, bullets, brandName) {
+  const parts = String(prose || '').split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+  const paras = parts.map((part) => `<p>${escapeHtml(part).replaceAll('\n', '<br>')}</p>`).join('');
+  const items = (bullets || []).map((bullet) => String(bullet).trim()).filter(Boolean);
+  const list = items.length ? `<ul>${items.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join('')}</ul>` : '';
+  return `${paras}${list}`.replaceAll('[BRAND]', escapeHtml(brandName || ''));
+}
+
+export function listingToCopy(json, { category, brandName }) {
+  const titles = (Array.isArray(json?.product_titles) ? json.product_titles : [])
+    .map((title) => clip(String(title), 80))
+    .filter(Boolean);
+  const descriptions = Array.isArray(json?.descriptions) ? json.descriptions : [];
+  const first = descriptions.find((row) => String(row?.description || '').trim()) || {};
+  const prose = String(first.description || '').trim();
+  const chosen = titles[0];
+  if (!chosen || !prose) throw new Error('Listing JSON is missing product_titles or descriptions.');
+  const seoList = (Array.isArray(json?.seo_titles) ? json.seo_titles : [])
+    .map((title) => clip(String(title), 150))
+    .filter(Boolean);
+  const index = Number(json?.seo_best_index);
+  const seoTitle = (Number.isInteger(index) && seoList[index]) || seoList[0] || chosen;
+  return {
+    titles,
+    chosen_title: chosen,
+    description_html: sanitizeHtml(proseToHtml(prose, first.bullets, brandName)),
+    description_options: descriptions.slice(0, 6).map((row) => ({
+      label: String(row?.label || '').slice(0, 40),
+      description: String(row?.description || '').slice(0, 2000),
+      bullets: (Array.isArray(row?.bullets) ? row.bullets : []).map((bullet) => String(bullet).slice(0, 80)).slice(0, 6),
+    })),
+    seo_title: seoTitle,
+    seo_titles: seoList,
+    seo_description: clip(prose.replace(/\s+/g, ' ').trim(), 155),
+    tags: [],
+    category,
+    brand_name: brandName || '',
+  };
+}
+
+export function seoSimpleTitle(json) {
+  const candidates = Array.isArray(json?.candidates) ? json.candidates : [];
+  const picked = candidates.find((row) => row?.id && row.id === json.recommended_candidate_id)
+    || candidates.find((row) => String(row?.seo_title || '').trim())
+    || null;
+  const title = clip(String(picked?.seo_title || ''), 150);
+  if (!title) throw new Error('SEO JSON is missing seo_title.');
+  return title;
 }
 
 function extractJson(text) {
@@ -262,7 +397,7 @@ async function generateWithEndpoint({ url, apiKey, system, user }) {
         responseMimeType: 'application/json',
       },
     }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(45000),
   });
   const raw = await response.text();
   if (!response.ok) {
@@ -288,43 +423,75 @@ export function vertexUrl({ project, location, model }) {
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }
 
-export async function generateCopy({ candidate, brand, store, prompts, pricing, gemini, vertex, model, forceStub }) {
-  const category = candidate.category || brand.category || 'Apparel';
-  const prompt = buildCopyPrompt({ candidate, brand, store, prompts, pricing });
+async function callModel({ gemini, vertex, model, system, user }) {
+  const attempts = [];
+  if (gemini?.apiKey) {
+    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user })]);
+  }
+  if (vertex?.apiKey && vertex.project) {
+    attempts.push(['Vertex', () => generateWithEndpoint({
+      url: vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model }),
+      apiKey: vertex.apiKey,
+      system,
+      user,
+    })]);
+  }
   const errors = [];
-
-  if (!forceStub && gemini?.apiKey) {
+  for (const [label, run] of attempts) {
     try {
-      const text = await generateWithEndpoint({
-        url: geminiUrl(model),
-        apiKey: gemini.apiKey,
-        ...prompt,
-      });
-      const parsed = parseModelCopy(text, category);
-      return { ...parsed, source: 'gemini', brand_name: pickBrandName(brand.names, candidate.keyword_title) };
+      const text = await run();
+      return { text, source: label.toLowerCase(), errors };
     } catch (error) {
-      errors.push(`Gemini: ${safeModelError(error)}`);
+      errors.push(`${label}: ${safeModelError(error)}`);
     }
   }
+  const error = new Error(errors.join(' | ') || 'No Gemini or Vertex key.');
+  error.errors = errors;
+  throw error;
+}
 
-  if (!forceStub && vertex?.apiKey && vertex.project) {
-    try {
-      const text = await generateWithEndpoint({
-        url: vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model }),
-        apiKey: vertex.apiKey,
-        ...prompt,
-      });
-      const parsed = parseModelCopy(text, category);
-      return { ...parsed, source: 'vertex', brand_name: pickBrandName(brand.names, candidate.keyword_title) };
-    } catch (error) {
-      errors.push(`Vertex: ${safeModelError(error)}`);
-    }
+export async function generateCopy({ candidate, brand, store, copyPrompts, pricing, gemini, vertex, model, forceStub }) {
+  const category = candidate.category || brand.category || 'Apparel';
+  const bundle = buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing });
+  const stamp = (copy) => ({ ...copy, prompts_used: promptUse(bundle), brand_context: copy.brand_context || bundle.contextKey });
+  const modelReady = Boolean(gemini?.apiKey || (vertex?.apiKey && vertex.project));
+  if (forceStub || !modelReady) {
+    const stub = stubCopy({ candidate, brand, store });
+    stub.category = category;
+    return stamp(stub);
   }
 
-  const stub = stubCopy({ candidate, brand, store });
-  stub.category = category;
-  if (errors.length) stub.fallback_reason = errors.join(' | ');
-  return stub;
+  const errors = [];
+  try {
+    const listing = await callModel({ gemini, vertex, model, ...bundle.listing });
+    errors.push(...(listing.errors || []));
+    let parsed;
+    try {
+      parsed = listingToCopy(extractJson(listing.text), { category, brandName: bundle.brandName });
+    } catch {
+      parsed = { ...parseModelCopy(listing.text, category), brand_name: bundle.brandName };
+    }
+    parsed.source = listing.source;
+    parsed.brand_context = bundle.contextKey;
+    if (!parsed.tags?.length) parsed.tags = tagsFrom(parsed.chosen_title, bundle.brandName, store, category);
+    const provider = listing.source === 'vertex'
+      ? { vertex, model }
+      : { gemini, model };
+    try {
+      const seo = await callModel({ ...provider, ...bundle.seo });
+      parsed.seo_title = seoSimpleTitle(extractJson(seo.text));
+      parsed.seo_source = listing.source;
+    } catch (error) {
+      parsed.seo_fallback = safeModelError(error);
+    }
+    return stamp(parsed);
+  } catch (error) {
+    errors.push(safeModelError(error));
+    const stub = stubCopy({ candidate, brand, store });
+    stub.category = category;
+    stub.fallback_reason = errors.filter(Boolean).join(' | ');
+    return stamp(stub);
+  }
 }
 
 function safeModelError(error) {

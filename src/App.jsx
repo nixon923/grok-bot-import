@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, setAdminPassword } from './api.js';
 import { BrandPage } from './BrandPage.jsx';
+import { CopyPage } from './CopyPage.jsx';
 import { ImportPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['import', 'prompts', 'brand', 'settings'];
+const SECTIONS = ['import', 'prompts', 'copy', 'brand', 'settings'];
 
 function readSection() {
   const hash = window.location.hash.replace('#', '').toLowerCase();
@@ -30,6 +31,7 @@ export function App() {
     const titles = {
       import: 'Import',
       prompts: 'Prompts',
+      copy: 'Copy',
       brand: 'Brand',
       settings: 'Settings',
     };
@@ -94,6 +96,7 @@ export function App() {
     <Shell section={section}>
       {section === 'import' && <ImportPage />}
       {section === 'prompts' && <PromptsPage />}
+      {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}
       {section === 'settings' && <SettingsPage />}
     </Shell>

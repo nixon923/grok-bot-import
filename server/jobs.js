@@ -7,6 +7,7 @@ import {
   listActivePrompts,
   patchJob,
   readBrand,
+  readCopyPrompts,
   setCandidateStatus,
 } from './db.js';
 import { priceFor } from './pricing.js';
@@ -37,7 +38,8 @@ export async function runJob(db, jobId) {
     const store = getStore(db, candidate.store_slug);
     if (!store) throw new Error(`Store ${candidate.store_slug} does not exist.`);
     const brand = readBrand(db, store);
-    const prompts = listActivePrompts(db, store.slug);
+    const prompts = listActivePrompts(db, store.slug).filter((prompt) => prompt.kind === 'image');
+    const copyPrompts = readCopyPrompts(db);
 
     patchJob(db, jobId, { status: 'running', error: null });
     setCandidateStatus(db, candidate.id, 'generating');
@@ -45,7 +47,8 @@ export async function runJob(db, jobId) {
 
     note(`Loaded ${store.slug} · ${store.name} · market ${store.market} · ${store.language} · ${store.currency}`);
     note(`Brand names: ${(brand.names || []).join(' | ') || store.name}`);
-    note(prompts.length ? `Prompts: ${prompts.map((p) => p.name).join(', ')}` : 'Prompts: none active');
+    note('Copy prompts: Listing, SEO title');
+    note(prompts.length ? `Image prompts: ${prompts.map((p) => p.name).join(', ')}` : 'Image prompts: none active');
 
     const pricing = priceFor(candidate, store);
     partial.pricing = pricing;
@@ -57,7 +60,7 @@ export async function runJob(db, jobId) {
       candidate,
       brand,
       store,
-      prompts,
+      copyPrompts,
       pricing,
       gemini: resolveGemini(db),
       vertex: resolveVertex(db),
@@ -83,7 +86,12 @@ export async function runJob(db, jobId) {
       prompt: imagePrompts.map((p) => p.body).join('\n\n'),
     };
     if (imagePrompts.length) note(`Image prompt loaded: ${imagePrompts.map((p) => p.name).join(', ')}`);
-    partial.prompts = prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store }));
+    if (copy.brand_context) note(`Brand context: ${copy.brand_context}`);
+    partial.prompts = [
+      ...prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store })),
+      { id: 'listing', kind: 'listing', name: 'Listing', store: null },
+      { id: 'seo', kind: 'seo', name: 'SEO title', store: null },
+    ];
 
     const payload = buildProductPayload({ candidate, store, brand, copy, pricing });
     partial.shopify_payload = payload.product;

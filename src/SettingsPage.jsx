@@ -195,8 +195,8 @@ export function SettingsPage() {
           </section>
 
           <form className="panel" onSubmit={saveKeys}>
-            <h2>Copy</h2>
-            <p className="muted">Order: Gemini, then Vertex, then a market template. A saved OpenAI key is kept with the other secrets and is not called.</p>
+            <h2>Model keys</h2>
+            <p className="muted">Listing and SEO text is edited on Copy. Order: Gemini, then Vertex, then a market template. A saved OpenAI key is kept with the other secrets and is not called.</p>
             <Field label="Gemini model">
               <input value={model} onChange={(event) => setModel(event.target.value)} />
             </Field>

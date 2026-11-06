@@ -2,7 +2,7 @@
 
 Desk for MOAR Brands product intake. A bot posts a supplier candidate to a shop slug. A person answers yes or no. The desk writes market-specific copy and pushes a **draft** product to that shop’s Shopify store.
 
-Sections: **Import**, **Prompts**, **Brand**, **Settings**.
+Sections: **Import**, **Prompts** (image creatives), **Copy** (title, description, SEO), **Brand**, **Settings**.
 
 ## Shops
 
@@ -46,10 +46,11 @@ That serves the desk and the API on port `4317` (or `PORT`).
 
 ## Using the desk
 
-1. **Import.** Adler House and Adler Bay are on the page immediately. Drop in a sample, or wait for a bot. **Yes** approves. **Generate & push** runs the job. With no Shopify token the job still writes copy and price, then fails with `Shopify credentials missing for {slug}`.
-2. **Prompts.** Copy, SEO, and image instructions. Active prompts that are global, or assigned to that shop, are loaded into the job.
-3. **Brand.** Name pool, title rules, tone, SEO pattern, default category, aspect ratio, variant sort. Per shop. **Write a sample** previews the template against the form and the saved market.
-4. **Settings.** Bot key, Gemini, Vertex, optional stored OpenAI key, public base URL, and each shop’s domain, token, and cost inputs.
+1. **Import.** One product at a time. Big photo, shop, cost, margin, volume, and trend. **Yes** / **No** (or Y / N, or swipe right / left). Arrows skip. Default filter is candidates. List view is optional. **Generate & push** stays on approved rows. With no Shopify token the job still writes copy and price, then fails with `Shopify credentials missing for {slug}`.
+2. **Prompts.** Image creative prompts only: name, category tags, body, optional shop, active.
+3. **Copy.** Listing system + user prompt, and SEO title system + user prompt. Seeded from the owner pipeline. Jobs fill the placeholders. Restore puts the seed text back.
+4. **Brand.** Per shop, per category (`women:tops:All:All` and similar): brand names, title examples, description examples. Adler House and Adler Bay start with the same live names (women tops LAca, Penelope, AvAcra, Luciel, Rosella, Odessa; women shoes A%lise; men tops Blake Holloway).
+5. **Settings.** Bot key, Gemini, Vertex, optional stored OpenAI key, public base URL, and each shop’s domain, token, and cost inputs.
 
 The admin API has no login unless you set `ADMIN_PASSWORD`. On a public host, set that or put HTTP auth in front of everything except `/health` and `/bot`.
 
@@ -120,7 +121,7 @@ curl -s -X POST $BASE/bot/v1/jobs \
   -d '{"store":"adler-house","limit":50}'
 ```
 
-Each request handles at most 200 ids. Copy prompts sent to Gemini are clipped to a few short templates plus the shop’s brand rules.
+Each request handles at most 200 ids. A job sends the full listing prompt, then the SEO title prompt, with that shop’s brand names and examples filled in. No key means the market template.
 
 Statuses: `candidate` → `approved` or `rejected` → `generating` → `published` or `failed`.
 
@@ -130,8 +131,8 @@ The human page for the same calls is `/docs`.
 
 ### What a job does
 
-1. Load the candidate, that shop’s brand, market, language, currency, duty, VAT, shipping, FX, and active prompts.
-2. Write titles, description, and SEO with **Gemini** if a key is set, else **Vertex** if a key and project are set, else a deterministic template in the shop’s language.
+1. Load the candidate, that shop’s brand names and category examples, market, language, currency, duty, VAT, shipping, FX, the listing and SEO prompt sets, and active image prompts.
+2. Write titles and description from the listing prompt, then the Google SEO title from the SEO prompt. **Gemini** if a key is set, else **Vertex** if a key and project are set, else a deterministic template in the shop’s language.
 3. Keep the supplier image. A relative URL is shown in the desk and left off the Shopify product, because Shopify cannot fetch it.
 4. `POST https://{shop}/admin/api/2024-10/products.json` as a **draft**, using that shop’s domain and Admin API token (`write_products`).
 5. `published` stores `shopify_product_id`. `failed` stores `error`. Copy and pricing are on the job either way.
@@ -162,6 +163,8 @@ Put secrets in a `.env` file next to the compose file (`BOT_API_KEY`, `GEMINI_AP
 4. Shopify domain and token can be pasted in Settings after deploy. They are encrypted in SQLite.
 5. Health check path is `/health`.
 6. Run **one** instance. The queue and the database are local to the process.
+
+On boot the process adds `brands.contexts_json` and the `copy_prompts` table if they are missing. Nothing is deleted. Adler House and Adler Bay still holding the original seed names (`Adler House` / `House of Adler`, `Adler Bay` / `Adler Bay Studio`) are filled with the live name pools above. A shop whose names were already edited keeps those names, wrapped in one category with a blank key. Listing and SEO prompt text is inserted only when that row is missing, so later edits stay. Unedited copy/seo rows from the first desk (`p_catalog_description`, `p_search_title`, `p_adler_house_spelling`, `p_adler_bay_spelling`) are marked `retired` and hidden. A copy/seo row you edited stays in SQLite and is not sent to the model. Image prompts are unchanged. Restart once after deploy. No manual SQL.
 
 ## Fly.io
 

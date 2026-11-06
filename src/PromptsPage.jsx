@@ -2,12 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
 
-const EMPTY = { name: '', kind: 'copy', store: '', tags: '', body: '', active: true };
+const EMPTY = { name: '', kind: 'image', store: '', tags: '', body: '', active: true };
 
 function toForm(prompt) {
   return {
     name: prompt.name,
-    kind: prompt.kind,
+    kind: 'image',
     store: prompt.store || '',
     tags: (prompt.tags || []).join(', '),
     body: prompt.body,
@@ -21,7 +21,7 @@ export function PromptsPage() {
   const [selectedId, setSelectedId] = useState(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState(EMPTY);
-  const [kind, setKind] = useState('all');
+  const [tag, setTag] = useState('all');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -49,9 +49,17 @@ export function PromptsPage() {
     }
   }, [selectedId, prompts]);
 
+  const tags = useMemo(() => {
+    const found = new Set();
+    for (const prompt of prompts || []) {
+      for (const item of prompt.tags || []) found.add(item);
+    }
+    return [...found];
+  }, [prompts]);
+
   const visible = useMemo(
-    () => (prompts || []).filter((prompt) => kind === 'all' || prompt.kind === kind),
-    [prompts, kind],
+    () => (prompts || []).filter((prompt) => tag === 'all' || (prompt.tags || []).includes(tag)),
+    [prompts, tag],
   );
 
   function patch(partial) {
@@ -63,12 +71,12 @@ export function PromptsPage() {
     setBusy(true);
     setError('');
     setNotice('');
-    const body = { ...form, tags: form.tags };
+    const body = { ...form, kind: 'image', tags: form.tags };
     try {
       const saved = creating || !selectedId
         ? await api('/api/prompts', { method: 'POST', body })
         : await api(`/api/prompts/${selectedId}`, { method: 'PUT', body });
-      setNotice('Prompt saved. Active prompts for a shop are loaded on the next job.');
+      setNotice('Image prompt saved.');
       setCreating(false);
       await load(saved.prompt.id);
     } catch (err) {
@@ -80,14 +88,14 @@ export function PromptsPage() {
 
   async function remove() {
     if (!selectedId) return;
-    if (!window.confirm('Delete this prompt?')) return;
+    if (!window.confirm('Delete this image prompt?')) return;
     setBusy(true);
     setError('');
     try {
       await api(`/api/prompts/${selectedId}`, { method: 'DELETE' });
       setSelectedId(null);
       setForm(EMPTY);
-      setNotice('Prompt deleted.');
+      setNotice('Image prompt deleted.');
       const data = await api('/api/prompts');
       setPrompts(data.prompts);
     } catch (err) {
@@ -101,9 +109,9 @@ export function PromptsPage() {
     <div>
       <header className="page-head">
         <div>
-          <p className="kicker">02 — Library</p>
+          <p className="kicker">02 — Creatives</p>
           <h1>Prompts</h1>
-          <p className="deck">Image, copy, and SEO instructions. A job loads every active prompt that is global or tied to that candidate’s shop.</p>
+          <p className="deck">Image creative prompts only. Title, description, and Google SEO title live on Copy. A job attaches every active image prompt that is global or tied to that shop.</p>
         </div>
         <button
           className="btn"
@@ -121,14 +129,15 @@ export function PromptsPage() {
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
       <div className="filters">
-        {['all', 'copy', 'seo', 'image'].map((item) => (
-          <button key={item} type="button" className={kind === item ? 'on' : ''} onClick={() => setKind(item)}>{item}</button>
+        <button type="button" className={tag === 'all' ? 'on' : ''} onClick={() => setTag('all')}>all</button>
+        {tags.map((item) => (
+          <button key={item} type="button" className={tag === item ? 'on' : ''} onClick={() => setTag(item)}>{item}</button>
         ))}
       </div>
       {prompts === null ? <p className="muted">Loading prompts…</p> : null}
       <div className="editor-layout">
         <div className="prompt-list">
-          {visible.length === 0 && prompts ? <p className="muted">No prompts in this filter.</p> : null}
+          {visible.length === 0 && prompts ? <p className="muted">No image prompts in this filter.</p> : null}
           {visible.map((prompt) => (
             <button
               key={prompt.id}
@@ -137,7 +146,7 @@ export function PromptsPage() {
               onClick={() => setSelectedId(prompt.id)}
             >
               <strong>{prompt.name}</strong>
-              <span>{prompt.kind} · {prompt.store || 'all shops'} · {prompt.active ? 'active' : 'off'}</span>
+              <span>{(prompt.tags || []).join(', ') || 'no category'} · {prompt.store || 'all shops'} · {prompt.active ? 'active' : 'off'}</span>
             </button>
           ))}
         </div>
@@ -146,12 +155,8 @@ export function PromptsPage() {
             <input value={form.name} onChange={(event) => patch({ name: event.target.value })} required />
           </Field>
           <div className="form-grid">
-            <Field label="Kind">
-              <select value={form.kind} onChange={(event) => patch({ kind: event.target.value })}>
-                <option value="copy">copy</option>
-                <option value="seo">seo</option>
-                <option value="image">image</option>
-              </select>
+            <Field label="Category / tags" hint="Comma separated. women, men, shoes, home.">
+              <input value={form.tags} onChange={(event) => patch({ tags: event.target.value })} />
             </Field>
             <Field label="Shop">
               <select value={form.store} onChange={(event) => patch({ store: event.target.value })}>
@@ -162,10 +167,7 @@ export function PromptsPage() {
               </select>
             </Field>
           </div>
-          <Field label="Tags" hint="Comma separated. Flat tags only.">
-            <input value={form.tags} onChange={(event) => patch({ tags: event.target.value })} />
-          </Field>
-          <Field label="Body">
+          <Field label="Prompt">
             <textarea rows={10} value={form.body} onChange={(event) => patch({ body: event.target.value })} required />
           </Field>
           <label className="check">

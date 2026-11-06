@@ -3,8 +3,9 @@ import { useEffect, useState } from 'react';
 const LINKS = [
   ['import', '01', 'Import'],
   ['prompts', '02', 'Prompts'],
-  ['brand', '03', 'Brand'],
-  ['settings', '04', 'Settings'],
+  ['copy', '03', 'Copy'],
+  ['brand', '04', 'Brand'],
+  ['settings', '05', 'Settings'],
 ];
 
 export function Shell({ section, children }) {

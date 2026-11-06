@@ -3,8 +3,10 @@ import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
 import { keysMatch } from './crypto.js';
+import { blankContext, flattenBrandNames, normalizeContexts } from './brandProfiles.js';
 import {
   activeJob,
+  candidateCounts,
   createJob,
   createPrompt,
   createStore,
@@ -22,12 +24,15 @@ import {
   listStores,
   putCandidate,
   readBrand,
+  readCopyPrompts,
+  restoreCopyPrompt,
   saveSupplierCache,
   setCandidateStatus,
   toPublicCandidate,
   toPublicJob,
   toPublicStore,
   updateBrand,
+  updateCopyPrompts,
   updatePrompt,
   updateStore,
 } from './db.js';
@@ -165,13 +170,13 @@ export function createApp(db) {
       supplier_image_url: '',
       size_chart_url: '',
     };
-    const prompts = listActivePrompts(db, store.slug);
+    const prompts = listActivePrompts(db, store.slug).filter((prompt) => prompt.kind === 'image');
     const pricing = priceFor(candidate, store);
     const copy = await generateCopy({
       candidate,
       brand: incoming,
       store,
-      prompts,
+      copyPrompts: readCopyPrompts(db),
       pricing,
       gemini: resolveGemini(db),
       vertex: resolveVertex(db),
@@ -185,6 +190,7 @@ export function createApp(db) {
       copy,
       pricing,
       prompts: prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store })),
+      copy_prompts: ['listing', 'seo'],
     });
     } catch (error) {
       if (!res.headersSent) knownError(res, error);
@@ -192,7 +198,24 @@ export function createApp(db) {
     }
   }));
   api.get('/prompts', (_req, res) => {
-    res.json({ prompts: listPrompts(db) });
+    res.json({ prompts: listPrompts(db).filter((prompt) => prompt.kind === 'image') });
+  });
+  api.get('/copy-prompts', (_req, res) => {
+    res.json(readCopyPrompts(db));
+  });
+  api.put('/copy-prompts', (req, res) => {
+    try {
+      res.json(updateCopyPrompts(db, req.body || {}));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/copy-prompts/:id/restore', (req, res) => {
+    try {
+      res.json(restoreCopyPrompt(db, req.params.id));
+    } catch (error) {
+      knownError(res, error);
+    }
   });
   api.post('/prompts', (req, res) => {
     try {
@@ -296,7 +319,10 @@ function listHandler(db, req, res) {
     return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}.` });
   }
   const rows = listCandidates(db, { status, store });
-  res.json({ candidates: rows.map((row) => presentCandidate(db, row)) });
+  res.json({
+    candidates: rows.map((row) => presentCandidate(db, row)),
+    counts: candidateCounts(db, store),
+  });
 }
 
 function createHandler(db, req, res) {
@@ -546,17 +572,22 @@ function cleanStorePatch(body) {
 }
 
 function cleanBrand(body) {
-  const names = Array.isArray(body.names)
-    ? body.names
-    : String(body.names || '').split('\n');
-  const cleaned = names.map((name) => String(name).trim()).filter(Boolean).slice(0, 12);
-  if (!cleaned.length) throw new Error('Add at least one brand name.');
+  const fromNames = (Array.isArray(body.names) ? body.names : String(body.names || '').split('\n'))
+    .map((name) => String(name).trim())
+    .filter(Boolean)
+    .slice(0, 40);
+  const contexts = Array.isArray(body.contexts)
+    ? normalizeContexts(body.contexts)
+    : (fromNames.length ? [blankContext(fromNames)] : []);
+  const names = flattenBrandNames(contexts);
+  if (!names.length) throw new Error('Add at least one brand name.');
   const aspect = String(body.aspect_ratio || '1:1').trim();
   if (!/^\d{1,2}:\d{1,2}$/.test(aspect)) throw new Error('aspect_ratio must look like 1:1.');
   const seo = String(body.seo_pattern || '{title} | {brand}').trim();
   if (!seo || seo.length > 160) throw new Error('SEO pattern is required (max 160).');
   return {
-    names: cleaned,
+    names,
+    contexts,
     title_rules: String(body.title_rules || '').trim().slice(0, 2000),
     description_tone: String(body.description_tone || '').trim().slice(0, 2000),
     seo_pattern: seo,
@@ -567,12 +598,14 @@ function cleanBrand(body) {
 }
 
 function cleanPrompt(body, stores) {
-  const kind = String(body.kind || '').trim();
-  if (!['copy', 'seo', 'image'].includes(kind)) throw new Error('kind must be copy, seo, or image.');
+  const kind = String(body.kind || 'image').trim();
+  if (kind !== 'image') {
+    throw new Error('Prompts are image creatives. Title, description, and SEO prompts are edited on Copy.');
+  }
   const name = String(body.name || '').trim();
   if (!name || name.length > 80) throw new Error('Prompt name is required (max 80).');
   const promptBody = String(body.body || '').trim();
-  if (!promptBody || promptBody.length > 8000) throw new Error('Prompt body is required (max 8000).');
+  if (!promptBody || promptBody.length > 20000) throw new Error('Prompt body is required (max 20000).');
   const store = body.store ? String(body.store).trim() : null;
   if (store && !stores.some((item) => item.slug === store)) {
     throw new Error(`Unknown store "${store}" on prompt.`);

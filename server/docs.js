@@ -96,7 +96,7 @@ curl -s ${base}/bot/v1/jobs/JOB_ID \\
   -H "Authorization: Bearer $BOT_API_KEY"</pre>
   <p>The job returns <code>202</code> with <code>job_id</code> immediately. Poll until <code>status</code> is <code>published</code> or <code>failed</code>. A batch is the same endpoint with <code>candidate_ids</code> (max 200) or <code>{"store":"adler-house","limit":50}</code> to drain approved candidates. Approve many at once with <code>POST /bot/v1/candidates/batch</code> and <code>{"action":"approve","ids":["c_…"]}</code> or <code>{"action":"approve","store":"adler-house","limit":100}</code>.</p>
   <ol>
-    <li>Load the candidate, that shop’s brand rules, market, language, currency, and landed-cost inputs, plus active prompts (global and for that shop).</li>
+    <li>Load the candidate, that shop’s brand names and category examples, market, language, currency, and landed-cost inputs. Image prompts stay on the photo note. Title, description, and the Google SEO title use the listing prompt set and the SEO title prompt set.</li>
     <li>Write titles, description, and SEO with Gemini if a key is set, else Vertex if project and key are set, else a deterministic template in the shop language.</li>
     <li>Keep the supplier image. A relative URL is shown in the desk and left off the Shopify draft, because Shopify cannot fetch it.</li>
     <li>Create a <em>draft</em> product with <code>POST /admin/api/2024-10/products.json</code> using that shop’s domain and token.</li>
