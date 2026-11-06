@@ -47,3 +47,58 @@ function clampPct(value) {
   if (n > 100) return 100;
   return n;
 }
+
+// Card processing plus an optional extra platform percent, both on the selling
+// price, plus a fixed amount in shop currency. Editable per shop.
+export const DEFAULT_FEE_ASSUMPTIONS = {
+  payment_fee_pct: 2.9,
+  payment_fee_fixed: 0.3,
+  platform_fee_pct: 0,
+};
+
+function feeNumber(value, fallback, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  if (n > max) return max;
+  return n;
+}
+
+export function feeAssumptions(store = {}) {
+  return {
+    payment_fee_pct: feeNumber(store.payment_fee_pct, DEFAULT_FEE_ASSUMPTIONS.payment_fee_pct, 40),
+    payment_fee_fixed: feeNumber(store.payment_fee_fixed, DEFAULT_FEE_ASSUMPTIONS.payment_fee_fixed, 100),
+    platform_fee_pct: feeNumber(store.platform_fee_pct, DEFAULT_FEE_ASSUMPTIONS.platform_fee_pct, 40),
+  };
+}
+
+export function feesOnPrice(price, store) {
+  const assumptions = feeAssumptions(store);
+  const selling = Math.max(0, Number(price) || 0);
+  const variable = selling * ((assumptions.payment_fee_pct + assumptions.platform_fee_pct) / 100);
+  return {
+    assumptions,
+    fees: money(variable + assumptions.payment_fee_fixed),
+  };
+}
+
+// Break-even ROAS = price / (price - COGS - fees).
+// Null when the price does not cover landed cost and fees.
+export function beroasFor({ price, cogs, store }) {
+  const selling = money(price);
+  const landed = money(Math.max(0, Number(cogs) || 0));
+  const { assumptions, fees } = feesOnPrice(selling, store);
+  const contribution = money(selling - landed - fees);
+  const result = {
+    price: selling,
+    cogs: landed,
+    fees,
+    contribution,
+    beroas: null,
+    formula: 'price / (price - COGS - fees)',
+    fees_formula: 'price * (payment_fee_pct + platform_fee_pct) / 100 + payment_fee_fixed',
+    assumptions,
+  };
+  if (!(selling > 0) || contribution <= 0) return result;
+  result.beroas = Math.round((selling / contribution) * 100) / 100;
+  return result;
+}

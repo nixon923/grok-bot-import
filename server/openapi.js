@@ -35,6 +35,24 @@ export const openapi = {
           trend_score: { type: 'number' },
           notes: { type: 'string' },
           category: { type: 'string', description: 'Optional override of the shop default category.' },
+          competitor_url: { type: 'string', description: 'Optional original or competitor product link.' },
+          competitor_price: { type: 'number', description: 'Optional competitor selling price in the shop currency.' },
+          category_path: { type: 'string', example: 'WOMEN>CLOTHING', description: 'Optional category path such as WOMEN>CLOTHING.' },
+          week: { type: 'string', example: '2026-W45', description: 'Optional week tag. week_tag is accepted too.' },
+          generate_images: { type: 'boolean', description: 'Optional. Image generation stays off unless this is true.' },
+          background: { type: 'string', description: 'Optional named background from that category.' },
+          variant_stock: {
+            type: 'array',
+            description: 'Optional per-variant supplier stock. Qty 0 or oos true is not created. If every variant is out of stock the job fails.',
+            items: {
+              type: 'object',
+              properties: {
+                options: { type: 'object', additionalProperties: { type: 'string' } },
+                qty: { type: 'integer' },
+                oos: { type: 'boolean' },
+              },
+            },
+          },
         },
       },
       Error: {

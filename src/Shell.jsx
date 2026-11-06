@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 const LINKS = [
-  ['import', '01', 'Import'],
+  ['picks', '01', 'Picks'],
   ['prompts', '02', 'Prompts'],
   ['copy', '03', 'Copy'],
   ['brand', '04', 'Brand'],
@@ -56,7 +56,7 @@ export function Shell({ section, children }) {
           </p>
         </div>
       </aside>
-      <main>{children}</main>
+      <main className={section === 'picks' ? 'wide' : ''}>{children}</main>
     </div>
   );
 }

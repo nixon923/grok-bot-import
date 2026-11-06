@@ -19,10 +19,13 @@ import {
   getSupplierCache,
   latestJob,
   listActivePrompts,
+  candidateFacets,
   listCandidates,
   listPrompts,
   listStores,
   putCandidate,
+  removeExamples,
+  updateCandidateReview,
   readBrand,
   readCopyPrompts,
   restoreCopyPrompt,
@@ -42,10 +45,19 @@ import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
+import { testGeminiConnection, testVertexConnection } from './connections.js';
+import {
+  listLibrary,
+  listOverrides,
+  saveBackground,
+  saveLibraryCategory,
+  deleteBackground,
+  savePromptOverride,
+} from './promptLibrary.js';
 import { applySettings, presentSettings, resolveBotKey, resolveGemini, resolveModel, resolveVertex } from './settings.js';
-import { normalizeShopDomain } from './shopify.js';
+import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
-import { validateCandidateInput, validateStoreDraft } from './validate.js';
+import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -238,12 +250,88 @@ export function createApp(db) {
     if (!deletePrompt(db, req.params.id)) return res.status(404).json({ error: 'Prompt not found.' });
     res.json({ ok: true });
   });
+  api.get('/prompt-library', (_req, res) => {
+    res.json({ categories: listLibrary(db), aspect_ratios: ['1:1', '4:5', '3:4', '9:16', '16:9'] });
+  });
+  api.put('/prompt-library/categories', (req, res) => {
+    try {
+      res.json({ category: saveLibraryCategory(db, req.body || {}) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/prompt-library/backgrounds', (req, res) => {
+    try {
+      res.status(201).json({ background: saveBackground(db, req.body || {}) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.put('/prompt-library/backgrounds/:id', (req, res) => {
+    try {
+      res.json({ background: saveBackground(db, { ...(req.body || {}), id: req.params.id }) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.delete('/prompt-library/backgrounds/:id', (req, res) => {
+    if (!deleteBackground(db, req.params.id)) return res.status(404).json({ error: 'Background not found.' });
+    res.json({ ok: true });
+  });
+  api.get('/brands/:slug/prompt-overrides', (req, res) => {
+    if (!getStore(db, req.params.slug)) return res.status(404).json({ error: 'Store not found.' });
+    res.json({ overrides: listOverrides(db, req.params.slug) });
+  });
+  api.put('/brands/:slug/prompt-overrides', (req, res) => {
+    try {
+      if (!getStore(db, req.params.slug)) return res.status(404).json({ error: 'Store not found.' });
+      const override = savePromptOverride(db, req.params.slug, req.body || {});
+      res.json({ override, overrides: listOverrides(db, req.params.slug) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   api.get('/candidates', (req, res) => listHandler(db, req, res));
   api.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
   api.post('/candidates/batch', (req, res) => batchHandler(db, req, res));
   api.post('/candidates', (req, res) => createHandler(db, req, res));
   api.post('/candidates/:id/approve', (req, res) => transition(db, req, res, 'approve'));
   api.post('/candidates/:id/reject', (req, res) => transition(db, req, res, 'reject'));
+  api.put('/candidates/:id', (req, res) => {
+    try {
+      if (!getCandidate(db, req.params.id)) return res.status(404).json({ error: 'Candidate not found.' });
+      const updated = updateCandidateReview(db, req.params.id, cleanReview(req.body || {}));
+      res.json({ candidate: presentCandidate(db, updated) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/candidates/review', (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((id) => String(id)) : [];
+      if (!ids.length) return res.status(400).json({ error: 'Send ids.' });
+      if (ids.length > 200) return res.status(400).json({ error: 'At most 200 ids per batch.' });
+      const patch = cleanReview(req.body || {});
+      const updated = [];
+      const errors = [];
+      for (const id of ids) {
+        try {
+          const row = updateCandidateReview(db, id, patch);
+          if (!row) errors.push({ id, error: 'Candidate not found.' });
+          else updated.push(id);
+        } catch (error) {
+          errors.push({ id, error: error.message });
+        }
+      }
+      res.json({ updated: updated.length, ids: updated, errors });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.delete('/examples', (_req, res) => {
+    const removed = removeExamples(db);
+    res.json({ ok: true, removed });
+  });
   api.post('/jobs', (req, res) => createJobHandler(db, req, res));
   api.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
   api.get('/settings', (req, res) => {
@@ -257,6 +345,18 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
+  api.post('/settings/test-gemini', asyncRoute(async (_req, res) => {
+    const gemini = resolveGemini(db);
+    res.json(await testGeminiConnection(gemini?.value || ''));
+  }));
+  api.post('/settings/test-vertex', asyncRoute(async (_req, res) => {
+    res.json(await testVertexConnection(resolveVertex(db)));
+  }));
+  api.post('/stores/:slug/test', asyncRoute(async (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json(await testShopConnection(store));
+  }));
   app.use('/api', api);
 
   if (process.env.NODE_ENV === 'production') {
@@ -315,13 +415,16 @@ function presentCandidate(db, candidate) {
 function listHandler(db, req, res) {
   const status = String(req.query.status || '').trim();
   const store = String(req.query.store || '').trim();
+  const week = String(req.query.week || '').trim();
+  const categoryPath = String(req.query.category_path || '').trim();
   if (status && !STATUSES.includes(status)) {
     return res.status(400).json({ error: `status must be one of: ${STATUSES.join(', ')}.` });
   }
-  const rows = listCandidates(db, { status, store });
+  const rows = listCandidates(db, { status, store, week, categoryPath });
   res.json({
     candidates: rows.map((row) => presentCandidate(db, row)),
-    counts: candidateCounts(db, store),
+    counts: candidateCounts(db, store, { week, categoryPath }),
+    facets: candidateFacets(db, store),
   });
 }
 
@@ -373,6 +476,7 @@ async function fromUrlHandler(db, req, res) {
     const notes = resolved.ok
       ? `Supplier page cached (${resolved.cache}).`
       : `Supplier page was not usable (${resolved.error}). Title came from the request.`;
+    const extra = optionalCandidateFields(body);
     const { candidate, created } = putCandidate(db, {
       store,
       supplier_url: resolved.canonical,
@@ -382,12 +486,13 @@ async function fromUrlHandler(db, req, res) {
       keyword_title: title,
       variant_map: {},
       size_chart_url: '',
-      aspect_ratio: '',
+      aspect_ratio: extra.aspect_ratio,
       margin_pct: margin,
       keyword_volume: null,
       trend_score: null,
       notes,
-      category: '',
+      category: String(body.category || '').trim().slice(0, 80),
+      ...extra,
     });
     res.status(created ? 201 : 200).json({
       ...presentCandidate(db, candidate),
@@ -561,6 +666,16 @@ function cleanStorePatch(body) {
   if (body.shipping_local != null) patch.shipping_local = bounded(body.shipping_local, 0, 100000, 'Shipping');
   if (body.duty_pct != null) patch.duty_pct = bounded(body.duty_pct, 0, 100, 'Duty');
   if (body.vat_pct != null) patch.vat_pct = bounded(body.vat_pct, 0, 100, 'VAT');
+  if (body.payment_fee_pct != null) patch.payment_fee_pct = bounded(body.payment_fee_pct, 0, 40, 'Card fee');
+  if (body.payment_fee_fixed != null) patch.payment_fee_fixed = bounded(body.payment_fee_fixed, 0, 100, 'Fixed card fee');
+  if (body.platform_fee_pct != null) patch.platform_fee_pct = bounded(body.platform_fee_pct, 0, 40, 'Platform fee');
+  if (body.inventory_qty != null) {
+    const qty = Number(body.inventory_qty);
+    if (!Number.isInteger(qty) || qty < 0 || qty > 100000) {
+      throw new Error('Inventory quantity must be a whole number from 0 to 100000.');
+    }
+    patch.inventory_qty = qty;
+  }
   if (body.cny_per_currency != null) {
     patch.cny_per_currency = bounded(body.cny_per_currency, 0.0001, 1000, 'CNY per currency');
   }
@@ -621,6 +736,23 @@ function cleanPrompt(body, stores) {
     tags: tags.map((tag) => String(tag).trim()).filter(Boolean).slice(0, 12),
     active: body.active !== false,
   };
+}
+
+function cleanReview(body) {
+  const patch = {};
+  if (body.generate_images != null) patch.generate_images = Boolean(body.generate_images);
+  if (body.background_key != null || body.background != null) {
+    patch.background_key = String(body.background_key ?? body.background ?? '').trim().slice(0, 80);
+  }
+  if (body.aspect_ratio != null) patch.aspect_ratio = String(body.aspect_ratio || '').trim();
+  if (body.import_decision != null) {
+    const decision = String(body.import_decision);
+    if (decision !== 'yes' && decision !== 'no' && decision !== '') {
+      throw new Error('import_decision must be yes or no.');
+    }
+    if (decision) patch.import_decision = decision;
+  }
+  return patch;
 }
 
 function bounded(value, min, max, label) {

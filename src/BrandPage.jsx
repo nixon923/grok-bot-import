@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { money } from './format.js';
+import { BrandOverrides } from './BrandOverrides.jsx';
 import { Banner, Field } from './ui.jsx';
 
 function emptyContext() {
@@ -279,6 +280,11 @@ export function BrandPage() {
           </details>
         </form>
       )}
+
+      <BrandOverrides
+        slug={slug}
+        names={(form?.contexts || []).flatMap((ctx) => ctx.brandNames || [])}
+      />
 
       <section className="panel preview">
         <h2>Try a listing</h2>

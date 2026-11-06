@@ -11,9 +11,12 @@ import {
   sameNameList,
 } from './brandProfiles.js';
 import { decrypt, encrypt, initCrypto } from './crypto.js';
+import { EXAMPLE_CANDIDATES } from './examples.js';
 import { defaultBrand, MARKETS } from './markets.js';
+import { pickRandomName, resolveNamePool } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
-import { priceFor } from './pricing.js';
+import { priceFor, beroasFor } from './pricing.js';
+import { seedImageLibrary } from './promptLibrary.js';
 
 const SEED_STORES = [
   {
@@ -228,12 +231,56 @@ function migrate(db) {
       excerpt TEXT NOT NULL DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS image_categories (
+      path TEXT PRIMARY KEY,
+      label TEXT NOT NULL,
+      base_prompt TEXT NOT NULL,
+      placeholder INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS image_backgrounds (
+      id TEXT PRIMARY KEY,
+      category_path TEXT NOT NULL,
+      name TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS brand_prompt_overrides (
+      id TEXT PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      brand_name TEXT NOT NULL DEFAULT '',
+      category_path TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK (mode IN ('backgrounds', 'full')),
+      backgrounds_json TEXT NOT NULL DEFAULT '[]',
+      full_prompt TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE (store_slug, brand_name, category_path)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_candidates_store_status ON candidates(store_slug, status);
     CREATE INDEX IF NOT EXISTS idx_jobs_candidate ON jobs(candidate_id, created_at);
   `);
   collapseDuplicateCandidates(db);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_candidates_store_url ON candidates(store_slug, supplier_url)');
   ensureColumn(db, 'brands', 'contexts_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'stores', 'payment_fee_pct', 'REAL NOT NULL DEFAULT 2.9');
+  ensureColumn(db, 'stores', 'payment_fee_fixed', 'REAL NOT NULL DEFAULT 0.3');
+  ensureColumn(db, 'stores', 'platform_fee_pct', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'stores', 'inventory_qty', 'INTEGER NOT NULL DEFAULT 300');
+  ensureColumn(db, 'stores', 'last_brand_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'competitor_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'competitor_price', 'REAL');
+  ensureColumn(db, 'candidates', 'category_path', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'week_tag', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'generate_images', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'candidates', 'background_key', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'variant_stock_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'candidates', 'example', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -340,6 +387,8 @@ function seed(db) {
   retireLegacyCopyPrompts(db);
   ensureBotKey(db);
   failInterrupted(db);
+  seedImageLibrary(db);
+  seedExamples(db);
 }
 
 function upgradeLegacyBrands(db) {
@@ -450,6 +499,11 @@ function hydrateStore(row) {
     duty_pct: row.duty_pct,
     vat_pct: row.vat_pct,
     cny_per_currency: row.cny_per_currency,
+    payment_fee_pct: row.payment_fee_pct,
+    payment_fee_fixed: row.payment_fee_fixed,
+    platform_fee_pct: row.platform_fee_pct,
+    inventory_qty: row.inventory_qty,
+    last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -471,6 +525,10 @@ export function toPublicStore(store) {
     duty_pct: store.duty_pct,
     vat_pct: store.vat_pct,
     cny_per_currency: store.cny_per_currency,
+    payment_fee_pct: store.payment_fee_pct,
+    payment_fee_fixed: store.payment_fee_fixed,
+    platform_fee_pct: store.platform_fee_pct,
+    inventory_qty: store.inventory_qty ?? 300,
   };
 }
 
@@ -533,6 +591,10 @@ export function updateStore(db, slug, patch) {
     duty_pct: patch.duty_pct ?? current.duty_pct,
     vat_pct: patch.vat_pct ?? current.vat_pct,
     cny_per_currency: patch.cny_per_currency ?? current.cny_per_currency,
+    payment_fee_pct: patch.payment_fee_pct ?? current.payment_fee_pct,
+    payment_fee_fixed: patch.payment_fee_fixed ?? current.payment_fee_fixed,
+    platform_fee_pct: patch.platform_fee_pct ?? current.platform_fee_pct,
+    inventory_qty: patch.inventory_qty ?? current.inventory_qty,
     access_token: current.access_token,
   };
   if (typeof patch.access_token === 'string' && patch.access_token.trim()) {
@@ -544,7 +606,8 @@ export function updateStore(db, slug, patch) {
     `UPDATE stores SET
       name = ?, niche = ?, market = ?, language = ?, currency = ?, currency_symbol = ?,
       shopify_domain = ?, access_token_enc = ?, shipping_local = ?, duty_pct = ?, vat_pct = ?,
-      cny_per_currency = ?, updated_at = ?
+      cny_per_currency = ?, payment_fee_pct = ?, payment_fee_fixed = ?, platform_fee_pct = ?,
+      inventory_qty = ?, updated_at = ?
      WHERE slug = ?`,
     next.name,
     next.niche,
@@ -558,6 +621,10 @@ export function updateStore(db, slug, patch) {
     Number(next.duty_pct),
     Number(next.vat_pct),
     Number(next.cny_per_currency),
+    Number(next.payment_fee_pct),
+    Number(next.payment_fee_fixed),
+    Number(next.platform_fee_pct),
+    Math.round(Number(next.inventory_qty)),
     now(),
     slug,
   );
@@ -784,6 +851,14 @@ function hydrateCandidate(row) {
     trend_score: row.trend_score,
     notes: row.notes,
     category: row.category,
+    competitor_url: row.competitor_url || '',
+    competitor_price: row.competitor_price,
+    category_path: row.category_path || '',
+    week_tag: row.week_tag || '',
+    generate_images: Boolean(row.generate_images),
+    background_key: row.background_key || '',
+    variant_stock: parseJson(row.variant_stock_json, []),
+    example: Boolean(row.example),
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -791,6 +866,7 @@ function hydrateCandidate(row) {
 }
 
 export function toPublicCandidate(candidate, store, latestJob) {
+  const pricing = store ? priceFor(candidate, store) : null;
   return {
     id: candidate.id,
     status: candidate.status,
@@ -815,7 +891,17 @@ export function toPublicCandidate(candidate, store, latestJob) {
     trend_score: candidate.trend_score,
     notes: candidate.notes,
     category: candidate.category,
-    pricing: store ? priceFor(candidate, store) : null,
+    competitor_url: candidate.competitor_url || '',
+    competitor_price: candidate.competitor_price,
+    category_path: candidate.category_path || '',
+    week_tag: candidate.week_tag || '',
+    generate_images: Boolean(candidate.generate_images),
+    background_key: candidate.background_key || '',
+    variant_stock: candidate.variant_stock || [],
+    example: Boolean(candidate.example),
+    pricing,
+    beroas: pricing ? beroasFor({ price: pricing.retail, cogs: pricing.landed, store }) : null,
+    suggested_price: pricing ? pricing.retail : null,
     created_at: candidate.created_at,
     updated_at: candidate.updated_at,
     latest_job: latestJob ? toPublicJob(latestJob) : null,
@@ -885,30 +971,40 @@ export function saveSupplierCache(db, row) {
 }
 
 export function createCandidate(db, input) {
-  const id = `c_${randomId()}`;
+  const id = input.id || `c_${randomId()}`;
   const stamp = now();
   run(
     db,
     `INSERT INTO candidates (
       id, store_slug, supplier_url, supplier_image_url, cost_cny, cost_currency,
       keyword_title, variant_map_json, size_chart_url, aspect_ratio, margin_pct,
-      keyword_volume, trend_score, notes, category, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+      keyword_volume, trend_score, notes, category, competitor_url, competitor_price,
+      category_path, week_tag, generate_images, background_key, variant_stock_json,
+      example, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?)`,
     id,
     input.store,
     input.supplier_url,
-    input.supplier_image_url,
+    input.supplier_image_url || '',
     input.cost_cny,
-    input.cost_currency,
+    input.cost_currency || 'CNY',
     input.keyword_title,
     JSON.stringify(input.variant_map || {}),
-    input.size_chart_url,
-    input.aspect_ratio,
+    input.size_chart_url || '',
+    input.aspect_ratio || '',
     input.margin_pct,
-    input.keyword_volume,
-    input.trend_score,
-    input.notes,
-    input.category,
+    input.keyword_volume ?? null,
+    input.trend_score ?? null,
+    input.notes || '',
+    input.category || '',
+    input.competitor_url || '',
+    input.competitor_price ?? null,
+    input.category_path || '',
+    input.week_tag || '',
+    input.generate_images ? 1 : 0,
+    input.background_key || '',
+    JSON.stringify(input.variant_stock || []),
+    input.example ? 1 : 0,
     stamp,
     stamp,
   );
@@ -920,7 +1016,7 @@ export function getCandidate(db, id) {
   return row ? hydrateCandidate(row) : null;
 }
 
-export function listCandidates(db, { status, store } = {}) {
+export function listCandidates(db, { status, store, week, categoryPath } = {}) {
   const where = [];
   const params = [];
   if (status) {
@@ -931,17 +1027,40 @@ export function listCandidates(db, { status, store } = {}) {
     where.push('store_slug = ?');
     params.push(store);
   }
+  if (week) {
+    where.push('week_tag = ?');
+    params.push(week);
+  }
+  if (categoryPath) {
+    where.push('category_path = ?');
+    params.push(categoryPath);
+  }
   const sql = `SELECT * FROM candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 500`;
   return all(db, sql, ...params).map(hydrateCandidate);
 }
 
-export function candidateCounts(db, store) {
+function scopeWhere(store, week, categoryPath) {
+  const where = [];
   const params = [];
-  let sql = 'SELECT status, COUNT(*) AS n FROM candidates';
   if (store) {
-    sql += ' WHERE store_slug = ?';
+    where.push('store_slug = ?');
     params.push(store);
   }
+  if (week) {
+    where.push('week_tag = ?');
+    params.push(week);
+  }
+  if (categoryPath) {
+    where.push('category_path = ?');
+    params.push(categoryPath);
+  }
+  return { where, params };
+}
+
+export function candidateCounts(db, store, extra = {}) {
+  const { where, params } = scopeWhere(store, extra.week, extra.categoryPath);
+  let sql = 'SELECT status, COUNT(*) AS n FROM candidates';
+  if (where.length) sql += ` WHERE ${where.join(' AND ')}`;
   sql += ' GROUP BY status';
   const counts = { all: 0 };
   for (const row of all(db, sql, ...params)) {
@@ -951,9 +1070,107 @@ export function candidateCounts(db, store) {
   return counts;
 }
 
+export function candidateFacets(db, store) {
+  const { where, params } = scopeWhere(store);
+  const weekSql = `SELECT DISTINCT week_tag AS value FROM candidates WHERE week_tag != ''${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY value DESC`;
+  const categorySql = `SELECT DISTINCT category_path AS value FROM candidates WHERE category_path != ''${where.length ? ` AND ${where.join(' AND ')}` : ''} ORDER BY value`;
+  return {
+    weeks: all(db, weekSql, ...params).map((row) => row.value),
+    categories: all(db, categorySql, ...params).map((row) => row.value),
+  };
+}
+
 export function setCandidateStatus(db, id, status) {
   run(db, 'UPDATE candidates SET status = ?, updated_at = ? WHERE id = ?', status, now(), id);
   return getCandidate(db, id);
+}
+
+export function updateCandidateReview(db, id, patch) {
+  const current = getCandidate(db, id);
+  if (!current) return null;
+  const generate = patch.generate_images == null ? current.generate_images : Boolean(patch.generate_images);
+  const background = patch.background_key == null ? current.background_key : String(patch.background_key || '').slice(0, 80);
+  let aspect = patch.aspect_ratio == null ? current.aspect_ratio : String(patch.aspect_ratio || '').trim();
+  if (aspect && !/^\d{1,2}:\d{1,2}$/.test(aspect)) throw new Error('aspect_ratio must look like 1:1.');
+  run(
+    db,
+    `UPDATE candidates SET generate_images = ?, background_key = ?, aspect_ratio = ?, updated_at = ? WHERE id = ?`,
+    generate ? 1 : 0,
+    background,
+    aspect,
+    now(),
+    id,
+  );
+  if (patch.import_decision === 'yes' || patch.import_decision === 'no') {
+    const next = patch.import_decision === 'yes' ? 'approved' : 'rejected';
+    const allowed = next === 'approved'
+      ? ['candidate', 'rejected', 'approved', 'failed']
+      : ['candidate', 'approved', 'rejected', 'failed'];
+    if (!allowed.includes(current.status)) {
+      throw new Error(`Cannot ${next === 'approved' ? 'approve' : 'reject'} a candidate that is ${current.status}.`);
+    }
+    if (current.status !== next) setCandidateStatus(db, id, next);
+  }
+  return getCandidate(db, id);
+}
+
+export function takeProductName(db, store, brand, candidate) {
+  const pool = resolveNamePool(brand, candidate);
+  const name = pickRandomName(pool.names, { lastName: store.last_brand_name || '' });
+  if (name) {
+    run(db, 'UPDATE stores SET last_brand_name = ?, updated_at = ? WHERE slug = ?', name, now(), store.slug);
+    store.last_brand_name = name;
+  }
+  return { name, contextKey: pool.contextKey, pool: pool.names };
+}
+
+function seedExamples(db) {
+  if (getSetting(db, 'example_picks') === 'removed') return;
+  const stamp = now();
+  for (const example of EXAMPLE_CANDIDATES) {
+    const exists = get(db, 'SELECT id FROM candidates WHERE id = ?', example.id);
+    if (exists) continue;
+    run(
+      db,
+      `INSERT OR IGNORE INTO candidates (
+        id, store_slug, supplier_url, supplier_image_url, cost_cny, cost_currency,
+        keyword_title, variant_map_json, size_chart_url, aspect_ratio, margin_pct,
+        keyword_volume, trend_score, notes, category, competitor_url, competitor_price,
+        category_path, week_tag, generate_images, background_key, variant_stock_json,
+        example, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'CNY', ?, ?, '', ?, 55, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'candidate', ?, ?)`,
+      example.id,
+      example.store,
+      example.supplier_url,
+      example.supplier_image_url,
+      example.cost_cny,
+      example.keyword_title,
+      JSON.stringify(example.variant_map || {}),
+      example.aspect_ratio || '1:1',
+      'EXAMPLE — sample pick, not a real supplier. Safe to remove from Picks.',
+      example.category || '',
+      example.competitor_url || '',
+      example.competitor_price,
+      example.category_path || '',
+      example.week_tag || '',
+      example.generate_images ? 1 : 0,
+      example.background_key || '',
+      JSON.stringify(example.variant_stock || []),
+      stamp,
+      stamp,
+    );
+  }
+  setSetting(db, 'example_picks', 'seeded');
+}
+
+export function removeExamples(db) {
+  const rows = all(db, 'SELECT id FROM candidates WHERE example = 1');
+  for (const row of rows) {
+    run(db, 'DELETE FROM jobs WHERE candidate_id = ?', row.id);
+    run(db, 'DELETE FROM candidates WHERE id = ?', row.id);
+  }
+  setSetting(db, 'example_picks', 'removed');
+  return rows.length;
 }
 
 function hydrateJob(row) {

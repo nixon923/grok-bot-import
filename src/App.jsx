@@ -2,16 +2,17 @@ import { useEffect, useState } from 'react';
 import { api, setAdminPassword } from './api.js';
 import { BrandPage } from './BrandPage.jsx';
 import { CopyPage } from './CopyPage.jsx';
-import { ImportPage } from './ImportPage.jsx';
+import { PicksPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['import', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['picks', 'prompts', 'copy', 'brand', 'settings'];
 
 function readSection() {
   const hash = window.location.hash.replace('#', '').toLowerCase();
-  return SECTIONS.includes(hash) ? hash : 'import';
+  if (hash === 'import') return 'picks';
+  return SECTIONS.includes(hash) ? hash : 'picks';
 }
 
 export function App() {
@@ -29,7 +30,7 @@ export function App() {
 
   useEffect(() => {
     const titles = {
-      import: 'Import',
+      picks: 'Picks',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
@@ -94,7 +95,7 @@ export function App() {
 
   return (
     <Shell section={section}>
-      {section === 'import' && <ImportPage />}
+      {section === 'picks' && <PicksPage />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

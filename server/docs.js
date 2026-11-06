@@ -59,9 +59,15 @@ curl -s ${base}/bot/v1/stores \\
     "margin_pct": 55,
     "keyword_volume": 12000,
     "trend_score": 0.8,
-    "notes": "optional"
+    "notes": "optional",
+    "competitor_url": "https://example.com/p/coat",
+    "competitor_price": 189,
+    "category_path": "WOMEN>CLOTHING",
+    "week": "2026-W45",
+    "generate_images": false,
+    "variant_stock": [{"options": {"Color": "Black", "Size": "S"}, "qty": 12}]
   }'</pre>
-  <p>Response includes <code>id</code>, <code>status: "candidate"</code>, and <code>store</code>. The same <code>supplier_url</code> and <code>store</code> returns the existing candidate with <code>idempotent: true</code> instead of a second row. 1688 offer links are canonicalized, so tracking parameters do not create duplicates. <code>margin_pct</code> defaults to 55 and is capped at 90. At most three variant options. Optional <code>category</code> overrides the shop default for that product (useful for a cushion in a fashion shop).</p>
+  <p>Response includes <code>id</code>, <code>status: "candidate"</code>, and <code>store</code>. The same <code>supplier_url</code> and <code>store</code> returns the existing candidate with <code>idempotent: true</code> instead of a second row. 1688 offer links are canonicalized, so tracking parameters do not create duplicates. <code>margin_pct</code> defaults to 55 and is capped at 90. At most three variant options. Optional <code>category</code> overrides the shop default for that product (useful for a cushion in a fashion shop). Optional <code>competitor_url</code>, <code>competitor_price</code>, <code>category_path</code> (such as <code>WOMEN&gt;CLOTHING</code>), <code>week</code>, <code>generate_images</code>, <code>background</code>, and <code>variant_stock</code> are stored when you send them. A variant with <code>qty: 0</code> or <code>oos: true</code> is left off the Shopify draft. If every variant is out of stock, the job fails and nothing is created. In-stock variants are created with tracked inventory, 300 unless that shop’s Settings quantity says otherwise.</p>
 
   <h2>From a URL only</h2>
   <p>When a bot has a supplier link and maybe a keyword, it does not need a browser extension. The desk fetches the page once, caches the extract, and reuses it for every shop.</p>

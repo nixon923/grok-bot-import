@@ -1,113 +1,62 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
-import { money, when } from './format.js';
+import { money } from './format.js';
 import { Banner } from './ui.jsx';
 
-const SAMPLES = [
-  {
-    id: 'jacket',
-    label: 'Adler House · winter jacket',
-    body: {
-      store: 'adler-house',
-      supplier_url: 'https://detail.1688.com/offer/10001.html',
-      supplier_image_url: '/placeholders/jacket.svg',
-      cost_cny: 45,
-      currency: 'CNY',
-      keyword_title: "Women's Fleeced Hooded Cinched Waterproof Winter Jacket",
-      variant_map: { Color: ['Black', 'Gray'], Size: ['S', 'M', 'L'] },
-      aspect_ratio: '1:1',
-      margin_pct: 55,
-      keyword_volume: 12000,
-      trend_score: 0.8,
-      notes: 'Sample intake for the US shop.',
-    },
-  },
-  {
-    id: 'cushion',
-    label: 'Adler House · linen cushion',
-    body: {
-      store: 'adler-house',
-      supplier_url: 'https://detail.1688.com/offer/10002.html',
-      supplier_image_url: '/placeholders/cushion.svg',
-      cost_cny: 18,
-      currency: 'CNY',
-      keyword_title: 'Stonewashed Linen Cushion Cover',
-      variant_map: { Color: ['Stone', 'Olive'] },
-      aspect_ratio: '1:1',
-      margin_pct: 55,
-      keyword_volume: 2400,
-      trend_score: 0.4,
-      category: 'Home',
-      notes: 'Home piece in a fashion shop. Category override: Home.',
-    },
-  },
-  {
-    id: 'knit',
-    label: 'Adler Bay · wool sweater',
-    body: {
-      store: 'adler-bay',
-      supplier_url: 'https://detail.1688.com/offer/10003.html',
-      supplier_image_url: '/placeholders/knit.svg',
-      cost_cny: 38,
-      currency: 'CNY',
-      keyword_title: "Women's Wool Blend Crewneck Sweater",
-      variant_map: { Color: ['Black', 'Gray'], Size: ['S', 'M', 'L'] },
-      aspect_ratio: '1:1',
-      margin_pct: 55,
-      keyword_volume: 8000,
-      trend_score: 0.62,
-      notes: 'Sample for the UK shop. The desk should say jumper, not sweater.',
-    },
-  },
-];
+const ASPECTS = ['1:1', '4:5', '3:4', '9:16', '16:9'];
+const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed', 'all'];
 
-const FILTERS = ['candidate', 'approved', 'generating', 'published', 'failed', 'rejected', 'all'];
+function stockLine(rows) {
+  if (!rows?.length) return null;
+  const live = rows.filter((row) => !row.oos && row.qty !== 0).length;
+  return { live, total: rows.length, blocked: live === 0 };
+}
 
-export function ImportPage() {
+export function PicksPage() {
   const [rows, setRows] = useState(null);
   const [counts, setCounts] = useState({});
+  const [facets, setFacets] = useState({ weeks: [], categories: [] });
   const [stores, setStores] = useState([]);
+  const [library, setLibrary] = useState([]);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
   const [storeFilter, setStoreFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('candidate');
-  const [query, setQuery] = useState('');
-  const [mode, setMode] = useState('review');
-  const [cursorId, setCursorId] = useState(null);
+  const [weekFilter, setWeekFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [selected, setSelected] = useState(() => new Set());
+  const [focus, setFocus] = useState(0);
+  const [help, setHelp] = useState(false);
 
   async function reload() {
     const params = new URLSearchParams();
     if (statusFilter !== 'all') params.set('status', statusFilter);
     if (storeFilter !== 'all') params.set('store', storeFilter);
+    if (weekFilter !== 'all') params.set('week', weekFilter);
+    if (categoryFilter !== 'all') params.set('category_path', categoryFilter);
     const data = await api(`/api/candidates?${params}`);
     setRows(data.candidates);
     setCounts(data.counts || {});
+    setFacets(data.facets || { weeks: [], categories: [] });
     return data.candidates;
   }
 
   useEffect(() => {
     let stop = false;
-    async function loadStores() {
-      while (!stop) {
-        try {
-          const data = await api('/api/stores');
-          if (!stop) setStores(data.stores);
-          return;
-        } catch (err) {
-          if (!stop) setError(err.message);
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-        }
-      }
-    }
-    loadStores();
+    Promise.all([api('/api/stores'), api('/api/prompt-library')])
+      .then(([storeData, libraryData]) => {
+        if (stop) return;
+        setStores(storeData.stores);
+        setLibrary(libraryData.categories || []);
+      })
+      .catch((err) => {
+        if (!stop) setError(err.message);
+      });
     return () => {
       stop = true;
     };
   }, []);
-
-  useEffect(() => {
-    setCursorId(null);
-  }, [storeFilter, statusFilter, query]);
 
   useEffect(() => {
     let stop = false;
@@ -117,17 +66,18 @@ export function ImportPage() {
         const params = new URLSearchParams();
         if (statusFilter !== 'all') params.set('status', statusFilter);
         if (storeFilter !== 'all') params.set('store', storeFilter);
+        if (weekFilter !== 'all') params.set('week', weekFilter);
+        if (categoryFilter !== 'all') params.set('category_path', categoryFilter);
         const data = await api(`/api/candidates?${params}`);
         if (stop) return;
         setRows(data.candidates);
         setCounts(data.counts || {});
-        const live = data.candidates.some((row) =>
-          row.status === 'generating' || ['queued', 'running'].includes(row.latest_job?.status));
-        timer = setTimeout(tick, live ? 1000 : 4000);
+        setFacets(data.facets || { weeks: [], categories: [] });
+        const live = data.candidates.some((row) => row.status === 'generating' || ['queued', 'running'].includes(row.latest_job?.status));
+        timer = setTimeout(tick, live ? 1200 : 5000);
       } catch (err) {
-        if (stop) return;
-        setError(err.message);
-        timer = setTimeout(tick, 4000);
+        if (!stop) setError(err.message);
+        timer = setTimeout(tick, 5000);
       }
     }
     tick();
@@ -135,335 +85,366 @@ export function ImportPage() {
       stop = true;
       clearTimeout(timer);
     };
-  }, [storeFilter, statusFilter]);
+  }, [storeFilter, statusFilter, weekFilter, categoryFilter]);
 
-  const visible = useMemo(() => {
-    const list = (rows || []).filter((row) => {
-      if (!query) return true;
-      return `${row.keyword_title} ${row.notes}`.toLowerCase().includes(query.toLowerCase());
-    });
-    return list.slice().sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-  }, [rows, query]);
+  const visible = rows || [];
+  const focused = visible[Math.min(focus, Math.max(visible.length - 1, 0))] || null;
+  const selectedIds = visible.filter((row) => selected.has(row.id)).map((row) => row.id);
+  const exampleCount = visible.filter((row) => row.example).length;
 
-  const current = visible.find((row) => row.id === cursorId) || visible[0] || null;
+  useEffect(() => {
+    setFocus(0);
+    setSelected(new Set());
+  }, [storeFilter, statusFilter, weekFilter, categoryFilter]);
 
-  async function act(id, run) {
+  function backgroundsFor(path) {
+    return library.find((category) => category.path === path)?.backgrounds || [];
+  }
+
+  async function saveRow(id, body) {
     setBusy(id);
     setError('');
     try {
-      await run();
-      await reload();
+      const previous = (rows || []).find((row) => row.id === id);
+      const data = await api(`/api/candidates/${id}`, { method: 'PUT', body });
+      setRows((current) => (current || []).map((row) => (row.id === id ? data.candidate : row)));
+      if (previous && previous.status !== data.candidate.status) {
+        setCounts((current) => ({
+          ...current,
+          [previous.status]: Math.max(0, (current[previous.status] || 0) - 1),
+          [data.candidate.status]: (current[data.candidate.status] || 0) + 1,
+        }));
+      }
     } catch (err) {
       setError(err.message);
-      throw err;
     } finally {
       setBusy('');
     }
   }
 
-  function neighbor(id, delta) {
-    const ids = visible.map((row) => row.id);
-    const pos = ids.indexOf(id);
-    if (pos < 0) return visible[0]?.id || null;
-    return ids[pos + delta] || null;
-  }
-
-  async function decide(id, path) {
-    const nextId = neighbor(id, 1) || neighbor(id, -1);
+  async function reviewMany(body) {
+    if (!selectedIds.length) return;
+    setBusy('bulk');
+    setError('');
     try {
-      await act(id, () => api(path, { method: 'POST' }));
-      setCursorId(nextId);
-    } catch {
-      setCursorId(id);
+      const data = await api('/api/candidates/review', { method: 'POST', body: { ids: selectedIds, ...body } });
+      if (data.errors?.length) setError(data.errors[0].error);
+      else setNotice(`${data.updated} updated.`);
+      await reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
     }
   }
 
-  async function runJob(id) {
-    const nextId = neighbor(id, 1) || neighbor(id, -1);
+  async function pushSelected() {
+    const ids = visible.filter((row) => selected.has(row.id) && ['approved', 'failed', 'published'].includes(row.status)).map((row) => row.id);
+    if (!ids.length) {
+      setError('Import yes on the cards you want, then push.');
+      return;
+    }
+    setBusy('push');
+    setError('');
     try {
-      await act(id, () => api('/api/jobs', { method: 'POST', body: { candidate_id: id } }));
-      setCursorId(nextId);
-    } catch {
-      setCursorId(id);
+      const data = await api('/api/jobs', { method: 'POST', body: { candidate_ids: ids } });
+      const failed = (data.errors || []).length;
+      setNotice(`Queued ${data.jobs?.length || 0}.${failed ? ` ${failed} could not start.` : ''}`);
+      await reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
     }
   }
 
-  function skip(delta) {
-    if (!current) return;
-    const ids = visible.map((row) => row.id);
-    const pos = Math.max(0, ids.indexOf(current.id));
-    const next = visible[(pos + delta + visible.length) % visible.length];
-    if (next) setCursorId(next.id);
+  async function removeExamples() {
+    setBusy('examples');
+    setError('');
+    try {
+      const data = await api('/api/examples', { method: 'DELETE' });
+      setNotice(`Removed ${data.removed} example picks.`);
+      setSelected(new Set());
+      await reload();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
   }
 
-  return (
-    <div className={mode === 'review' ? 'import-review' : ''}>
-      <header className="page-head tight">
-        <div>
-          <p className="kicker">01 — Review</p>
-          <h1>Import</h1>
-          <p className="deck">You decide. Bots use the API. Swipe right or press Y for yes, swipe left or press N for no.</p>
-        </div>
-        <div className="head-tools">
-          <p className="remain" aria-live="polite">{rows ? `${visible.length} left` : '…'}</p>
-          <details className="menu">
-            <summary className="btn ghost">Sample</summary>
-            <div>
-              {SAMPLES.map((sample) => (
-                <button
-                  key={sample.id}
-                  type="button"
-                  disabled={busy === 'sample'}
-                  onClick={() => act('sample', async () => {
-                    const created = await api('/api/candidates', { method: 'POST', body: sample.body });
-                    setStoreFilter('all');
-                    setStatusFilter('candidate');
-                    setQuery('');
-                    setMode('review');
-                    setCursorId(created.id);
-                  })}
-                >
-                  {sample.label}
-                </button>
-              ))}
-            </div>
-          </details>
-        </div>
-      </header>
-
-      <Banner>{error}</Banner>
-
-      <div className="toolbar">
-        <div className="filters" role="tablist" aria-label="Shop">
-          <button type="button" className={storeFilter === 'all' ? 'on' : ''} onClick={() => setStoreFilter('all')}>All shops</button>
-          {stores.map((store) => (
-            <button
-              key={store.slug}
-              type="button"
-              className={storeFilter === store.slug ? 'on' : ''}
-              onClick={() => setStoreFilter(store.slug)}
-            >
-              {store.name}
-            </button>
-          ))}
-        </div>
-        <div className="filters mode-toggle" role="tablist" aria-label="Layout">
-          <button type="button" className={mode === 'review' ? 'on' : ''} onClick={() => setMode('review')}>One by one</button>
-          <button type="button" className={mode === 'list' ? 'on' : ''} onClick={() => setMode('list')}>List</button>
-        </div>
-      </div>
-      <div className="filters status-row">
-        {FILTERS.map((status) => (
-          <button
-            key={status}
-            type="button"
-            className={statusFilter === status ? 'on' : ''}
-            onClick={() => setStatusFilter(status)}
-          >
-            {status} {counts[status] || 0}
-          </button>
-        ))}
-      </div>
-      <label className="search">
-        <span className="sr">Search titles</span>
-        <input
-          value={query}
-          placeholder="Search titles"
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-
-      {rows === null ? <p className="muted">Loading the queue…</p> : null}
-      {rows && visible.length === 0 ? (
-        <div className="empty">
-          <h2>{statusFilter === 'candidate' ? 'Nothing waiting for a yes or no.' : 'Nothing in this view.'}</h2>
-          <p>Drop in a sample, or have a bot <span className="mono">POST /bot/v1/candidates</span>. This page is for you. Bots never use it.</p>
-        </div>
-      ) : null}
-
-      {mode === 'review' && current ? (
-        <ReviewCard
-          row={current}
-          index={visible.findIndex((row) => row.id === current.id)}
-          total={visible.length}
-          busy={busy === current.id}
-          onDecide={decide}
-          onSkip={skip}
-          onRun={() => runJob(current.id)}
-        />
-      ) : null}
-
-      {mode === 'list' && visible.length > 0 ? (
-        <div className="compact-list">
-          {visible.map((row) => (
-            <CompactRow
-              key={row.id}
-              row={row}
-              busy={busy === row.id}
-              onOpen={() => {
-                setCursorId(row.id);
-                setMode('review');
-              }}
-              onDecide={decide}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function ReviewCard({ row, index, total, busy, onDecide, onSkip, onRun }) {
-  const start = useRef(null);
-  const showYes = ['candidate', 'rejected', 'failed'].includes(row.status);
-  const showNo = ['candidate', 'approved', 'failed'].includes(row.status);
-  const showRun = ['approved', 'failed', 'published'].includes(row.status);
-  const yesLabel = row.status === 'candidate' ? 'Yes' : 'Restore';
+  function toggleSelect(id) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   useEffect(() => {
     function onKey(event) {
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-      if ((event.key === 'y' || event.key === 'Y') && showYes) {
+      const tag = event.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key;
+      if (!visible.length) return;
+      if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'j') {
         event.preventDefault();
-        onDecide(row.id, `/api/candidates/${row.id}/approve`);
-      } else if ((event.key === 'n' || event.key === 'N') && showNo) {
+        setFocus((index) => Math.min(visible.length - 1, index + 1));
+      } else if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'k') {
         event.preventDefault();
-        onDecide(row.id, `/api/candidates/${row.id}/reject`);
-      } else if (event.key === 'ArrowRight') {
-        event.preventDefault();
-        onSkip(1);
-      } else if (event.key === 'ArrowLeft') {
-        event.preventDefault();
-        onSkip(-1);
+        setFocus((index) => Math.max(0, index - 1));
+      } else if (key === 'y' || key === 'Y') {
+        if (focused) saveRow(focused.id, { import_decision: 'yes' });
+      } else if (key === 'n' || key === 'N') {
+        if (focused) saveRow(focused.id, { import_decision: 'no' });
+      } else if (key === 'g' || key === 'G') {
+        if (focused) saveRow(focused.id, { generate_images: !focused.generate_images });
+      } else if (key === 'x' || key === 'X') {
+        if (focused) toggleSelect(focused.id);
+      } else if (key === 'A' && event.shiftKey) {
+        setSelected(new Set(visible.map((row) => row.id)));
+      } else if (key === '?') {
+        setHelp((open) => !open);
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [row.id, showYes, showNo, onDecide, onSkip]);
+  });
 
-  function onTouchStart(event) {
-    const touch = event.changedTouches[0];
-    start.current = { x: touch.clientX, y: touch.clientY };
-  }
-
-  function onTouchEnd(event) {
-    if (!start.current || busy) return;
-    const touch = event.changedTouches[0];
-    const dx = touch.clientX - start.current.x;
-    const dy = touch.clientY - start.current.y;
-    start.current = null;
-    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy)) return;
-    if (dx > 0 && showYes) onDecide(row.id, `/api/candidates/${row.id}/approve`);
-    else if (dx < 0 && showNo) onDecide(row.id, `/api/candidates/${row.id}/reject`);
-    else onSkip(dx < 0 ? 1 : -1);
-  }
+  const weeks = useMemo(() => facets.weeks || [], [facets]);
+  const categories = useMemo(() => facets.categories || [], [facets]);
+  const sharedCategory = selectedIds.length
+    ? visible.filter((row) => selected.has(row.id)).every((row, _index, list) => row.category_path && row.category_path === list[0].category_path)
+    : false;
+  const bulkBackgrounds = sharedCategory
+    ? backgroundsFor(visible.find((row) => selected.has(row.id))?.category_path)
+    : [];
 
   return (
-    <article
-      className="review"
-      onTouchStart={onTouchStart}
-      onTouchEnd={onTouchEnd}
-    >
-      <Photo row={row} />
-      <div className="review-copy">
-        <div className="row">
-          <span className="store-badge">{row.store_name || row.store}</span>
-          <span className="pill" data-status={row.status}>{row.status}</span>
+    <div className="picks-page">
+      <header className="page-head tight">
+        <div>
+          <p className="kicker">Weekly review</p>
+          <h1>Picks</h1>
+          <p className="deck">Yes to import. Yes again if this one should get new images. Arrows move. Y and N decide. G toggles images. X selects.</p>
         </div>
-        <p className="meta">{index + 1} of {total} · {row.market} · {row.language}</p>
-        <h2>{row.keyword_title}</h2>
-        <div className="stat-row">
-          <Stat label="Cost" value={row.cost_cny ? `${row.currency} ${Number(row.cost_cny).toFixed(2)}` : null} />
-          <Stat label="Margin" value={row.margin_pct != null ? `${row.margin_pct}%` : null} />
-          <Stat label="Retail" value={row.pricing ? money(row.pricing.currency_symbol, row.pricing.retail) : null} />
-          <Stat label="Volume" value={row.keyword_volume ? row.keyword_volume.toLocaleString() : null} />
-          <Stat label="Trend" value={row.trend_score != null ? Number(row.trend_score).toFixed(2) : null} />
+        <p className="remain" aria-live="polite">{counts.candidate || 0} waiting</p>
+      </header>
+      <Banner>{error}</Banner>
+      <Banner kind="ok">{notice}</Banner>
+      {exampleCount ? (
+        <div className="example-banner">
+          <p>Cards marked Example are sample data, not real suppliers.</p>
+          <button className="btn ghost" type="button" disabled={busy === 'examples'} onClick={removeExamples}>Remove examples</button>
         </div>
-        {row.category ? <p className="meta">{row.category}</p> : null}
-        {!row.shopify_connected && showRun ? <p className="hint">No Shopify token on this shop yet. Yes still records the decision.</p> : null}
-        {row.latest_job?.error ? <p className="banner bad">{row.latest_job.error}</p> : null}
-        {row.latest_job?.result?.copy?.chosen_title ? (
-          <p className="chosen">Desk title: {row.latest_job.result.copy.chosen_title}</p>
-        ) : null}
-        <div className="review-actions">
-          {showYes ? (
-            <button className="btn yes" type="button" disabled={busy} onClick={() => onDecide(row.id, `/api/candidates/${row.id}/approve`)}>
-              {yesLabel}
-            </button>
-          ) : null}
-          {showNo ? (
-            <button className="btn no" type="button" disabled={busy} onClick={() => onDecide(row.id, `/api/candidates/${row.id}/reject`)}>
-              No
-            </button>
-          ) : null}
-          {row.status === 'generating' ? (
-            <button className="btn" type="button" disabled>Working…</button>
-          ) : null}
-          {showRun ? (
-            <button className="btn" type="button" disabled={busy} onClick={() => onRun()}>
-              {row.status === 'published' ? 'Push another draft' : 'Generate & push'}
-            </button>
-          ) : null}
-        </div>
-        <p className="hint">Arrows skip without deciding. <a href={row.supplier_url} target="_blank" rel="noreferrer">Supplier</a></p>
-        {row.latest_job ? (
-          <details>
-            <summary>Job {row.latest_job.id} · {row.latest_job.status} · {when(row.latest_job.updated_at)}</summary>
-            <pre className="log">{(row.latest_job.logs || []).map((line) => `${line.t.slice(11, 19)}  ${line.message}`).join('\n')}</pre>
-          </details>
-        ) : null}
+      ) : null}
+      <div className="pick-filters">
+        <label>
+          <span>Shop</span>
+          <select value={storeFilter} onChange={(event) => setStoreFilter(event.target.value)}>
+            <option value="all">All shops</option>
+            {stores.map((store) => <option key={store.slug} value={store.slug}>{store.name}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Week</span>
+          <select value={weekFilter} onChange={(event) => setWeekFilter(event.target.value)}>
+            <option value="all">All weeks</option>
+            {weeks.map((week) => <option key={week} value={week}>{week}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Status</span>
+          <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+            {STATUSES.map((status) => (
+              <option key={status} value={status}>{status}{counts[status] != null && status !== 'all' ? ` (${counts[status] || 0})` : ''}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span>Category</span>
+          <select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}>
+            <option value="all">All categories</option>
+            {categories.map((path) => <option key={path} value={path}>{path}</option>)}
+          </select>
+        </label>
+        <button className="btn ghost help-btn" type="button" onClick={() => setHelp((open) => !open)}>Keys</button>
       </div>
-    </article>
-  );
-}
-
-function CompactRow({ row, busy, onOpen, onDecide }) {
-  const showYes = ['candidate', 'rejected', 'failed'].includes(row.status);
-  const showNo = ['candidate', 'approved', 'failed'].includes(row.status);
-  return (
-    <article className="compact-row">
-      <button className="shot-btn" type="button" onClick={onOpen}>
-        <Photo row={row} compact />
-      </button>
-      <button className="compact-main" type="button" onClick={onOpen}>
-        <strong>{row.keyword_title}</strong>
-        <span>{row.store_name} · {row.status}{row.keyword_volume ? ` · vol ${row.keyword_volume.toLocaleString()}` : ''}</span>
-      </button>
-      <div className="compact-actions">
-        {showYes ? (
-          <button className="btn yes" type="button" disabled={busy} onClick={() => onDecide(row.id, `/api/candidates/${row.id}/approve`)}>Yes</button>
-        ) : null}
-        {showNo ? (
-          <button className="btn no" type="button" disabled={busy} onClick={() => onDecide(row.id, `/api/candidates/${row.id}/reject`)}>No</button>
-        ) : null}
+      {help ? (
+        <p className="key-help">Desktop: arrows or J/K move · Y import · N skip · G images · X select · Shift+A select visible · ? hide this</p>
+      ) : null}
+      {rows === null ? <p className="muted">Loading picks…</p> : null}
+      {rows && !visible.length ? <p className="empty">Nothing in this filter.</p> : null}
+      <div className="picks">
+        {visible.map((row, index) => {
+          const symbol = row.currency_symbol || '';
+          const beroas = row.beroas;
+          const stock = stockLine(row.variant_stock);
+          const backgrounds = backgroundsFor(row.category_path);
+          const on = index === focus;
+          return (
+            <article
+              key={row.id}
+              className={`pick ${on ? 'on' : ''} ${selected.has(row.id) ? 'picked' : ''}`}
+              tabIndex={on ? 0 : -1}
+              onFocus={() => setFocus(index)}
+            >
+              <div className="pick-top">
+                <label className="pick-check">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(row.id)}
+                    aria-label={`Select ${row.keyword_title}`}
+                    onChange={() => toggleSelect(row.id)}
+                  />
+                </label>
+                {row.example ? <span className="pill example">Example</span> : null}
+                <span className="pill" data-status={row.status}>{row.status}</span>
+              </div>
+              {row.supplier_image_url ? (
+                <img className="pick-shot" src={row.supplier_image_url} alt="" />
+              ) : (
+                <div className="pick-shot ph" aria-hidden="true">{(row.keyword_title || '?').slice(0, 1)}</div>
+              )}
+              <h2>{row.keyword_title}</h2>
+              <p className="pick-meta">
+                {row.store_name} · {row.week_tag || 'no week'} · {row.category_path || row.category || 'no category'}
+              </p>
+              <dl className="pick-stats">
+                <div>
+                  <dt>Competitor</dt>
+                  <dd>{row.competitor_price == null ? '—' : money(symbol, row.competitor_price)}</dd>
+                </div>
+                <div>
+                  <dt>Suggested</dt>
+                  <dd>{money(symbol, row.suggested_price)}</dd>
+                </div>
+                <div>
+                  <dt>COGS</dt>
+                  <dd>{money(symbol, row.pricing?.landed)}</dd>
+                </div>
+                <div>
+                  <dt title={beroas ? `${beroas.formula}. Fees ${symbol}${beroas.fees} = ${beroas.fees_formula}. Card ${beroas.assumptions.payment_fee_pct}% + ${symbol}${beroas.assumptions.payment_fee_fixed}, platform ${beroas.assumptions.platform_fee_pct}%.` : 'Price does not cover COGS and fees.'}>
+                    BEROAS
+                  </dt>
+                  <dd>{beroas?.beroas == null ? '—' : beroas.beroas.toFixed(2)}</dd>
+                </div>
+              </dl>
+              {stock ? (
+                <p className={`stock-line ${stock.blocked ? 'bad' : ''}`}>
+                  {stock.blocked ? 'All variants out of stock' : `In stock ${stock.live} of ${stock.total}`}
+                </p>
+              ) : null}
+              <p className="pick-links">
+                {row.competitor_url ? <a href={row.competitor_url} target="_blank" rel="noreferrer">Original</a> : <span>No original link</span>}
+                {row.supplier_url ? <a href={row.supplier_url} target="_blank" rel="noreferrer">Supplier</a> : null}
+              </p>
+              <div className="yesno" role="group" aria-label="Import">
+                <button
+                  type="button"
+                  className={row.status === 'approved' ? 'on yes' : ''}
+                  disabled={busy === row.id}
+                  onClick={() => saveRow(row.id, { import_decision: 'yes' })}
+                >
+                  Import yes
+                </button>
+                <button
+                  type="button"
+                  className={row.status === 'rejected' ? 'on no' : ''}
+                  disabled={busy === row.id}
+                  onClick={() => saveRow(row.id, { import_decision: 'no' })}
+                >
+                  No
+                </button>
+              </div>
+              <div className="yesno" role="group" aria-label="Generate images">
+                <button
+                  type="button"
+                  className={row.generate_images ? 'on yes' : ''}
+                  disabled={busy === row.id}
+                  onClick={() => saveRow(row.id, { generate_images: true })}
+                >
+                  Images yes
+                </button>
+                <button
+                  type="button"
+                  className={!row.generate_images ? 'on no' : ''}
+                  disabled={busy === row.id}
+                  onClick={() => saveRow(row.id, { generate_images: false })}
+                >
+                  No
+                </button>
+              </div>
+              {row.generate_images ? (
+                <div className="pick-extra">
+                  <label>
+                    <span>Background</span>
+                    <select
+                      value={row.background_key || ''}
+                      disabled={!backgrounds.length || busy === row.id}
+                      onChange={(event) => saveRow(row.id, { background_key: event.target.value })}
+                    >
+                      {!backgrounds.length ? <option value="">Written into the prompt</option> : null}
+                      {backgrounds.length ? <option value="">Choose</option> : null}
+                      {backgrounds.map((background) => (
+                        <option key={background.id} value={background.name}>{background.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Ratio</span>
+                    <select
+                      value={ASPECTS.includes(row.aspect_ratio) ? row.aspect_ratio : '1:1'}
+                      disabled={busy === row.id}
+                      onChange={(event) => saveRow(row.id, { aspect_ratio: event.target.value })}
+                    >
+                      {ASPECTS.map((ratio) => <option key={ratio}>{ratio}</option>)}
+                    </select>
+                  </label>
+                </div>
+              ) : null}
+            </article>
+          );
+        })}
       </div>
-    </article>
-  );
-}
-
-function Photo({ row, compact }) {
-  const [broken, setBroken] = useState(false);
-  if (row.supplier_image_url && !broken) {
-    return (
-      <img
-        className={compact ? 'shot tiny' : 'review-photo'}
-        src={row.supplier_image_url}
-        alt={row.keyword_title}
-        onError={() => setBroken(true)}
-      />
-    );
-  }
-  return <div className={compact ? 'ph tiny' : 'ph review-photo'} aria-hidden="true">{(row.store_name || 'M').slice(0, 1)}</div>;
-}
-
-function Stat({ label, value }) {
-  if (value == null || value === '') return null;
-  return (
-    <div className="stat">
-      <b>{value}</b>
-      <span>{label}</span>
+      {selectedIds.length ? (
+        <div className="bulk-bar">
+          <strong>{selectedIds.length} selected</strong>
+          <button className="btn" type="button" disabled={busy === 'bulk'} onClick={() => reviewMany({ import_decision: 'yes' })}>Import yes</button>
+          <button className="btn ghost" type="button" disabled={busy === 'bulk'} onClick={() => reviewMany({ import_decision: 'no' })}>Import no</button>
+          <button className="btn ghost" type="button" disabled={busy === 'bulk'} onClick={() => reviewMany({ generate_images: true })}>Images on</button>
+          <button className="btn ghost" type="button" disabled={busy === 'bulk'} onClick={() => reviewMany({ generate_images: false })}>Images off</button>
+          <select
+            aria-label="Bulk aspect ratio"
+            defaultValue=""
+            onChange={(event) => {
+              if (event.target.value) reviewMany({ aspect_ratio: event.target.value });
+              event.target.value = '';
+            }}
+          >
+            <option value="">Aspect</option>
+            {ASPECTS.map((ratio) => <option key={ratio}>{ratio}</option>)}
+          </select>
+          <select
+            aria-label="Bulk background"
+            defaultValue=""
+            disabled={!bulkBackgrounds.length}
+            onChange={(event) => {
+              if (event.target.value) reviewMany({ background_key: event.target.value, generate_images: true });
+              event.target.value = '';
+            }}
+          >
+            <option value="">{bulkBackgrounds.length ? 'Background' : 'Same category for backgrounds'}</option>
+            {bulkBackgrounds.map((background) => (
+              <option key={background.id} value={background.name}>{background.name}</option>
+            ))}
+          </select>
+          <button className="btn" type="button" disabled={busy === 'push'} onClick={pushSelected}>Push drafts</button>
+          <button className="btn ghost" type="button" onClick={() => setSelected(new Set())}>Clear</button>
+        </div>
+      ) : null}
     </div>
   );
 }

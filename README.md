@@ -164,7 +164,7 @@ Put secrets in a `.env` file next to the compose file (`BOT_API_KEY`, `GEMINI_AP
 5. Health check path is `/health`.
 6. Run **one** instance. The queue and the database are local to the process.
 
-On boot the process adds `brands.contexts_json` and the `copy_prompts` table if they are missing. Nothing is deleted. Adler House and Adler Bay still holding the original seed names (`Adler House` / `House of Adler`, `Adler Bay` / `Adler Bay Studio`) are filled with the live name pools above. A shop whose names were already edited keeps those names, wrapped in one category with a blank key. Listing and SEO prompt text is inserted only when that row is missing, so later edits stay. Unedited copy/seo rows from the first desk (`p_catalog_description`, `p_search_title`, `p_adler_house_spelling`, `p_adler_bay_spelling`) are marked `retired` and hidden. A copy/seo row you edited stays in SQLite and is not sent to the model. Image prompts are unchanged. Restart once after deploy. No manual SQL.
+On boot the process adds columns and tables that are missing. Nothing is deleted. New candidate columns (`competitor_url`, `competitor_price`, `category_path`, `week_tag`, `generate_images`, `background_key`, `variant_stock_json`, `example`) and shop columns (`payment_fee_pct`, `payment_fee_fixed`, `platform_fee_pct`, `inventory_qty`, `last_brand_name`) are added with defaults, so existing rows stay. Image prompt categories, backgrounds, and brand overrides are new tables. The owner’s category prompts are inserted only when that path is missing, so later edits stay. Example picks are inserted once and are marked example. Remove them from Picks; they are not recreated. Adler House and Adler Bay still holding the original seed names (`Adler House` / `House of Adler`, `Adler Bay` / `Adler Bay Studio`) are filled with the live name pools above. A shop whose names were already edited keeps those names, wrapped in one category with a blank key. Listing and SEO prompt text is inserted only when that row is missing. Unedited copy/seo rows from the first desk (`p_catalog_description`, `p_search_title`, `p_adler_house_spelling`, `p_adler_bay_spelling`) are marked `retired` and hidden. A copy/seo row you edited stays in SQLite and is not sent to the model. Restart once after deploy. No manual SQL.
 
 ## Fly.io
 
@@ -187,7 +187,8 @@ fly deploy
 | `ADMIN_PASSWORD` | If set, `/api` requires header `X-Admin-Password`. |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | First choice for copy. |
 | `GEMINI_MODEL` | Default `gemini-2.5-flash`. |
-| `VERTEX_API_KEY`, `VERTEX_PROJECT`, `VERTEX_LOCATION` | Used when Gemini is unset. |
+| `VERTEX_API_KEY`, `VERTEX_PROJECT` or `VERTEX_PROJECT_ID`, `VERTEX_LOCATION` | Used when Gemini is unset. `VERTEX_PROJECT_ID` is the same project id some Vertex setups already export. |
+| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | Vertex service-account JSON. Wins over the API key. You can paste the same JSON in Settings instead; it is encrypted in SQLite. |
 | `ENCRYPTION_KEY` | Encrypts tokens at rest. If you change it, paste tokens again. |
 
 An OpenAI key can be pasted in Settings. It is stored and **not** sent. Copy is Gemini, then Vertex, then the template.

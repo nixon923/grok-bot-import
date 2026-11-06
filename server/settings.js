@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { secretHint } from './crypto.js';
 import { getSetting, setSetting } from './db.js';
+import { parseServiceAccount } from './vertexAuth.js';
 
 function fromEnvOrStore(db, envNames, settingKey) {
   for (const name of envNames) {
@@ -26,12 +27,68 @@ export function resolveModel(db) {
   return (process.env.GEMINI_MODEL || getSetting(db, 'gemini_model') || 'gemini-2.5-flash').trim();
 }
 
+export function resolveVertexProject(db) {
+  const fromProject = (process.env.VERTEX_PROJECT || '').trim();
+  if (fromProject) return { value: fromProject, source: 'env', env: 'VERTEX_PROJECT' };
+  const fromId = (process.env.VERTEX_PROJECT_ID || '').trim();
+  if (fromId) return { value: fromId, source: 'env', env: 'VERTEX_PROJECT_ID' };
+  const stored = getSetting(db, 'vertex_project');
+  if (stored) return { value: stored, source: 'settings', env: '' };
+  return { value: '', source: 'none', env: '' };
+}
+
+export function resolveVertexLocation(db) {
+  const fromEnv = (process.env.VERTEX_LOCATION || '').trim();
+  if (fromEnv) return { value: fromEnv, source: 'env' };
+  const stored = getSetting(db, 'vertex_location');
+  if (stored) return { value: stored, source: 'settings' };
+  return { value: 'us-central1', source: 'default' };
+}
+
+export function resolveServiceAccount(db) {
+  const fromEnv = (process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim();
+  if (fromEnv) {
+    try {
+      return { credentials: parseServiceAccount(fromEnv), source: 'env' };
+    } catch (error) {
+      return { credentials: null, source: 'env', error: error.message };
+    }
+  }
+  const stored = getSetting(db, 'vertex_service_account_json');
+  if (!stored) return { credentials: null, source: 'none' };
+  try {
+    return { credentials: parseServiceAccount(stored), source: 'settings' };
+  } catch (error) {
+    return { credentials: null, source: 'settings', error: error.message };
+  }
+}
+
 export function resolveVertex(db) {
   const key = fromEnvOrStore(db, ['VERTEX_API_KEY'], 'vertex_api_key');
-  const project = (process.env.VERTEX_PROJECT || getSetting(db, 'vertex_project') || '').trim();
-  const location = (process.env.VERTEX_LOCATION || getSetting(db, 'vertex_location') || 'us-central1').trim();
-  if (!key.value || !project) return null;
-  return { apiKey: key.value, project, location, source: key.source };
+  const account = resolveServiceAccount(db);
+  const project = resolveVertexProject(db);
+  const location = resolveVertexLocation(db);
+  const projectId = project.value || account.credentials?.project_id || '';
+  if (!projectId) return null;
+  if (account.credentials) {
+    return {
+      mode: 'service_account',
+      credentials: account.credentials,
+      project: projectId,
+      location: location.value || 'us-central1',
+      source: account.source,
+      apiKey: '',
+    };
+  }
+  if (!key.value) return null;
+  return {
+    mode: 'api_key',
+    apiKey: key.value,
+    credentials: null,
+    project: projectId,
+    location: location.value || 'us-central1',
+    source: key.source,
+  };
 }
 
 export function copyMode(db) {
@@ -45,24 +102,32 @@ export function presentSettings(db, req) {
   const gemini = fromEnvOrStore(db, ['GEMINI_API_KEY', 'GOOGLE_API_KEY'], 'gemini_api_key');
   const vertexKey = fromEnvOrStore(db, ['VERTEX_API_KEY'], 'vertex_api_key');
   const openai = fromEnvOrStore(db, ['OPENAI_API_KEY'], 'openai_api_key');
-  const projectEnv = (process.env.VERTEX_PROJECT || '').trim();
-  const projectStored = getSetting(db, 'vertex_project');
-  const locationEnv = (process.env.VERTEX_LOCATION || '').trim();
-  const locationStored = getSetting(db, 'vertex_location');
+  const project = resolveVertexProject(db);
+  const location = resolveVertexLocation(db);
+  const account = resolveServiceAccount(db);
+  const vertex = resolveVertex(db);
   return {
     bot_api_key: bot.source === 'settings' ? bot.value : '',
     bot_api_key_source: bot.source,
+    gemini_connected: Boolean(gemini.value),
     gemini_api_key_set: Boolean(gemini.value),
     gemini_api_key_hint: gemini.source === 'settings' ? secretHint(gemini.value) : '',
     gemini_api_key_source: gemini.source,
     gemini_model: resolveModel(db),
+    vertex_connected: Boolean(vertex),
+    vertex_mode: vertex?.mode || 'none',
     vertex_api_key_set: Boolean(vertexKey.value),
     vertex_api_key_hint: vertexKey.source === 'settings' ? secretHint(vertexKey.value) : '',
     vertex_api_key_source: vertexKey.source,
-    vertex_project: projectEnv || projectStored || '',
-    vertex_project_source: projectEnv ? 'env' : projectStored ? 'settings' : 'none',
-    vertex_location: locationEnv || locationStored || 'us-central1',
-    vertex_location_source: locationEnv ? 'env' : locationStored ? 'settings' : 'default',
+    vertex_project: project.value || account.credentials?.project_id || '',
+    vertex_project_source: project.source === 'none' && account.credentials?.project_id ? 'service_account' : project.source,
+    vertex_project_env: project.env,
+    vertex_location: location.value,
+    vertex_location_source: location.source,
+    vertex_service_account_set: Boolean(account.credentials),
+    vertex_service_account_email: account.credentials?.client_email || '',
+    vertex_service_account_source: account.source,
+    vertex_service_account_error: account.error || '',
     openai_api_key_set: Boolean(openai.value),
     openai_api_key_source: openai.source,
     public_base_url: getSetting(db, 'public_base_url'),
@@ -94,6 +159,15 @@ export function applySettings(db, body) {
   assignSecret(db, 'gemini_api_key', body.gemini_api_key, body.clear_gemini_api_key);
   assignSecret(db, 'vertex_api_key', body.vertex_api_key, body.clear_vertex_api_key);
   assignSecret(db, 'openai_api_key', body.openai_api_key, body.clear_openai_api_key);
+  if (body.clear_vertex_service_account) {
+    setSetting(db, 'vertex_service_account_json', '');
+  } else if (body.vertex_service_account_json) {
+    const parsed = parseServiceAccount(body.vertex_service_account_json);
+    setSetting(db, 'vertex_service_account_json', JSON.stringify(parsed));
+    if ((process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim()) {
+      warnings.push('GOOGLE_APPLICATION_CREDENTIALS_JSON is set, so the saved service account is unused.');
+    }
+  }
 
   if (body.gemini_model != null && String(body.gemini_model).trim()) {
     const model = String(body.gemini_model).trim();
@@ -103,8 +177,8 @@ export function applySettings(db, body) {
   if (body.vertex_project !== undefined) {
     const project = String(body.vertex_project || '').trim();
     if (project && !/^[\w.-]+$/.test(project)) throw new Error('Vertex project has unsupported characters.');
-    if ((process.env.VERTEX_PROJECT || '').trim() && project) {
-      warnings.push('VERTEX_PROJECT is set in the environment, so the saved project is unused.');
+    if (((process.env.VERTEX_PROJECT || '').trim() || (process.env.VERTEX_PROJECT_ID || '').trim()) && project) {
+      warnings.push('VERTEX_PROJECT or VERTEX_PROJECT_ID is set in the environment, so the saved project is unused.');
     }
     setSetting(db, 'vertex_project', project);
   }

@@ -15,6 +15,10 @@ function storeDraft(store) {
     duty_pct: store.duty_pct,
     vat_pct: store.vat_pct,
     cny_per_currency: store.cny_per_currency,
+    payment_fee_pct: store.payment_fee_pct,
+    payment_fee_fixed: store.payment_fee_fixed,
+    platform_fee_pct: store.platform_fee_pct,
+    inventory_qty: store.inventory_qty ?? 300,
     access_token: '',
     clear_access_token: false,
     access_token_set: store.access_token_set,
@@ -26,8 +30,9 @@ export function SettingsPage() {
   const [stores, setStores] = useState([]);
   const [drafts, setDrafts] = useState({});
   const [defaults, setDefaults] = useState({});
-  const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '' });
-  const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false });
+  const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
+  const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false, serviceAccount: false });
+  const [tests, setTests] = useState({});
   const [model, setModel] = useState('gemini-2.5-flash');
   const [project, setProject] = useState('');
   const [location, setLocation] = useState('us-central1');
@@ -47,8 +52,8 @@ export function SettingsPage() {
     setProject(settingsData.settings.vertex_project);
     setLocation(settingsData.settings.vertex_location);
     setBaseUrl(settingsData.settings.public_base_url || '');
-    setSecrets({ gemini: '', vertex: '', openai: '' });
-    setClear({ gemini: false, vertex: false, openai: false });
+    setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
+    setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false });
   }
 
   useEffect(() => {
@@ -73,15 +78,17 @@ export function SettingsPage() {
     if (secrets.gemini) body.gemini_api_key = secrets.gemini;
     if (secrets.vertex) body.vertex_api_key = secrets.vertex;
     if (secrets.openai) body.openai_api_key = secrets.openai;
+    if (secrets.serviceAccount) body.vertex_service_account_json = secrets.serviceAccount;
     if (clear.gemini) body.clear_gemini_api_key = true;
     if (clear.vertex) body.clear_vertex_api_key = true;
     if (clear.openai) body.clear_openai_api_key = true;
+    if (clear.serviceAccount) body.clear_vertex_service_account = true;
     try {
       const data = await api('/api/settings', { method: 'PUT', body });
       setSettings(data.settings);
       setNotice(data.warnings?.[0] || 'Keys saved.');
-      setSecrets({ gemini: '', vertex: '', openai: '' });
-      setClear({ gemini: false, vertex: false, openai: false });
+      setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
+      setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -131,6 +138,10 @@ export function SettingsPage() {
       duty_pct: Number(draft.duty_pct),
       vat_pct: Number(draft.vat_pct),
       cny_per_currency: Number(draft.cny_per_currency),
+      payment_fee_pct: Number(draft.payment_fee_pct),
+      payment_fee_fixed: Number(draft.payment_fee_fixed),
+      platform_fee_pct: Number(draft.platform_fee_pct),
+      inventory_qty: Number(draft.inventory_qty),
     };
     if (draft.access_token) body.access_token = draft.access_token;
     if (draft.clear_access_token) body.clear_access_token = true;
@@ -161,6 +172,17 @@ export function SettingsPage() {
     }
   }
 
+  async function runTest(key, path) {
+    setTests((current) => ({ ...current, [key]: { pending: true } }));
+    setError('');
+    try {
+      const data = await api(path, { method: 'POST', body: {} });
+      setTests((current) => ({ ...current, [key]: data }));
+    } catch (err) {
+      setTests((current) => ({ ...current, [key]: { ok: false, error: err.message } }));
+    }
+  }
+
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const curlKey = settings?.bot_api_key_source === 'settings' ? settings.bot_api_key : '$BOT_API_KEY';
 
@@ -177,6 +199,55 @@ export function SettingsPage() {
       <Banner kind="ok">{notice}</Banner>
       {!settings ? <p className="muted">Loading settings…</p> : (
         <>
+          <section className="panel">
+            <h2>Connections</h2>
+            <p className="muted">Green means the credential is saved or set in the environment. Test asks the service itself. Shopify uses Admin API shop.json.</p>
+            <div className="connect-grid">
+              {stores.map((store) => (
+                <div key={store.slug} className="connect-card">
+                  <div className="row">
+                    <strong>{store.name}</strong>
+                    <span className={store.shopify_connected ? 'good' : 'warn'}>{store.shopify_connected ? 'Connected' : 'Not connected'}</span>
+                  </div>
+                  <p className="muted">{store.shopify_domain || 'No domain yet'}</p>
+                  <button className="btn ghost" type="button" onClick={() => runTest(store.slug, `/api/stores/${store.slug}/test`)}>Test connection</button>
+                  {tests[store.slug] && !tests[store.slug].pending ? (
+                    <p className={tests[store.slug].ok ? 'good' : 'warn'}>{tests[store.slug].ok ? (tests[store.slug].shop_name || 'Shopify answered.') : tests[store.slug].error}</p>
+                  ) : null}
+                </div>
+              ))}
+              <div className="connect-card">
+                <div className="row">
+                  <strong>Gemini</strong>
+                  <span className={settings.gemini_connected ? 'good' : 'warn'}>{settings.gemini_connected ? 'Connected' : 'Not connected'}</span>
+                </div>
+                <p className="muted">{settings.gemini_api_key_source === 'none' ? 'No API key' : `Key from ${settings.gemini_api_key_source}`}</p>
+                <button className="btn ghost" type="button" onClick={() => runTest('gemini', '/api/settings/test-gemini')}>Test connection</button>
+                {tests.gemini && !tests.gemini.pending ? (
+                  <p className={tests.gemini.ok ? 'good' : 'warn'}>{tests.gemini.ok ? tests.gemini.detail : tests.gemini.error}</p>
+                ) : null}
+              </div>
+              <div className="connect-card">
+                <div className="row">
+                  <strong>Vertex</strong>
+                  <span className={settings.vertex_connected ? 'good' : 'warn'}>{settings.vertex_connected ? 'Connected' : 'Not connected'}</span>
+                </div>
+                <p className="muted">
+                  {settings.vertex_mode === 'service_account'
+                    ? `Service account ${settings.vertex_service_account_email}`
+                    : settings.vertex_mode === 'api_key'
+                      ? 'API key'
+                      : 'No credential'}
+                  {settings.vertex_project ? ` · ${settings.vertex_project}` : ''}
+                  {settings.vertex_service_account_error ? ` · ${settings.vertex_service_account_error}` : ''}
+                </p>
+                <button className="btn ghost" type="button" onClick={() => runTest('vertex', '/api/settings/test-vertex')}>Test connection</button>
+                {tests.vertex && !tests.vertex.pending ? (
+                  <p className={tests.vertex.ok ? 'good' : 'warn'}>{tests.vertex.ok ? tests.vertex.detail : tests.vertex.error}</p>
+                ) : null}
+              </div>
+            </div>
+          </section>
           <section className="panel">
             <h2>Bot API key</h2>
             <p className="muted">Bots send <span className="mono">Authorization: Bearer …</span> on <span className="mono">/bot/v1</span>. The desk UI does not use this key.</p>
@@ -230,6 +301,29 @@ export function SettingsPage() {
                 <input value={location} onChange={(event) => setLocation(event.target.value)} disabled={settings.vertex_location_source === 'env'} />
               </Field>
             </div>
+            <Field
+              label="Vertex service account JSON"
+              hint={settings.vertex_service_account_source === 'env'
+                ? 'GOOGLE_APPLICATION_CREDENTIALS_JSON is set in the environment.'
+                : settings.vertex_service_account_set
+                  ? `Saved for ${settings.vertex_service_account_email}. Leave blank to keep it. Encrypted at rest.`
+                  : 'Paste the JSON key. Used when Gemini is unset. Project can come from the JSON or VERTEX_PROJECT_ID.'}
+            >
+              <textarea
+                rows={5}
+                autoComplete="off"
+                value={secrets.serviceAccount}
+                disabled={settings.vertex_service_account_source === 'env'}
+                placeholder='{"type":"service_account",...}'
+                onChange={(event) => setSecrets((current) => ({ ...current, serviceAccount: event.target.value }))}
+              />
+            </Field>
+            {settings.vertex_service_account_source === 'settings' && settings.vertex_service_account_set ? (
+              <label className="check">
+                <input type="checkbox" checked={clear.serviceAccount} onChange={(event) => setClear((current) => ({ ...current, serviceAccount: event.target.checked }))} />
+                Remove saved service account
+              </label>
+            ) : null}
             <Field
               label="Vertex API key"
               hint={settings.vertex_api_key_source === 'env'
@@ -324,6 +418,18 @@ export function SettingsPage() {
                   </Field>
                   <Field label="CNY per 1 currency unit">
                     <input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => patchDraft(store.slug, { cny_per_currency: event.target.value })} />
+                  </Field>
+                  <Field label="Card fee %" hint="Percent of the selling price. Default 2.9.">
+                    <input type="number" step="0.1" min="0" value={draft.payment_fee_pct} onChange={(event) => patchDraft(store.slug, { payment_fee_pct: event.target.value })} />
+                  </Field>
+                  <Field label="Card fee fixed" hint="Added in this shop’s currency. Default 0.30.">
+                    <input type="number" step="0.01" min="0" value={draft.payment_fee_fixed} onChange={(event) => patchDraft(store.slug, { payment_fee_fixed: event.target.value })} />
+                  </Field>
+                  <Field label="Platform fee %" hint="Extra percent of price. Default 0. Fees = price × (card% + platform%) + fixed.">
+                    <input type="number" step="0.1" min="0" value={draft.platform_fee_pct} onChange={(event) => patchDraft(store.slug, { platform_fee_pct: event.target.value })} />
+                  </Field>
+                  <Field label="Inventory per variant" hint="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300.">
+                    <input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => patchDraft(store.slug, { inventory_qty: event.target.value })} />
                   </Field>
                   <Field label="Shopify domain" className="span-2" hint="myshopify.com host, or the shop handle.">
                     <input value={draft.shopify_domain} placeholder="adler-house.myshopify.com" onChange={(event) => patchDraft(store.slug, { shopify_domain: event.target.value })} />

@@ -9,10 +9,13 @@ import {
   readBrand,
   readCopyPrompts,
   setCandidateStatus,
+  takeProductName,
 } from './db.js';
+import { curateImages, generateImages, selectBestCopy } from './phase2.js';
 import { priceFor } from './pricing.js';
+import { resolveForCandidate } from './promptLibrary.js';
 import { resolveGemini, resolveModel, resolveVertex } from './settings.js';
-import { buildProductPayload, pushDraftProduct } from './shopify.js';
+import { ALL_OOS_MESSAGE, buildProductPayload, planVariants, pushDraftProduct } from './shopify.js';
 
 let chain = Promise.resolve();
 
@@ -46,7 +49,15 @@ export async function runJob(db, jobId) {
     candidate = getCandidate(db, candidate.id);
 
     note(`Loaded ${store.slug} · ${store.name} · market ${store.market} · ${store.language} · ${store.currency}`);
-    note(`Brand names: ${(brand.names || []).join(' | ') || store.name}`);
+    const stockPlan = planVariants(candidate, brand, store);
+    if (stockPlan.allOos) throw new Error(ALL_OOS_MESSAGE);
+    if (stockPlan.skipped) {
+      note(`Skipped ${stockPlan.skipped} supplier variant${stockPlan.skipped === 1 ? '' : 's'} that are out of stock.`);
+    }
+    note(`Tracked inventory ${stockPlan.inventoryQty} on each variant that is in stock at the supplier.`);
+    const picked = takeProductName(db, store, brand, candidate);
+    note(`Brand names: ${(picked.pool || []).join(' | ') || store.name}`);
+    if (picked.name) note(`Product name: ${picked.name}`);
     note('Copy prompts: Listing, SEO title');
     note(prompts.length ? `Image prompts: ${prompts.map((p) => p.name).join(', ')}` : 'Image prompts: none active');
 
@@ -66,6 +77,7 @@ export async function runJob(db, jobId) {
       vertex: resolveVertex(db),
       model: resolveModel(db),
       forceStub: false,
+      brandName: picked.name,
     });
     partial.copy = copy;
     if (copy.source === 'stub' && !copy.fallback_reason) {
@@ -77,18 +89,50 @@ export async function runJob(db, jobId) {
     }
 
     const imagePrompts = prompts.filter((p) => p.kind === 'image');
+    let resolvedPrompt = null;
+    if (candidate.generate_images) {
+      resolvedPrompt = resolveForCandidate(db, {
+        storeSlug: store.slug,
+        brandName: picked.name,
+        categoryPath: candidate.category_path,
+        backgroundName: candidate.background_key,
+        aspectRatio: candidate.aspect_ratio || brand.aspect_ratio || '1:1',
+      });
+      if (!resolvedPrompt.ok) note(resolvedPrompt.error, 'warn');
+      else {
+        note(`Image prompt ${resolvedPrompt.source} · ${resolvedPrompt.category_path}${resolvedPrompt.background ? ` · ${resolvedPrompt.background}` : ''}${resolvedPrompt.placeholder ? ' · placeholder, replace it on Prompts' : ''}`);
+      }
+      note('Image generation was requested. No image was generated in this phase. The supplier photo stays attached.');
+    } else {
+      note('Image generation off for this product.');
+    }
+    partial.image_plan = {
+      requested: Boolean(candidate.generate_images),
+      resolved: resolvedPrompt,
+      curation: curateImages(),
+      generation: generateImages(),
+    };
+    partial.copy_selection = selectBestCopy();
     partial.image = {
       source: 'supplier',
       url: candidate.supplier_image_url || '',
-      note: candidate.supplier_image_url
-        ? 'Supplier photo stays attached. This desk does not call an image model.'
-        : 'No supplier image was provided.',
-      prompt: imagePrompts.map((p) => p.body).join('\n\n'),
+      note: candidate.generate_images
+        ? 'Image generation was requested. This phase keeps the supplier photo and does not call an image model.'
+        : candidate.supplier_image_url
+          ? 'Supplier photo stays attached. Image generation is off for this product.'
+          : 'No supplier image was provided.',
+      prompt: resolvedPrompt?.prompt || imagePrompts.map((p) => p.body).join('\n\n'),
     };
     if (imagePrompts.length) note(`Image prompt loaded: ${imagePrompts.map((p) => p.name).join(', ')}`);
     if (copy.brand_context) note(`Brand context: ${copy.brand_context}`);
     partial.prompts = [
       ...prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store })),
+      ...(resolvedPrompt?.ok ? [{
+        id: `library:${resolvedPrompt.category_path}`,
+        kind: 'image',
+        name: resolvedPrompt.category_path,
+        store: resolvedPrompt.source,
+      }] : []),
       { id: 'listing', kind: 'listing', name: 'Listing', store: null },
       { id: 'seo', kind: 'seo', name: 'SEO title', store: null },
     ];
@@ -117,6 +161,7 @@ export async function runJob(db, jobId) {
     if (pushed.retried_without_metafields) {
       note('Shopify rejected metafields. The draft was created without them.', 'warn');
     }
+    if (pushed.inventory_warning) note(pushed.inventory_warning, 'warn');
   } catch (error) {
     const message = safeError(error);
     note(message, 'error');

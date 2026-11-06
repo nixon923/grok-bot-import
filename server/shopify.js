@@ -65,13 +65,118 @@ function absoluteImage(url) {
   return null;
 }
 
+export function trackedInventoryQty(store) {
+  const n = Number(store?.inventory_qty);
+  if (!Number.isFinite(n)) return 300;
+  const qty = Math.round(n);
+  if (qty < 0) return 0;
+  if (qty > 100000) return 100000;
+  return qty;
+}
+
+export function stockLookupKey(options) {
+  return Object.entries(options || {})
+    .map(([key, value]) => [String(key).trim().toLowerCase(), String(value).trim().toLowerCase()])
+    .filter(([key, value]) => key && value)
+    .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
+    .map(([key, value]) => `${key}=${value}`)
+    .join('|');
+}
+
+function variantMapFromStock(stock) {
+  const map = {};
+  for (const row of stock || []) {
+    for (const [name, value] of Object.entries(row.options || {})) {
+      if (!map[name]) map[name] = [];
+      if (!map[name].includes(value)) map[name].push(value);
+    }
+  }
+  return map;
+}
+
+function rowOutOfStock(row) {
+  if (!row) return true;
+  if (row.oos) return true;
+  if (row.qty === 0) return true;
+  return false;
+}
+
+function optionsStillUsed(options, combos) {
+  return options
+    .map((option, index) => ({
+      name: option.name,
+      values: option.values.filter((value) => combos.some((combo) => combo[index] === value)),
+    }))
+    .filter((option) => option.values.length);
+}
+
+export function planVariants(candidate, brand, store) {
+  const stock = Array.isArray(candidate?.variant_stock) ? candidate.variant_stock : [];
+  let variantMap = candidate?.variant_map || {};
+  if (!Object.keys(variantMap).length && stock.length) variantMap = variantMapFromStock(stock);
+  const expanded = expandVariants(variantMap, brand?.variant_sort);
+  const inventoryQty = trackedInventoryQty(store);
+  if (!stock.length) {
+    return {
+      options: expanded.options,
+      variants: expanded.variants,
+      truncated: expanded.truncated,
+      droppedOptions: expanded.droppedOptions,
+      skipped: 0,
+      allOos: false,
+      inventoryQty,
+    };
+  }
+  if (!expanded.options.length) {
+    const anyIn = stock.some((row) => !rowOutOfStock(row));
+    return {
+      options: [],
+      variants: anyIn ? [[]] : [],
+      truncated: false,
+      droppedOptions: expanded.droppedOptions,
+      skipped: anyIn ? 0 : stock.length,
+      allOos: !anyIn,
+      inventoryQty,
+    };
+  }
+  const names = expanded.options.map((option) => option.name);
+  const kept = [];
+  let skipped = 0;
+  for (const combo of expanded.variants) {
+    const spec = Object.fromEntries(names.map((name, index) => [name, combo[index]]));
+    const key = stockLookupKey(spec);
+    const row = stock.find((item) => stockLookupKey(item.options) === key);
+    if (rowOutOfStock(row)) skipped += 1;
+    else kept.push(combo);
+  }
+  return {
+    options: optionsStillUsed(expanded.options, kept),
+    variants: kept,
+    truncated: expanded.truncated,
+    droppedOptions: expanded.droppedOptions,
+    skipped,
+    allOos: kept.length === 0,
+    inventoryQty,
+  };
+}
+
+export const ALL_OOS_MESSAGE = 'Every supplier variant is out of stock. No Shopify product was created.';
+
 export function buildProductPayload({ candidate, store, brand, copy, pricing }) {
-  const expanded = expandVariants(candidate.variant_map, brand.variant_sort);
+  const plan = planVariants(candidate, brand, store);
+  if (plan.allOos) {
+    const error = new Error(ALL_OOS_MESSAGE);
+    error.code = 'ALL_OOS';
+    throw error;
+  }
   const price = Number(pricing.retail).toFixed(2);
-  const variants = expanded.variants.map((combo, index) => {
+  const variants = plan.variants.map((combo, index) => {
     const variant = {
       price,
       sku: `${store.slug}-${String(candidate.id).slice(-4)}-${index + 1}`.slice(0, 40),
+      inventory_management: 'shopify',
+      inventory_policy: 'deny',
+      inventory_quantity: plan.inventoryQty,
     };
     combo.forEach((value, i) => {
       variant[`option${i + 1}`] = value;
@@ -88,8 +193,8 @@ export function buildProductPayload({ candidate, store, brand, copy, pricing }) 
     handle: handleFor(copy.chosen_title, candidate.id),
     variants,
   };
-  if (expanded.options.length) {
-    product.options = expanded.options.map((option) => ({ name: option.name, values: option.values }));
+  if (plan.options.length) {
+    product.options = plan.options.map((option) => ({ name: option.name, values: option.values }));
   }
   const image = absoluteImage(candidate.supplier_image_url);
   if (image) product.images = [{ src: image }];
@@ -137,8 +242,10 @@ export function buildProductPayload({ candidate, store, brand, copy, pricing }) 
     product,
     imageIncluded: Boolean(image),
     imageSkipped: Boolean(candidate.supplier_image_url) && !image,
-    truncated: expanded.truncated,
-    droppedOptions: expanded.droppedOptions,
+    truncated: plan.truncated,
+    droppedOptions: plan.droppedOptions,
+    skippedOos: plan.skipped,
+    inventoryQty: plan.inventoryQty,
   };
 }
 
@@ -212,12 +319,94 @@ export async function pushDraftProduct(store, payload) {
   if (!product?.id) {
     throw new Error(`Shopify did not return a product id for ${domain}.`);
   }
+  let inventoryWarning = '';
+  try {
+    await applyInventoryQuantities(domain, token, product, payload.inventoryQty);
+  } catch (error) {
+    inventoryWarning = String(error?.message || error).slice(0, 300);
+  }
   return {
     product_id: String(product.id),
     handle: product.handle || '',
     admin_url: `https://${domain}/admin/products/${product.id}`,
     draft: true,
     retried_without_metafields: retriedWithoutMetafields,
+    inventory_warning: inventoryWarning,
+  };
+}
+
+async function applyInventoryQuantities(domain, token, product, qty) {
+  const amount = Number.isFinite(Number(qty)) ? Number(qty) : 300;
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Shopify-Access-Token': token,
+    'User-Agent': 'MOAR-Import/0.1',
+  };
+  const locations = await fetch(`https://${domain}/admin/api/2024-10/locations.json`, {
+    headers,
+    signal: AbortSignal.timeout(15000),
+  });
+  const locationText = await locations.text();
+  if (!locations.ok) {
+    throw new Error(`Could not set inventory of ${amount}. Locations request failed (HTTP ${locations.status}). The draft still exists. The token needs write_inventory.`);
+  }
+  let locationBody;
+  try {
+    locationBody = JSON.parse(locationText);
+  } catch {
+    throw new Error('Could not set inventory. Shopify locations response was not JSON. The draft still exists.');
+  }
+  const location = (locationBody.locations || []).find((item) => item.active) || locationBody.locations?.[0];
+  if (!location?.id) throw new Error('Could not set inventory. Shopify returned no location. The draft still exists.');
+  for (const variant of product.variants || []) {
+    if (!variant.inventory_item_id) continue;
+    const set = await fetch(`https://${domain}/admin/api/2024-10/inventory_levels/set.json`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        location_id: location.id,
+        inventory_item_id: variant.inventory_item_id,
+        available: amount,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!set.ok) {
+      throw new Error(`Could not set inventory of ${amount} (HTTP ${set.status}). The draft still exists. The token needs write_inventory.`);
+    }
+  }
+}
+
+export async function testShopConnection(store, fetchImpl = fetch) {
+  const { domain, token } = assertShopifyReady(store);
+  let response;
+  try {
+    response = await fetchImpl(`https://${domain}/admin/api/2024-10/shop.json`, {
+      headers: {
+        'X-Shopify-Access-Token': token,
+        'User-Agent': 'MOAR-Import/0.1',
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    return { ok: false, connected: false, domain, error: 'Could not reach Shopify.' };
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, connected: false, domain, error: shopifyError(response.status, text, domain) };
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return { ok: false, connected: false, domain, error: 'Shopify shop.json was not JSON.' };
+  }
+  return {
+    ok: true,
+    connected: true,
+    domain,
+    shop_name: body.shop?.name || domain,
+    currency: body.shop?.currency || '',
+    plan: body.shop?.plan_name || '',
   };
 }
 

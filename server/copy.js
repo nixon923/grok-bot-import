@@ -1,4 +1,5 @@
 import { matchBrandContext } from './brandProfiles.js';
+import { mintServiceAccountToken } from './vertexAuth.js';
 import { languageName, marketVocabGuide } from './markets.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 
@@ -141,13 +142,13 @@ function tagsFrom(title, brand, store, category) {
   return [...new Set([brand, store.market, category, ...words].filter(Boolean))].slice(0, 12);
 }
 
-export function stubCopy({ candidate, brand, store }) {
+export function stubCopy({ candidate, brand, store, brandName: chosenName }) {
   const market = store.market;
   const matched = matchBrandContext(brand, candidate);
   const localized = applyMarketLanguage(candidate.keyword_title, market);
   const title = clip(market === 'DE' ? localized : titleCase(localized), 80);
   const namePool = matched.brandNames.length ? matched.brandNames : brand.names;
-  const brandName = pickBrandName(namePool, candidate.keyword_title);
+  const brandName = chosenName || pickBrandName(namePool, candidate.keyword_title);
   const category = candidate.category || brand.category || 'Apparel';
   const altBrand = clip(`${title} — ${brandName}`, 80);
   const altCategory = clip(`${category}: ${title}`, 80);
@@ -242,9 +243,9 @@ function brief(text, max) {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
-export function buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing }) {
+export function buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing, brandName: chosenName }) {
   const matched = matchBrandContext(brand, candidate);
-  const brandName = pickBrandName(matched.brandNames.length ? matched.brandNames : brand.names, candidate.keyword_title);
+  const brandName = chosenName || pickBrandName(matched.brandNames.length ? matched.brandNames : brand.names, candidate.keyword_title);
   const category = candidate.category || matched.contextKey || brand.category || 'Apparel';
   const bounds = seoTitleBounds(candidate.variant_map);
   const listing = copyPromptPair(copyPrompts, 'listing');
@@ -382,13 +383,13 @@ export function parseModelCopy(text, fallbackCategory) {
   };
 }
 
-async function generateWithEndpoint({ url, apiKey, system, user }) {
+async function generateWithEndpoint({ url, apiKey, bearer, system, user }) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  else headers['x-goog-api-key'] = apiKey;
   const response = await fetch(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
+    headers,
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
@@ -428,13 +429,15 @@ async function callModel({ gemini, vertex, model, system, user }) {
   if (gemini?.apiKey) {
     attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user })]);
   }
-  if (vertex?.apiKey && vertex.project) {
-    attempts.push(['Vertex', () => generateWithEndpoint({
-      url: vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model }),
-      apiKey: vertex.apiKey,
-      system,
-      user,
-    })]);
+  if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
+    attempts.push(['Vertex', async () => {
+      const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model });
+      if (vertex.credentials) {
+        const bearer = await mintServiceAccountToken(vertex.credentials);
+        return generateWithEndpoint({ url, bearer, system, user });
+      }
+      return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user });
+    }]);
   }
   const errors = [];
   for (const [label, run] of attempts) {
@@ -450,13 +453,13 @@ async function callModel({ gemini, vertex, model, system, user }) {
   throw error;
 }
 
-export async function generateCopy({ candidate, brand, store, copyPrompts, pricing, gemini, vertex, model, forceStub }) {
+export async function generateCopy({ candidate, brand, store, copyPrompts, pricing, gemini, vertex, model, forceStub, brandName }) {
   const category = candidate.category || brand.category || 'Apparel';
-  const bundle = buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing });
+  const bundle = buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing, brandName });
   const stamp = (copy) => ({ ...copy, prompts_used: promptUse(bundle), brand_context: copy.brand_context || bundle.contextKey });
-  const modelReady = Boolean(gemini?.apiKey || (vertex?.apiKey && vertex.project));
+  const modelReady = Boolean(gemini?.apiKey || (vertex?.project && (vertex.apiKey || vertex.credentials)));
   if (forceStub || !modelReady) {
-    const stub = stubCopy({ candidate, brand, store });
+    const stub = stubCopy({ candidate, brand, store, brandName });
     stub.category = category;
     return stamp(stub);
   }
@@ -487,7 +490,7 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     return stamp(parsed);
   } catch (error) {
     errors.push(safeModelError(error));
-    const stub = stubCopy({ candidate, brand, store });
+    const stub = stubCopy({ candidate, brand, store, brandName });
     stub.category = category;
     stub.fallback_reason = errors.filter(Boolean).join(' | ');
     return stamp(stub);
