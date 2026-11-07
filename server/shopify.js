@@ -325,6 +325,15 @@ export async function pushDraftProduct(store, payload) {
   } catch (error) {
     inventoryWarning = String(error?.message || error).slice(0, 300);
   }
+  let imageWarning = '';
+  let imagesAttached = 0;
+  if (Array.isArray(payload.uploadFiles) && payload.uploadFiles.length) {
+    try {
+      imagesAttached = await attachStagedImages(domain, token, product.id, payload.uploadFiles);
+    } catch (error) {
+      imageWarning = String(error?.message || error).slice(0, 300);
+    }
+  }
   return {
     product_id: String(product.id),
     handle: product.handle || '',
@@ -332,7 +341,81 @@ export async function pushDraftProduct(store, payload) {
     draft: true,
     retried_without_metafields: retriedWithoutMetafields,
     inventory_warning: inventoryWarning,
+    image_warning: imageWarning,
+    images_attached: imagesAttached,
   };
+}
+
+export async function attachStagedImages(domain, token, productId, files, fetchImpl = fetch) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Shopify-Access-Token': token,
+    'User-Agent': 'MOAR-Import/0.1',
+  };
+  const staged = await graphql(domain, headers, `mutation($input:[StagedUploadInput!]!){
+    stagedUploadsCreate(input:$input){
+      stagedTargets{ url resourceUrl parameters{ name value } }
+      userErrors{ message }
+    }
+  }`, {
+    input: files.map((file) => ({
+      filename: file.filename || 'image.jpg',
+      mimeType: file.mime || 'image/jpeg',
+      resource: 'IMAGE',
+      httpMethod: 'POST',
+      fileSize: String(file.bytes?.length || 0),
+    })),
+  }, fetchImpl);
+  const targets = staged?.stagedUploadsCreate?.stagedTargets || [];
+  const errors = staged?.stagedUploadsCreate?.userErrors || [];
+  if (errors.length || targets.length !== files.length) {
+    throw new Error(errors[0]?.message || 'Shopify did not return staged upload targets. The draft still exists.');
+  }
+  const sources = [];
+  for (let i = 0; i < files.length; i += 1) {
+    const target = targets[i];
+    const form = new FormData();
+    for (const param of target.parameters || []) form.append(param.name, param.value);
+    form.append('file', new Blob([files[i].bytes], { type: files[i].mime || 'image/jpeg' }), files[i].filename || 'image.jpg');
+    const uploaded = await fetchImpl(target.url, { method: 'POST', body: form, signal: AbortSignal.timeout(30000) });
+    if (!uploaded.ok) throw new Error(`Staged image upload failed (HTTP ${uploaded.status}). The draft still exists.`);
+    sources.push(target.resourceUrl);
+  }
+  const created = await graphql(domain, headers, `mutation($productId:ID!,$media:[CreateMediaInput!]!){
+    productCreateMedia(productId:$productId, media:$media){
+      media{ alt status }
+      mediaUserErrors{ message }
+    }
+  }`, {
+    productId: `gid://shopify/Product/${productId}`,
+    media: sources.map((originalSource, index) => ({
+      originalSource,
+      mediaContentType: 'IMAGE',
+      alt: files[index].alt || files[index].role || 'Product',
+    })),
+  }, fetchImpl);
+  const mediaErrors = created?.productCreateMedia?.mediaUserErrors || [];
+  if (mediaErrors.length) throw new Error(`${mediaErrors[0].message} The draft still exists.`);
+  return sources.length;
+}
+
+async function graphql(domain, headers, query, variables, fetchImpl) {
+  const response = await fetchImpl(`https://${domain}/admin/api/2024-10/graphql.json`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Shopify GraphQL failed (HTTP ${response.status}). The draft still exists.`);
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error('Shopify GraphQL was not JSON. The draft still exists.');
+  }
+  if (body.errors?.length) throw new Error(`${body.errors[0].message || 'Shopify GraphQL error.'} The draft still exists.`);
+  return body.data || {};
 }
 
 async function applyInventoryQuantities(domain, token, product, qty) {

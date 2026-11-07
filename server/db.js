@@ -261,6 +261,14 @@ function migrate(db) {
       UNIQUE (store_slug, brand_name, category_path)
     );
 
+    CREATE TABLE IF NOT EXISTS vision_cache (
+      sha256 TEXT NOT NULL,
+      model_key TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (sha256, model_key)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_candidates_store_status ON candidates(store_slug, status);
     CREATE INDEX IF NOT EXISTS idx_jobs_candidate ON jobs(candidate_id, created_at);
   `);
@@ -280,6 +288,13 @@ function migrate(db) {
   ensureColumn(db, 'candidates', 'background_key', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'candidates', 'variant_stock_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'candidates', 'example', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'candidates', 'supplier_images_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'candidates', 'image_status', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'curation_json', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'generation_json', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'copy_options_json', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'listing_image_cap', 'INTEGER NOT NULL DEFAULT 7');
+  ensureColumn(db, 'stores', 'copy_candidates', 'INTEGER NOT NULL DEFAULT 3');
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
 }
 
@@ -503,6 +518,8 @@ function hydrateStore(row) {
     payment_fee_fixed: row.payment_fee_fixed,
     platform_fee_pct: row.platform_fee_pct,
     inventory_qty: row.inventory_qty,
+    listing_image_cap: row.listing_image_cap ?? 7,
+    copy_candidates: row.copy_candidates ?? 3,
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -529,6 +546,8 @@ export function toPublicStore(store) {
     payment_fee_fixed: store.payment_fee_fixed,
     platform_fee_pct: store.platform_fee_pct,
     inventory_qty: store.inventory_qty ?? 300,
+    listing_image_cap: store.listing_image_cap ?? 7,
+    copy_candidates: store.copy_candidates ?? 3,
   };
 }
 
@@ -595,6 +614,8 @@ export function updateStore(db, slug, patch) {
     payment_fee_fixed: patch.payment_fee_fixed ?? current.payment_fee_fixed,
     platform_fee_pct: patch.platform_fee_pct ?? current.platform_fee_pct,
     inventory_qty: patch.inventory_qty ?? current.inventory_qty,
+    listing_image_cap: patch.listing_image_cap ?? current.listing_image_cap,
+    copy_candidates: patch.copy_candidates ?? current.copy_candidates,
     access_token: current.access_token,
   };
   if (typeof patch.access_token === 'string' && patch.access_token.trim()) {
@@ -607,7 +628,7 @@ export function updateStore(db, slug, patch) {
       name = ?, niche = ?, market = ?, language = ?, currency = ?, currency_symbol = ?,
       shopify_domain = ?, access_token_enc = ?, shipping_local = ?, duty_pct = ?, vat_pct = ?,
       cny_per_currency = ?, payment_fee_pct = ?, payment_fee_fixed = ?, platform_fee_pct = ?,
-      inventory_qty = ?, updated_at = ?
+      inventory_qty = ?, listing_image_cap = ?, copy_candidates = ?, updated_at = ?
      WHERE slug = ?`,
     next.name,
     next.niche,
@@ -625,6 +646,8 @@ export function updateStore(db, slug, patch) {
     Number(next.payment_fee_fixed),
     Number(next.platform_fee_pct),
     Math.round(Number(next.inventory_qty)),
+    Math.round(Number(next.listing_image_cap) || 7),
+    Math.round(Number(next.copy_candidates) || 3),
     now(),
     slug,
   );
@@ -859,6 +882,11 @@ function hydrateCandidate(row) {
     background_key: row.background_key || '',
     variant_stock: parseJson(row.variant_stock_json, []),
     example: Boolean(row.example),
+    supplier_images: parseJson(row.supplier_images_json, []),
+    image_status: row.image_status || '',
+    curation: parseJson(row.curation_json, null),
+    generation: parseJson(row.generation_json, null),
+    copy_options: parseJson(row.copy_options_json, null),
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -899,6 +927,11 @@ export function toPublicCandidate(candidate, store, latestJob) {
     background_key: candidate.background_key || '',
     variant_stock: candidate.variant_stock || [],
     example: Boolean(candidate.example),
+    supplier_images: candidate.supplier_images || [],
+    image_status: candidate.image_status || '',
+    curation: candidate.curation || null,
+    generation: candidate.generation || null,
+    copy_options: candidate.copy_options || null,
     pricing,
     beroas: pricing ? beroasFor({ price: pricing.retail, cogs: pricing.landed, store }) : null,
     suggested_price: pricing ? pricing.retail : null,
@@ -1008,12 +1041,49 @@ export function createCandidate(db, input) {
     stamp,
     stamp,
   );
+  if (Array.isArray(input.supplier_images) && input.supplier_images.length) {
+    run(db, 'UPDATE candidates SET supplier_images_json = ? WHERE id = ?', JSON.stringify(input.supplier_images), id);
+  }
   return getCandidate(db, id);
 }
 
 export function getCandidate(db, id) {
   const row = get(db, 'SELECT * FROM candidates WHERE id = ?', id);
   return row ? hydrateCandidate(row) : null;
+}
+
+export function saveCandidateWork(db, id, work) {
+  const current = getCandidate(db, id);
+  if (!current) return null;
+  run(
+    db,
+    `UPDATE candidates SET image_status = ?, curation_json = ?, generation_json = ?, copy_options_json = ?, updated_at = ? WHERE id = ?`,
+    work.image_status ?? current.image_status ?? '',
+    JSON.stringify(work.curation === undefined ? current.curation : work.curation),
+    JSON.stringify(work.generation === undefined ? current.generation : work.generation),
+    JSON.stringify(work.copy_options === undefined ? current.copy_options : work.copy_options),
+    now(),
+    id,
+  );
+  return getCandidate(db, id);
+}
+
+export function getVisionCache(db, hash, modelKey) {
+  const row = get(db, 'SELECT result_json FROM vision_cache WHERE sha256 = ? AND model_key = ?', hash, modelKey);
+  if (!row) return null;
+  return parseJson(row.result_json, null);
+}
+
+export function saveVisionCache(db, hash, modelKey, result) {
+  run(
+    db,
+    `INSERT INTO vision_cache (sha256, model_key, result_json, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(sha256, model_key) DO UPDATE SET result_json = excluded.result_json, created_at = excluded.created_at`,
+    hash,
+    modelKey,
+    JSON.stringify(result),
+    now(),
+  );
 }
 
 export function listCandidates(db, { status, store, week, categoryPath } = {}) {

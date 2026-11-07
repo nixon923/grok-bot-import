@@ -453,9 +453,15 @@ async function callModel({ gemini, vertex, model, system, user }) {
   throw error;
 }
 
-export async function generateCopy({ candidate, brand, store, copyPrompts, pricing, gemini, vertex, model, forceStub, brandName }) {
+export async function generateCopy({ candidate, brand, store, copyPrompts, pricing, gemini, vertex, model, forceStub, brandName, alternativeIndex = 0 }) {
   const category = candidate.category || brand.category || 'Apparel';
   const bundle = buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing, brandName });
+  if (alternativeIndex > 0) {
+    bundle.listing = {
+      ...bundle.listing,
+      user: `${bundle.listing.user}\n\nThis is alternative ${alternativeIndex + 1}. Use a different title. Do not copy the keyword word for word.`,
+    };
+  }
   const stamp = (copy) => ({ ...copy, prompts_used: promptUse(bundle), brand_context: copy.brand_context || bundle.contextKey });
   const modelReady = Boolean(gemini?.apiKey || (vertex?.project && (vertex.apiKey || vertex.credentials)));
   if (forceStub || !modelReady) {

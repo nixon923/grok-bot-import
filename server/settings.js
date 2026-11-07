@@ -27,6 +27,10 @@ export function resolveModel(db) {
   return (process.env.GEMINI_MODEL || getSetting(db, 'gemini_model') || 'gemini-2.5-flash').trim();
 }
 
+export function resolveImageModel(db) {
+  return (process.env.GEMINI_IMAGE_MODEL || getSetting(db, 'gemini_image_model') || 'gemini-2.5-flash-image').trim();
+}
+
 export function resolveVertexProject(db) {
   const fromProject = (process.env.VERTEX_PROJECT || '').trim();
   if (fromProject) return { value: fromProject, source: 'env', env: 'VERTEX_PROJECT' };
@@ -114,6 +118,7 @@ export function presentSettings(db, req) {
     gemini_api_key_hint: gemini.source === 'settings' ? secretHint(gemini.value) : '',
     gemini_api_key_source: gemini.source,
     gemini_model: resolveModel(db),
+    gemini_image_model: resolveImageModel(db),
     vertex_connected: Boolean(vertex),
     vertex_mode: vertex?.mode || 'none',
     vertex_api_key_set: Boolean(vertexKey.value),
@@ -173,6 +178,11 @@ export function applySettings(db, body) {
     const model = String(body.gemini_model).trim();
     if (!/^[\w.-]+$/.test(model)) throw new Error('Model name has unsupported characters.');
     setSetting(db, 'gemini_model', model);
+  }
+  if (body.gemini_image_model != null && String(body.gemini_image_model).trim()) {
+    const model = String(body.gemini_image_model).trim();
+    if (!/^[\w.-]+$/.test(model)) throw new Error('Image model name has unsupported characters.');
+    setSetting(db, 'gemini_image_model', model);
   }
   if (body.vertex_project !== undefined) {
     const project = String(body.vertex_project || '').trim();

@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { dataDirectory, readMediaFile } from './media.js';
+import { applyKeepOverride } from './curate.js';
 import cors from 'cors';
 import express from 'express';
 import { keysMatch } from './crypto.js';
@@ -29,6 +31,7 @@ import {
   readBrand,
   readCopyPrompts,
   restoreCopyPrompt,
+  saveCandidateWork,
   saveSupplierCache,
   setCandidateStatus,
   toPublicCandidate,
@@ -40,7 +43,7 @@ import {
   updateStore,
 } from './db.js';
 import { docsHtml } from './docs.js';
-import { enqueueJob } from './jobs.js';
+import { enqueueJob, prepareCandidate } from './jobs.js';
 import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { generateCopy } from './copy.js';
@@ -89,6 +92,14 @@ export function createApp(db) {
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password'],
   }));
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/m/:token', (req, res) => {
+    const file = readMediaFile(dataDirectory(), req.params.token);
+    if (!file) return res.status(404).json({ error: 'Image not found.' });
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.type('image/jpeg');
+    res.sendFile(file);
+  });
 
   app.get('/health', (_req, res) => {
     res.json({
@@ -297,6 +308,42 @@ export function createApp(db) {
   api.post('/candidates', (req, res) => createHandler(db, req, res));
   api.post('/candidates/:id/approve', (req, res) => transition(db, req, res, 'approve'));
   api.post('/candidates/:id/reject', (req, res) => transition(db, req, res, 'reject'));
+  api.post('/candidates/:id/prepare', asyncRoute(async (req, res) => {
+    const result = await prepareCandidate(db, req.params.id);
+    if (!result) return res.status(404).json({ error: 'Candidate not found.' });
+    res.json({
+      candidate: presentCandidate(db, result.candidate),
+      notes: result.notes,
+      usage: result.usage,
+    });
+  }));
+  api.put('/candidates/:id/curation', (req, res) => {
+    try {
+      const current = getCandidate(db, req.params.id);
+      if (!current?.curation) return res.status(404).json({ error: 'Prepare images before changing the set.' });
+      const curation = applyKeepOverride(current.curation, String(req.body?.id || ''), req.body?.keep !== false);
+      const updated = saveCandidateWork(db, current.id, { curation });
+      res.json({ candidate: presentCandidate(db, updated) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.put('/candidates/:id/copy', (req, res) => {
+    const current = getCandidate(db, req.params.id);
+    const options = current?.copy_options;
+    if (!options?.runners_up?.length) return res.status(404).json({ error: 'No other copy to swap in.' });
+    const index = Number(req.body?.index);
+    if (!Number.isInteger(index) || index < 0 || index >= options.runners_up.length) {
+      return res.status(400).json({ error: 'Pick one of the saved titles.' });
+    }
+    const chosen = options.runners_up[index];
+    const runners = options.runners_up.slice();
+    runners[index] = options.chosen;
+    const updated = saveCandidateWork(db, current.id, {
+      copy_options: { ...options, pinned: true, chosen, runners_up: runners },
+    });
+    res.json({ candidate: presentCandidate(db, updated) });
+  });
   api.put('/candidates/:id', (req, res) => {
     try {
       if (!getCandidate(db, req.params.id)) return res.status(404).json({ error: 'Candidate not found.' });
@@ -669,6 +716,16 @@ function cleanStorePatch(body) {
   if (body.payment_fee_pct != null) patch.payment_fee_pct = bounded(body.payment_fee_pct, 0, 40, 'Card fee');
   if (body.payment_fee_fixed != null) patch.payment_fee_fixed = bounded(body.payment_fee_fixed, 0, 100, 'Fixed card fee');
   if (body.platform_fee_pct != null) patch.platform_fee_pct = bounded(body.platform_fee_pct, 0, 40, 'Platform fee');
+  if (body.listing_image_cap != null) {
+    const cap = Number(body.listing_image_cap);
+    if (!Number.isInteger(cap) || cap < 1 || cap > 24) throw new Error('Listing image cap must be a whole number from 1 to 24.');
+    patch.listing_image_cap = cap;
+  }
+  if (body.copy_candidates != null) {
+    const count = Number(body.copy_candidates);
+    if (!Number.isInteger(count) || count < 1 || count > 5) throw new Error('Copy alternatives must be a whole number from 1 to 5.');
+    patch.copy_candidates = count;
+  }
   if (body.inventory_qty != null) {
     const qty = Number(body.inventory_qty);
     if (!Number.isInteger(qty) || qty < 0 || qty > 100000) {

@@ -1,0 +1,241 @@
+import path from 'node:path';
+import { selectListingSet } from './curate.js';
+import { faceShouldBeHidden, runQaLoop } from './qaLoop.js';
+import { cropToFile, readImageSource, sha256 } from './media.js';
+import { resolveForCandidate } from './promptLibrary.js';
+
+function emptyUsage() {
+  return {
+    vision_calls: 0,
+    vision_cache_hits: 0,
+    image_generations: 0,
+    qa_calls: 0,
+    input_tokens: 0,
+    output_tokens: 0,
+  };
+}
+
+function addUsage(total, usage) {
+  total.input_tokens += Number(usage?.input_tokens) || 0;
+  total.output_tokens += Number(usage?.output_tokens) || 0;
+}
+
+export function supplierImageList(candidate) {
+  const list = Array.isArray(candidate.supplier_images) ? candidate.supplier_images.filter(Boolean) : [];
+  if (!list.length && candidate.supplier_image_url) list.push(candidate.supplier_image_url);
+  return [...new Set(list.map((url) => String(url)))].slice(0, 24);
+}
+
+export async function prepareListingImages({
+  db,
+  cache,
+  candidate,
+  store,
+  brandName,
+  dataDir,
+  client,
+  fetchImpl,
+}) {
+  const usage = emptyUsage();
+  const aspect = candidate.aspect_ratio || '4:5';
+  const cap = Number(store.listing_image_cap) || 7;
+  const urls = supplierImageList(candidate);
+  if (!urls.length) {
+    return {
+      image_status: '',
+      curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'empty' },
+      generation: { status: 'skipped', reasons: ['No supplier images.'] },
+      files: [],
+      usage,
+    };
+  }
+  if (!client) {
+    return {
+      image_status: candidate.generate_images ? 'needs_review' : '',
+      curation: {
+        kept: [],
+        dropped: [],
+        reference_id: '',
+        primary_variant: '',
+        cap,
+        status: 'skipped',
+        reason: 'No Gemini or Vertex vision model is configured. Scores were not invented.',
+      },
+      generation: candidate.generate_images
+        ? { status: 'needs_review', reasons: ['Generate images is on, but no image model is configured.'] }
+        : { status: 'rip', reasons: ['Generate images is off.'] },
+      files: [],
+      usage,
+    };
+  }
+
+  const loaded = [];
+  for (const url of urls) {
+    const source = await readImageSource(url, {
+      dataDir,
+      fetchImpl,
+      publicDir: path.join(process.cwd(), 'public'),
+    });
+    if (!source) continue;
+    const modelKey = `${client.source}:${client.visionModel}`;
+    const cached = cache?.get?.(source.sha256, modelKey) || null;
+    let verdict;
+    if (cached) {
+      verdict = cached;
+      usage.vision_cache_hits += 1;
+    } else {
+      verdict = await client.classify(source);
+      const { usage: callUsage, ...score } = verdict;
+      addUsage(usage, callUsage);
+      usage.vision_calls += 1;
+      cache?.set?.(source.sha256, modelKey, score);
+      verdict = score;
+    }
+    loaded.push({
+      id: source.sha256.slice(0, 12),
+      sha256: source.sha256,
+      url: source.url,
+      name: source.name,
+      bytes: source.bytes,
+      mime: source.mime,
+      ...verdict,
+    });
+  }
+
+  const decision = selectListingSet(loaded, { cap });
+  decision.status = 'scored';
+  decision.model = client.label;
+  const files = [];
+  for (const item of decision.kept) {
+    const cropped = await cropToFile(dataDir, item.bytes, { aspect, focus: item.product_box });
+    const file = {
+      id: item.id,
+      role: item.role,
+      reference: item.reference,
+      reasons: item.reasons,
+      variant: item.variant || '',
+      angle: item.angle,
+      token: cropped.token,
+      url: `/m/${cropped.token}`,
+      bytes: cropped.bytes,
+      mime: cropped.mime,
+      filename: `${item.role}-${item.id}.jpg`,
+      width: cropped.width,
+      height: cropped.height,
+      crop: cropped.crop,
+      original_sha256: item.sha256,
+      source_bytes: item.bytes,
+      source_mime: item.mime,
+    };
+    files.push(file);
+    item.url = file.url;
+    item.crop = cropped.crop;
+    delete item.bytes;
+  }
+  for (const item of decision.dropped) delete item.bytes;
+
+  let generation = { status: 'rip', reasons: ['Generate images is off. The curated supplier set is the listing.'] };
+  let imageStatus = files.length ? 'curated' : '';
+  if (candidate.generate_images) {
+    const resolved = resolveForCandidate(db, {
+      storeSlug: store.slug,
+      brandName,
+      categoryPath: candidate.category_path,
+      backgroundName: candidate.background_key,
+      aspectRatio: aspect,
+    });
+    const reference = files.find((file) => file.reference) || files[0];
+    if (!resolved.ok || !reference) {
+      imageStatus = 'needs_review';
+      generation = {
+        status: 'needs_review',
+        reasons: [resolved.ok ? 'No reference image survived curation.' : resolved.error],
+        prompt: resolved.prompt || '',
+      };
+    } else {
+      const loop = await runQaLoop({
+        prompt: resolved.prompt,
+        maxRetries: 2,
+        faceShouldBeCropped: faceShouldBeHidden(resolved.prompt),
+        generate: async (promptUsed) => {
+          usage.image_generations += 1;
+          const image = await client.generateImage({
+            prompt: promptUsed,
+            reference: { bytes: reference.source_bytes, mime: reference.source_mime },
+          });
+          addUsage(usage, image.usage);
+          return image;
+        },
+        review: async (image) => {
+          usage.qa_calls += 1;
+          const decisionQa = await client.reviewImage({
+            output: image,
+            reference: { bytes: reference.source_bytes, mime: reference.source_mime },
+            prompt: resolved.prompt,
+          });
+          addUsage(usage, decisionQa.usage);
+          return decisionQa;
+        },
+      });
+      if (loop.status === 'passed' && loop.image?.bytes) {
+        const stored = await cropToFile(dataDir, loop.image.bytes, { aspect, focus: null });
+        const generated = {
+          id: sha256(stored.bytes).slice(0, 12),
+          role: 'generated',
+          reference: false,
+          reasons: ['Generated image passed vision QA.'],
+          token: stored.token,
+          url: `/m/${stored.token}`,
+          bytes: stored.bytes,
+          mime: stored.mime,
+          filename: 'generated.jpg',
+          width: stored.width,
+          height: stored.height,
+        };
+        files.unshift(generated);
+        imageStatus = 'generated';
+        generation = {
+          status: 'passed',
+          reasons: [],
+          attempts: loop.attempts,
+          url: generated.url,
+          prompt: resolved.prompt,
+          model: client.label,
+          background: resolved.background,
+          source: resolved.source,
+        };
+      } else {
+        imageStatus = 'needs_review';
+        generation = {
+          status: 'needs_review',
+          reasons: loop.reasons,
+          attempts: loop.attempts,
+          prompt: resolved.prompt,
+          model: client.label,
+        };
+      }
+    }
+  }
+
+  const publicFiles = files.map((file) => {
+    const { bytes, source_bytes, source_mime, ...rest } = file;
+    return rest;
+  });
+  return {
+    image_status: imageStatus,
+    curation: {
+      ...decision,
+      kept: decision.kept.map(publicScore),
+      dropped: decision.dropped.map(publicScore),
+    },
+    generation,
+    files,
+    public_files: publicFiles,
+    usage,
+  };
+}
+
+function publicScore(item) {
+  const { bytes, ...rest } = item;
+  return rest;
+}

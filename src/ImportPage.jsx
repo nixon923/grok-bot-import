@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import { money } from './format.js';
+import { ImagePanel } from './ImagePanel.jsx';
 import { Banner } from './ui.jsx';
 
 const ASPECTS = ['1:1', '4:5', '3:4', '9:16', '16:9'];
@@ -275,6 +276,12 @@ export function PicksPage() {
       {help ? (
         <p className="key-help">Desktop: arrows or J/K move · Y import · N skip · G images · X select · Shift+A select visible · ? hide this</p>
       ) : null}
+      {focused ? (
+        <ImagePanel
+          row={focused}
+          onUpdated={(candidate) => setRows((current) => (current || []).map((item) => (item.id === candidate.id ? candidate : item)))}
+        />
+      ) : null}
       {rows === null ? <p className="muted">Loading picks…</p> : null}
       {rows && !visible.length ? <p className="empty">Nothing in this filter.</p> : null}
       <div className="picks">
@@ -303,8 +310,9 @@ export function PicksPage() {
                 {row.example ? <span className="pill example">Example</span> : null}
                 <span className="pill" data-status={row.status}>{row.status}</span>
               </div>
-              {row.supplier_image_url ? (
-                <img className="pick-shot" src={row.supplier_image_url} alt="" />
+              {row.image_status ? <span className="pill" data-status={row.image_status}>{row.image_status.replaceAll('_', ' ')}</span> : null}
+              {(row.generation?.url || row.curation?.kept?.[0]?.url || row.supplier_image_url) ? (
+                <img className="pick-shot" src={row.generation?.status === 'passed' ? row.generation.url : (row.curation?.kept?.find((item) => item.reference)?.url || row.curation?.kept?.[0]?.url || row.supplier_image_url)} alt="" />
               ) : (
                 <div className="pick-shot ph" aria-hidden="true">{(row.keyword_title || '?').slice(0, 1)}</div>
               )}

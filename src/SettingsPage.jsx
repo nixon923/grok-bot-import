@@ -19,6 +19,8 @@ function storeDraft(store) {
     payment_fee_fixed: store.payment_fee_fixed,
     platform_fee_pct: store.platform_fee_pct,
     inventory_qty: store.inventory_qty ?? 300,
+    listing_image_cap: store.listing_image_cap ?? 7,
+    copy_candidates: store.copy_candidates ?? 3,
     access_token: '',
     clear_access_token: false,
     access_token_set: store.access_token_set,
@@ -34,6 +36,7 @@ export function SettingsPage() {
   const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false, serviceAccount: false });
   const [tests, setTests] = useState({});
   const [model, setModel] = useState('gemini-2.5-flash');
+  const [imageModel, setImageModel] = useState('gemini-2.5-flash-image');
   const [project, setProject] = useState('');
   const [location, setLocation] = useState('us-central1');
   const [baseUrl, setBaseUrl] = useState('');
@@ -49,6 +52,7 @@ export function SettingsPage() {
     setDefaults(storeData.market_defaults);
     setDrafts(Object.fromEntries(storeData.stores.map((store) => [store.slug, storeDraft(store)])));
     setModel(settingsData.settings.gemini_model);
+    setImageModel(settingsData.settings.gemini_image_model || 'gemini-2.5-flash-image');
     setProject(settingsData.settings.vertex_project);
     setLocation(settingsData.settings.vertex_location);
     setBaseUrl(settingsData.settings.public_base_url || '');
@@ -71,6 +75,7 @@ export function SettingsPage() {
     setNotice('');
     const body = {
       gemini_model: model,
+      gemini_image_model: imageModel,
       vertex_project: project,
       vertex_location: location,
       public_base_url: baseUrl,
@@ -142,6 +147,8 @@ export function SettingsPage() {
       payment_fee_fixed: Number(draft.payment_fee_fixed),
       platform_fee_pct: Number(draft.platform_fee_pct),
       inventory_qty: Number(draft.inventory_qty),
+      listing_image_cap: Number(draft.listing_image_cap),
+      copy_candidates: Number(draft.copy_candidates),
     };
     if (draft.access_token) body.access_token = draft.access_token;
     if (draft.clear_access_token) body.clear_access_token = true;
@@ -270,6 +277,9 @@ export function SettingsPage() {
             <p className="muted">Listing and SEO text is edited on Copy. Order: Gemini, then Vertex, then a market template. A saved OpenAI key is kept with the other secrets and is not called.</p>
             <Field label="Gemini model">
               <input value={model} onChange={(event) => setModel(event.target.value)} />
+            </Field>
+            <Field label="Gemini image model" hint="Default gemini-2.5-flash-image. Used only when a card has Generate images on.">
+              <input value={imageModel} onChange={(event) => setImageModel(event.target.value)} />
             </Field>
             <Field
               label="Gemini API key"
@@ -427,6 +437,12 @@ export function SettingsPage() {
                   </Field>
                   <Field label="Platform fee %" hint="Extra percent of price. Default 0. Fees = price × (card% + platform%) + fixed.">
                     <input type="number" step="0.1" min="0" value={draft.platform_fee_pct} onChange={(event) => patchDraft(store.slug, { platform_fee_pct: event.target.value })} />
+                  </Field>
+                  <Field label="Listing image cap" hint="Curated supplier photos kept on the product. Default 7.">
+                    <input type="number" step="1" min="1" max="24" value={draft.listing_image_cap} onChange={(event) => patchDraft(store.slug, { listing_image_cap: event.target.value })} />
+                  </Field>
+                  <Field label="Copy alternatives" hint="Titles and descriptions written, then the best is kept. Default 3.">
+                    <input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => patchDraft(store.slug, { copy_candidates: event.target.value })} />
                   </Field>
                   <Field label="Inventory per variant" hint="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300.">
                     <input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => patchDraft(store.slug, { inventory_qty: event.target.value })} />

@@ -1,23 +1,44 @@
 import { generateCopy } from './copy.js';
+import { pickBestCopy } from './copyRank.js';
 import {
   appendJobLog,
   getCandidate,
   getJob,
   getStore,
+  getVisionCache,
   listActivePrompts,
   patchJob,
   readBrand,
   readCopyPrompts,
+  saveCandidateWork,
+  saveVisionCache,
   setCandidateStatus,
   takeProductName,
 } from './db.js';
-import { curateImages, generateImages, selectBestCopy } from './phase2.js';
+import { prepareListingImages } from './imagePipeline.js';
+import { bytesForToken } from './media.js';
 import { priceFor } from './pricing.js';
-import { resolveForCandidate } from './promptLibrary.js';
-import { resolveGemini, resolveModel, resolveVertex } from './settings.js';
+import { createMockClient, createModelClient } from './modelClient.js';
+import { resolveGemini, resolveImageModel, resolveModel, resolveVertex } from './settings.js';
 import { ALL_OOS_MESSAGE, buildProductPayload, planVariants, pushDraftProduct } from './shopify.js';
+import path from 'node:path';
 
 let chain = Promise.resolve();
+
+export async function prepareCandidate(db, candidateId) {
+  const candidate = getCandidate(db, candidateId);
+  if (!candidate) return null;
+  const store = getStore(db, candidate.store_slug);
+  if (!store) return null;
+  const notes = [];
+  const prepared = await runImages(db, {
+    candidate,
+    store,
+    brandName: '',
+    note: (message) => notes.push(message),
+  });
+  return { candidate: getCandidate(db, candidateId), notes, usage: prepared.usage };
+}
 
 export function enqueueJob(db, jobId) {
   chain = chain.then(() => runJob(db, jobId)).catch((error) => {
@@ -67,19 +88,50 @@ export async function runJob(db, jobId) {
       `Landed ${pricing.currency_symbol}${pricing.landed} → retail ${pricing.currency_symbol}${pricing.retail} (${pricing.margin_pct}% margin, VAT ${pricing.vat_pct}%)`,
     );
 
-    const copy = await generateCopy({
-      candidate,
-      brand,
-      store,
-      copyPrompts,
-      pricing,
-      gemini: resolveGemini(db),
-      vertex: resolveVertex(db),
-      model: resolveModel(db),
-      forceStub: false,
-      brandName: picked.name,
-    });
+    const pinned = candidate.copy_options?.pinned ? candidate.copy_options.chosen : null;
+    let copy;
+    let ranked = null;
+    if (pinned?.chosen_title) {
+      copy = pinned;
+      note('Using the copy the owner pinned.');
+    } else {
+      const copies = [];
+      const alternatives = Math.max(1, Math.min(5, Number(store.copy_candidates) || 3));
+      for (let index = 0; index < alternatives; index += 1) {
+        const next = await generateCopy({
+          candidate,
+          brand,
+          store,
+          copyPrompts,
+          pricing,
+          gemini: resolveGemini(db),
+          vertex: resolveVertex(db),
+          model: resolveModel(db),
+          forceStub: false,
+          brandName: picked.name,
+          alternativeIndex: index,
+        });
+        copies.push(next);
+        if (next.source === 'stub') break;
+      }
+      ranked = pickBestCopy(copies, { candidate, store });
+      copy = ranked.chosen?.copy || copies[0];
+      if (ranked.runners_up.length) note(`Copy best of ${copies.length}. Score ${ranked.chosen.score}. ${ranked.runners_up.length} runner-up${ranked.runners_up.length === 1 ? '' : 's'} kept.`);
+    }
     partial.copy = copy;
+    partial.copy_selection = ranked ? {
+      score: ranked.chosen.score,
+      breakdown: ranked.chosen.breakdown,
+      runners_up: ranked.runners_up.map((item) => ({
+        score: item.score,
+        breakdown: item.breakdown,
+        chosen_title: item.copy.chosen_title,
+        description_html: item.copy.description_html,
+        seo_title: item.copy.seo_title,
+        seo_description: item.copy.seo_description,
+        brand_name: item.copy.brand_name,
+      })),
+    } : { pinned: true };
     if (copy.source === 'stub' && !copy.fallback_reason) {
       note('No Gemini or Vertex key. Used the built-in template for this market.');
     } else if (copy.source === 'stub') {
@@ -89,61 +141,70 @@ export async function runJob(db, jobId) {
     }
 
     const imagePrompts = prompts.filter((p) => p.kind === 'image');
-    let resolvedPrompt = null;
-    if (candidate.generate_images) {
-      resolvedPrompt = resolveForCandidate(db, {
-        storeSlug: store.slug,
-        brandName: picked.name,
-        categoryPath: candidate.category_path,
-        backgroundName: candidate.background_key,
-        aspectRatio: candidate.aspect_ratio || brand.aspect_ratio || '1:1',
-      });
-      if (!resolvedPrompt.ok) note(resolvedPrompt.error, 'warn');
-      else {
-        note(`Image prompt ${resolvedPrompt.source} · ${resolvedPrompt.category_path}${resolvedPrompt.background ? ` · ${resolvedPrompt.background}` : ''}${resolvedPrompt.placeholder ? ' · placeholder, replace it on Prompts' : ''}`);
-      }
-      note('Image generation was requested. No image was generated in this phase. The supplier photo stays attached.');
-    } else {
-      note('Image generation off for this product.');
-    }
+    const prepared = await runImages(db, {
+      candidate,
+      store,
+      brandName: picked.name,
+      note,
+    });
     partial.image_plan = {
       requested: Boolean(candidate.generate_images),
-      resolved: resolvedPrompt,
-      curation: curateImages(),
-      generation: generateImages(),
+      curation: prepared.curation,
+      generation: prepared.generation,
+      usage: prepared.usage,
     };
-    partial.copy_selection = selectBestCopy();
+    partial.usage = prepared.usage;
     partial.image = {
-      source: 'supplier',
-      url: candidate.supplier_image_url || '',
-      note: candidate.generate_images
-        ? 'Image generation was requested. This phase keeps the supplier photo and does not call an image model.'
-        : candidate.supplier_image_url
-          ? 'Supplier photo stays attached. Image generation is off for this product.'
-          : 'No supplier image was provided.',
-      prompt: resolvedPrompt?.prompt || imagePrompts.map((p) => p.body).join('\n\n'),
+      source: prepared.files?.some((file) => file.role === 'generated') ? 'generated' : 'supplier',
+      url: prepared.files?.[0]?.url || candidate.supplier_image_url || '',
+      note: prepared.generation?.reasons?.[0] || prepared.curation?.reason || '',
+      prompt: prepared.generation?.prompt || imagePrompts.map((p) => p.body).join('\n\n'),
     };
+    if (prepared.usage) {
+      note(`Image cost: ${prepared.usage.vision_calls} vision calls, ${prepared.usage.vision_cache_hits} cache hits, ${prepared.usage.image_generations} generations, ${prepared.usage.qa_calls} QA passes, ${prepared.usage.input_tokens + prepared.usage.output_tokens} tokens.`);
+    }
     if (imagePrompts.length) note(`Image prompt loaded: ${imagePrompts.map((p) => p.name).join(', ')}`);
     if (copy.brand_context) note(`Brand context: ${copy.brand_context}`);
     partial.prompts = [
       ...prompts.map((p) => ({ id: p.id, kind: p.kind, name: p.name, store: p.store })),
-      ...(resolvedPrompt?.ok ? [{
-        id: `library:${resolvedPrompt.category_path}`,
+      ...(prepared.generation?.prompt ? [{
+        id: 'library:resolved',
         kind: 'image',
-        name: resolvedPrompt.category_path,
-        store: resolvedPrompt.source,
+        name: prepared.generation.source || 'resolved prompt',
+        store: null,
       }] : []),
       { id: 'listing', kind: 'listing', name: 'Listing', store: null },
       { id: 'seo', kind: 'seo', name: 'SEO title', store: null },
     ];
 
+    if (!pinned && ranked) {
+      saveCandidateWork(db, candidate.id, {
+        copy_options: {
+          pinned: false,
+          score: ranked.chosen?.score ?? null,
+          breakdown: ranked.chosen?.breakdown ?? null,
+          chosen: slimCopy(copy),
+          runners_up: partial.copy_selection.runners_up || [],
+        },
+      });
+    }
     const payload = buildProductPayload({ candidate, store, brand, copy, pricing });
+    if (prepared.files?.length) {
+      delete payload.product.images;
+      payload.uploadFiles = prepared.files.map((file) => ({
+        bytes: file.bytes,
+        mime: file.mime || 'image/jpeg',
+        filename: file.filename || `${file.role || 'image'}.jpg`,
+        alt: file.role || 'Product',
+        role: file.role,
+      }));
+    }
     partial.shopify_payload = payload.product;
     if (payload.truncated) note('Variant combinations exceeded 100. The draft keeps the first 100.', 'warn');
     if (payload.droppedOptions.length) {
       note(`Shopify allows 3 options. Dropped: ${payload.droppedOptions.join(', ')}.`, 'warn');
     }
-    if (payload.imageSkipped) {
+    if (!prepared.files?.length && payload.imageSkipped) {
       note('Supplier image is not a public http(s) URL, so the Shopify draft will not include it.', 'warn');
     }
     patchJob(db, jobId, { result: partial });
@@ -162,6 +223,8 @@ export async function runJob(db, jobId) {
       note('Shopify rejected metafields. The draft was created without them.', 'warn');
     }
     if (pushed.inventory_warning) note(pushed.inventory_warning, 'warn');
+    if (pushed.image_warning) note(pushed.image_warning, 'warn');
+    if (pushed.images_attached) note(`Uploaded ${pushed.images_attached} images to Shopify.`);
   } catch (error) {
     const message = safeError(error);
     note(message, 'error');
@@ -169,6 +232,103 @@ export async function runJob(db, jobId) {
     const current = candidate?.id ? getCandidate(db, candidate.id) : null;
     if (current && current.status !== 'rejected') setCandidateStatus(db, current.id, 'failed');
   }
+}
+
+function slimCopy(copy) {
+  return {
+    chosen_title: copy.chosen_title,
+    description_html: copy.description_html,
+    seo_title: copy.seo_title,
+    seo_description: copy.seo_description,
+    brand_name: copy.brand_name,
+    source: copy.source,
+  };
+}
+
+function dataDir() {
+  return process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data');
+}
+
+function modelClient(db) {
+  if ((process.env.MOAR_MODEL_MOCK || '').trim() === '1') return createMockClient();
+  return createModelClient({
+    gemini: resolveGemini(db),
+    vertex: resolveVertex(db),
+    visionModel: resolveModel(db),
+    imageModel: resolveImageModel(db),
+  });
+}
+
+function tokenFrom(url) {
+  const match = String(url || '').match(/\/m\/([a-f0-9]{20,64})/);
+  return match ? match[1] : '';
+}
+
+async function runImages(db, { candidate, store, brandName, note }) {
+  const dir = dataDir();
+  if (candidate.curation?.locked && (candidate.curation.kept || []).length) {
+    note('Using the image set the owner locked.');
+    const files = [];
+    if (candidate.generation?.status === 'passed' && candidate.generation.url) {
+      const bytes = bytesForToken(dir, tokenFrom(candidate.generation.url));
+      if (bytes) files.push({ role: 'generated', filename: 'generated.jpg', mime: 'image/jpeg', bytes, alt: 'Generated' });
+    }
+    for (const item of candidate.curation.kept) {
+      if (item.keep === false || !item.url) continue;
+      const bytes = bytesForToken(dir, tokenFrom(item.url));
+      if (!bytes) continue;
+      files.push({ role: item.role || 'image', filename: `${item.role || 'image'}.jpg`, mime: 'image/jpeg', bytes, alt: item.role || 'Product' });
+    }
+    return {
+      image_status: candidate.image_status,
+      curation: candidate.curation,
+      generation: candidate.generation,
+      files,
+      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
+    };
+  }
+  try {
+    const prepared = await prepareListingImages({
+      db,
+      cache: {
+        get: (hash, key) => getVisionCache(db, hash, key),
+        set: (hash, key, result) => saveVisionCache(db, hash, key, result),
+      },
+      candidate,
+      store,
+      brandName,
+      dataDir: dir,
+      client: modelClient(db),
+    });
+    if (prepared.curation?.status === 'skipped' && prepared.curation.reason) note(prepared.curation.reason, 'warn');
+    else if (prepared.curation?.kept) note(`Curated ${prepared.curation.kept.length} images. Dropped ${prepared.curation.dropped.length}.`);
+    if (prepared.generation?.status === 'passed') note('Generated image passed vision QA.');
+    else if (prepared.generation?.status === 'needs_review') note(`Image needs review. ${(prepared.generation.reasons || []).join(' ')}`, 'warn');
+    else if (prepared.generation?.status === 'rip') note('Rip mode: curated supplier images only.');
+    saveCandidateWork(db, candidate.id, {
+      image_status: prepared.image_status,
+      curation: prepared.curation,
+      generation: stripGeneration(prepared.generation),
+    });
+    return prepared;
+  } catch (error) {
+    note(`Image pipeline stopped. ${error.message}`, 'warn');
+    const generation = { status: 'needs_review', reasons: [String(error.message || error)] };
+    saveCandidateWork(db, candidate.id, { image_status: 'needs_review', generation });
+    return {
+      image_status: 'needs_review',
+      curation: candidate.curation,
+      generation,
+      files: [],
+      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
+    };
+  }
+}
+
+function stripGeneration(generation) {
+  if (!generation) return null;
+  const { image, ...rest } = generation;
+  return rest;
 }
 
 function safeError(error) {

@@ -186,7 +186,9 @@ fly deploy
 | `BOT_API_KEY` | Bearer token. If empty, the desk generates one and shows it in Settings. |
 | `ADMIN_PASSWORD` | If set, `/api` requires header `X-Admin-Password`. |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | First choice for copy. |
-| `GEMINI_MODEL` | Default `gemini-2.5-flash`. |
+| `GEMINI_MODEL` | Default `gemini-2.5-flash`. Also used to score supplier photos. |
+| `GEMINI_IMAGE_MODEL` | Default `gemini-2.5-flash-image`. Used only when a card has Generate images on. |
+| `MOAR_MODEL_MOCK` | Set to `1` for a local demo. Results are labeled Mock model and are not Gemini output. |
 | `VERTEX_API_KEY`, `VERTEX_PROJECT` or `VERTEX_PROJECT_ID`, `VERTEX_LOCATION` | Used when Gemini is unset. `VERTEX_PROJECT_ID` is the same project id some Vertex setups already export. |
 | `GOOGLE_APPLICATION_CREDENTIALS_JSON` | Vertex service-account JSON. Wins over the API key. You can paste the same JSON in Settings instead; it is encrypted in SQLite. |
 | `ENCRYPTION_KEY` | Encrypts tokens at rest. If you change it, paste tokens again. |

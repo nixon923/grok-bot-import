@@ -101,6 +101,12 @@ function flag(value) {
   return value === true || value === 1 || value === '1' || value === 'yes' || value === 'true';
 }
 
+function cleanUrlList(input) {
+  if (input == null || input === '') return [];
+  if (!Array.isArray(input)) throw new Error('supplier_images must be an array of URLs.');
+  return input.slice(0, 24).map((url, index) => httpUrl(url, { label: `supplier_images[${index}]`, allowPath: true })).filter(Boolean);
+}
+
 function stockInput(source) {
   if (source.variant_stock != null && source.variant_stock !== '') return source.variant_stock;
   if (!Array.isArray(source.variants) || !source.variants.length) return [];
@@ -132,6 +138,7 @@ export function optionalCandidateFields(body) {
     generate_images: flag(source.generate_images),
     background_key: text(source.background || source.background_key || '', { max: 80, label: 'background' }),
     variant_stock: cleanVariantStock(stockInput(source)),
+    supplier_images: cleanUrlList(source.supplier_images),
     aspect_ratio: aspect,
   };
 }
@@ -198,6 +205,7 @@ export function validateCandidateInput(body) {
     generate_images: extra.generate_images,
     background_key: extra.background_key,
     variant_stock: extra.variant_stock,
+    supplier_images: extra.supplier_images,
   };
 }
 
