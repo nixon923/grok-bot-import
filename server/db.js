@@ -17,6 +17,7 @@ import { pickRandomName, resolveNamePool } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 import { priceFor, beroasFor } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
+import { ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
 
 const SEED_STORES = [
   {
@@ -296,6 +297,7 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'listing_image_cap', 'INTEGER NOT NULL DEFAULT 7');
   ensureColumn(db, 'stores', 'copy_candidates', 'INTEGER NOT NULL DEFAULT 3');
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
+  ensureSpySchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -404,6 +406,7 @@ function seed(db) {
   failInterrupted(db);
   seedImageLibrary(db);
   seedExamples(db);
+  seedSpyWatchlist(db, { getSetting, setSetting, now });
 }
 
 function upgradeLegacyBrands(db) {

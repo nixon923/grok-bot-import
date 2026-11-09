@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 
 const LINKS = [
   ['picks', '01', 'Picks'],
-  ['prompts', '02', 'Prompts'],
-  ['copy', '03', 'Copy'],
-  ['brand', '04', 'Brand'],
-  ['settings', '05', 'Settings'],
+  ['spy', '02', 'Spy'],
+  ['prompts', '03', 'Prompts'],
+  ['copy', '04', 'Copy'],
+  ['brand', '05', 'Brand'],
+  ['settings', '06', 'Settings'],
 ];
 
 export function Shell({ section, children }) {
@@ -56,7 +57,7 @@ export function Shell({ section, children }) {
           </p>
         </div>
       </aside>
-      <main className={section === 'picks' ? 'wide' : ''}>{children}</main>
+      <main className={section === 'picks' || section === 'spy' ? 'wide' : ''}>{children}</main>
     </div>
   );
 }

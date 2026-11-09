@@ -183,6 +183,10 @@ fly deploy
 | --- | --- |
 | `PORT` | API port. Dev script pins the API to 4317 and the UI to 4318. |
 | `DATA_DIR` | SQLite directory. Default `./data`. |
+| `SPY_INTERVAL_HOURS` | How often the in-process Spy refresh runs. Default 24. |
+| `SPY_CONCURRENCY` | Stores fetched at once. Default 4. |
+| `SPY_DELAY_MS` | Pause between requests to one store. Default 400. |
+| `SPY_CRON` | Set to `0` to turn the daily Spy refresh off. |
 | `BOT_API_KEY` | Bearer token. If empty, the desk generates one and shows it in Settings. |
 | `ADMIN_PASSWORD` | If set, `/api` requires header `X-Admin-Password`. |
 | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | First choice for copy. |

@@ -184,6 +184,35 @@ export const openapi = {
         responses: { 202: { description: '{ job_id, status, store }' } },
       },
     },
+    '/bot/v1/spy/signals': {
+      get: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Spy signals since a timestamp. Season fw includes all-season.',
+        parameters: [
+          { name: 'since', in: 'query', schema: { type: 'string' } },
+          { name: 'cohort', in: 'query', schema: { type: 'string' } },
+          { name: 'season', in: 'query', schema: { type: 'string' } },
+        ],
+        responses: { 200: { description: 'Ranked signals' } },
+      },
+    },
+    '/bot/v1/spy/stores': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Add competitor domains',
+        responses: { 201: { description: 'Stores saved' } },
+      },
+    },
+    '/bot/v1/spy/approve': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Approve a spy product into a shop as a Picks candidate',
+        responses: { 201: { description: 'Candidate id' } },
+      },
+    },
     '/bot/v1/jobs/{id}': {
       get: {
         tags: ['bot'],

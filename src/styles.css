@@ -533,6 +533,24 @@ textarea { resize: vertical; }
 .pill[data-status="needs_review"] { background: #3a3424; color: var(--gold); }
 .pill[data-status="generated"] { background: #1c3b2e; color: #c9f3dc; }
 .pill[data-status="curated"] { background: #243044; color: #d5e4ff; }
+.spy-table { display: flex; flex-direction: column; gap: 6px; }
+.spy-row {
+  display: grid;
+  grid-template-columns: 0.8fr 1.1fr 1fr 0.9fr 0.6fr 0.6fr 1.1fr 1.2fr auto;
+  gap: 8px;
+  align-items: center;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+}
+.spy-row.head { background: transparent; border: 0; color: var(--soft); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+@media (max-width: 860px) {
+  .spy-row { grid-template-columns: 1fr 1fr; }
+  .spy-row.head { display: none; }
+}
 @media (max-width: 860px) {
   .picks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pick-filters { grid-template-columns: 1fr 1fr; }

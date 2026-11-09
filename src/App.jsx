@@ -5,9 +5,10 @@ import { CopyPage } from './CopyPage.jsx';
 import { PicksPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
+import { SpyPage } from './SpyPage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['picks', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['picks', 'spy', 'prompts', 'copy', 'brand', 'settings'];
 
 function readSection() {
   const hash = window.location.hash.replace('#', '').toLowerCase();
@@ -31,6 +32,7 @@ export function App() {
   useEffect(() => {
     const titles = {
       picks: 'Picks',
+      spy: 'Spy',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
@@ -96,6 +98,7 @@ export function App() {
   return (
     <Shell section={section}>
       {section === 'picks' && <PicksPage />}
+      {section === 'spy' && <SpyPage />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

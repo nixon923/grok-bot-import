@@ -1,6 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { dataDirectory, readMediaFile } from './media.js';
+import {
+  addSpyStores,
+  approveSpyProduct,
+  enqueueSpyRefresh,
+  listSpyFeed,
+  listSpySignals,
+  listSpyStores,
+  mondayOf,
+  parseStoreCsv,
+  setOwnStores,
+  setSpyProductStatus,
+  spyThumbPath,
+} from './spy/repo.js';
 import { applyKeepOverride } from './curate.js';
 import cors from 'cors';
 import express from 'express';
@@ -101,6 +114,14 @@ export function createApp(db) {
     res.sendFile(file);
   });
 
+  app.get('/spy-img/:token', (req, res) => {
+    const file = spyThumbPath(req.params.token);
+    if (!file) return res.status(404).json({ error: 'Thumbnail not found.' });
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.type('image/webp');
+    res.sendFile(file);
+  });
+
   app.get('/health', (_req, res) => {
     res.json({
       ok: true,
@@ -129,6 +150,39 @@ export function createApp(db) {
   bot.post('/candidates/:id/approve', (req, res) => transition(db, req, res, 'approve'));
   bot.post('/candidates/:id/reject', (req, res) => transition(db, req, res, 'reject'));
   bot.post('/jobs', (req, res) => createJobHandler(db, req, res));
+  bot.get('/spy/signals', (req, res) => {
+    const since = String(req.query.since || `${mondayOf()}T00:00:00.000Z`);
+    const season = String(req.query.season || 'fw');
+    res.json({
+      since,
+      season,
+      signals: listSpySignals(db, { since, cohort: String(req.query.cohort || ''), season }),
+    });
+  });
+  bot.post('/spy/stores', (req, res) => {
+    try {
+      const body = req.body || {};
+      const rows = Array.isArray(body.stores) ? body.stores : body.domain ? [body] : parseStoreCsv(body.csv || '');
+      if (!rows.length) return res.status(400).json({ error: 'Send a domain or stores.' });
+      const ids = addSpyStores(db, rows);
+      res.status(201).json({ ids, stores: listSpyStores(db).filter((store) => ids.includes(store.id)) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.post('/spy/approve', asyncRoute(async (req, res) => {
+    try {
+      const result = await approveSpyProduct(db, Number(req.body?.product_id), String(req.body?.store || 'adler-house'));
+      res.status(201).json({
+        product_id: result.product_id,
+        candidate_id: result.candidate.id,
+        store: result.candidate.store_slug,
+        idempotent: !result.created,
+      });
+    } catch (error) {
+      knownError(res, error);
+    }
+  }));
   bot.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
   app.use('/bot/v1', bot);
 
@@ -381,6 +435,65 @@ export function createApp(db) {
   });
   api.post('/jobs', (req, res) => createJobHandler(db, req, res));
   api.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  api.get('/spy/stores', (_req, res) => {
+    res.json({ stores: listSpyStores(db), monday: mondayOf() });
+  });
+  api.post('/spy/stores', (req, res) => {
+    try {
+      const body = req.body || {};
+      const rows = body.csv ? parseStoreCsv(body.csv) : (Array.isArray(body.stores) ? body.stores : [body]);
+      const ids = addSpyStores(db, rows);
+      res.status(201).json({ ids, stores: listSpyStores(db) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/spy/own', (req, res) => {
+    try {
+      res.json({ stores: setOwnStores(db, req.body?.enabled !== false) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/spy/stores/:id/refresh', asyncRoute(async (req, res) => {
+    try {
+      const result = await enqueueSpyRefresh(db, Number(req.params.id));
+      res.json(result);
+    } catch (error) {
+      knownError(res, error);
+    }
+  }));
+  api.get('/spy/feed', (req, res) => {
+    res.json({
+      products: listSpyFeed(db, {
+        store: req.query.store,
+        cohort: req.query.cohort,
+        audience: req.query.audience,
+        season: req.query.season || 'fw',
+        signal: req.query.signal,
+        from: req.query.from,
+        to: req.query.to,
+        week: req.query.week === '1',
+      }),
+      monday: mondayOf(),
+    });
+  });
+  api.post('/spy/products/:id/approve', asyncRoute(async (req, res) => {
+    try {
+      const result = await approveSpyProduct(db, Number(req.params.id), String(req.body?.store || 'adler-house'));
+      res.status(201).json({ candidate_id: result.candidate.id, store: result.candidate.store_slug });
+    } catch (error) {
+      knownError(res, error);
+    }
+  }));
+  api.post('/spy/products/:id/skip', (req, res) => {
+    try {
+      setSpyProductStatus(db, Number(req.params.id), 'skipped');
+      res.json({ ok: true });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   api.get('/settings', (req, res) => {
     res.json({ settings: presentSettings(db, req) });
   });
