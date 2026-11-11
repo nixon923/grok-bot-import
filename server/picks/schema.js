@@ -20,6 +20,8 @@ export function ensurePicksSchema(db) {
       image_url TEXT NOT NULL DEFAULT '',
       product_url TEXT NOT NULL DEFAULT '',
       cost_cny REAL,
+      list_price TEXT NOT NULL DEFAULT '',
+      list_currency TEXT NOT NULL DEFAULT '',
       score INTEGER NOT NULL DEFAULT 0,
       reasons_json TEXT NOT NULL DEFAULT '[]',
       season TEXT NOT NULL DEFAULT '',
@@ -42,4 +44,7 @@ export function ensurePicksSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_pick_items_week ON pick_items(week, store_slug, status);
   `);
+  const cols = db.prepare('PRAGMA table_info(pick_items)').all().map((col) => col.name);
+  if (!cols.includes('list_price')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_price TEXT NOT NULL DEFAULT ''`);
+  if (!cols.includes('list_currency')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_currency TEXT NOT NULL DEFAULT ''`);
 }

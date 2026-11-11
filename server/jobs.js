@@ -17,7 +17,7 @@ import {
 } from './db.js';
 import { prepareListingImages } from './imagePipeline.js';
 import { bytesForToken } from './media.js';
-import { priceFor } from './pricing.js';
+import { publishPricing } from './pricing.js';
 import { createMockClient, createModelClient } from './modelClient.js';
 import { resolveGemini, resolveImageModel, resolveModel, resolveVertex } from './settings.js';
 import { ALL_OOS_MESSAGE, buildProductPayload, planVariants, pushDraftProduct } from './shopify.js';
@@ -82,10 +82,10 @@ export async function runJob(db, jobId) {
     note('Copy prompts: Listing, SEO title');
     note(prompts.length ? `Image prompts: ${prompts.map((p) => p.name).join(', ')}` : 'Image prompts: none active');
 
-    const pricing = priceFor(candidate, store);
+    const pricing = publishPricing(candidate, store);
     partial.pricing = pricing;
     note(
-      `Landed ${pricing.currency_symbol}${pricing.landed} → retail ${pricing.currency_symbol}${pricing.retail} (${pricing.margin_pct}% margin, VAT ${pricing.vat_pct}%)`,
+      `Landed ${pricing.currency_symbol}${pricing.landed} → retail ${pricing.currency_symbol}${pricing.retail} (${pricing.cogs_pct}% COGS${pricing.launch ? ', launch' : ''}, VAT ${pricing.vat_pct}%)`,
     );
 
     const pinned = candidate.copy_options?.pinned ? candidate.copy_options.chosen : null;

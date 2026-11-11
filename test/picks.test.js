@@ -7,7 +7,7 @@ import { createApp } from '../server/app.js';
 import { getSetting, openDatabase, updateStore } from '../server/db.js';
 import { allocate, rankCandidates, scoreItem } from '../server/picks/engine.js';
 import { acceptPicks, addOverflow, ensureWeek, listPicks, requestMore, skipPick } from '../server/picks/repo.js';
-import { quoteOffer, equivalentCogsPct } from '../server/pricing.js';
+import { quoteOffer, equivalentCogsPct, publishPricing, priceFor } from '../server/pricing.js';
 import { patchStoreSettings } from '../server/storeSettings.js';
 
 const us = {
@@ -44,6 +44,32 @@ test('COGS percent price replaces margin, including launch, expiry, rounding, an
   assert.equal(Math.round((rounded.price % 1) * 100), 99);
   assert.equal(Math.round((rounded.compare_at % 1) * 100), 99);
   assert.ok(rounded.compare_at > rounded.price);
+});
+
+test('Shopify publish price follows the store COGS percent', () => {
+  const store = {
+    currency: 'USD',
+    currency_symbol: '$',
+    cny_per_currency: 7.2,
+    duty_pct: 0,
+    vat_pct: 0,
+    shipping_local: 8.5,
+    cogs_target_pct: 34,
+    price_ending: 'none',
+    price_floor: 0,
+    compare_at_multiplier: 0,
+  };
+  const now = new Date('2026-11-11T00:00:00Z');
+  const published = publishPricing({ cost_cny: 72, margin_pct: 10 }, store, now);
+  const quote = quoteOffer(72, store, now);
+  assert.equal(published.retail, quote.price);
+  assert.equal(published.cogs_pct, 34);
+  assert.notEqual(published.retail, priceFor({ cost_cny: 72, margin_pct: 10 }, store).retail);
+  const launchStore = { ...store, launch_cogs_pct: 50, launch_until: '2026-12-01' };
+  const launched = publishPricing({ cost_cny: 72, margin_pct: 55 }, launchStore, now);
+  assert.equal(launched.launch, true);
+  assert.equal(launched.retail, quoteOffer(72, launchStore, now).price);
+  assert.ok(launched.retail < published.retail);
 });
 
 test('scorer is deterministic and allocation keeps one store per market', () => {

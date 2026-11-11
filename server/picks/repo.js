@@ -40,7 +40,7 @@ function gather(db) {
     db,
     `SELECT p.id, p.title, p.handle, p.product_url, p.price, p.compare_at_price, p.image_url,
       p.class_season AS season, p.class_department AS department, p.first_seen_at, p.available,
-      p.store_id AS competitor_store_id
+      p.price, p.store_id AS competitor_store_id, s.currency AS list_currency
      FROM spy_products p
      JOIN spy_stores s ON s.id = p.store_id
      WHERE p.status != 'skipped' AND s.cohort != 'own'`,
@@ -51,6 +51,7 @@ function gather(db) {
     product_url: row.product_url,
     image_url: row.image_url,
     price: row.price,
+    list_currency: row.list_currency || '',
     compare_at_price: row.compare_at_price,
     season: row.season || 'evergreen',
     department: row.department || 'misc',
@@ -110,8 +111,8 @@ function persistAssigned(db, week, assigned, stamp) {
   const insert = db.prepare(
     `INSERT OR IGNORE INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      score, reasons_json, season, department, rank, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      list_price, list_currency, score, reasons_json, season, department, rank, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
   );
   const ensureWeek = db.prepare(
     `INSERT OR IGNORE INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, 0, ?, ?)`,
@@ -128,6 +129,8 @@ function persistAssigned(db, week, assigned, stamp) {
       row.item.image_url || '',
       row.item.product_url || '',
       row.item.cost_cny == null ? null : Number(row.item.cost_cny),
+      row.item.price == null ? '' : String(row.item.price),
+      row.item.list_currency || '',
       row.item.score,
       JSON.stringify(row.item.glyphs || []),
       row.item.season || '',
@@ -206,6 +209,8 @@ function presentItem(db, row) {
     rank: row.rank,
     status: row.status,
     candidate_id: row.candidate_id || '',
+    price: row.list_price || '',
+    price_currency: row.list_currency || store?.currency || '',
     cogs: quote?.cogs ?? null,
     suggested_price: quote?.price ?? null,
     currency: store?.currency || '',

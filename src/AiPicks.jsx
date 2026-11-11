@@ -85,7 +85,11 @@ export function AiPicks() {
               {item.image_url ? <img src={item.image_url} alt="" width="480" height="480" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}
             </span>
             <span className="prices">
-              {item.suggested_price != null ? <span>{money(item.suggested_price, item.currency)}</span> : null}
+              {item.cogs != null ? (
+                <span>COGS {money(item.cogs, item.currency)} → {money(item.suggested_price, item.currency)}</span>
+              ) : (
+                <span>{money(item.price, item.price_currency)}</span>
+              )}
               <span className="why">{(item.glyphs || []).slice(0, 2).map((glyph) => glyph.label).join(' · ')}</span>
             </span>
             <span className="meta">
@@ -121,6 +125,7 @@ function Ring({ value, max }) {
 }
 
 function money(amount, currency) {
+  if (amount === '' || amount == null) return '—';
   const value = Number(amount);
   if (!Number.isFinite(value)) return '—';
   try {

@@ -30,6 +30,15 @@ function StoreSheet({ store, onSaved, onError }) {
           compare_at_multiplier: Number(draft.compare_at_multiplier),
           pick_quota: Number(draft.pick_quota),
           pick_lead_weeks: Number(draft.pick_lead_weeks),
+          payment_fee_pct: Number(draft.payment_fee_pct),
+          payment_fee_fixed: Number(draft.payment_fee_fixed),
+          platform_fee_pct: Number(draft.platform_fee_pct),
+          listing_image_cap: Number(draft.listing_image_cap),
+          copy_candidates: Number(draft.copy_candidates),
+          inventory_qty: Number(draft.inventory_qty),
+          shopify_domain: draft.shopify_domain,
+          ...(draft.access_token.trim() ? { access_token: draft.access_token } : {}),
+          ...(draft.clear_access_token ? { clear_access_token: true } : {}),
         },
       });
       await onSaved();
@@ -43,22 +52,49 @@ function StoreSheet({ store, onSaved, onError }) {
   return (
     <fieldset className="sheet" id={`sheet-${store.slug}`}>
       <legend>{store.name}{store.launch_active ? ' · Launch' : ''}</legend>
+      <p className="sheet-group">Pricing</p>
       <div className="sheet-grid">
-        <label>Market<select value={draft.market} onChange={(event) => set('market', event.target.value)}>{['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}</select></label>
-        <label>Currency<select value={draft.currency} onChange={(event) => set('currency', event.target.value)}>{['USD', 'CAD', 'GBP', 'EUR'].map((code) => <option key={code}>{code}</option>)}</select></label>
-        <label>FX CNY<input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => set('cny_per_currency', event.target.value)} /></label>
-        <label>FX updated<input value={store.fx_updated_at || '—'} readOnly /></label>
-        <label>Shipping<input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => set('shipping_local', event.target.value)} /></label>
-        <label>Duty %<input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => set('duty_pct', event.target.value)} /></label>
-        <label>VAT %<input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => set('vat_pct', event.target.value)} /></label>
-        <label>COGS %<input type="number" step="0.1" min="5" max="80" value={draft.cogs_target_pct} onChange={(event) => set('cogs_target_pct', event.target.value)} /></label>
-        <label>Launch COGS %<input type="number" step="0.1" min="5" max="80" value={draft.launch_cogs_pct} placeholder="off" onChange={(event) => set('launch_cogs_pct', event.target.value)} /></label>
-        <label>Launch ends<input type="date" value={draft.launch_until} onChange={(event) => set('launch_until', event.target.value)} /></label>
-        <label>Floor<input type="number" step="0.01" min="0" value={draft.price_floor} onChange={(event) => set('price_floor', event.target.value)} /></label>
-        <label>Compare-at ×<input type="number" step="0.1" min="0" max="5" value={draft.compare_at_multiplier} onChange={(event) => set('compare_at_multiplier', event.target.value)} /></label>
-        <label>Weekly quota<input type="number" step="1" min="1" value={draft.pick_quota} onChange={(event) => set('pick_quota', event.target.value)} /></label>
-        <label>Lead weeks<input type="number" step="1" min="0" max="52" value={draft.pick_lead_weeks} onChange={(event) => set('pick_lead_weeks', event.target.value)} /></label>
+        <label title="Shop market">Market<select value={draft.market} onChange={(event) => set('market', event.target.value)}>{['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}</select></label>
+        <label title="Store currency">Currency<select value={draft.currency} onChange={(event) => set('currency', event.target.value)}>{['USD', 'CAD', 'GBP', 'EUR'].map((code) => <option key={code}>{code}</option>)}</select></label>
+        <label title="How many CNY buy one unit of the store currency. Manual. No live rate.">FX CNY<input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => set('cny_per_currency', event.target.value)} /></label>
+        <label title="Date the FX rate was last saved">FX updated<input value={store.fx_updated_at || '—'} readOnly /></label>
+        <label title="Landed shipping estimate in store currency">Shipping<input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => set('shipping_local', event.target.value)} /></label>
+        <label title="Percent of the converted product cost">Duty %<input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => set('duty_pct', event.target.value)} /></label>
+        <label title="Added inside the landed COGS percent">VAT %<input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => set('vat_pct', event.target.value)} /></label>
+        <label title="Target COGS as a percent of the selling price. 34 means price = landed / 0.34">COGS %<input type="number" step="0.1" min="5" max="80" value={draft.cogs_target_pct} onChange={(event) => set('cogs_target_pct', event.target.value)} /></label>
+        <label title="Higher percent, lower price, until the end date">Launch COGS %<input type="number" step="0.1" min="5" max="80" value={draft.launch_cogs_pct} placeholder="off" onChange={(event) => set('launch_cogs_pct', event.target.value)} /></label>
+        <label title="Launch pricing stops after this date">Launch ends<input type="date" value={draft.launch_until} onChange={(event) => set('launch_until', event.target.value)} /></label>
+        <label title="Suggested price will not go below this">Floor<input type="number" step="0.01" min="0" value={draft.price_floor} onChange={(event) => set('price_floor', event.target.value)} /></label>
+        <label title="0 is off. Above 1 sets compare-at">Compare-at ×<input type="number" step="0.1" min="0" max="5" value={draft.compare_at_multiplier} onChange={(event) => set('compare_at_multiplier', event.target.value)} /></label>
+        <label title="AI Picks per week before +50">Weekly quota<input type="number" step="1" min="1" value={draft.pick_quota} onChange={(event) => set('pick_quota', event.target.value)} /></label>
+        <label title="Weeks ahead. Next season can be labeled Ahead">Lead weeks<input type="number" step="1" min="0" max="52" value={draft.pick_lead_weeks} onChange={(event) => set('pick_lead_weeks', event.target.value)} /></label>
       </div>
+      <p className="sheet-group">Fees</p>
+      <div className="sheet-grid">
+        <label title="Percent of the selling price. Default 2.9">Card %<input type="number" step="0.1" min="0" value={draft.payment_fee_pct} onChange={(event) => set('payment_fee_pct', event.target.value)} /></label>
+        <label title="Fixed card fee in store currency. Default 0.30">Card fixed<input type="number" step="0.01" min="0" value={draft.payment_fee_fixed} onChange={(event) => set('payment_fee_fixed', event.target.value)} /></label>
+        <label title="Extra percent of price. Default 0">Platform %<input type="number" step="0.1" min="0" value={draft.platform_fee_pct} onChange={(event) => set('platform_fee_pct', event.target.value)} /></label>
+      </div>
+      <p className="sheet-group">Listing</p>
+      <div className="sheet-grid">
+        <label title="Curated supplier photos kept. Default 7">Image cap<input type="number" step="1" min="1" max="24" value={draft.listing_image_cap} onChange={(event) => set('listing_image_cap', event.target.value)} /></label>
+        <label title="Titles and descriptions written, then the best is kept. Default 3">Copy alts<input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => set('copy_candidates', event.target.value)} /></label>
+        <label title="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300">Inventory<input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => set('inventory_qty', event.target.value)} /></label>
+      </div>
+      <p className="sheet-group">Connection</p>
+      <div className="sheet-grid">
+        <label className="span-2" title="myshopify.com host, or the shop handle">Shopify domain<input value={draft.shopify_domain} placeholder="shop.myshopify.com" onChange={(event) => set('shopify_domain', event.target.value)} /></label>
+        <label className="span-2" title={store.access_token_set ? 'A token is saved. Leave blank to keep it. Needs write_products.' : 'Empty. Jobs fail clearly until this is set. The saved token is never shown.'}>
+          Admin token
+          <input type="password" autoComplete="off" value={draft.access_token} placeholder={store.access_token_set ? 'Saved' : 'Not set'} onChange={(event) => set('access_token', event.target.value)} />
+        </label>
+      </div>
+      {store.access_token_set ? (
+        <label className="check" title="Clears the saved token">
+          <input type="checkbox" checked={draft.clear_access_token} onChange={(event) => set('clear_access_token', event.target.checked)} />
+          Remove token
+        </label>
+      ) : null}
       <div className="sheet-row">
         <span>Ending</span>
         {['none', '.99', '.95', 'whole'].map((ending) => (
@@ -100,6 +136,15 @@ function sheetDraft(store) {
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
     pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
+    payment_fee_pct: store.payment_fee_pct,
+    payment_fee_fixed: store.payment_fee_fixed,
+    platform_fee_pct: store.platform_fee_pct,
+    listing_image_cap: store.listing_image_cap ?? 7,
+    copy_candidates: store.copy_candidates ?? 3,
+    inventory_qty: store.inventory_qty ?? 300,
+    shopify_domain: store.shopify_domain || '',
+    access_token: '',
+    clear_access_token: false,
   };
 }
 
@@ -521,34 +566,6 @@ export function SettingsPage() {
                   <div className="span-2">
                     <StoreSheet store={store} onSaved={load} onError={setError} />
                   </div>
-                  <Field label="Card fee %" hint="Percent of the selling price. Default 2.9.">
-                    <input type="number" step="0.1" min="0" value={draft.payment_fee_pct} onChange={(event) => patchDraft(store.slug, { payment_fee_pct: event.target.value })} />
-                  </Field>
-                  <Field label="Card fee fixed" hint="Added in this shop’s currency. Default 0.30.">
-                    <input type="number" step="0.01" min="0" value={draft.payment_fee_fixed} onChange={(event) => patchDraft(store.slug, { payment_fee_fixed: event.target.value })} />
-                  </Field>
-                  <Field label="Platform fee %" hint="Extra percent of price. Default 0. Fees = price × (card% + platform%) + fixed.">
-                    <input type="number" step="0.1" min="0" value={draft.platform_fee_pct} onChange={(event) => patchDraft(store.slug, { platform_fee_pct: event.target.value })} />
-                  </Field>
-                  <Field label="Listing image cap" hint="Curated supplier photos kept on the product. Default 7.">
-                    <input type="number" step="1" min="1" max="24" value={draft.listing_image_cap} onChange={(event) => patchDraft(store.slug, { listing_image_cap: event.target.value })} />
-                  </Field>
-                  <Field label="Copy alternatives" hint="Titles and descriptions written, then the best is kept. Default 3.">
-                    <input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => patchDraft(store.slug, { copy_candidates: event.target.value })} />
-                  </Field>
-                  <Field label="Inventory per variant" hint="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300.">
-                    <input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => patchDraft(store.slug, { inventory_qty: event.target.value })} />
-                  </Field>
-                  <Field label="Shopify domain" className="span-2" hint="myshopify.com host, or the shop handle.">
-                    <input value={draft.shopify_domain} placeholder="adler-house.myshopify.com" onChange={(event) => patchDraft(store.slug, { shopify_domain: event.target.value })} />
-                  </Field>
-                  <Field
-                    label="Admin API access token"
-                    className="span-2"
-                    hint={draft.access_token_set ? 'A token is saved. Leave blank to keep it. Needs write_products.' : 'Empty. Jobs will fail clearly until this is set.'}
-                  >
-                    <input type="password" autoComplete="off" value={draft.access_token} onChange={(event) => patchDraft(store.slug, { access_token: event.target.value })} />
-                  </Field>
                 </div>
                 <div className="actions">
                   <button
@@ -570,12 +587,6 @@ export function SettingsPage() {
                   >
                     Use {draft.market} defaults
                   </button>
-                  {draft.access_token_set ? (
-                    <label className="check">
-                      <input type="checkbox" checked={draft.clear_access_token} onChange={(event) => patchDraft(store.slug, { clear_access_token: event.target.checked })} />
-                      Remove token
-                    </label>
-                  ) : null}
                   <button className="btn" type="submit" disabled={busy === store.slug}>Save {store.name}</button>
                 </div>
               </form>

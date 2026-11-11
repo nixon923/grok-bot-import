@@ -158,6 +158,24 @@ export function quoteOffer(costCny, store = {}, now = new Date()) {
   };
 }
 
+// What the Shopify draft is priced at. COGS % (or launch COGS % while it
+// is active) is the only per-store driver. Candidate margin is not used.
+export function publishPricing(candidate, store, now = new Date()) {
+  const quote = quoteOffer(candidate?.cost_cny, store, now);
+  return {
+    currency: store.currency,
+    currency_symbol: store.currency_symbol || '',
+    cny_per_currency: Number(store.cny_per_currency) || 0,
+    landed: quote.cogs,
+    retail: quote.price,
+    compare_at: quote.compare_at,
+    cogs_pct: quote.cogs_pct,
+    launch: quote.launch,
+    vat_pct: clampPct(store.vat_pct),
+    margin_pct: null,
+  };
+}
+
 export function beroasFor({ price, cogs, store }) {
   const selling = money(price);
   const landed = money(Math.max(0, Number(cogs) || 0));

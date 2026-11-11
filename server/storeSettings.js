@@ -1,5 +1,6 @@
 import { getStore, updateStore } from './db.js';
 import { CURRENCIES, MARKET_CODES } from './markets.js';
+import { normalizeShopDomain } from './shopify.js';
 
 const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
@@ -77,6 +78,18 @@ export function validateStoreSettings(body = {}) {
   }
   if (body.pick_quota != null) patch.pick_quota = Math.round(num(body.pick_quota, 1, 2000, 'Weekly quota'));
   if (body.pick_lead_weeks != null) patch.pick_lead_weeks = Math.round(num(body.pick_lead_weeks, 0, 52, 'Lead weeks'));
+  if (body.payment_fee_pct != null) patch.payment_fee_pct = num(body.payment_fee_pct, 0, 40, 'Card fee');
+  if (body.payment_fee_fixed != null) patch.payment_fee_fixed = num(body.payment_fee_fixed, 0, 100, 'Card fee fixed');
+  if (body.platform_fee_pct != null) patch.platform_fee_pct = num(body.platform_fee_pct, 0, 40, 'Platform fee');
+  if (body.listing_image_cap != null) patch.listing_image_cap = Math.round(num(body.listing_image_cap, 1, 24, 'Image cap'));
+  if (body.copy_candidates != null) patch.copy_candidates = Math.round(num(body.copy_candidates, 1, 5, 'Copy alternatives'));
+  if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
+  if (body.shopify_domain != null) {
+    const raw = String(body.shopify_domain).trim();
+    patch.shopify_domain = raw ? normalizeShopDomain(raw) : '';
+  }
+  if (body.access_token != null && String(body.access_token).trim()) patch.access_token = String(body.access_token).trim();
+  if (body.clear_access_token) patch.clear_access_token = true;
   if (body.pick_departments != null) {
     const list = Array.isArray(body.pick_departments) ? body.pick_departments : String(body.pick_departments).split(',');
     const clean = [...new Set(list.map((item) => String(item).trim().toLowerCase()).filter(Boolean))];

@@ -173,6 +173,7 @@ export function buildProductPayload({ candidate, store, brand, copy, pricing }) 
   const variants = plan.variants.map((combo, index) => {
     const variant = {
       price,
+      ...(pricing.compare_at ? { compare_at_price: Number(pricing.compare_at).toFixed(2) } : {}),
       sku: `${store.slug}-${String(candidate.id).slice(-4)}-${index + 1}`.slice(0, 40),
       inventory_management: 'shopify',
       inventory_policy: 'deny',
