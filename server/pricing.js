@@ -83,6 +83,81 @@ export function feesOnPrice(price, store) {
 
 // Break-even ROAS = price / (price - COGS - fees).
 // Null when the price does not cover landed cost and fees.
+// Target COGS as a percent of the selling price.
+// 34 means price = landed / 0.34. A higher percent is a lower price.
+// Equivalent to the old margin when VAT is in the customer price:
+// cogs% = (1 - margin) / (1 + VAT).
+export function equivalentCogsPct({ marginPct = 55, vatPct = 0 } = {}) {
+  let margin = Number(marginPct);
+  if (!Number.isFinite(margin)) margin = 55;
+  margin = Math.min(90, Math.max(0, margin));
+  const vat = clampPct(vatPct);
+  const ratio = (1 - margin / 100) / (1 + vat / 100);
+  return Math.round(ratio * 1000) / 10;
+}
+
+export function landedCogs(costCny, store = {}) {
+  const rate = Number(store.cny_per_currency);
+  const fx = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  const product = Math.max(0, Number(costCny) || 0) / fx;
+  const duty = product * (clampPct(store.duty_pct) / 100);
+  const shipping = Math.max(0, Number(store.shipping_local) || 0);
+  return money(product + duty + shipping);
+}
+
+function clampCogsPct(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 5 || n > 80) return fallback;
+  return n;
+}
+
+export function activeCogsPct(store = {}, now = new Date()) {
+  const normal = clampCogsPct(store.cogs_target_pct, equivalentCogsPct({ vatPct: store.vat_pct }));
+  const launch = Number(store.launch_cogs_pct);
+  const until = String(store.launch_until || '').slice(0, 10);
+  const today = (now instanceof Date ? now : new Date(now)).toISOString().slice(0, 10);
+  if (Number.isFinite(launch) && launch >= 5 && launch <= 80 && /^\d{4}-\d{2}-\d{2}$/.test(until) && until >= today) {
+    return { pct: launch, launch: true, until };
+  }
+  return { pct: normal, launch: false, until: until || '' };
+}
+
+export function charmPrice(price, ending) {
+  const n = Number(price);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (ending === 'whole') return Math.max(1, Math.round(n));
+  if (ending === '.99' || ending === '.95') {
+    const tail = ending === '.99' ? 0.99 : 0.95;
+    let dollars = Math.floor(n);
+    let next = Math.round((dollars + tail) * 100) / 100;
+    if (next + 0.001 < n) next = Math.round((dollars + 1 + tail) * 100) / 100;
+    return next;
+  }
+  return money(n);
+}
+
+// Suggested price for Finds and AI Picks. Does not call priceFor.
+export function quoteOffer(costCny, store = {}, now = new Date()) {
+  const landed = landedCogs(costCny, store);
+  if (!(landed > 0)) {
+    return { cogs: 0, price: null, compare_at: null, cogs_pct: null, launch: false };
+  }
+  const active = activeCogsPct(store, now);
+  let price = charmPrice(landed / (active.pct / 100), store.price_ending || 'none');
+  const floor = Math.max(0, Number(store.price_floor) || 0);
+  if (floor > 0 && price < floor) price = charmPrice(floor, store.price_ending || 'none');
+  if (floor > 0 && price < floor) price = money(floor);
+  const mult = Number(store.compare_at_multiplier);
+  const compare = Number.isFinite(mult) && mult > 1 ? charmPrice(price * mult, store.price_ending || 'none') : null;
+  return {
+    cogs: landed,
+    price: money(price),
+    compare_at: compare,
+    cogs_pct: active.pct,
+    launch: active.launch,
+  };
+}
+
 export function beroasFor({ price, cogs, store }) {
   const selling = money(price);
   const landed = money(Math.max(0, Number(cogs) || 0));

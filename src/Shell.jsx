@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 const LINKS = [
   ['spy', 'Spy', 'radar'],
   ['finds', 'Finds', 'spark'],
+  ['mine', 'My Feeds', 'home'],
   ['picks', 'Picks', 'check'],
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
@@ -13,8 +14,8 @@ const LINKS = [
 const TABS = [
   ['spy', 'Spy'],
   ['finds', 'Finds'],
+  ['mine', 'Mine'],
   ['picks', 'Picks'],
-  ['settings', 'Settings'],
 ];
 
 function storedNav() {
@@ -30,7 +31,7 @@ function storedNav() {
 export function Shell({ section, children }) {
   const saved = storedNav();
   const userSet = useRef(saved != null);
-  const [open, setOpen] = useState(saved ?? section !== 'spy');
+  const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
@@ -40,7 +41,7 @@ export function Shell({ section, children }) {
   const mod = mac ? '⌘' : 'Ctrl';
 
   useEffect(() => {
-    if (!userSet.current) setOpen(section !== 'spy');
+    if (!userSet.current) setOpen(section !== 'spy' && section !== 'mine');
     setDrawer(false);
   }, [section]);
 
@@ -141,7 +142,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={section === 'picks' || section === 'spy' || section === 'finds' ? 'wide' : ''}>{children}</main>
+        <main className={section === 'picks' || section === 'spy' || section === 'finds' || section === 'mine' ? 'wide' : ''}>{children}</main>
       </div>
       <nav className="tabbar" aria-label="Primary">
         {TABS.map(([id, label]) => (
@@ -206,6 +207,7 @@ function Icon({ name }) {
     check: 'M3 8.2l3.2 3.2L13 4.6',
     frame: 'M2.5 5.2V3.2h2M13.5 5.2V3.2h-2M2.5 10.8v2h2M13.5 10.8v2h-2',
     lines: 'M3 4.5h10M3 8h7.5M3 11.5h10',
+    home: 'M3 7.2L8 3.2l5 4V13H9.5V9.5h-3V13H3V7.2z',
     mark: 'M8 2.2l1.6 3.4 3.7.4-2.8 2.5.8 3.6L8 10.3 4.7 12.1l.8-3.6L2.7 6l3.7-.4L8 2.2z',
     gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
   };

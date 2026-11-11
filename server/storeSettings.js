@@ -1,0 +1,102 @@
+import { getStore, updateStore } from './db.js';
+import { CURRENCIES, MARKET_CODES } from './markets.js';
+
+const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
+const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
+
+export function publicSettings(store) {
+  return {
+    slug: store.slug,
+    name: store.name,
+    market: store.market,
+    currency: store.currency,
+    currency_symbol: store.currency_symbol,
+    cny_per_currency: store.cny_per_currency,
+    fx_updated_at: store.fx_updated_at || '',
+    shipping_local: store.shipping_local,
+    duty_pct: store.duty_pct,
+    vat_pct: store.vat_pct,
+    cogs_target_pct: store.cogs_target_pct,
+    launch_cogs_pct: store.launch_cogs_pct,
+    launch_until: store.launch_until || '',
+    launch_active: Boolean(store.launch_cogs_pct) && String(store.launch_until || '') >= new Date().toISOString().slice(0, 10),
+    price_ending: store.price_ending || 'none',
+    price_floor: store.price_floor || 0,
+    compare_at_multiplier: store.compare_at_multiplier || 0,
+    pick_quota: store.pick_quota || 100,
+    pick_lead_weeks: store.pick_lead_weeks ?? 12,
+    pick_departments: store.pick_departments || DEPARTMENTS,
+  };
+}
+
+function num(value, min, max, label) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) throw new Error(`${label} must be between ${min} and ${max}.`);
+  return n;
+}
+
+export function validateStoreSettings(body = {}) {
+  const patch = {};
+  if (body.market != null) {
+    const market = String(body.market).trim().toUpperCase();
+    if (!MARKET_CODES.includes(market)) throw new Error('market must be US, CA, UK, or DE.');
+    patch.market = market;
+  }
+  if (body.currency != null) {
+    const currency = String(body.currency).trim().toUpperCase();
+    if (!CURRENCIES.includes(currency)) throw new Error('currency must be USD, CAD, GBP, or EUR.');
+    patch.currency = currency;
+  }
+  if (body.currency_symbol != null) {
+    const symbol = String(body.currency_symbol).trim();
+    if (!symbol || symbol.length > 4) throw new Error('Currency symbol is required (max 4).');
+    patch.currency_symbol = symbol;
+  }
+  if (body.cny_per_currency != null) patch.cny_per_currency = num(body.cny_per_currency, 0.01, 1000, 'FX rate');
+  if (body.shipping_local != null) patch.shipping_local = num(body.shipping_local, 0, 100000, 'Shipping estimate');
+  if (body.duty_pct != null) patch.duty_pct = num(body.duty_pct, 0, 100, 'Duty');
+  if (body.vat_pct != null) patch.vat_pct = num(body.vat_pct, 0, 100, 'VAT');
+  if (body.cogs_target_pct != null) patch.cogs_target_pct = num(body.cogs_target_pct, 5, 80, 'COGS %');
+  if (body.launch_cogs_pct === '' || body.launch_cogs_pct === null) patch.launch_cogs_pct = null;
+  else if (body.launch_cogs_pct != null) patch.launch_cogs_pct = num(body.launch_cogs_pct, 5, 80, 'Launch COGS %');
+  if (body.launch_until != null) {
+    const until = String(body.launch_until || '').slice(0, 10);
+    if (until && !/^\d{4}-\d{2}-\d{2}$/.test(until)) throw new Error('Launch end must be a YYYY-MM-DD date.');
+    patch.launch_until = until;
+  }
+  if (body.price_ending != null) {
+    const ending = String(body.price_ending);
+    if (!ENDINGS.has(ending)) throw new Error('Price ending must be none, .99, .95, or whole.');
+    patch.price_ending = ending;
+  }
+  if (body.price_floor != null) patch.price_floor = num(body.price_floor, 0, 100000, 'Price floor');
+  if (body.compare_at_multiplier != null) {
+    const mult = num(body.compare_at_multiplier, 0, 5, 'Compare-at multiplier');
+    if (mult > 0 && mult <= 1) throw new Error('Compare-at multiplier must be 0 (off) or greater than 1.');
+    patch.compare_at_multiplier = mult;
+  }
+  if (body.pick_quota != null) patch.pick_quota = Math.round(num(body.pick_quota, 1, 2000, 'Weekly quota'));
+  if (body.pick_lead_weeks != null) patch.pick_lead_weeks = Math.round(num(body.pick_lead_weeks, 0, 52, 'Lead weeks'));
+  if (body.pick_departments != null) {
+    const list = Array.isArray(body.pick_departments) ? body.pick_departments : String(body.pick_departments).split(',');
+    const clean = [...new Set(list.map((item) => String(item).trim().toLowerCase()).filter(Boolean))];
+    if (!clean.length || clean.some((item) => !DEPARTMENTS.includes(item))) {
+      throw new Error('Departments must be women, men, home, or misc.');
+    }
+    patch.pick_departments = clean;
+  }
+  return patch;
+}
+
+export function readStoreSettings(db, slug) {
+  const store = getStore(db, slug);
+  if (!store) return null;
+  return publicSettings(store);
+}
+
+export function patchStoreSettings(db, slug, body) {
+  const patch = validateStoreSettings(body || {});
+  const updated = updateStore(db, slug, patch);
+  if (!updated) return null;
+  return publicSettings(updated);
+}

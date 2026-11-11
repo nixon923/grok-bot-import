@@ -5,11 +5,12 @@ import { CopyPage } from './CopyPage.jsx';
 import { PicksPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { FindsPage } from './FindsPage.jsx';
+import { MyFeeds } from './MyFeeds.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['picks', 'spy', 'finds', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['picks', 'spy', 'finds', 'mine', 'prompts', 'copy', 'brand', 'settings'];
 
 function readSection() {
   const hash = window.location.hash.replace('#', '').toLowerCase();
@@ -35,6 +36,7 @@ export function App() {
       picks: 'Picks',
       spy: 'Spy',
       finds: 'Finds',
+      mine: 'My Feeds',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
@@ -102,6 +104,7 @@ export function App() {
       {section === 'picks' && <PicksPage />}
       {section === 'spy' && <SpyPage />}
       {section === 'finds' && <FindsPage />}
+      {section === 'mine' && <MyFeeds />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

@@ -7,7 +7,7 @@ export function FindsPage() {
   const [finds, setFinds] = useState(null);
   const [suppliers, setSuppliers] = useState([]);
   const [shops, setShops] = useState([]);
-  const [shop, setShop] = useState('adler-house');
+  const [shop, setShop] = useState('adler-bay');
   const [url, setUrl] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -18,7 +18,7 @@ export function FindsPage() {
 
   async function load() {
     const [findData, supplierData, shopData] = await Promise.all([
-      api('/api/spy/finds'),
+      api(`/api/spy/finds?store=${encodeURIComponent(shop)}`),
       api('/api/spy/suppliers'),
       api('/api/stores'),
     ]);
@@ -30,7 +30,8 @@ export function FindsPage() {
 
   useEffect(() => {
     load().catch((err) => setError(err.message));
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shop]);
 
   return (
     <div className="hub-page">
@@ -45,8 +46,8 @@ export function FindsPage() {
             label="Into"
             ariaLabel="Target shop"
             value={shop}
-            options={shops.map((item) => ({ value: item.slug, label: item.name }))}
-            onChange={setShop}
+            options={shops.map((item) => ({ value: item.slug, label: `${item.name}${item.launch_active ? ' · Launch' : ''}` }))}
+            onChange={(next) => { setShop(next); }}
           />
           <Density value={density} onChange={setDensity} />
           <button className="pop-btn" type="button" aria-pressed={rail} onClick={() => setRail((open) => !open)}>Suppliers</button>
@@ -69,7 +70,8 @@ export function FindsPage() {
                       : <span className="ph" />}
                   </span>
                   <span className="prices">
-                    <span>{cny(find.price_cny)}</span>
+                    <span>COGS {money(find.cogs, find.currency)}</span>
+                    <span>→ {money(find.suggested_price, find.currency)}</span>
                   </span>
                   <span className="meta">
                     <span>{find.title}</span>
@@ -168,12 +170,14 @@ function Check() {
   );
 }
 
-function cny(amount) {
+function money(amount, currency) {
   const value = Number(amount);
   if (!Number.isFinite(value)) return '—';
+  const code = currency && /^[A-Z]{3}$/.test(currency) ? currency : '';
+  if (!code) return value.toFixed(2);
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: 'CNY' }).format(value);
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code }).format(value);
   } catch {
-    return `CNY ${value.toFixed(2)}`;
+    return `${code} ${value.toFixed(2)}`;
   }
 }

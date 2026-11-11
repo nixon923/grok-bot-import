@@ -15,9 +15,10 @@ import { EXAMPLE_CANDIDATES } from './examples.js';
 import { defaultBrand, MARKETS } from './markets.js';
 import { pickRandomName, resolveNamePool } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
-import { priceFor, beroasFor } from './pricing.js';
+import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
+import { ensurePicksSchema } from './picks/schema.js';
 
 const SEED_STORES = [
   {
@@ -296,13 +297,31 @@ function migrate(db) {
   ensureColumn(db, 'candidates', 'copy_options_json', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'listing_image_cap', 'INTEGER NOT NULL DEFAULT 7');
   ensureColumn(db, 'stores', 'copy_candidates', 'INTEGER NOT NULL DEFAULT 3');
+  const addedCogs = ensureColumn(db, 'stores', 'cogs_target_pct', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'stores', 'launch_cogs_pct', 'REAL');
+  ensureColumn(db, 'stores', 'launch_until', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'price_ending', "TEXT NOT NULL DEFAULT 'none'");
+  ensureColumn(db, 'stores', 'price_floor', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'stores', 'compare_at_multiplier', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn(db, 'stores', 'fx_updated_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'pick_quota', 'INTEGER NOT NULL DEFAULT 100');
+  ensureColumn(db, 'stores', 'pick_lead_weeks', 'INTEGER NOT NULL DEFAULT 12');
+  ensureColumn(db, 'stores', 'pick_departments', `TEXT NOT NULL DEFAULT '["women","men","home","misc"]'`);
+  if (addedCogs) {
+    for (const row of all(db, 'SELECT slug, vat_pct FROM stores')) {
+      run(db, 'UPDATE stores SET cogs_target_pct = ? WHERE slug = ?', equivalentCogsPct({ marginPct: 55, vatPct: row.vat_pct }), row.slug);
+    }
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
+  ensurePicksSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
   const cols = all(db, `PRAGMA table_info(${table})`).map((col) => col.name);
-  if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  if (cols.includes(column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
 }
 
 function collapseDuplicateCandidates(db) {
@@ -524,6 +543,16 @@ function hydrateStore(row) {
     inventory_qty: row.inventory_qty,
     listing_image_cap: row.listing_image_cap ?? 7,
     copy_candidates: row.copy_candidates ?? 3,
+    cogs_target_pct: row.cogs_target_pct || equivalentCogsPct({ vatPct: row.vat_pct }),
+    launch_cogs_pct: row.launch_cogs_pct,
+    launch_until: row.launch_until || '',
+    price_ending: row.price_ending || 'none',
+    price_floor: row.price_floor || 0,
+    compare_at_multiplier: row.compare_at_multiplier || 0,
+    fx_updated_at: row.fx_updated_at || '',
+    pick_quota: row.pick_quota || 100,
+    pick_lead_weeks: row.pick_lead_weeks ?? 12,
+    pick_departments: parseJson(row.pick_departments, ['women', 'men', 'home', 'misc']),
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -552,7 +581,24 @@ export function toPublicStore(store) {
     inventory_qty: store.inventory_qty ?? 300,
     listing_image_cap: store.listing_image_cap ?? 7,
     copy_candidates: store.copy_candidates ?? 3,
+    cogs_target_pct: store.cogs_target_pct,
+    launch_cogs_pct: store.launch_cogs_pct,
+    launch_until: store.launch_until || '',
+    launch_active: activeLaunch(store),
+    price_ending: store.price_ending || 'none',
+    price_floor: store.price_floor || 0,
+    compare_at_multiplier: store.compare_at_multiplier || 0,
+    fx_updated_at: store.fx_updated_at || '',
+    pick_quota: store.pick_quota || 100,
+    pick_lead_weeks: store.pick_lead_weeks ?? 12,
+    pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
   };
+}
+
+function activeLaunch(store) {
+  const until = String(store.launch_until || '').slice(0, 10);
+  const today = new Date().toISOString().slice(0, 10);
+  return Boolean(store.launch_cogs_pct) && /^\d{4}-\d{2}-\d{2}$/.test(until) && until >= today;
 }
 
 export function listStores(db) {
@@ -590,6 +636,13 @@ export function createStore(db, { slug, name, market }) {
       stamp,
       stamp,
     );
+    run(
+      db,
+      'UPDATE stores SET cogs_target_pct = ?, fx_updated_at = ? WHERE slug = ?',
+      equivalentCogsPct({ marginPct: 55, vatPct: economics.vat_pct }),
+      stamp.slice(0, 10),
+      slug,
+    );
     saveBrand(db, slug, brand, stamp);
     db.exec('COMMIT');
   } catch (error) {
@@ -620,8 +673,18 @@ export function updateStore(db, slug, patch) {
     inventory_qty: patch.inventory_qty ?? current.inventory_qty,
     listing_image_cap: patch.listing_image_cap ?? current.listing_image_cap,
     copy_candidates: patch.copy_candidates ?? current.copy_candidates,
+    cogs_target_pct: patch.cogs_target_pct ?? current.cogs_target_pct,
+    launch_cogs_pct: patch.launch_cogs_pct === undefined ? current.launch_cogs_pct : patch.launch_cogs_pct,
+    launch_until: patch.launch_until ?? current.launch_until,
+    price_ending: patch.price_ending ?? current.price_ending,
+    price_floor: patch.price_floor ?? current.price_floor,
+    compare_at_multiplier: patch.compare_at_multiplier ?? current.compare_at_multiplier,
+    pick_quota: patch.pick_quota ?? current.pick_quota,
+    pick_lead_weeks: patch.pick_lead_weeks ?? current.pick_lead_weeks,
+    pick_departments: patch.pick_departments ?? current.pick_departments,
     access_token: current.access_token,
   };
+  const fxChanged = patch.cny_per_currency != null && Number(patch.cny_per_currency) !== Number(current.cny_per_currency);
   if (typeof patch.access_token === 'string' && patch.access_token.trim()) {
     next.access_token = patch.access_token.trim();
   }
@@ -653,6 +716,26 @@ export function updateStore(db, slug, patch) {
     Math.round(Number(next.listing_image_cap) || 7),
     Math.round(Number(next.copy_candidates) || 3),
     now(),
+    slug,
+  );
+  run(
+    db,
+    `UPDATE stores SET
+      cogs_target_pct = ?, launch_cogs_pct = ?, launch_until = ?, price_ending = ?, price_floor = ?,
+      compare_at_multiplier = ?, pick_quota = ?, pick_lead_weeks = ?, pick_departments = ?,
+      fx_updated_at = CASE WHEN ? = 1 THEN ? ELSE fx_updated_at END
+     WHERE slug = ?`,
+    Number(next.cogs_target_pct),
+    next.launch_cogs_pct == null || next.launch_cogs_pct === '' ? null : Number(next.launch_cogs_pct),
+    String(next.launch_until || ''),
+    next.price_ending || 'none',
+    Number(next.price_floor) || 0,
+    Number(next.compare_at_multiplier) || 0,
+    Math.round(Number(next.pick_quota) || 100),
+    Math.round(Number(next.pick_lead_weeks ?? 12)),
+    JSON.stringify(next.pick_departments || ['women', 'men', 'home', 'misc']),
+    fxChanged ? 1 : 0,
+    new Date().toISOString().slice(0, 10),
     slug,
   );
   return getStore(db, slug);
@@ -938,7 +1021,7 @@ export function toPublicCandidate(candidate, store, latestJob) {
     copy_options: candidate.copy_options || null,
     pricing,
     beroas: pricing ? beroasFor({ price: pricing.retail, cogs: pricing.landed, store }) : null,
-    suggested_price: pricing ? pricing.retail : null,
+    suggested_price: store ? quoteOffer(candidate.cost_cny, store).price : null,
     created_at: candidate.created_at,
     updated_at: candidate.updated_at,
     latest_job: latestJob ? toPublicJob(latestJob) : null,

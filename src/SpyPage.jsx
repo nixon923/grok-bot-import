@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { AiPicks } from './AiPicks.jsx';
 import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
 
 const TABS = [
+  ['picks', 'AI Picks'],
   ['all', 'Entire Feed'],
-  ['bestsellers', 'Top 200 Best Sellers'],
-  ['recent', 'Recent 200 Added'],
+  ['bestsellers', 'Top 200'],
+  ['recent', 'Recent 200'],
 ];
 
 const SEASONS = [
@@ -23,7 +25,7 @@ const DEPARTMENTS = [
 ];
 
 export function SpyPage() {
-  const [tab, setTab] = useState('all');
+  const [tab, setTab] = useState('picks');
   const [season, setSeason] = useState('');
   const [department, setDepartment] = useState('');
   const [store, setStore] = useState('');
@@ -104,7 +106,7 @@ export function SpyPage() {
       const tag = event.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
       if (document.querySelector('[role="dialog"], .pop.open')) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || showStores) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || showStores || tab === 'picks') return;
       if (!products.length) return;
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'j') {
         event.preventDefault();
@@ -123,8 +125,6 @@ export function SpyPage() {
     setPage(1);
     set(current === value ? '' : value);
   }
-
-  const ownOn = stores.some((item) => item.cohort === 'own' && item.enabled);
 
   async function refresh(id) {
     setBusy(`refresh-${id}`);
@@ -147,6 +147,7 @@ export function SpyPage() {
   return (
     <div className="hub-page">
       <div className="command">
+        {tab !== 'picks' ? (
         <div className="hud">
           <p className="count">
             {feed ? feed.total.toLocaleString() : '—'}
@@ -163,14 +164,16 @@ export function SpyPage() {
           />
           <Density value={density} onChange={setDensity} />
         </div>
+        ) : null}
         <div className="seg" role="tablist" aria-label="Feed">
           {TABS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setPage(1); setTab(id); }}>
+            <button key={id} type="button" role="tab" aria-selected={tab === id} className={`${tab === id ? 'on' : ''} ${id === 'picks' ? 'spark' : ''}`} onClick={() => { setPage(1); setTab(id); }}>
+              {id === 'picks' ? <Spark /> : null}
               {label}
             </button>
           ))}
         </div>
-        <div className="chips">
+        {tab !== 'picks' ? <div className="chips">
           <div role="group" aria-label="Season">
             {SEASONS.map(([id, label]) => (
               <button key={id} type="button" className={season === id ? 'on' : ''} aria-pressed={season === id} onClick={() => chip(season, id, setSeason)}>
@@ -192,12 +195,14 @@ export function SpyPage() {
             label="All stores"
             ariaLabel="Store"
             value={store}
-            options={[{ value: '', label: 'All stores' }, ...stores.map((item) => ({ value: String(item.id), label: item.name || item.domain }))]}
+            options={[{ value: '', label: 'All stores' }, ...stores.filter((item) => item.cohort !== 'own').map((item) => ({ value: String(item.id), label: item.name || item.domain }))]}
             onChange={(next) => { setPage(1); setStore(next); }}
           />
-        </div>
-        <p className="sr" aria-live="polite">{focused ? `${focused.title}. A adds to ${shopName}. S skips.` : ''}</p>
+        </div> : null}
+        <p className="sr" aria-live="polite">{tab !== 'picks' && focused ? `${focused.title}. A adds to ${shopName}. S skips.` : ''}</p>
       </div>
+      {tab === 'picks' ? <AiPicks /> : (
+      <>
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
       {feed === null ? <p className="muted">Loading…</p> : null}
@@ -241,18 +246,6 @@ export function SpyPage() {
       ) : null}
       <details className="fold" open={showStores} onToggle={(event) => setShowStores(event.currentTarget.open)}>
         <summary>Stores</summary>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={ownOn}
-            onChange={async (event) => {
-              await api('/api/spy/own', { method: 'POST', body: { enabled: event.target.checked } });
-              const data = await api('/api/spy/stores');
-              setStores(data.stores);
-            }}
-          />
-          Watch own Shopify domains
-        </label>
         <form
           className="panel"
           onSubmit={async (event) => {
@@ -275,7 +268,7 @@ export function SpyPage() {
           <button className="btn" type="submit" disabled={busy === 'csv'}>Save</button>
         </form>
         <ul className="store-list">
-          {stores.map((item) => (
+          {stores.filter((item) => item.cohort !== 'own').map((item) => (
             <li key={item.id}>
               <span>{item.name || item.domain}</span>
               <span className={item.health === 'ok' ? 'good' : item.health ? 'warn' : 'muted'}>{healthLabel(item)}</span>
@@ -284,7 +277,17 @@ export function SpyPage() {
           ))}
         </ul>
       </details>
+      </>
+      )}
     </div>
+  );
+}
+
+function Spark() {
+  return (
+    <svg className="spark-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path fill="currentColor" d="M8 1.2l1.1 3.6L12.8 6 9.1 7.2 8 10.8 6.9 7.2 3.2 6l3.7-1.2L8 1.2z" />
+    </svg>
   );
 }
 

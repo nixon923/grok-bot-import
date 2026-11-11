@@ -22,6 +22,18 @@ import {
   spyThumbPath,
 } from './spy/repo.js';
 import { applyKeepOverride } from './curate.js';
+import {
+  acceptPicks,
+  addOverflow,
+  listOwnFeed,
+  listPicks,
+  reassignPick,
+  requestMore,
+  skipPick,
+  undoAccept,
+} from './picks/repo.js';
+import { patchStoreSettings, readStoreSettings } from './storeSettings.js';
+import { quoteOffer } from './pricing.js';
 import cors from 'cors';
 import express from 'express';
 import { keysMatch } from './crypto.js';
@@ -150,6 +162,41 @@ export function createApp(db) {
   bot.get('/stores', (_req, res) => {
     res.json({ stores: listStores(db).map(toPublicStore) });
   });
+  bot.get('/stores/:slug/settings', (req, res) => {
+    const settings = readStoreSettings(db, req.params.slug);
+    if (!settings) return res.status(404).json({ error: 'Store not found.' });
+    res.json({ settings });
+  });
+  bot.patch('/stores/:slug/settings', (req, res) => {
+    try {
+      const settings = patchStoreSettings(db, req.params.slug, req.body || {});
+      if (!settings) return res.status(404).json({ error: 'Store not found.' });
+      res.json({ settings });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.get('/picks', (req, res) => {
+    res.json(listPicks(db, { store: String(req.query.store || ''), week: String(req.query.week || '') }));
+  });
+  bot.post('/picks/accept', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      res.json(acceptPicks(db, ids));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.post('/picks/skip', (req, res) => {
+    try { res.json(skipPick(db, Number(req.body?.id))); } catch (error) { knownError(res, error); }
+  });
+  bot.post('/picks/reassign', (req, res) => {
+    try { res.json({ item: reassignPick(db, Number(req.body?.id), String(req.body?.store || '')) }); } catch (error) { knownError(res, error); }
+  });
+  bot.post('/picks/request-more', (req, res) => {
+    try { res.json(requestMore(db, req.body || {})); } catch (error) { knownError(res, error); }
+  });
   bot.get('/candidates', (req, res) => listHandler(db, req, res));
   bot.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
   bot.post('/candidates/batch', (req, res) => batchHandler(db, req, res));
@@ -211,6 +258,50 @@ export function createApp(db) {
 
   const api = express.Router();
   api.use((req, res, next) => requireAdmin(req, res, next));
+  api.get('/feeds', (req, res) => {
+    res.json(listOwnFeed(db, String(req.query.store || '')));
+  });
+  api.get('/picks', (req, res) => {
+    res.json(listPicks(db, { store: String(req.query.store || ''), week: String(req.query.week || '') }));
+  });
+  api.post('/picks/accept', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      res.json(acceptPicks(db, ids));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/picks/undo', (req, res) => {
+    try { res.json(undoAccept(db, pickIds(req.body))); } catch (error) { knownError(res, error); }
+  });
+  api.post('/picks/skip', (req, res) => {
+    try { res.json(skipPick(db, Number(req.body?.id))); } catch (error) { knownError(res, error); }
+  });
+  api.post('/picks/reassign', (req, res) => {
+    try { res.json({ item: reassignPick(db, Number(req.body?.id), String(req.body?.store || '')) }); } catch (error) { knownError(res, error); }
+  });
+  api.post('/picks/request-more', (req, res) => {
+    try { res.json(requestMore(db, req.body || {})); } catch (error) { knownError(res, error); }
+  });
+  api.post('/picks/overflow', (req, res) => {
+    try { res.json(addOverflow(db, String(req.body?.store || ''), Number(req.body?.add) || 50)); } catch (error) { knownError(res, error); }
+  });
+  api.get('/stores/:slug/settings', (req, res) => {
+    const settings = readStoreSettings(db, req.params.slug);
+    if (!settings) return res.status(404).json({ error: 'Store not found.' });
+    res.json({ settings });
+  });
+  api.patch('/stores/:slug/settings', (req, res) => {
+    try {
+      const settings = patchStoreSettings(db, req.params.slug, req.body || {});
+      if (!settings) return res.status(404).json({ error: 'Store not found.' });
+      res.json({ settings });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   api.get('/stores', (_req, res) => {
     res.json({ stores: listStores(db).map(toPublicStore), market_defaults: MARKETS });
   });
@@ -534,8 +625,20 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
-  api.get('/spy/finds', (_req, res) => {
-    res.json({ finds: listSpyFinds(db) });
+  api.get('/spy/finds', (req, res) => {
+    const store = getStore(db, String(req.query.store || 'adler-house'));
+    const finds = listSpyFinds(db).map((find) => {
+      const quote = store ? quoteOffer(find.price_cny, store) : null;
+      return {
+        ...find,
+        cogs: quote?.cogs ?? null,
+        suggested_price: quote?.price ?? null,
+        currency: store?.currency || '',
+        currency_symbol: store?.currency_symbol || '',
+        launch: Boolean(quote?.launch),
+      };
+    });
+    res.json({ finds });
   });
   api.post('/spy/finds/:id/import', (req, res) => {
     try {
@@ -995,6 +1098,12 @@ function cleanReview(body) {
     if (decision) patch.import_decision = decision;
   }
   return patch;
+}
+
+function pickIds(body) {
+  if (Array.isArray(body?.ids)) return body.ids.map((id) => Number(id)).filter((id) => id > 0);
+  if (body?.id) return [Number(body.id)];
+  return [];
 }
 
 function bounded(value, min, max, label) {

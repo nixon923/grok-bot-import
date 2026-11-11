@@ -284,6 +284,7 @@ function feedWhere(query, { dropClass = false } = {}) {
   const where = [];
   const params = [];
   if (!query.includeSkipped) where.push(`p.status != 'skipped'`);
+  if (!query.includeOwn) where.push(`s.cohort != 'own'`);
   if (query.store) {
     where.push('s.id = ?');
     params.push(Number(query.store));

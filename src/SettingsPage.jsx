@@ -2,6 +2,107 @@ import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
 
+function StoreSheet({ store, onSaved, onError }) {
+  const [draft, setDraft] = useState(() => sheetDraft(store));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDraft(sheetDraft(store)); }, [store]);
+
+  function set(key, value) {
+    setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    event.stopPropagation();
+    setBusy(true);
+    try {
+      await api(`/api/stores/${store.slug}/settings`, {
+        method: 'PATCH',
+        body: {
+          ...draft,
+          cny_per_currency: Number(draft.cny_per_currency),
+          shipping_local: Number(draft.shipping_local),
+          duty_pct: Number(draft.duty_pct),
+          vat_pct: Number(draft.vat_pct),
+          cogs_target_pct: Number(draft.cogs_target_pct),
+          launch_cogs_pct: draft.launch_cogs_pct === '' ? null : Number(draft.launch_cogs_pct),
+          price_floor: Number(draft.price_floor),
+          compare_at_multiplier: Number(draft.compare_at_multiplier),
+          pick_quota: Number(draft.pick_quota),
+          pick_lead_weeks: Number(draft.pick_lead_weeks),
+        },
+      });
+      await onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <fieldset className="sheet" id={`sheet-${store.slug}`}>
+      <legend>{store.name}{store.launch_active ? ' · Launch' : ''}</legend>
+      <div className="sheet-grid">
+        <label>Market<select value={draft.market} onChange={(event) => set('market', event.target.value)}>{['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}</select></label>
+        <label>Currency<select value={draft.currency} onChange={(event) => set('currency', event.target.value)}>{['USD', 'CAD', 'GBP', 'EUR'].map((code) => <option key={code}>{code}</option>)}</select></label>
+        <label>FX CNY<input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => set('cny_per_currency', event.target.value)} /></label>
+        <label>FX updated<input value={store.fx_updated_at || '—'} readOnly /></label>
+        <label>Shipping<input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => set('shipping_local', event.target.value)} /></label>
+        <label>Duty %<input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => set('duty_pct', event.target.value)} /></label>
+        <label>VAT %<input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => set('vat_pct', event.target.value)} /></label>
+        <label>COGS %<input type="number" step="0.1" min="5" max="80" value={draft.cogs_target_pct} onChange={(event) => set('cogs_target_pct', event.target.value)} /></label>
+        <label>Launch COGS %<input type="number" step="0.1" min="5" max="80" value={draft.launch_cogs_pct} placeholder="off" onChange={(event) => set('launch_cogs_pct', event.target.value)} /></label>
+        <label>Launch ends<input type="date" value={draft.launch_until} onChange={(event) => set('launch_until', event.target.value)} /></label>
+        <label>Floor<input type="number" step="0.01" min="0" value={draft.price_floor} onChange={(event) => set('price_floor', event.target.value)} /></label>
+        <label>Compare-at ×<input type="number" step="0.1" min="0" max="5" value={draft.compare_at_multiplier} onChange={(event) => set('compare_at_multiplier', event.target.value)} /></label>
+        <label>Weekly quota<input type="number" step="1" min="1" value={draft.pick_quota} onChange={(event) => set('pick_quota', event.target.value)} /></label>
+        <label>Lead weeks<input type="number" step="1" min="0" max="52" value={draft.pick_lead_weeks} onChange={(event) => set('pick_lead_weeks', event.target.value)} /></label>
+      </div>
+      <div className="sheet-row">
+        <span>Ending</span>
+        {['none', '.99', '.95', 'whole'].map((ending) => (
+          <button key={ending} type="button" className={draft.price_ending === ending ? 'on' : ''} onClick={() => set('price_ending', ending)}>{ending}</button>
+        ))}
+      </div>
+      <div className="sheet-row">
+        <span>Sells</span>
+        {['women', 'men', 'home', 'misc'].map((dept) => (
+          <button
+            key={dept}
+            type="button"
+            className={draft.pick_departments.includes(dept) ? 'on' : ''}
+            onClick={() => set('pick_departments', draft.pick_departments.includes(dept) ? draft.pick_departments.filter((item) => item !== dept) : [...draft.pick_departments, dept])}
+          >
+            {dept}
+          </button>
+        ))}
+      </div>
+      <button className="send" type="button" disabled={busy} onClick={save}>Save sheet</button>
+    </fieldset>
+  );
+}
+
+function sheetDraft(store) {
+  return {
+    market: store.market,
+    currency: store.currency,
+    cny_per_currency: store.cny_per_currency,
+    shipping_local: store.shipping_local,
+    duty_pct: store.duty_pct,
+    vat_pct: store.vat_pct,
+    cogs_target_pct: store.cogs_target_pct,
+    launch_cogs_pct: store.launch_cogs_pct ?? '',
+    launch_until: store.launch_until || '',
+    price_ending: store.price_ending || 'none',
+    price_floor: store.price_floor || 0,
+    compare_at_multiplier: store.compare_at_multiplier || 0,
+    pick_quota: store.pick_quota || 100,
+    pick_lead_weeks: store.pick_lead_weeks ?? 12,
+    pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
+  };
+}
+
 function storeDraft(store) {
   return {
     name: store.name,
@@ -417,18 +518,9 @@ export function SettingsPage() {
                   <Field label="Symbol">
                     <input value={draft.currency_symbol} onChange={(event) => patchDraft(store.slug, { currency_symbol: event.target.value })} />
                   </Field>
-                  <Field label="Shipping (local)">
-                    <input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => patchDraft(store.slug, { shipping_local: event.target.value })} />
-                  </Field>
-                  <Field label="Duty %">
-                    <input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => patchDraft(store.slug, { duty_pct: event.target.value })} />
-                  </Field>
-                  <Field label="VAT %">
-                    <input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => patchDraft(store.slug, { vat_pct: event.target.value })} />
-                  </Field>
-                  <Field label="CNY per 1 currency unit">
-                    <input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => patchDraft(store.slug, { cny_per_currency: event.target.value })} />
-                  </Field>
+                  <div className="span-2">
+                    <StoreSheet store={store} onSaved={load} onError={setError} />
+                  </div>
                   <Field label="Card fee %" hint="Percent of the selling price. Default 2.9.">
                     <input type="number" step="0.1" min="0" value={draft.payment_fee_pct} onChange={(event) => patchDraft(store.slug, { payment_fee_pct: event.target.value })} />
                   </Field>
