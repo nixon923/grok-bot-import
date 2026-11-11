@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
+import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
 
 export function FindsPage() {
@@ -12,6 +13,8 @@ export function FindsPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
+  const [density, setDensity] = useDensity();
+  const [rail, setRail] = useState(true);
 
   async function load() {
     const [findData, supplierData, shopData] = await Promise.all([
@@ -31,38 +34,87 @@ export function FindsPage() {
 
   return (
     <div className="hub-page">
-      <div className="hud">
-        <p className="count">
-          {finds ? finds.length.toLocaleString() : '—'}
-          <span>this week</span>
-        </p>
-        <p className="count-sub">{suppliers.length} saved suppliers</p>
+      <div className="command">
+        <div className="hud">
+          <p className="count">
+            {finds ? finds.length.toLocaleString() : '—'}
+            <span>this week</span>
+          </p>
+          <p className="count-sub">{suppliers.length} saved</p>
+          <Pop
+            label="Into"
+            ariaLabel="Target shop"
+            value={shop}
+            options={shops.map((item) => ({ value: item.slug, label: item.name }))}
+            onChange={setShop}
+          />
+          <Density value={density} onChange={setDensity} />
+          <button className="pop-btn" type="button" aria-pressed={rail} onClick={() => setRail((open) => !open)}>Suppliers</button>
+        </div>
       </div>
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
-      {finds === null ? <p className="muted">Loading…</p> : null}
-      {finds && !finds.length ? <p className="empty">No finds yet. Grok posts them. You keep the supplier list.</p> : null}
-      <div className="dense">
-        {(finds || []).map((find) => (
-          <article key={find.id} className="pcard static" title={find.title}>
-            <span className="frame">
-              {find.image_url
-                ? <img src={find.image_url} alt="" width="480" height="480" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
-                : <span className="ph" />}
-            </span>
-            <span className="prices">
-              <span>{cny(find.price_cny)}</span>
-            </span>
-            <button
-              className="btn ghost send"
-              type="button"
-              disabled={busy === String(find.id)}
-              onClick={async () => {
-                setBusy(String(find.id));
+      <div className={`finds-body ${rail ? '' : 'rail-closed'}`}>
+        <div>
+          {finds === null ? <p className="muted">Loading…</p> : null}
+          {finds && !finds.length ? <p className="empty">No finds yet. Grok posts them. You keep the supplier list.</p> : null}
+          <div className="dense" data-density={density}>
+            {(finds || []).map((find) => {
+              const sent = find.status === 'imported';
+              return (
+                <article key={find.id} className="pcard static">
+                  <span className="frame">
+                    {find.image_url
+                      ? <img src={find.image_url} alt="" width="480" height="480" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                      : <span className="ph" />}
+                  </span>
+                  <span className="prices">
+                    <span>{cny(find.price_cny)}</span>
+                  </span>
+                  <span className="meta">
+                    <span>{find.title}</span>
+                    <span>{find.host}</span>
+                  </span>
+                  <button
+                    className={`send ${sent ? 'done' : ''}`}
+                    type="button"
+                    disabled={busy === String(find.id)}
+                    onClick={async () => {
+                      setBusy(String(find.id));
+                      setError('');
+                      try {
+                        const data = await api(`/api/spy/finds/${find.id}/import`, { method: 'POST', body: { store: shop } });
+                        setNotice(data.idempotent ? `Already on ${data.store}.` : `Sent to ${data.store}.`);
+                        await load();
+                      } catch (err) {
+                        setError(err.message);
+                      } finally {
+                        setBusy('');
+                      }
+                    }}
+                  >
+                    {sent ? <Check /> : <Send />}
+                    {sent ? 'Sent' : 'Import'}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+        {rail ? (
+          <aside className="rail" aria-label="Suppliers">
+            <h2>Suppliers</h2>
+            <form
+              className="supplier-form"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                setBusy('add');
                 setError('');
                 try {
-                  const data = await api(`/api/spy/finds/${find.id}/import`, { method: 'POST', body: { store: shop } });
-                  setNotice(data.idempotent ? `Already on ${data.store}.` : `Sent to ${data.store}.`);
+                  await api('/api/spy/suppliers', { method: 'POST', body: { shop_url: url, note } });
+                  setUrl('');
+                  setNote('');
+                  setNotice('Supplier saved.');
                   await load();
                 } catch (err) {
                   setError(err.message);
@@ -71,62 +123,48 @@ export function FindsPage() {
                 }
               }}
             >
-              {find.status === 'imported' ? 'Sent' : 'Send to Import'}
-            </button>
-          </article>
-        ))}
+              <input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="Shop URL" aria-label="Shop URL" required />
+              <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note" aria-label="Note" />
+              <button className="send" type="submit" disabled={busy === 'add'}>Add</button>
+            </form>
+            <ul className="store-list">
+              {suppliers.map((supplier) => (
+                <li key={supplier.id}>
+                  <a href={supplier.shop_url} target="_blank" rel="noreferrer">{supplier.host}</a>
+                  <span className="muted">{supplier.note}</span>
+                  <button
+                    className="send"
+                    type="button"
+                    onClick={async () => {
+                      await api(`/api/spy/suppliers/${supplier.id}`, { method: 'DELETE' });
+                      await load();
+                    }}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        ) : null}
       </div>
-      <label className="inline-select shop-line">
-        Into
-        <select aria-label="Shop" value={shop} onChange={(event) => setShop(event.target.value)}>
-          {shops.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}
-        </select>
-      </label>
-      <section className="fold">
-        <h2>Suppliers</h2>
-        <form
-          className="supplier-form"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            setBusy('add');
-            setError('');
-            try {
-              await api('/api/spy/suppliers', { method: 'POST', body: { shop_url: url, note } });
-              setUrl('');
-              setNote('');
-              setNotice('Supplier saved.');
-              await load();
-            } catch (err) {
-              setError(err.message);
-            } finally {
-              setBusy('');
-            }
-          }}
-        >
-          <input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="Shop URL" aria-label="Shop URL" required />
-          <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Note" aria-label="Note" />
-          <button className="btn" type="submit" disabled={busy === 'add'}>Add</button>
-        </form>
-        <ul className="store-list">
-          {suppliers.map((supplier) => (
-            <li key={supplier.id}>
-              <a href={supplier.shop_url} target="_blank" rel="noreferrer">{supplier.host}</a>
-              <span className="muted">{supplier.note}</span>
-              <button
-                className="btn ghost"
-                type="button"
-                onClick={async () => {
-                  await api(`/api/spy/suppliers/${supplier.id}`, { method: 'DELETE' });
-                  await load();
-                }}
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
     </div>
+  );
+}
+
+function Send() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+      <path d="M3 8h10M9 4l4 4-4 4" />
+    </svg>
+  );
+}
+
+function Check() {
+  return (
+    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.5 8.2l3 3 6-6.5" />
+    </svg>
   );
 }
 

@@ -280,10 +280,7 @@ export function displayImageUrl(url) {
   }
 }
 
-export function listSpyFeed(db, query = {}) {
-  const tab = ['bestsellers', 'recent', 'all'].includes(query.tab) ? query.tab : 'all';
-  const limit = Math.min(60, Math.max(1, Number(query.limit) || 48));
-  const page = Math.max(1, Number(query.page) || 1);
+function feedWhere(query, { dropClass = false } = {}) {
   const where = [];
   const params = [];
   if (!query.includeSkipped) where.push(`p.status != 'skipped'`);
@@ -295,22 +292,22 @@ export function listSpyFeed(db, query = {}) {
     where.push('s.cohort = ?');
     params.push(query.cohort);
   }
-  if (query.department) {
+  if (!dropClass && query.department) {
     where.push('p.class_department = ?');
     params.push(query.department);
-  } else if (query.audience) {
+  } else if (!dropClass && query.audience) {
     where.push('p.audience = ?');
     params.push(query.audience);
   }
   const season = String(query.season || '');
-  if (season === 'winter' || season === 'summer' || season === 'evergreen') {
+  if (!dropClass && (season === 'winter' || season === 'summer' || season === 'evergreen')) {
     where.push('p.class_season = ?');
     params.push(season);
-  } else if (season === 'fw') {
+  } else if (!dropClass && season === 'fw') {
     where.push(`(p.class_season IN ('winter', 'evergreen') OR (p.class_season = '' AND p.season IN ('fw', 'all')))`);
-  } else if (season === 'ss') {
+  } else if (!dropClass && season === 'ss') {
     where.push(`(p.class_season = 'summer' OR (p.class_season = '' AND p.season = 'ss'))`);
-  } else if (season && season !== 'all-seasons') {
+  } else if (!dropClass && season && season !== 'all-seasons') {
     where.push('p.season = ?');
     params.push(season);
   }
@@ -330,7 +327,35 @@ export function listSpyFeed(db, query = {}) {
     where.push('p.first_seen_at >= ?');
     params.push(`${mondayOf()}T00:00:00.000Z`);
   }
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return { whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '', params };
+}
+
+function facetCounts(db, tab, whereSql, params) {
+  const fromSql = 'FROM spy_products p JOIN spy_stores s ON s.id = p.store_id';
+  const ranked = tab === 'bestsellers'
+    ? `WITH latest AS (SELECT store_id, MAX(id) AS run_id FROM spy_runs GROUP BY store_id)
+       SELECT __COL__ AS k, COUNT(*) AS n ${fromSql}
+       JOIN spy_ranks r ON r.product_id = p.id AND r.list = 'best'
+       JOIN latest ON latest.run_id = r.run_id AND latest.store_id = p.store_id
+       ${whereSql} GROUP BY __COL__`
+    : `SELECT __COL__ AS k, COUNT(*) AS n ${fromSql} ${whereSql} GROUP BY __COL__`;
+  const season = { winter: 0, summer: 0, evergreen: 0 };
+  const department = { women: 0, men: 0, home: 0, misc: 0 };
+  for (const row of rows(db, ranked.replaceAll('__COL__', 'p.class_season'), ...params)) {
+    if (row.k in season) season[row.k] = row.n;
+  }
+  for (const row of rows(db, ranked.replaceAll('__COL__', 'p.class_department'), ...params)) {
+    if (row.k in department) department[row.k] = row.n;
+  }
+  return { season, department };
+}
+
+export function listSpyFeed(db, query = {}) {
+  const tab = ['bestsellers', 'recent', 'all'].includes(query.tab) ? query.tab : 'all';
+  const limit = Math.min(60, Math.max(1, Number(query.limit) || 48));
+  const page = Math.max(1, Number(query.page) || 1);
+  const { whereSql, params } = feedWhere(query);
+  const facets = facetCounts(db, tab, feedWhere(query, { dropClass: true }).whereSql, feedWhere(query, { dropClass: true }).params);
   const fromSql = 'FROM spy_products p JOIN spy_stores s ON s.id = p.store_id';
   const total = one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).n;
   const select = `SELECT p.*, s.domain, s.name AS store_name, s.cohort, s.category AS store_category,
@@ -356,7 +381,7 @@ export function listSpyFeed(db, query = {}) {
        ${whereSql}`,
       ...params,
     ).n;
-    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab };
+    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab, facets };
   }
 
   if (tab === 'recent') {
@@ -370,7 +395,7 @@ export function listSpyFeed(db, query = {}) {
       ...params,
     ).map(publicProduct);
     const filtered = one(db, `SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, ...params).n;
-    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab };
+    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab, facets };
   }
 
   const filtered = one(db, `SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, ...params).n;
@@ -387,7 +412,7 @@ export function listSpyFeed(db, query = {}) {
     limit,
     (safePage - 1) * limit,
   ).map(publicProduct);
-  return { products, total, filtered, page: safePage, pages, limit, tab };
+  return { products, total, filtered, page: safePage, pages, limit, tab, facets };
 }
 
 export function listSpySignals(db, query = {}) {

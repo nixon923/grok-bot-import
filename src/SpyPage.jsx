@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
 
 const TABS = [
@@ -37,6 +38,7 @@ export function SpyPage() {
   const [csv, setCsv] = useState('');
   const [busy, setBusy] = useState('');
   const [showStores, setShowStores] = useState(false);
+  const [density, setDensity] = useDensity();
   const cards = useRef([]);
 
   async function load(next = {}) {
@@ -101,7 +103,7 @@ export function SpyPage() {
     function onKey(event) {
       const tag = event.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector('[role="dialog"], .pop.open')) return;
       if (event.metaKey || event.ctrlKey || event.altKey || showStores) return;
       if (!products.length) return;
       if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'j') {
@@ -139,51 +141,68 @@ export function SpyPage() {
     }
   }
 
+  const facets = feed?.facets || { season: {}, department: {} };
+  const shopName = shops.find((item) => item.slug === shop)?.name || 'Shop';
+
   return (
     <div className="hub-page">
-      <div className="hud">
-        <p className="count">
-          {feed ? feed.total.toLocaleString() : '—'}
-          <span>in the feed</span>
-        </p>
-        <p className="count-sub">{feed ? `${feed.filtered.toLocaleString()} match` : ''}</p>
+      <div className="command">
+        <div className="hud">
+          <p className="count">
+            {feed ? feed.total.toLocaleString() : '—'}
+            <span>in the feed</span>
+          </p>
+          <p className="count-sub">{feed ? `${feed.filtered.toLocaleString()} match` : ''}</p>
+          <span className="keys" aria-hidden="true"><kbd>A</kbd> add · <kbd>S</kbd> skip</span>
+          <Pop
+            label="Into"
+            ariaLabel="Target shop"
+            value={shop}
+            options={shops.map((item) => ({ value: item.slug, label: item.name }))}
+            onChange={setShop}
+          />
+          <Density value={density} onChange={setDensity} />
+        </div>
+        <div className="seg" role="tablist" aria-label="Feed">
+          {TABS.map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setPage(1); setTab(id); }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="chips">
+          <div role="group" aria-label="Season">
+            {SEASONS.map(([id, label]) => (
+              <button key={id} type="button" className={season === id ? 'on' : ''} aria-pressed={season === id} onClick={() => chip(season, id, setSeason)}>
+                {label}
+                <small>{facets.season?.[id] ?? 0}</small>
+              </button>
+            ))}
+          </div>
+          <span className="chip-rule" aria-hidden="true" />
+          <div role="group" aria-label="Department">
+            {DEPARTMENTS.map(([id, label]) => (
+              <button key={id} type="button" className={department === id ? 'on' : ''} aria-pressed={department === id} onClick={() => chip(department, id, setDepartment)}>
+                {label}
+                <small>{facets.department?.[id] ?? 0}</small>
+              </button>
+            ))}
+          </div>
+          <Pop
+            label="All stores"
+            ariaLabel="Store"
+            value={store}
+            options={[{ value: '', label: 'All stores' }, ...stores.map((item) => ({ value: String(item.id), label: item.name || item.domain }))]}
+            onChange={(next) => { setPage(1); setStore(next); }}
+          />
+        </div>
+        <p className="sr" aria-live="polite">{focused ? `${focused.title}. A adds to ${shopName}. S skips.` : ''}</p>
       </div>
-      <div className="seg" role="tablist" aria-label="Feed">
-        {TABS.map(([id, label]) => (
-          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setPage(1); setTab(id); }}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="chips" role="group" aria-label="Season">
-        {SEASONS.map(([id, label]) => (
-          <button key={id} type="button" className={season === id ? 'on' : ''} aria-pressed={season === id} onClick={() => chip(season, id, setSeason)}>{label}</button>
-        ))}
-        <span className="chip-gap" />
-        {DEPARTMENTS.map(([id, label]) => (
-          <button key={id} type="button" className={department === id ? 'on' : ''} aria-pressed={department === id} onClick={() => chip(department, id, setDepartment)}>{label}</button>
-        ))}
-        <label className="inline-select">
-          <span className="sr">Store</span>
-          <select value={store} onChange={(event) => { setPage(1); setStore(event.target.value); }}>
-            <option value="">All stores</option>
-            {stores.map((item) => <option key={item.id} value={item.id}>{item.name || item.domain}</option>)}
-          </select>
-        </label>
-      </div>
-      <p className="hint" aria-live="polite">
-        {focused ? <span>{focused.title}</span> : null}
-        <span>A sends to</span>
-        <select aria-label="Shop" value={shop} onChange={(event) => setShop(event.target.value)}>
-          {shops.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}
-        </select>
-        <span>S skips</span>
-      </p>
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
       {feed === null ? <p className="muted">Loading…</p> : null}
       {feed && !products.length ? <p className="empty">Nothing in this view.</p> : null}
-      <div className="dense">
+      <div className="dense" data-density={density}>
         {products.map((product, index) => (
           <a
             key={product.id}
@@ -205,6 +224,10 @@ export function SpyPage() {
               {product.compare_at_price && product.compare_at_price !== product.price
                 ? <s>{money(product.compare_at_price, product.currency)}</s>
                 : null}
+            </span>
+            <span className="meta">
+              <span>{product.title}</span>
+              <span>{product.store_name}</span>
             </span>
           </a>
         ))}

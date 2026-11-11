@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 const LINKS = [
-  ['spy', 'Spy'],
-  ['finds', 'Finds'],
-  ['picks', 'Picks'],
-  ['prompts', 'Prompts'],
-  ['copy', 'Copy'],
-  ['brand', 'Brand'],
-  ['settings', 'Settings'],
+  ['spy', 'Spy', 'radar'],
+  ['finds', 'Finds', 'spark'],
+  ['picks', 'Picks', 'check'],
+  ['prompts', 'Prompts', 'frame'],
+  ['copy', 'Copy', 'lines'],
+  ['brand', 'Brand', 'mark'],
+  ['settings', 'Settings', 'gear'],
 ];
 
 const TABS = [
@@ -105,8 +105,11 @@ export function Shell({ section, children }) {
           <p className="word">Hub</p>
         </div>
         <nav aria-label="Sections">
-          {LINKS.map(([id, label]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>{label}</a>
+          {LINKS.map(([id, label, icon]) => (
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+              <Icon name={icon} />
+              {label}
+            </a>
           ))}
         </nav>
         <div className="aside-foot">
@@ -175,7 +178,7 @@ export function Shell({ section, children }) {
               }}
             />
             <ul>
-              {matches.map(([id, label], index) => (
+              {matches.map(([id, label, icon], index) => (
                 <li key={id}>
                   <a
                     href={`#${id}`}
@@ -183,6 +186,7 @@ export function Shell({ section, children }) {
                     onMouseEnter={() => setCursor(index)}
                     onClick={() => setPalette(false)}
                   >
+                    <Icon name={icon} />
                     {label}
                   </a>
                 </li>
@@ -192,5 +196,22 @@ export function Shell({ section, children }) {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function Icon({ name }) {
+  const paths = {
+    radar: 'M8 8m-2.2 0a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M8 1.6v2.1M8 12.3v2.1M1.6 8h2.1M12.3 8h2.1M3.4 3.4l1.5 1.5M11.1 11.1l1.5 1.5M12.6 3.4l-1.5 1.5M4.9 11.1l-1.5 1.5',
+    spark: 'M8 1.8l1.2 3.8L13 6.8l-3.8 1.2L8 11.8l-1.2-3.8L3 6.8l3.8-1.2L8 1.8zM12.2 10.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5.5-1.5z',
+    check: 'M3 8.2l3.2 3.2L13 4.6',
+    frame: 'M2.5 5.2V3.2h2M13.5 5.2V3.2h-2M2.5 10.8v2h2M13.5 10.8v2h-2',
+    lines: 'M3 4.5h10M3 8h7.5M3 11.5h10',
+    mark: 'M8 2.2l1.6 3.4 3.7.4-2.8 2.5.8 3.6L8 10.3 4.7 12.1l.8-3.6L2.7 6l3.7-.4L8 2.2z',
+    gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
+  };
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d={paths[name] || paths.mark} />
+    </svg>
   );
 }

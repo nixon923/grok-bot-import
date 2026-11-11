@@ -84,6 +84,10 @@ test('feed is paged, classified, and a manual class survives the next crawl', as
   assert.equal(winter.total, 3);
   assert.equal(winter.filtered, 1);
   assert.equal(winter.products[0].handle, 'wool-coat');
+  assert.equal(winter.facets.season.winter, 1);
+  assert.equal(winter.facets.season.summer, 1);
+  assert.equal(winter.facets.season.evergreen, 1);
+  assert.equal(winter.facets.department.women, 3);
   assert.equal(winter.products[0].currency, 'GBP');
   assert.match(winter.products[0].image_url, /cdn\.shopify\.com/);
   assert.match(winter.products[0].image_url, /width=480/);
