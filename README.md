@@ -177,6 +177,16 @@ fly deploy
 
 `fly.toml` mounts `moar_data` at `/app/data` and checks `/health`. Change the `app` name first. Keep `min_machines_running = 1` so a second machine does not write a second SQLite file.
 
+## Desk
+
+The desk is a dark hub. Spy opens with the sidebar closed so the feed has the width; `Cmd/Ctrl+\` brings it back, and `Cmd/Ctrl+K` jumps between sections. On a phone the same sections sit in a bottom bar.
+
+Spy has three views: the entire feed, the top 200 best sellers for the season chip you select, and the 200 most recently added. Season is Winter, Summer, or Evergreen. Department is Women, Men, Home, or Misc. The class is stored on the product (`class_season`, `class_department`) from title, type, tags, and the store category. Version 1 of that classifier is deterministic and does not call a model. Anything it cannot tell is Evergreen or Misc and marked low confidence. `POST /api/spy/products/:id/class` (and the same path under `/bot/v1`) sets a manual class that the next crawl will not overwrite.
+
+Cards show the photo, the price, and the compare-at price in the store’s currency. The photo is a real image pointed at the store’s CDN. Clicking it opens the competitor product. `A` sends the focused card to Picks. `S` skips it.
+
+Weekly 1688 Finds is a list you curate. Add a supplier shop URL, then Grok can `POST /bot/v1/spy/finds` with `offer_url`, `image_url`, `price_cny`, `title`, `season`, `department`, and `supplier_ref` (the saved supplier’s id or host). Send to Import drops that offer into the existing candidate queue. The desk does not fetch 1688 itself.
+
 ## Environment
 
 | Name | Role |

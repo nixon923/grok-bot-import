@@ -7,10 +7,9 @@ import {
 } from './parse.js';
 import { classifyResponse, fetchWithBackoff } from './http.js';
 import {
-  classifyAudience,
+  classifyListing,
   imageFilename,
   sameProduct,
-  seasonOf,
   signalsForProduct,
   titleSignature,
 } from './signals.js';
@@ -63,6 +62,7 @@ export async function crawlStore(store, options = {}) {
     }
   }
 
+  let currency = '';
   const probe = await get(`https://${domain}/products.json?limit=1`);
   const health = classifyResponse({ status: probe.status, finalUrl: probe.url, domain, error: probe.error });
   if (health.health !== 'ok') {
@@ -82,6 +82,18 @@ export async function crawlStore(store, options = {}) {
       signals: [],
       error: 'products.json was not a Shopify catalog.',
     });
+  }
+
+  const meta = await get(`https://${domain}/meta.json`);
+  if (meta.status === 200 && meta.text) {
+    try {
+      const parsed = JSON.parse(meta.text);
+      if (typeof parsed.currency === 'string' && /^[A-Za-z]{3}$/.test(parsed.currency)) {
+        currency = parsed.currency.toUpperCase();
+      }
+    } catch {
+      currency = '';
+    }
   }
 
   const pages = [];
@@ -183,14 +195,13 @@ export async function crawlStore(store, options = {}) {
     now,
     products,
     signals,
+    currency,
     error: bestStatus === 'unavailable' ? 'Best-seller order was not available. Ranks were not invented.' : '',
   });
 }
 
 function decorate(product, store) {
-  const text = `${product.title} ${product.product_type} ${(product.tags || []).join(' ')}`;
-  const season = seasonOf(text);
-  const classified = classifyAudience({
+  const listing = classifyListing({
     title: product.title,
     productType: product.product_type,
     tags: product.tags,
@@ -198,15 +209,19 @@ function decorate(product, store) {
   });
   return {
     ...product,
-    season,
-    audience: classified.audience,
-    category_path: classified.category_path,
+    season: listing.legacy_season,
+    audience: listing.audience,
+    category_path: listing.category_path,
+    class_season: listing.season,
+    class_department: listing.department,
+    class_confidence: listing.confidence,
+    class_version: listing.version,
     image_filename: imageFilename(product.image_url),
     title_signature: titleSignature(product.title),
   };
 }
 
-function finish({ health, bestSellers, requests, started, now, products, signals, error }) {
+function finish({ health, bestSellers, requests, started, now, products, signals, error, currency = '' }) {
   return {
     health: health.health,
     health_detail: health.detail || '',
@@ -215,6 +230,7 @@ function finish({ health, bestSellers, requests, started, now, products, signals
     duration_ms: Math.max(0, Date.now() - started),
     products,
     signals,
+    currency,
     error: error || '',
   };
 }

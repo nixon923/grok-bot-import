@@ -17,7 +17,7 @@ import { pickRandomName, resolveNamePool } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 import { priceFor, beroasFor } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
-import { ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
+import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
 
 const SEED_STORES = [
   {
@@ -407,6 +407,7 @@ function seed(db) {
   seedImageLibrary(db);
   seedExamples(db);
   seedSpyWatchlist(db, { getSetting, setSetting, now });
+  backfillSpyClasses(db);
 }
 
 function upgradeLegacyBrands(db) {

@@ -6,7 +6,7 @@ import { putCandidate, listStores } from '../db.js';
 import { dataDirectory } from '../media.js';
 import { crawlPool, crawlStore, spyLimits } from './crawl.js';
 import { normalizeDomain } from './parse.js';
-import { imageFilename, sameProduct, titleSignature } from './signals.js';
+import { CLASSIFIER_VERSION, imageFilename, sameProduct, titleSignature } from './signals.js';
 
 function nowIso() {
   return new Date().toISOString();
@@ -115,8 +115,9 @@ export async function refreshSpyStore(db, storeId, options = {}) {
       `INSERT INTO spy_products (
         store_id, handle, title, product_url, price, compare_at_price, vendor, product_type, tags_json,
         created_at_shop, published_at, image_url, image_filename, title_signature, season, audience,
-        category_path, available, first_seen_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        category_path, available, first_seen_at, updated_at,
+        class_season, class_department, class_confidence, class_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(store_id, handle) DO UPDATE SET
         title = excluded.title,
         product_url = excluded.product_url,
@@ -130,9 +131,13 @@ export async function refreshSpyStore(db, storeId, options = {}) {
         image_url = excluded.image_url,
         image_filename = excluded.image_filename,
         title_signature = excluded.title_signature,
-        season = excluded.season,
-        audience = excluded.audience,
-        category_path = excluded.category_path,
+        season = CASE WHEN spy_products.class_manual = 1 THEN spy_products.season ELSE excluded.season END,
+        audience = CASE WHEN spy_products.class_manual = 1 THEN spy_products.audience ELSE excluded.audience END,
+        category_path = CASE WHEN spy_products.class_manual = 1 THEN spy_products.category_path ELSE excluded.category_path END,
+        class_season = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_season ELSE excluded.class_season END,
+        class_department = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_department ELSE excluded.class_department END,
+        class_confidence = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_confidence ELSE excluded.class_confidence END,
+        class_version = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_version ELSE excluded.class_version END,
         available = excluded.available,
         updated_at = excluded.updated_at`,
     ).run(
@@ -156,6 +161,10 @@ export async function refreshSpyStore(db, storeId, options = {}) {
       product.available === false ? 0 : 1,
       stamp,
       stamp,
+      product.class_season || 'evergreen',
+      product.class_department || 'misc',
+      product.class_confidence || 'low',
+      product.class_version || 1,
     );
     const saved = one(db, 'SELECT id FROM spy_products WHERE store_id = ? AND handle = ?', store.id, product.handle);
     productIds.set(product.handle, saved.id);
@@ -197,8 +206,21 @@ export async function refreshSpyStore(db, storeId, options = {}) {
     ).run(productId, store.id, runId, 'Same product seen on another watched store.', stamp);
   }
   db.prepare(
-    `UPDATE spy_stores SET health = ?, health_detail = ?, best_sellers = ?, last_fetch_at = ?, last_duration_ms = ?, last_request_count = ?, updated_at = ? WHERE id = ?`,
-  ).run(result.health, result.health_detail, result.best_sellers, stamp, result.duration_ms, result.request_count, stamp, store.id);
+    `UPDATE spy_stores SET health = ?, health_detail = ?, best_sellers = ?, last_fetch_at = ?, last_duration_ms = ?, last_request_count = ?, updated_at = ?,
+      currency = CASE WHEN ? != '' THEN ? ELSE currency END
+     WHERE id = ?`,
+  ).run(
+    result.health,
+    result.health_detail,
+    result.best_sellers,
+    stamp,
+    result.duration_ms,
+    result.request_count,
+    stamp,
+    result.currency || '',
+    result.currency || '',
+    store.id,
+  );
   pruneRuns(db, store.id);
   return { store: getSpyStore(db, store.id), run_id: runId, products: result.products.length, signals: result.signals.length };
 }
@@ -235,13 +257,36 @@ export function mondayOf(date = new Date()) {
   return utc.toISOString().slice(0, 10);
 }
 
-export function listSpyFeed(db, query = {}) {
-  const where = ['p.status != ?'];
-  const params = ['skipped'];
-  if (query.includeSkipped) {
-    where.length = 0;
-    params.length = 0;
+const MARKET_CURRENCY = {
+  US: 'USD', USA: 'USD', GB: 'GBP', UK: 'GBP', DE: 'EUR', AU: 'AUD', NL: 'EUR', CH: 'CHF', CA: 'CAD', EU: 'EUR',
+};
+
+export function currencyForMarket(market) {
+  const token = String(market || '').toUpperCase().split(/[^A-Z]+/).find(Boolean) || '';
+  return MARKET_CURRENCY[token] || '';
+}
+
+export function displayImageUrl(url) {
+  const value = String(url || '').trim();
+  if (!/^https?:\/\//i.test(value)) return value;
+  try {
+    const parsed = new URL(value);
+    const shopify = /(^|\.)cdn\.shopify\.com$/i.test(parsed.hostname) || parsed.pathname.includes('/cdn/shop/');
+    if (!shopify) return value;
+    parsed.searchParams.set('width', '480');
+    return parsed.toString();
+  } catch {
+    return value;
   }
+}
+
+export function listSpyFeed(db, query = {}) {
+  const tab = ['bestsellers', 'recent', 'all'].includes(query.tab) ? query.tab : 'all';
+  const limit = Math.min(60, Math.max(1, Number(query.limit) || 48));
+  const page = Math.max(1, Number(query.page) || 1);
+  const where = [];
+  const params = [];
+  if (!query.includeSkipped) where.push(`p.status != 'skipped'`);
   if (query.store) {
     where.push('s.id = ?');
     params.push(Number(query.store));
@@ -250,50 +295,99 @@ export function listSpyFeed(db, query = {}) {
     where.push('s.cohort = ?');
     params.push(query.cohort);
   }
-  if (query.audience) {
+  if (query.department) {
+    where.push('p.class_department = ?');
+    params.push(query.department);
+  } else if (query.audience) {
     where.push('p.audience = ?');
     params.push(query.audience);
   }
-  if (query.season === 'fw') {
-    where.push(`p.season IN ('fw', 'all')`);
-  } else if (query.season && query.season !== 'all-seasons') {
+  const season = String(query.season || '');
+  if (season === 'winter' || season === 'summer' || season === 'evergreen') {
+    where.push('p.class_season = ?');
+    params.push(season);
+  } else if (season === 'fw') {
+    where.push(`(p.class_season IN ('winter', 'evergreen') OR (p.class_season = '' AND p.season IN ('fw', 'all')))`);
+  } else if (season === 'ss') {
+    where.push(`(p.class_season = 'summer' OR (p.class_season = '' AND p.season = 'ss'))`);
+  } else if (season && season !== 'all-seasons') {
     where.push('p.season = ?');
-    params.push(query.season);
+    params.push(season);
   }
   if (query.from) {
-    where.push('COALESCE(sig.detected_at, p.first_seen_at) >= ?');
+    where.push('p.first_seen_at >= ?');
     params.push(query.from);
   }
   if (query.to) {
-    where.push('COALESCE(sig.detected_at, p.first_seen_at) <= ?');
+    where.push('p.first_seen_at <= ?');
     params.push(query.to);
   }
   if (query.signal) {
-    where.push('sig.kind = ?');
+    where.push('EXISTS (SELECT 1 FROM spy_signals sg WHERE sg.product_id = p.id AND sg.kind = ?)');
     params.push(query.signal);
   }
   if (query.week) {
-    where.push('sig.detected_at >= ?');
+    where.push('p.first_seen_at >= ?');
     params.push(`${mondayOf()}T00:00:00.000Z`);
   }
-  const sql = `
-    SELECT p.*, s.domain, s.name AS store_name, s.cohort, s.category AS store_category, s.market AS store_market,
-      s.health, s.best_sellers,
-      (SELECT rank FROM spy_ranks r JOIN spy_runs run ON run.id = r.run_id
-        WHERE r.product_id = p.id AND r.list = 'best' ORDER BY run.id DESC LIMIT 1) AS best_rank,
-      (SELECT kind FROM spy_signals sg WHERE sg.product_id = p.id ORDER BY sg.score DESC, sg.id DESC LIMIT 1) AS signal_kind,
-      (SELECT score FROM spy_signals sg WHERE sg.product_id = p.id ORDER BY sg.score DESC, sg.id DESC LIMIT 1) AS signal_score,
-      (SELECT detail FROM spy_signals sg WHERE sg.product_id = p.id ORDER BY sg.score DESC, sg.id DESC LIMIT 1) AS signal_detail,
-      (SELECT detected_at FROM spy_signals sg WHERE sg.product_id = p.id ORDER BY sg.score DESC, sg.id DESC LIMIT 1) AS signal_at
-    FROM spy_products p
-    JOIN spy_stores s ON s.id = p.store_id
-    LEFT JOIN spy_signals sig ON sig.id = (
-      SELECT id FROM spy_signals WHERE product_id = p.id ORDER BY score DESC, id DESC LIMIT 1
-    )
-    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-    ORDER BY COALESCE(sig.score, 0) DESC, COALESCE(best_rank, 9999), p.first_seen_at DESC
-    LIMIT 300`;
-  return rows(db, sql, ...params).map(publicProduct);
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const fromSql = 'FROM spy_products p JOIN spy_stores s ON s.id = p.store_id';
+  const total = one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).n;
+  const select = `SELECT p.*, s.domain, s.name AS store_name, s.cohort, s.category AS store_category,
+      s.market AS store_market, s.currency, s.health, s.best_sellers`;
+
+  if (tab === 'bestsellers') {
+    const ranked = `
+      WITH latest AS (SELECT store_id, MAX(id) AS run_id FROM spy_runs GROUP BY store_id)
+      ${select}, r.rank AS best_rank
+      ${fromSql}
+      JOIN spy_ranks r ON r.product_id = p.id AND r.list = 'best'
+      JOIN latest ON latest.run_id = r.run_id AND latest.store_id = p.store_id
+      ${whereSql}
+      ORDER BY r.rank ASC, p.id ASC
+      LIMIT 200`;
+    const products = rows(db, ranked, ...params).map(publicProduct);
+    const filtered = one(
+      db,
+      `WITH latest AS (SELECT store_id, MAX(id) AS run_id FROM spy_runs GROUP BY store_id)
+       SELECT COUNT(*) AS n ${fromSql}
+       JOIN spy_ranks r ON r.product_id = p.id AND r.list = 'best'
+       JOIN latest ON latest.run_id = r.run_id AND latest.store_id = p.store_id
+       ${whereSql}`,
+      ...params,
+    ).n;
+    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab };
+  }
+
+  if (tab === 'recent') {
+    const products = rows(
+      db,
+      `${select},
+        (SELECT rank FROM spy_ranks r WHERE r.product_id = p.id AND r.list = 'best' ORDER BY r.id DESC LIMIT 1) AS best_rank
+       ${fromSql} ${whereSql}
+       ORDER BY p.created_at_shop DESC, p.id DESC
+       LIMIT 200`,
+      ...params,
+    ).map(publicProduct);
+    const filtered = one(db, `SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, ...params).n;
+    return { products, total, filtered, page: 1, pages: 1, limit: 200, tab };
+  }
+
+  const filtered = one(db, `SELECT COUNT(*) AS n ${fromSql} ${whereSql}`, ...params).n;
+  const pages = Math.max(1, Math.ceil(filtered / limit));
+  const safePage = Math.min(page, pages);
+  const products = rows(
+    db,
+    `${select},
+      (SELECT rank FROM spy_ranks r WHERE r.product_id = p.id AND r.list = 'best' ORDER BY r.id DESC LIMIT 1) AS best_rank
+     ${fromSql} ${whereSql}
+     ORDER BY p.first_seen_at DESC, p.id DESC
+     LIMIT ? OFFSET ?`,
+    ...params,
+    limit,
+    (safePage - 1) * limit,
+  ).map(publicProduct);
+  return { products, total, filtered, page: safePage, pages, limit, tab };
 }
 
 export function listSpySignals(db, query = {}) {
@@ -343,10 +437,15 @@ function publicProduct(row) {
     tags: JSON.parse(row.tags_json || '[]'),
     created_at_shop: row.created_at_shop,
     published_at: row.published_at,
-    image_url: row.thumb_token ? `/spy-img/${row.thumb_token}` : row.image_url,
+    image_url: displayImageUrl(row.image_url),
     remote_image_url: row.image_url,
+    currency: row.currency || currencyForMarket(row.store_market),
     season: row.season,
     audience: row.audience,
+    class_season: row.class_season || (row.season === 'fw' ? 'winter' : row.season === 'ss' ? 'summer' : 'evergreen'),
+    class_department: row.class_department || (row.audience === 'women' || row.audience === 'men' || row.audience === 'home' ? row.audience : 'misc'),
+    class_confidence: row.class_confidence || 'low',
+    class_manual: Boolean(row.class_manual),
     category_path: row.category_path,
     starred: Boolean(row.starred),
     status: row.status,
@@ -434,6 +533,184 @@ function isoWeek(date) {
   const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
   const week = Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
   return `${utc.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+const SEASONS = new Set(['winter', 'summer', 'evergreen']);
+const DEPARTMENTS = new Set(['women', 'men', 'home', 'misc']);
+
+export function overrideSpyClass(db, id, input = {}) {
+  const season = String(input.season || '');
+  const department = String(input.department || '');
+  if (!SEASONS.has(season) || !DEPARTMENTS.has(department)) {
+    throw new Error('Season must be winter, summer, or evergreen. Department must be women, men, home, or misc.');
+  }
+  const product = one(db, 'SELECT id FROM spy_products WHERE id = ?', id);
+  if (!product) throw new Error('Spy product not found.');
+  const audience = department === 'misc' ? 'general' : department;
+  const legacy = season === 'winter' ? 'fw' : season === 'summer' ? 'ss' : 'all';
+  const category = department === 'women' ? 'WOMEN>CLOTHING' : department === 'men' ? 'MEN>CLOTHING' : department === 'home' ? 'MISC>ALL' : '';
+  db.prepare(
+    `UPDATE spy_products
+     SET class_season = ?, class_department = ?, class_confidence = 'high', class_manual = 1, class_version = ?,
+         season = ?, audience = ?, category_path = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(season, department, CLASSIFIER_VERSION, legacy, audience, category, nowIso(), id);
+  return one(db, 'SELECT * FROM spy_products WHERE id = ?', id);
+}
+
+function hostOf(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    return new URL(raw).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return raw.replace(/^www\./, '').toLowerCase();
+  }
+}
+
+export function addSpySupplier(db, input = {}) {
+  let url;
+  try { url = new URL(String(input.shop_url || '').trim()); } catch { throw new Error('Supplier shop URL is not a valid URL.'); }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Supplier shop URL must be http or https.');
+  const shop = `${url.origin}${url.pathname}`.replace(/\/$/, '') || url.origin;
+  const host = url.hostname.replace(/^www\./, '').toLowerCase();
+  const note = String(input.note || '').slice(0, 500);
+  db.prepare(
+    `INSERT INTO spy_suppliers (shop_url, host, note, created_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT(shop_url) DO UPDATE SET note = excluded.note, host = excluded.host`,
+  ).run(shop, host, note, nowIso());
+  return one(db, 'SELECT * FROM spy_suppliers WHERE shop_url = ?', shop);
+}
+
+export function removeSpySupplier(db, id) {
+  const row = one(db, 'SELECT * FROM spy_suppliers WHERE id = ?', id);
+  if (!row) throw new Error('Supplier not found.');
+  db.prepare('DELETE FROM spy_finds WHERE supplier_id = ? AND status = ?').run(id, 'new');
+  db.prepare('DELETE FROM spy_suppliers WHERE id = ?').run(id);
+  return { ok: true };
+}
+
+export function listSpySuppliers(db) {
+  return rows(db, 'SELECT * FROM spy_suppliers ORDER BY created_at DESC, id DESC');
+}
+
+function resolveSupplier(db, { supplier_ref, offer_url }) {
+  const ref = String(supplier_ref || '').trim();
+  if (/^\d+$/.test(ref)) {
+    const byId = one(db, 'SELECT * FROM spy_suppliers WHERE id = ?', Number(ref));
+    if (byId) return byId;
+  }
+  if (ref) {
+    const host = hostOf(ref);
+    const byHost = one(db, 'SELECT * FROM spy_suppliers WHERE host = ? OR shop_url = ?', host, ref.replace(/\/$/, ''));
+    if (byHost) return byHost;
+  }
+  const offerHost = hostOf(offer_url);
+  if (!offerHost) return null;
+  return one(db, 'SELECT * FROM spy_suppliers WHERE host = ?', offerHost);
+}
+
+function classFromFind(input) {
+  const seasonRaw = String(input.season || '').toLowerCase();
+  const deptRaw = String(input.department || '').toLowerCase();
+  const season = seasonRaw === 'fw' ? 'winter' : seasonRaw === 'ss' ? 'summer' : seasonRaw === 'all' ? 'evergreen' : seasonRaw;
+  const department = deptRaw === 'general' ? 'misc' : deptRaw;
+  const seasonHit = SEASONS.has(season) && seasonRaw !== '';
+  const deptHit = DEPARTMENTS.has(department) && deptRaw !== '' && deptRaw !== 'general';
+  return {
+    season: SEASONS.has(season) ? season : 'evergreen',
+    department: DEPARTMENTS.has(department) ? department : 'misc',
+    confidence: seasonHit && deptHit ? 'high' : 'low',
+  };
+}
+
+export function addSpyFind(db, input = {}) {
+  let offer;
+  try { offer = new URL(String(input.offer_url || input.supplier_offer_url || '').trim()); } catch {
+    throw new Error('Offer URL is not a valid URL.');
+  }
+  if (offer.protocol !== 'https:' && offer.protocol !== 'http:') throw new Error('Offer URL must be http or https.');
+  const imageRaw = String(input.image_url || '').trim();
+  if (imageRaw) {
+    let image;
+    try { image = new URL(imageRaw); } catch { throw new Error('Image URL is not a valid URL.'); }
+    if (image.protocol !== 'https:' && image.protocol !== 'http:') throw new Error('Image URL must be http or https.');
+  }
+  const supplier = resolveSupplier(db, { supplier_ref: input.supplier_ref, offer_url: offer.toString() });
+  if (!supplier) throw new Error('Find must belong to a saved supplier. Add the shop first, then pass its id or host as supplier_ref.');
+  const listing = classFromFind(input);
+  const price = input.price_cny == null || input.price_cny === '' ? null : Number(input.price_cny);
+  if (price != null && !Number.isFinite(price)) throw new Error('price_cny must be a number.');
+  const title = String(input.title || '').slice(0, 300);
+  const ref = String(input.supplier_ref || supplier.host).slice(0, 200);
+  db.prepare(
+    `INSERT INTO spy_finds (
+      supplier_id, offer_url, image_url, price_cny, title, season, department, confidence, supplier_ref, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
+    ON CONFLICT(offer_url) DO UPDATE SET
+      image_url = excluded.image_url,
+      price_cny = excluded.price_cny,
+      title = excluded.title,
+      season = excluded.season,
+      department = excluded.department,
+      confidence = excluded.confidence,
+      supplier_ref = excluded.supplier_ref`,
+  ).run(supplier.id, offer.toString(), imageRaw, price, title, listing.season, listing.department, listing.confidence, ref, nowIso());
+  return one(
+    db,
+    `SELECT f.*, s.shop_url, s.host, s.note
+     FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
+     WHERE f.offer_url = ?`,
+    offer.toString(),
+  );
+}
+
+export function listSpyFinds(db) {
+  return rows(
+    db,
+    `SELECT f.*, s.shop_url, s.host, s.note
+     FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
+     ORDER BY f.created_at DESC, f.id DESC
+     LIMIT 200`,
+  );
+}
+
+export function importSpyFind(db, id, shopSlug) {
+  const find = one(
+    db,
+    `SELECT f.*, s.shop_url, s.note FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id WHERE f.id = ?`,
+    id,
+  );
+  if (!find) throw new Error('Find not found.');
+  const shop = listStores(db).find((store) => store.slug === shopSlug);
+  if (!shop) throw new Error(`Unknown shop "${shopSlug}".`);
+  const path = find.department === 'women' ? 'WOMEN>CLOTHING' : find.department === 'men' ? 'MEN>CLOTHING' : find.department === 'home' ? 'MISC>ALL' : '';
+  const { candidate, created } = putCandidate(db, {
+    store: shop.slug,
+    supplier_url: find.offer_url,
+    supplier_image_url: find.image_url,
+    supplier_images: find.image_url ? [find.image_url] : [],
+    cost_cny: find.price_cny || 0,
+    cost_currency: 'CNY',
+    keyword_title: (find.title || '1688 find').slice(0, 300),
+    variant_map: {},
+    size_chart_url: '',
+    aspect_ratio: '4:5',
+    margin_pct: 55,
+    keyword_volume: null,
+    trend_score: null,
+    notes: `Weekly 1688 find from ${find.shop_url}.${find.note ? ` ${find.note}` : ''}`,
+    category: find.department === 'home' ? 'Home' : 'Apparel',
+    competitor_url: '',
+    competitor_price: null,
+    category_path: path,
+    week_tag: isoWeek(new Date()),
+    generate_images: false,
+    background_key: '',
+    variant_stock: [],
+  });
+  db.prepare(`UPDATE spy_finds SET status = 'imported', candidate_id = ? WHERE id = ?`).run(candidate.id, find.id);
+  return { candidate, created, find_id: find.id };
 }
 
 export function parseStoreCsv(text) {

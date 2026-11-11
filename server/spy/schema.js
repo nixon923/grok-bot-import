@@ -1,5 +1,6 @@
 import { SPY_WATCHLIST } from './watchlist.js';
 import { normalizeDomain } from './parse.js';
+import { CLASSIFIER_VERSION, classifyListing } from './signals.js';
 
 export function ensureSpySchema(db) {
   db.exec(`
@@ -88,7 +89,93 @@ export function ensureSpySchema(db) {
     CREATE INDEX IF NOT EXISTS idx_spy_ranks_run ON spy_ranks(run_id, list, rank);
     CREATE INDEX IF NOT EXISTS idx_spy_products_image ON spy_products(image_filename);
     CREATE INDEX IF NOT EXISTS idx_spy_products_sig ON spy_products(title_signature);
+
+    CREATE TABLE IF NOT EXISTS spy_suppliers (
+      id INTEGER PRIMARY KEY,
+      shop_url TEXT NOT NULL UNIQUE,
+      host TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS spy_finds (
+      id INTEGER PRIMARY KEY,
+      supplier_id INTEGER NOT NULL,
+      offer_url TEXT NOT NULL UNIQUE,
+      image_url TEXT NOT NULL DEFAULT '',
+      price_cny REAL,
+      title TEXT NOT NULL DEFAULT '',
+      season TEXT NOT NULL DEFAULT 'evergreen',
+      department TEXT NOT NULL DEFAULT 'misc',
+      confidence TEXT NOT NULL DEFAULT 'low',
+      supplier_ref TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'new',
+      candidate_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_spy_finds_supplier ON spy_finds(supplier_id, created_at);
   `);
+  ensureColumn(db, 'spy_stores', 'currency', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_products', 'class_season', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_products', 'class_department', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_products', 'class_confidence', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_products', 'class_version', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn(db, 'spy_products', 'class_manual', `INTEGER NOT NULL DEFAULT 0`);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_spy_products_class ON spy_products(class_season, class_department, status);
+    CREATE INDEX IF NOT EXISTS idx_spy_products_created ON spy_products(created_at_shop);
+    CREATE INDEX IF NOT EXISTS idx_spy_ranks_product ON spy_ranks(product_id, list, rank);
+  `);
+}
+
+function ensureColumn(db, table, column, definition) {
+  const names = db.prepare(`PRAGMA table_info(${table})`).all().map((col) => col.name);
+  if (!names.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+export function backfillSpyClasses(db) {
+  const pending = db.prepare(
+    `SELECT p.id, p.title, p.product_type, p.tags_json, s.category AS store_category
+     FROM spy_products p
+     JOIN spy_stores s ON s.id = p.store_id
+     WHERE p.class_manual = 0 AND COALESCE(p.class_version, 0) < ?`,
+  ).all(CLASSIFIER_VERSION);
+  if (!pending.length) return 0;
+  const update = db.prepare(
+    `UPDATE spy_products
+     SET class_season = ?, class_department = ?, class_confidence = ?, class_version = ?,
+         season = ?, audience = ?, category_path = ?
+     WHERE id = ? AND class_manual = 0`,
+  );
+  db.exec('BEGIN');
+  try {
+    for (const row of pending) {
+      let tags = [];
+      try { tags = JSON.parse(row.tags_json || '[]'); } catch { tags = []; }
+      const listing = classifyListing({
+        title: row.title,
+        productType: row.product_type,
+        tags,
+        storeCategory: row.store_category,
+      });
+      update.run(
+        listing.season,
+        listing.department,
+        listing.confidence,
+        listing.version,
+        listing.legacy_season,
+        listing.audience,
+        listing.category_path,
+        row.id,
+      );
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return pending.length;
 }
 
 export function seedSpyWatchlist(db, { getSetting, setSetting, now }) {

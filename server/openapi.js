@@ -205,6 +205,43 @@ export const openapi = {
         responses: { 201: { description: 'Stores saved' } },
       },
     },
+    '/bot/v1/spy/finds': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Save a Weekly 1688 find for a supplier already on the list',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['offer_url', 'supplier_ref'],
+                properties: {
+                  offer_url: { type: 'string' },
+                  image_url: { type: 'string' },
+                  price_cny: { type: 'number' },
+                  title: { type: 'string' },
+                  season: { type: 'string', enum: ['winter', 'summer', 'evergreen'] },
+                  department: { type: 'string', enum: ['women', 'men', 'home', 'misc'] },
+                  supplier_ref: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: { 201: { description: 'Saved find' }, 400: { description: 'Unknown supplier or bad URL' } },
+      },
+    },
+    '/bot/v1/spy/products/{id}/class': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Manually override a Spy product season and department. Later crawls keep the override.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { 200: { description: 'Updated class' } },
+      },
+    },
     '/bot/v1/spy/approve': {
       post: {
         tags: ['bot'],

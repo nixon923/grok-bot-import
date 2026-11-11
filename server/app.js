@@ -2,14 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dataDirectory, readMediaFile } from './media.js';
 import {
+  addSpyFind,
   addSpyStores,
+  addSpySupplier,
   approveSpyProduct,
   enqueueSpyRefresh,
+  importSpyFind,
   listSpyFeed,
+  listSpyFinds,
   listSpySignals,
   listSpyStores,
+  listSpySuppliers,
   mondayOf,
+  overrideSpyClass,
   parseStoreCsv,
+  removeSpySupplier,
   setOwnStores,
   setSpyProductStatus,
   spyThumbPath,
@@ -166,6 +173,22 @@ export function createApp(db) {
       if (!rows.length) return res.status(400).json({ error: 'Send a domain or stores.' });
       const ids = addSpyStores(db, rows);
       res.status(201).json({ ids, stores: listSpyStores(db).filter((store) => ids.includes(store.id)) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.post('/spy/products/:id/class', (req, res) => {
+    try {
+      const product = overrideSpyClass(db, Number(req.params.id), req.body || {});
+      res.json({ id: product.id, class_season: product.class_season, class_department: product.class_department, class_manual: true });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.post('/spy/finds', (req, res) => {
+    try {
+      const find = addSpyFind(db, req.body || {});
+      res.status(201).json({ find });
     } catch (error) {
       knownError(res, error);
     }
@@ -464,19 +487,68 @@ export function createApp(db) {
     }
   }));
   api.get('/spy/feed', (req, res) => {
-    res.json({
-      products: listSpyFeed(db, {
-        store: req.query.store,
-        cohort: req.query.cohort,
-        audience: req.query.audience,
-        season: req.query.season || 'fw',
-        signal: req.query.signal,
-        from: req.query.from,
-        to: req.query.to,
-        week: req.query.week === '1',
-      }),
-      monday: mondayOf(),
+    const feed = listSpyFeed(db, {
+      tab: req.query.tab,
+      store: req.query.store,
+      cohort: req.query.cohort,
+      audience: req.query.audience,
+      department: req.query.department,
+      season: req.query.season || '',
+      signal: req.query.signal,
+      from: req.query.from,
+      to: req.query.to,
+      week: req.query.week === '1',
+      page: req.query.page,
+      limit: req.query.limit,
     });
+    res.json({ ...feed, monday: mondayOf() });
+  });
+  api.post('/spy/products/:id/class', (req, res) => {
+    try {
+      const product = overrideSpyClass(db, Number(req.params.id), req.body || {});
+      res.json({
+        id: product.id,
+        class_season: product.class_season,
+        class_department: product.class_department,
+        class_confidence: product.class_confidence,
+        class_manual: Boolean(product.class_manual),
+      });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.get('/spy/suppliers', (_req, res) => {
+    res.json({ suppliers: listSpySuppliers(db) });
+  });
+  api.post('/spy/suppliers', (req, res) => {
+    try {
+      res.status(201).json({ supplier: addSpySupplier(db, req.body || {}) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.delete('/spy/suppliers/:id', (req, res) => {
+    try {
+      res.json(removeSpySupplier(db, Number(req.params.id)));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.get('/spy/finds', (_req, res) => {
+    res.json({ finds: listSpyFinds(db) });
+  });
+  api.post('/spy/finds/:id/import', (req, res) => {
+    try {
+      const result = importSpyFind(db, Number(req.params.id), String(req.body?.store || 'adler-house'));
+      res.status(201).json({
+        find_id: result.find_id,
+        candidate_id: result.candidate.id,
+        store: result.candidate.store_slug,
+        idempotent: !result.created,
+      });
+    } catch (error) {
+      knownError(res, error);
+    }
   });
   api.post('/spy/products/:id/approve', asyncRoute(async (req, res) => {
     try {

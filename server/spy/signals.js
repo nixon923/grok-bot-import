@@ -2,6 +2,11 @@ const STOP = new Set(['the', 'and', 'for', 'with', 'womens', 'women', 'mens', 'm
 
 const FW = /\b(fall|autumn|winter|wool|coat|parka|knit|sweater|jumper|cashmere|fleece|boot|scarf|thermal|corduroy|flannel|puffer|turtleneck|pullover)\b/i;
 const SS = /\b(spring|summer|linen|sandal|shorts|swim|bikini|sundress|resort|espadrille)\b/i;
+const HOME = /\b(home|cushion|decor|kitchen|throw|blanket|furniture|candle|vase|bedding|towel|duvet)\b/i;
+const MEN = /\b(men|mens|herren|homme)\b/i;
+const WOMEN = /\b(women|womens|ladies|damen|femme)\b/i;
+
+export const CLASSIFIER_VERSION = 1;
 
 export function seasonOf(text) {
   const fw = FW.test(String(text || ''));
@@ -9,6 +14,62 @@ export function seasonOf(text) {
   if (fw && !ss) return 'fw';
   if (ss && !fw) return 'ss';
   return 'all';
+}
+
+function clothingKind(hay) {
+  if (/\b(shoe|shoes|boot|boots|loafer|sneaker|sandal|heel|heels|trainer)\b/i.test(hay)) return 'SHOES';
+  if (/\b(bag|bags|tote|clutch|purse)\b/i.test(hay)) return 'BAGS';
+  if (/\b(pant|pants|trouser|trousers|skirt|short|shorts|jean|jeans)\b/i.test(hay)) return 'BOTTOM';
+  return 'CLOTHING';
+}
+
+// Deterministic, versioned. No model calls. Unknown season is evergreen and
+// unknown department is misc, both stored as low confidence.
+export function classifyListing({ title, productType, tags, storeCategory, collection } = {}) {
+  const hay = `${title || ''} ${productType || ''} ${(Array.isArray(tags) ? tags : []).join(' ')} ${storeCategory || ''} ${collection || ''}`;
+  const winter = FW.test(hay);
+  const summer = SS.test(hay);
+  let season = 'evergreen';
+  let seasonHit = false;
+  if (winter && !summer) {
+    season = 'winter';
+    seasonHit = true;
+  } else if (summer && !winter) {
+    season = 'summer';
+    seasonHit = true;
+  }
+  const men = MEN.test(hay) && !WOMEN.test(hay);
+  const women = WOMEN.test(hay);
+  const home = HOME.test(hay) && !men && !women;
+  let department = 'misc';
+  let deptHit = false;
+  if (home) {
+    department = 'home';
+    deptHit = true;
+  } else if (men) {
+    department = 'men';
+    deptHit = true;
+  } else if (women) {
+    department = 'women';
+    deptHit = true;
+  }
+  const kind = clothingKind(hay);
+  const category_path = department === 'women'
+    ? `WOMEN>${kind}`
+    : department === 'men'
+      ? `MEN>${kind}`
+      : department === 'home'
+        ? 'MISC>ALL'
+        : '';
+  return {
+    season,
+    department,
+    confidence: seasonHit && deptHit ? 'high' : 'low',
+    version: CLASSIFIER_VERSION,
+    audience: department === 'misc' ? 'general' : department,
+    category_path,
+    legacy_season: season === 'winter' ? 'fw' : season === 'summer' ? 'ss' : 'all',
+  };
 }
 
 export function classifyAudience({ title, productType, tags, storeCategory }) {
