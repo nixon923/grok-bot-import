@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { selectListingSet } from './curate.js';
 import { faceShouldBeHidden, runQaLoop } from './qaLoop.js';
-import { cropToFile, downscaleForVision, readImageSource, sha256 } from './media.js';
+import { cropFaceOff, cropToFile, downscaleForVision, readImageSource, sha256 } from './media.js';
 import { resolveForCandidate } from './promptLibrary.js';
 import { createKieClient, createMockKie } from './kie.js';
 
@@ -82,19 +82,18 @@ export async function prepareListingImages({
     });
     const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
     const count = imageCount(store);
-    const files = [];
-    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background');
-    for (let index = 0; index < count; index += 1) {
+    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background', count);
+    const made = await Promise.all(prompts.map(async (prompt, index) => {
       usage.image_generations += 1;
       const image = await kie.generateImage({
-        prompt: prompts[index] || prompts[0],
+        prompt,
         reference: { url: referenceUrl },
         aspect,
       });
       usage.image_credits += Number(image.cost?.credits) || 0;
       usage.image_usd += Number(image.cost?.usd) || 0;
       const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
-      files.push({
+      return {
         id: sha256(stored.bytes).slice(0, 12),
         role: index === 0 ? 'front' : 'detail',
         generated: true,
@@ -105,21 +104,21 @@ export async function prepareListingImages({
         filename: index === 0 ? 'front.jpg' : 'detail.jpg',
         width: stored.width,
         height: stored.height,
-      });
-    }
+      };
+    }));
     return {
       image_status: 'generated',
       curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'skipped', reason: 'Vision scoring was skipped. Kie used the supplier photo.' },
       generation: {
         status: 'passed',
         reasons: [],
-        url: files[0]?.url || '',
+        url: made[0]?.url || '',
         prompt: resolved.prompt || '',
         model: kie.model,
         background: resolved.background,
         credits: usage.image_credits,
       },
-      files,
+      files: made,
       usage,
     };
   }
@@ -242,55 +241,57 @@ export async function prepareListingImages({
         prompt: resolved.prompt || '',
       };
     } else {
-      const shots = shotPrompts(resolved.prompt);
+      const shots = shotPrompts(resolved.prompt, imageCount(store));
       const qa = [];
-      const made = [];
-      for (let index = 0; index < imageCount(store); index += 1) {
-      const loop = await runQaLoop({
-        prompt: shots[index] || shots[0],
-        maxRetries: 1,
-        faceShouldBeCropped: faceShouldBeHidden(resolved.prompt),
-        generate: async (promptUsed) => {
-          const imageClient = kie || (client?.source === 'mock' ? createMockKie() : createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }));
-          if (!imageClient) throw new Error('KIE_API_KEY is not set. Image generation was not called.');
-          usage.image_generations += 1;
-          const image = await imageClient.generateImage({
-            prompt: promptUsed,
-            reference: {
-              bytes: reference.source_bytes,
-              mime: reference.source_mime,
-              url: /^https:\/\//i.test(reference.source_url || '') ? reference.source_url : '',
-            },
-            aspect,
-          });
-          addUsage(usage, image.usage);
-          usage.image_credits += Number(image.cost?.credits) || 0;
-          usage.image_usd += Number(image.cost?.usd) || 0;
-          return image;
-        },
-        review: async (image) => {
-          usage.qa_calls += 1;
-          const decisionQa = await client.reviewImage({
-            output: image,
-            reference: { bytes: reference.source_bytes, mime: reference.source_mime },
-            prompt: resolved.prompt,
-          });
-          addUsage(usage, decisionQa.usage);
-          return decisionQa;
-        },
-      });
-      if (!loop.reasons?.length && loop.attempts?.some((item) => !item.pass)) {
-        qa.push(...loop.attempts.filter((item) => !item.pass).flatMap((item) => item.reasons));
-      }
-      if (loop.status !== 'passed') qa.push(...(loop.reasons || []));
-      if (loop.status === 'passed' && loop.image?.bytes) {
-        const stored = await cropToFile(dataDir, loop.image.bytes, { aspect, focus: null });
-        const generated = {
+      const made = (await Promise.all(shots.map(async (shot, index) => {
+        const loop = await runQaLoop({
+          prompt: shot,
+          maxRetries: 1,
+          faceShouldBeCropped: faceShouldBeHidden(resolved.prompt),
+          generate: async (promptUsed) => {
+            const imageClient = kie || (client?.source === 'mock' ? createMockKie() : createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }));
+            if (!imageClient) throw new Error('KIE_API_KEY is not set. Image generation was not called.');
+            usage.image_generations += 1;
+            const image = await imageClient.generateImage({
+              prompt: promptUsed,
+              reference: {
+                bytes: reference.source_bytes,
+                mime: reference.source_mime,
+                url: /^https:\/\//i.test(reference.source_url || '') ? reference.source_url : '',
+              },
+              aspect,
+            });
+            addUsage(usage, image.usage);
+            usage.image_credits += Number(image.cost?.credits) || 0;
+            usage.image_usd += Number(image.cost?.usd) || 0;
+            return image;
+          },
+          review: async (image) => {
+            usage.qa_calls += 1;
+            const decisionQa = await client.reviewImage({
+              output: image,
+              reference: { bytes: reference.source_bytes, mime: reference.source_mime },
+              prompt: resolved.prompt,
+            });
+            addUsage(usage, decisionQa.usage);
+            return decisionQa;
+          },
+        });
+        const rejected = (loop.attempts || []).filter((item) => !item.pass).flatMap((item) => item.reasons || []);
+        if (rejected.length) qa.push(...rejected);
+        if (loop.status !== 'passed') qa.push(...(loop.reasons || []));
+        if (!loop.image?.bytes) return null;
+        const preparedBytes = loop.crop === 'top' ? await cropFaceOff(loop.image.bytes) : loop.image.bytes;
+        const stored = await cropToFile(dataDir, preparedBytes, { aspect, focus: loop.crop === 'top' ? { x: 0, y: 0, w: 1, h: 0.2 } : null });
+        if (loop.status === 'passed') imageStatus = 'generated';
+        return {
           id: sha256(stored.bytes).slice(0, 12),
           role: index === 0 ? 'generated' : 'detail',
           generated: true,
           reference: false,
-          reasons: ['Generated image passed vision QA.'],
+          reasons: loop.crop === 'top'
+            ? ['Face cropped off the top. No regeneration.']
+            : (loop.status === 'passed' ? ['Generated image passed vision QA.'] : (loop.reasons || [])),
           token: stored.token,
           url: `/m/${stored.token}`,
           bytes: stored.bytes,
@@ -299,10 +300,7 @@ export async function prepareListingImages({
           width: stored.width,
           height: stored.height,
         };
-        made.push(generated);
-        imageStatus = 'generated';
-      }
-      }
+      }))).filter(Boolean);
       if (made.length) files.unshift(...made);
       generation = {
         status: imageStatus === 'generated' ? 'passed' : 'needs_review',
@@ -342,12 +340,16 @@ function imageCount(store) {
   return Math.min(4, Math.round(n));
 }
 
-function shotPrompts(base) {
+function shotPrompts(base, count = 2) {
   const text = String(base || 'Product photo on a clean background');
-  return [
+  const lines = [
     `${text}\nFront on-model photograph of this garment.`,
     `${text}\nDetail or alternate angle of the same garment. No text.`,
+    `${text}\nThree-quarter angle of the same garment. No text.`,
+    `${text}\nClose detail of the fabric. No text.`,
   ];
+  const n = Math.max(1, Math.min(lines.length, Number(count) || 2));
+  return lines.slice(0, n);
 }
 
 function publicScore(item) {

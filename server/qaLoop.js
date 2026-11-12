@@ -1,3 +1,5 @@
+export const FACE_CROP_REASON = 'Face is visible. The prompt crops it out.';
+
 export function faceShouldBeHidden(prompt) {
   const text = String(prompt || '').toLowerCase();
   return /eyes and nose never visible|face half cropped|cropped out of frame|no face/.test(text);
@@ -12,7 +14,7 @@ export function qaDecision(raw, { faceShouldBeCropped = false } = {}) {
   if (checks.extra_limbs) reasons.push('Extra limb.');
   if (checks.missing_limbs) reasons.push('Missing limb.');
   if (checks.bad_fingers) reasons.push('Unnatural fingers.');
-  if (faceShouldBeCropped && checks.face_visible) reasons.push('Face is visible. The prompt crops it out.');
+  if (faceShouldBeCropped && checks.face_visible) reasons.push(FACE_CROP_REASON);
   if (checks.text) reasons.push('Text in the image.');
   if (checks.logos) reasons.push('Logo in the image.');
   if (checks.watermarks) reasons.push('Watermark.');
@@ -20,31 +22,39 @@ export function qaDecision(raw, { faceShouldBeCropped = false } = {}) {
   return { pass: reasons.length === 0, reasons, checks };
 }
 
-// One generation plus up to maxRetries regenerations. Failure reasons are appended.
-export async function runQaLoop({ generate, review, prompt, maxRetries = 2, faceShouldBeCropped = false }) {
+// One generation plus at most one regeneration. A visible face is cropped later, never regenerated.
+export async function runQaLoop({ generate, review, prompt, maxRetries = 1, faceShouldBeCropped = false }) {
   const attempts = [];
   let notes = [];
-  const retries = Math.max(0, Math.min(2, Number(maxRetries) || 0));
+  let crop = '';
+  let lastImage = null;
+  const retries = Math.max(0, Math.min(1, Number(maxRetries) || 0));
+  const cropFaces = Boolean(faceShouldBeCropped) || faceShouldBeHidden(prompt);
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const promptUsed = notes.length
       ? `${prompt}\n\nPrevious attempt failed. Fix only these problems and do not change the garment: ${notes.join(' ')}`
       : prompt;
     const image = await generate(promptUsed, attempt);
+    lastImage = image;
     const reviewed = await review(image, attempt);
     const decision = reviewed?.pass != null && Array.isArray(reviewed.reasons)
       ? reviewed
-      : qaDecision(reviewed, { faceShouldBeCropped });
+      : qaDecision(reviewed, { faceShouldBeCropped: cropFaces });
+    const hard = (decision.reasons || []).filter((reason) => reason !== FACE_CROP_REASON);
+    if ((decision.reasons || []).includes(FACE_CROP_REASON)) crop = 'top';
+    const pass = hard.length === 0;
     attempts.push({
       attempt,
       prompt_used: promptUsed,
-      pass: decision.pass,
+      pass,
       reasons: decision.reasons,
     });
-    if (decision.pass) {
-      return { status: 'passed', attempts, image, reasons: [] };
+    if (pass) {
+      if (crop) console.error(`Vision QA crop, no regeneration, attempt ${attempt + 1}: ${FACE_CROP_REASON}`);
+      return { status: 'passed', attempts, image, reasons: [], crop };
     }
-    notes = decision.reasons.length ? decision.reasons : ['Vision QA failed.'];
+    notes = hard.length ? hard : ['Vision QA failed.'];
     console.error(`Vision QA rejected attempt ${attempt + 1}: ${notes.join(' ')}`);
   }
-  return { status: 'needs_review', attempts, image: null, reasons: notes };
+  return { status: 'needs_review', attempts, image: lastImage, reasons: notes, crop };
 }

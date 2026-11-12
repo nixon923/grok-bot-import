@@ -61,6 +61,17 @@ export function readMediaFile(dataDir, token) {
   return file;
 }
 
+// Drops a fixed top band so eyes and nose leave the frame. No model call.
+export async function cropFaceOff(bytes, { fraction = 0.18 } = {}) {
+  const image = sharp(bytes, { failOn: 'none' });
+  const meta = await image.metadata();
+  const width = meta.width || 1;
+  const height = meta.height || 1;
+  if (height < 40 || width < 40) return bytes;
+  const top = Math.min(height - 2, Math.max(1, Math.round(height * fraction)));
+  return image.extract({ left: 0, top, width, height: height - top }).toBuffer();
+}
+
 export async function downscaleForVision(bytes, maxEdge = 512) {
   const image = sharp(bytes, { failOn: 'none' });
   const meta = await image.metadata();

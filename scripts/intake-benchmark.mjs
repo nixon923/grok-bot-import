@@ -31,8 +31,14 @@ global.fetch = async () => ({
   ok: true,
   status: 200,
   text: async () => JSON.stringify({
-    candidates: [{ content: { parts: [{ text: JSON.stringify({ title: 'Léa Wool Hooded Coat', description: 'A warm hooded coat for cold days. The wool layer keeps the shape.', seo_title: "Women's Wool Hooded Coat, Winter Parka", tags: ['wool', 'coat', 'hooded', 'winter'] }) }] } }],
-    usageMetadata: { promptTokenCount: promptTokens, candidatesTokenCount: 80 },
+    candidates: [{ content: { parts: [{ text: JSON.stringify({
+      title: 'Penelope Wool Hooded Coat',
+      description: 'A wool hooded coat that blocks the wind and still layers cleanly.',
+      bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip with a storm flap', 'Drawcord hood', 'Machine wash cold'],
+      seo_title: "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit",
+      tags: ['wool', 'coat', 'hooded', 'winter'],
+    }) }] } }],
+    usageMetadata: { promptTokenCount: promptTokens, candidatesTokenCount: 180 },
   }),
 });
 const started = Date.now();
@@ -52,8 +58,10 @@ const report = {
   images: job.generated_images?.length || 0,
   credits: job.credits,
   seconds,
-  under_4k: promptTokens < 4000 && job.tokens_used < 4000,
+  copy_prompt_tokens: promptTokens,
+  under_copy_budget: promptTokens >= 800 && promptTokens <= 1500,
+  under_product: job.tokens_used < 2500 && job.credits === 8 && (job.generated_images?.length || 0) === 2,
 };
 console.log(JSON.stringify(report, null, 2));
-if (!report.under_4k || report.stage !== 'ready_for_review') process.exitCode = 1;
+if (!report.under_copy_budget || !report.under_product || report.stage !== 'ready_for_review') process.exitCode = 1;
 db.close();

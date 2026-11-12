@@ -1,6 +1,11 @@
 import { geminiUrl, vertexUrl } from './copy.js';
+import { downscaleForVision } from './media.js';
 import { mintServiceAccountToken } from './vertexAuth.js';
 import { qaDecision, faceShouldBeHidden } from './qaLoop.js';
+
+const QA_RUBRIC = `Score image 2 against image 1. JSON only:
+{"colour_preserved":true,"cut_preserved":true,"texture_preserved":true,"extra_limbs":false,"missing_limbs":false,"bad_fingers":false,"face_visible":false,"text":false,"logos":false,"watermarks":false,"product_in_frame":true}
+Same garment colour, cut, and texture. face_visible is true when eyes or a nose are in frame.`;
 
 const CLASSIFY_PROMPT = `You score one supplier product photo for a fashion listing. Reply with JSON only:
 {"sharpness":0to1,"resolution_ok":true,"watermark":false,"text_overlay":false,"text_language":"","collage":false,"size_chart":false,"banner":false,"presentation":"on-model|flat-lay|lifestyle|detail|other","background":"clean|busy","angle":"front|side|back|detail|other","variant":"colour name or empty","product_box":{"x":0,"y":0,"w":1,"h":1}}
@@ -79,16 +84,14 @@ export function createModelClient({ gemini, vertex, visionModel, imageModel }) {
       return { ...normalizeClass(parsed), usage: usageFrom(data) };
     },
     async reviewImage({ output, reference, prompt }) {
+      const smallOut = await downscaleForVision(output.bytes);
+      const smallRef = reference?.bytes ? await downscaleForVision(reference.bytes) : null;
+      const parts = [{ text: QA_RUBRIC }];
+      if (smallRef) parts.push({ inlineData: { mimeType: 'image/jpeg', data: Buffer.from(smallRef.bytes).toString('base64') } });
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: Buffer.from(smallOut.bytes).toString('base64') } });
       const data = await endpoint(visionModel, {
-        contents: [{
-          role: 'user',
-          parts: [
-            { text: `Compare the generated photo to the reference. The prompt was: ${prompt}\nReply JSON only: {"colour_preserved":true,"cut_preserved":true,"texture_preserved":true,"extra_limbs":false,"missing_limbs":false,"bad_fingers":false,"face_visible":false,"text":false,"logos":false,"watermarks":false,"product_in_frame":true}` },
-            { inlineData: { mimeType: reference?.mime || 'image/jpeg', data: Buffer.from(reference.bytes).toString('base64') } },
-            { inlineData: { mimeType: output.mime || 'image/jpeg', data: Buffer.from(output.bytes).toString('base64') } },
-          ],
-        }],
-        generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+        contents: [{ role: 'user', parts }],
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } },
       });
       const decision = qaDecision(parseModelJson(textFrom(data)), { faceShouldBeCropped: faceShouldBeHidden(prompt) });
       decision.usage = usageFrom(data);

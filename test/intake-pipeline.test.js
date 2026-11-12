@@ -13,29 +13,23 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 function listingJson() {
   return JSON.stringify({
-    product_titles: ['Wool Coat'],
-    descriptions: [{ label: 'Witty', description: 'A warm wool coat.', bullets: ['Wool'] }],
-    seo_titles: ['Wool coat'],
-    seo_best_index: 0,
+    title: 'Penelope Wool Hooded Coat',
+    description: 'A wool hooded coat that blocks the wind and still layers cleanly.',
+    bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip with a storm flap', 'Drawcord hood', 'Machine wash cold'],
+    seo_title: "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit",
+    tags: ['wool', 'coat', 'hooded', 'winter'],
   });
 }
 
 function vertexFetch() {
-  let calls = 0;
-  return async () => {
-    calls += 1;
-    const text = calls % 2 === 1
-      ? listingJson()
-      : JSON.stringify({ candidates: [{ id: 'a', seo_title: 'Wool coat for women' }], recommended_candidate_id: 'a' });
-    return {
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({
-        candidates: [{ content: { parts: [{ text }] } }],
-        usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 7 },
-      }),
-    };
-  };
+  return async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({
+      candidates: [{ content: { parts: [{ text: listingJson() }] } }],
+      usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 180 },
+    }),
+  });
 }
 
 test('intake writes Vertex copy, records tokens, and Kie credits when images are on', async () => {
@@ -73,10 +67,11 @@ test('intake writes Vertex copy, records tokens, and Kie credits when images are
       fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => PNG }),
     });
     assert.equal(job.stage, 'ready_for_review');
-    assert.equal(job.copy.title, 'Wool Coat');
-    assert.match(job.copy.description_html, /wool coat/i);
-    assert.equal(job.copy.seo_title, 'Wool coat');
-    assert.ok(job.tokens_used >= 18);
+    assert.equal(job.copy.title, 'Penelope Wool Hooded Coat');
+    assert.match(job.copy.description_html, /<ul>/);
+    assert.ok((job.copy.description_html.match(/<li/g) || []).length >= 4);
+    assert.equal(job.copy.seo_title, "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit");
+    assert.ok(job.tokens_used >= 900);
     assert.equal(job.credits, 8);
     assert.ok(job.quote?.price > 0);
     assert.equal(job.images.ran, true);

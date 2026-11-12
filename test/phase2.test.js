@@ -81,19 +81,19 @@ test('crop rect matches the aspect and stays on the product', () => {
   assert.equal(portrait.top + portrait.height <= 1000, true);
 });
 
-test('QA retries twice and then asks for review', async () => {
+test('QA retries once and then asks for review', async () => {
   let generated = 0;
-  const passOnThird = await runQaLoop({
+  const passed = await runQaLoop({
     maxRetries: 2,
     prompt: 'Face half cropped out of frame.',
     generate: async (_prompt, attempt) => {
       generated += 1;
-      return { attempt };
+      return { attempt, bytes: Buffer.from('img') };
     },
     review: async (image) => ({
       colour_preserved: true,
       cut_preserved: true,
-      texture_preserved: image.attempt === 2,
+      texture_preserved: image.attempt === 1,
       extra_limbs: false,
       missing_limbs: false,
       bad_fingers: false,
@@ -104,9 +104,9 @@ test('QA retries twice and then asks for review', async () => {
       product_in_frame: true,
     }),
   });
-  assert.equal(passOnThird.status, 'passed');
-  assert.equal(generated, 3);
-  assert.match(passOnThird.attempts[1].prompt_used, /Garment texture changed/);
+  assert.equal(passed.status, 'passed');
+  assert.equal(generated, 2);
+  assert.match(passed.attempts[1].prompt_used, /Garment texture changed/);
 
   let attempts = 0;
   const failed = await runQaLoop({
@@ -114,7 +114,7 @@ test('QA retries twice and then asks for review', async () => {
     prompt: 'studio',
     generate: async () => {
       attempts += 1;
-      return { ok: true };
+      return { ok: true, bytes: Buffer.from('img') };
     },
     review: async () => ({
       colour_preserved: false,
@@ -131,8 +131,38 @@ test('QA retries twice and then asks for review', async () => {
     }),
   });
   assert.equal(failed.status, 'needs_review');
-  assert.equal(attempts, 3);
+  assert.equal(attempts, 2);
   assert.deepEqual(failed.reasons, ['Garment colour changed.']);
+  assert.ok(failed.image);
+});
+
+test('a visible face is cropped in post and is not regenerated', async () => {
+  let generated = 0;
+  const result = await runQaLoop({
+    maxRetries: 1,
+    prompt: 'Frame starts at the lips (eyes and nose never visible).',
+    generate: async () => {
+      generated += 1;
+      return { bytes: Buffer.from('face') };
+    },
+    review: async () => ({
+      colour_preserved: true,
+      cut_preserved: true,
+      texture_preserved: true,
+      extra_limbs: false,
+      missing_limbs: false,
+      bad_fingers: false,
+      face_visible: true,
+      text: false,
+      logos: false,
+      watermarks: false,
+      product_in_frame: true,
+    }),
+  });
+  assert.equal(generated, 1);
+  assert.equal(result.status, 'passed');
+  assert.equal(result.crop, 'top');
+  assert.equal(result.reasons.length, 0);
 });
 
 test('best copy prefers market spelling and rejects supplier junk', () => {

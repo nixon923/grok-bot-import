@@ -1,6 +1,7 @@
 import { matchBrandContext } from './brandProfiles.js';
 import { mintServiceAccountToken } from './vertexAuth.js';
 import { languageName, marketVocabGuide } from './markets.js';
+import { poolForPath } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
 
 const RULES = {
@@ -605,32 +606,90 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
   }
 }
 
-const INTAKE_SYSTEM = `You write one Shopify listing. Return only JSON {"title":"","description":"","seo_title":"","tags":[]}.
-Title is "{Brand} {what it is}", 35-65 characters, brand once at the start. No color when variants include a color. No promo words.
-Description is two short sentences. Do not leave a double space where a word was removed.
-SEO title is a shopper query: no brand suffix, no size, no color. Tags are four short words.
-Match the example shape. Do not copy the example products.`;
+const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[]}.
+
+TITLE, the storefront name
+- Shape: "{Brand} {what it is}". Title Case. 3 to 8 words. About 35 to 65 characters. Brand once, at the start.
+- Use one allowed brand. A short first name is right: Blake Expedition Hooded Parka, Penelope Soft Wool Crewneck. Never a mood word such as Warmth, Luxe, or Cozy, and never a keyword sentence.
+- One standout detail: construction, silhouette, or use. Clear what it is. High perceived value, not a search query.
+- No color words when the product has color variants. No sizes.
+
+DESCRIPTION
+- description is one hook sentence: the clearest benefit, under 90 characters.
+- bullets is 4 or 5 items, each 3 to 6 words, no ending period. Cover fabric, fit, a feature, and care. Put materials here, not in the hook.
+- Materials shoppers know: cotton, linen, wool, leather, faux leather, denim, fleece, sherpa. Polyester only inside a bullet, as a benefit.
+- If the hook names the brand, write the token [BRAND] once. Do not leave a double space where a word was removed.
+
+SEO TITLE, a shopper query, not the storefront name
+- Title Case. 50 to 70 characters. No brand, no size, no color, no promo.
+- Order: audience, then the defining material or style, then the product type, then one or two attributes. Commas between segments. No dashes or pipes.
+- Apparel and shoes start with Men's, Women's, Kids', or Unisex. Home starts with the product type.
+- Shape: Men's Wool Hooded Parka, Full Zip Winter Coat, Relaxed Fit
+
+NEVER use emojis, em dashes, Sale, Free Shipping, Deal, Best Seller, New, Luxury, Luxe, Premium, Handmade, Designer, Authentic, Elegant, Sophisticated, Silhouette, Elevate, Timeless, Chic, Stylish, Versatile, or another brand's trademark.
+
+tags is four short words. Match the example voice. Do not copy the example products.
+
+Pick one title angle only: signature style, key feature, material, occasion, or comfort. The storefront name should feel like a brand the shopper remembers. The hook sells the benefit in a calm voice. The bullets hold the specs.
+
+Before you return, check the title is 3-8 Title Case words starting with an allowed brand, the SEO title is Title Case and 50-70 characters with no brand, color, or size, and there are 4 or 5 bullets covering fabric, fit, a feature, and care.`;
 
 const INTAKE_EXAMPLES = {
   women: [
-    'Léa Chunky Cable Knit Balloon Sleeve Sweater',
-    "Women's Chunky Cable Knit Sweater, Crew Neck Balloon Sleeve Pullover",
-    'Penelope Soft Wool Crewneck Jumper',
+    {
+      title: 'Penelope Soft Wool Crewneck Jumper',
+      hook: 'A soft wool crewneck that layers without the itch.',
+      bullets: ['Soft wool knit', 'Relaxed crewneck fit', 'Ribbed cuffs and hem', 'Easy layer over a shirt', 'Machine wash cold'],
+      seo: "Women's Soft Wool Crewneck Jumper, Ribbed Cuffs, Easy Layer",
+    },
+    {
+      title: 'LAca Cable Knit Balloon Sleeve Sweater',
+      hook: 'Full sleeves and a deep cable knit, easy with jeans.',
+      bullets: ['Chunky cable knit', 'Balloon sleeves', 'Relaxed fit, easy layering', 'Soft knit, no itch', 'Dry flat'],
+      seo: "Women's Cable Knit Sweater, Balloon Sleeve Crewneck Pullover",
+    },
   ],
   men: [
-    'Sterling Faux Suede Yoke Quarter-Zip',
-    "Men's Quarter-Zip Sweater, Faux Suede Shoulder Panel, Ribbed Knit",
-    'Blake Holloway Merino Polo Shirt',
+    {
+      title: 'Blake Expedition Hooded Parka',
+      hook: 'A hooded parka that blocks the wind and keeps its shape.',
+      bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip and snap storm flap', 'Drawcord hood', 'Machine wash cold'],
+      seo: "Men's Wool Hooded Parka, Full Zip Winter Coat, Relaxed Fit",
+    },
+    {
+      title: 'Blake Holloway Suede Yoke Quarter-Zip',
+      hook: 'A quarter-zip with a suede yoke for cooler days.',
+      bullets: ['Faux suede yoke', 'Ribbed knit body', 'Quarter-zip mock neck', 'Smart casual layer', 'Dry clean'],
+      seo: "Men's Faux Suede Quarter-Zip, Ribbed Knit Pullover, Smart Casual",
+    },
   ],
   shoes: [
-    'Trailblazer Waterproof Mid Hiking Boots',
-    "Men's Waterproof Hiking Boots, Mid Cut Trail Shoe, Grippy Outsole",
-    'A%lise Leather Mary Jane',
+    {
+      title: 'A%lise Trail Mid Hiking Boot',
+      hook: 'A mid hiking boot with a grippy sole for wet paths.',
+      bullets: ['Waterproof membrane', 'Mid cut ankle', 'Grippy rubber outsole', 'Cushioned footbed', 'Wipe clean'],
+      seo: "Women's Waterproof Hiking Boots, Mid Cut Trail Shoe, Grippy Sole",
+    },
+    {
+      title: 'A%lise Leather Mary Jane',
+      hook: 'A leather Mary Jane with a low block heel.',
+      bullets: ['Smooth leather upper', 'Adjustable instep strap', 'Low block heel', 'Cushioned insole', 'Wipe with a cloth'],
+      seo: "Women's Leather Mary Jane, Low Block Heel, Instep Strap",
+    },
   ],
   home: [
-    'Ridge Stonewashed Linen Cushion Cover',
-    'Linen Cushion Cover, Stonewashed, Hidden Zip',
-    'Summit Cotton Throw Blanket',
+    {
+      title: 'Ridge Stonewashed Linen Cushion Cover',
+      hook: 'A stonewashed linen cover with a hidden zip.',
+      bullets: ['Stonewashed linen', 'Hidden zip closure', 'Soft washed feel', 'Fits a standard insert', 'Machine wash cold'],
+      seo: 'Linen Cushion Cover, Stonewashed, Hidden Zip, Soft Washed',
+    },
+    {
+      title: 'Summit Cotton Throw Blanket',
+      hook: 'A cotton throw with a light, washed drape.',
+      bullets: ['Washed cotton', 'Light all-season weight', 'Soft drape', 'Finished hem', 'Machine wash cold'],
+      seo: 'Cotton Throw Blanket, Washed Lightweight, Soft Drape, All Season',
+    },
   ],
 };
 
@@ -646,24 +705,110 @@ export function estimateTokens(text) {
   return Math.ceil(String(text || '').length / 4);
 }
 
-export function buildIntakePrompt({ categoryPath, market, language, title, price, currency }) {
-  const examples = intakeExamples(categoryPath).slice(0, 3);
+const SMALL_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'for', 'with', 'to', 'in', 'on', 'at']);
+
+export function isTitleCase(title) {
+  const words = String(title || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  return words.every((word, index) => {
+    const core = word.replace(/^[^A-Za-zÀ-ÿ0-9]+|[^A-Za-zÀ-ÿ0-9]+$/g, '');
+    if (!core) return true;
+    if (index > 0 && SMALL_WORDS.has(core.toLowerCase())) return true;
+    return /^[A-Z0-9À-ÿ]/.test(core);
+  });
+}
+
+export function brandPrefixes(names) {
+  const prefixes = [];
+  for (const name of names || []) {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) continue;
+    prefixes.push(trimmed);
+    const first = trimmed.split(/\s+/)[0];
+    if (first && first !== trimmed) prefixes.push(first);
+  }
+  return prefixes;
+}
+
+export function intakeCopyProblems(copy, { brandNames = [] } = {}) {
+  const problems = [];
+  const title = String(copy?.chosen_title || '').trim();
+  const words = title.split(/\s+/).filter(Boolean);
+  if (words.length < 3 || words.length > 8 || !isTitleCase(title)) {
+    problems.push('Title must be 3-8 words in Title Case, like Blake Expedition Hooded Parka.');
+  }
+  const prefixes = brandPrefixes(brandNames);
+  if (prefixes.length) {
+    const lower = title.toLowerCase();
+    const hit = prefixes.some((name) => lower === name.toLowerCase() || lower.startsWith(`${name.toLowerCase()} `));
+    if (!hit) problems.push(`Title must start with an allowed brand (${brandNames.join(', ')}), not a mood word.`);
+  }
+  const html = String(copy?.description_html || '');
+  const items = html.match(/<li\b/gi) || [];
+  if (!/<ul\b/i.test(html) || items.length < 4) {
+    problems.push('Description needs a hook paragraph and a <ul> with at least 4 <li> bullets.');
+  }
+  const seo = String(copy?.seo_title || '').trim();
+  if (seo.length < 50 || seo.length > 70 || !isTitleCase(seo)) {
+    problems.push('SEO title must be Title Case and 50-70 characters, with audience then material then product type.');
+  }
+  return problems;
+}
+
+function intakeJsonToCopy(json, { category }) {
+  const title = collapseCopyWhitespace(json?.title || json?.chosen_title || '');
+  const hook = collapseCopyWhitespace(json?.description || '');
+  const bullets = (Array.isArray(json?.bullets) ? json.bullets : [])
+    .map((bullet) => collapseCopyWhitespace(String(bullet || '')))
+    .filter(Boolean)
+    .slice(0, 5);
+  const list = bullets.length ? `<ul>${bullets.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join('')}</ul>` : '';
+  const html = `${hook ? `<p>${escapeHtml(hook)}</p>` : ''}${list}`;
+  const seo = collapseCopyWhitespace(json?.seo_title || '');
+  if (!title || !html) throw new Error('Listing JSON is missing a title or a description.');
+  const tags = Array.isArray(json?.tags) ? json.tags.map((tag) => String(tag).slice(0, 40)).filter(Boolean).slice(0, 8) : [];
+  return {
+    titles: [title],
+    chosen_title: title,
+    description_html: html,
+    seo_title: seo,
+    seo_description: clip(hook, 155),
+    tags,
+    category,
+    brand_name: '',
+  };
+}
+
+function exampleLines(example) {
+  return [
+    `Title: ${example.title}`,
+    `Hook: ${example.hook}`,
+    `Bullets: ${example.bullets.join('; ')}`,
+    `SEO: ${example.seo}`,
+  ];
+}
+
+export function buildIntakePrompt({ categoryPath, market, language, title, price, currency, brandNames }) {
+  const examples = intakeExamples(categoryPath).slice(0, 2);
+  const names = (brandNames || []).map((name) => String(name).trim()).filter(Boolean).slice(0, 8);
   return {
     system: INTAKE_SYSTEM,
     user: [
+      `Allowed brands: ${names.join(', ') || 'one short western brand name'}`,
       `Category: ${categoryPath || 'Apparel'}`,
       `Market: ${market || 'US'}`,
       `Language: ${language || 'English'}`,
       `Product: ${title || ''}`,
       `Price: ${price ?? ''} ${currency || ''}`.trim(),
       'Examples:',
-      ...examples.map((line) => `- ${line}`),
+      ...examples.flatMap((example, index) => [`${index + 1}.`, ...exampleLines(example)]),
     ].join('\n'),
     examples,
   };
 }
 
-export async function generateIntakeCopy({ candidate, store, gemini, vertex, model }) {
+export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model }) {
+  const brandNames = poolForPath(brand, candidate?.category_path).names;
   const prompt = buildIntakePrompt({
     categoryPath: candidate?.category_path,
     market: store?.market,
@@ -671,25 +816,48 @@ export async function generateIntakeCopy({ candidate, store, gemini, vertex, mod
     title: candidate?.keyword_title,
     price: candidate?.cost_cny,
     currency: 'CNY',
+    brandNames,
   });
-  const listing = await callModel({
-    gemini,
-    vertex,
-    model: model || 'gemini-2.5-flash',
-    system: prompt.system,
-    user: prompt.user,
-    thinkingBudget: 0,
-  });
-  const json = extractJson(listing.text);
-  const parsed = listingToCopy(json, { category: candidate?.category || 'Apparel', brandName: '' });
-  if (Array.isArray(json.tags) && json.tags.length) {
-    parsed.tags = json.tags.map((tag) => String(tag).slice(0, 40)).slice(0, 8);
+  const calls = [];
+  let problems = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const user = attempt === 0
+      ? prompt.user
+      : `${prompt.user}\n\nThe last JSON failed: ${problems.join(' ')} Return one corrected JSON object only.`;
+    let listing;
+    try {
+      listing = await callModel({
+        gemini,
+        vertex,
+        model: model || 'gemini-2.5-flash',
+        system: prompt.system,
+        user,
+        thinkingBudget: 0,
+      });
+    } catch (error) {
+      error.stage = 'copy';
+      error.fallback_reason = safeModelError(error);
+      throw error;
+    }
+    calls.push({ tokens: listing.tokens || 0 });
+    try {
+      const parsed = intakeJsonToCopy(extractJson(listing.text), { category: candidate?.category || 'Apparel' });
+      problems = intakeCopyProblems(parsed, { brandNames });
+      if (!problems.length) {
+        parsed.source = listing.source;
+        parsed.tokens = calls.reduce((sum, call) => sum + (Number(call.tokens) || 0), 0);
+        parsed.calls = calls;
+        return parsed;
+      }
+    } catch (error) {
+      problems = [safeModelError(error)];
+    }
+    console.error(`Intake copy rejected attempt ${attempt + 1}: ${problems.join(' ')}`);
   }
-  parsed.description_html = collapseCopyWhitespace(parsed.description_html);
-  parsed.source = listing.source;
-  parsed.tokens = listing.tokens;
-  parsed.calls = [{ tokens: listing.tokens }];
-  return parsed;
+  const error = new Error(problems.join(' ') || 'Copy failed validation.');
+  error.stage = 'copy';
+  error.fallback_reason = problems.join(' | ') || error.message;
+  throw error;
 }
 
 function safeModelError(error) {
