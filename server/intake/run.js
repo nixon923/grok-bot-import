@@ -8,7 +8,8 @@ import { bytesForToken, cropToFile, downscaleForVision } from '../media.js';
 import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
 import { compareForTier, retierCompare, takeCompareTier } from '../compareTiers.js';
-import { publishPricing, quoteOffer } from '../pricing.js';
+import { provisionalQuote, publishPricing, quoteFromCogs, quoteOffer } from '../pricing.js';
+import { getSetting, setSetting } from '../db.js';
 import { resolveGemini, resolveModel, resolveVertex } from '../settings.js';
 import { buildProductPayload, pushDraftProduct, shopifyConfigured } from '../shopify.js';
 import { classifyListing } from '../spy/signals.js';
@@ -215,6 +216,30 @@ function mark(db, id, patch) {
   );
 }
 
+// /products/<handle>.js prices are integer cents (4999). products.json and
+// plugin payloads send decimal strings ("49.99").
+export function storefrontPrice(value) {
+  if (value == null || value === '') return null;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 100) return Math.round(value) / 100;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Deterministic pricing for one intake job. No AI.
+// CNY cost: landed COGS -> charm price. No cost: competitor price snapped up
+// to a charm, marked provisional and Needs cost.
+export function intakeQuote(scraped, kind, store) {
+  const currency = String(scraped?.currency || '').toUpperCase();
+  const isCny = currency === 'CNY' || (currency === '' && kind === '1688');
+  const amount = Number(scraped?.price);
+  if (isCny) return Number.isFinite(amount) && amount > 0 ? quoteOffer(amount, store) : null;
+  return provisionalQuote(amount, store);
+}
+
+export function needsCost(quote) {
+  return !quote || !(Number(quote.price) > 0) || Boolean(quote.needs_cost);
+}
+
 async function readSource(payload, fetchImpl) {
   if (payload.scraped) return { scraped: payload.scraped, tokens: 0, fetched: false };
   if (payload.kind === 'shopify') {
@@ -224,14 +249,14 @@ async function readSource(payload, fetchImpl) {
     const product = data.product || data;
     const scraped = {
       title: product.title || '',
-      price: product.variants?.[0]?.price ?? null,
+      price: storefrontPrice(product.variants?.[0]?.price),
       currency: '',
       images: (product.images || []).map((image) => (typeof image === 'string' ? image : image.src)).filter(Boolean),
       variants: (product.variants || []).map((variant) => ({
         name: variant.title || variant.name || '',
         sku: variant.sku || '',
         stock: variant.available === false ? 0 : null,
-        price: variant.price ?? null,
+        price: storefrontPrice(variant.price),
       })),
       size_table: null,
       size_chart_image_url: '',
@@ -275,7 +300,7 @@ export async function runIntakeJob(db, id, options = {}) {
 
     const currency = String(read.scraped.currency || '').toUpperCase();
     const cost = (currency === 'CNY' || (currency === '' && payload.kind === '1688')) ? Number(read.scraped.price) : null;
-    const quote = Number.isFinite(cost) && cost > 0 ? quoteOffer(cost, store) : null;
+    const quote = intakeQuote(read.scraped, payload.kind, store);
 
     times.pricing = 0;
     payload.quote = quote;
@@ -298,7 +323,7 @@ export async function runIntakeJob(db, id, options = {}) {
       notes: `Intake ${payload.kind}.`,
       category: listing.department === 'home' ? 'Home' : 'Apparel',
       competitor_url: payload.kind === 'shopify' ? row.url : '',
-      competitor_price: currency && currency !== 'CNY' ? Number(read.scraped.price) || null : null,
+      competitor_price: cost == null ? Number(read.scraped.price) || null : null,
       category_path: listing.category_path || '',
       week_tag: '',
       generate_images: Boolean(store.generate_images),
@@ -358,14 +383,16 @@ export async function runIntakeJob(db, id, options = {}) {
     let stage = 'ready_for_review';
     let error = '';
     let finished = null;
-    if (store.auto_approve) {
+    if (store.auto_approve && !(Number(payload.quote?.price) > 0)) {
+      error = 'Needs cost. Auto-approve skipped because the price is empty.';
+    } else if (store.auto_approve) {
       const publishStarted = Date.now();
       mark(db, id, { stage: 'publishing', candidate_id: candidate.id, stage_ms_json: JSON.stringify(times) });
       try {
         if (!shopifyConfigured(store)) {
           throw new Error('Approved, but Shopify is not connected. Publish was not called.');
         }
-        const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote, scraped: read.scraped, copy: payload.copy, images: payload.generated_images, push: options.pushDraft });
+        const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote: payload.quote, scraped: read.scraped, copy: payload.copy, images: payload.generated_images, push: options.pushDraft });
         payload.shopify_product_id = pushed.product_id;
         stage = 'done';
         finished = nowIso();
@@ -647,6 +674,14 @@ export async function approveIntake(db, ids, options = {}) {
     if (!row || !row.candidate_id) continue;
     const store = listStores(db).find((item) => item.slug === row.store_slug);
     const payload = JSON.parse(row.payload_json || '{}');
+    if (row.stage === 'done' || row.stage === 'publishing' || payload.shopify_product_id) {
+      out.push({ ...getIntakeJob(db, id), blocked: true, blocked_reason: 'Already sent to Shopify.' });
+      continue;
+    }
+    if (!(Number(payload.quote?.price) > 0)) {
+      out.push({ ...getIntakeJob(db, id), blocked: true, blocked_reason: 'Needs cost. Enter COGS before approving.' });
+      continue;
+    }
     mark(db, id, { stage: 'publishing', error: '' });
     try {
       if (!shopifyConfigured(store)) {
@@ -688,4 +723,76 @@ export function deleteIntake(db, id) {
 export function queueSummary(db) {
   const needs = one(db, `SELECT COUNT(*) AS n FROM intake_jobs WHERE stage IN ('ready_for_review', 'failed')`).n;
   return { needs_you: needs };
+}
+
+// Enter a landed COGS (shop currency) for a job. Reprices with the same
+// deterministic charm rule and keeps or assigns the compare-at tier.
+export function setJobCost(db, id, cogs) {
+  const amount = Number(cogs);
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) throw new Error('COGS must be a number above 0.');
+  const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+  if (!row) return null;
+  const store = listStores(db).find((item) => item.slug === row.store_slug);
+  if (!store) throw new Error('Shop disappeared.');
+  const payload = JSON.parse(row.payload_json || '{}');
+  payload.quote = repricedQuote(db, store, payload, quoteFromCogs(amount, store));
+  payload.quote.cogs_source = 'manual';
+  mark(db, id, { payload_json: JSON.stringify(payload) });
+  return getIntakeJob(db, id);
+}
+
+function repricedQuote(db, store, payload, fresh) {
+  const previous = payload.quote || {};
+  let tier = previous.compare_tier || null;
+  let week = previous.compare_week || null;
+  const perceived = Number(previous.perceived_value || payload.copy?.perceived_value) || 5;
+  if (!tier && fresh.price > 0 && payload.copy && payload.copy.source !== 'failed') {
+    const assigned = takeCompareTier(db, store.slug, perceived);
+    tier = assigned.tier;
+    week = assigned.week;
+  }
+  return {
+    ...fresh,
+    compare_tier: tier,
+    compare_at: tier ? compareForTier(fresh.price, tier) : null,
+    perceived_value: perceived,
+    compare_week: week,
+    competitor_price: previous.competitor_price ?? null,
+    provisional: false,
+    needs_cost: false,
+  };
+}
+
+// Re-run current charm pricing on jobs that already have a landed COGS.
+export function repriceIntakeJobs(db, ids = null) {
+  const list = ids?.length
+    ? ids.map((id) => one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id)).filter(Boolean)
+    : rows(db, `SELECT * FROM intake_jobs WHERE stage IN ('ready_for_review', 'failed')`);
+  const stores = listStores(db);
+  const changed = [];
+  for (const row of list) {
+    if (row.stage === 'done' || row.stage === 'publishing') continue;
+    const payload = JSON.parse(row.payload_json || '{}');
+    const cogs = Number(payload.quote?.cogs);
+    const store = stores.find((item) => item.slug === row.store_slug);
+    if (!store || !(cogs > 0)) continue;
+    const before = payload.quote?.price ?? null;
+    payload.quote = repricedQuote(db, store, payload, quoteFromCogs(cogs, store));
+    mark(db, row.id, { payload_json: JSON.stringify(payload) });
+    changed.push({ id: row.id, before, after: payload.quote.price, cogs, cogs_pct: payload.quote.actual_cogs_pct });
+  }
+  return { jobs: changed };
+}
+
+// One-time data fixes that run on boot. Safe to call repeatedly.
+export function runIntakeMigrations(db) {
+  if (getSetting(db, 'migration_reprice_charm_v1') !== 'done') {
+    try {
+      const result = repriceIntakeJobs(db);
+      if (result.jobs.length) console.log(`Repriced ${result.jobs.length} queue jobs with charm pricing.`);
+      setSetting(db, 'migration_reprice_charm_v1', 'done');
+    } catch (error) {
+      console.error(`Reprice migration failed: ${error.message}`);
+    }
+  }
 }

@@ -1,6 +1,8 @@
 import {
   calculateSuggestedPricingFromCogsUsd,
+  cogsPctOfGrossOrder,
   isCharmPrice,
+  snapUpToCharmPrice,
   landedFromSupplier,
   SUGGESTION_SHIPPING,
 } from './charmPricing.js';
@@ -147,25 +149,66 @@ export function charmPrice(price, ending) {
 // Suggested price for Finds and AI Picks. Does not call priceFor.
 export function quoteOffer(costCny, store = {}, now = new Date(), extra = {}) {
   const landed = landedFromSupplier(costCny, store);
+  return quoteFromCogs(landed, store, now, extra);
+}
+
+function explicitCogsTarget(store = {}) {
+  const n = Number(store.cogs_target_pct);
+  return store.cogs_target_pct != null && Number.isFinite(n) && n >= 5 && n <= 80 ? n : null;
+}
+
+// Deterministic retail from a landed COGS in shop currency. No AI.
+// Default: the x4.99 / x9.99 charm nearest 33.5% COGS of (sale + $7.99),
+// never under about 32%, and $29.99 when COGS is under $12.
+// A shop COGS % or an active launch COGS % overrides the default target.
+export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
+  const landed = money(cogs);
   if (!(landed > 0)) {
     return { cogs: 0, price: null, compare_at: null, cogs_pct: null, launch: false, shipping_suggestion: SUGGESTION_SHIPPING };
   }
   const active = activeCogsPct(store, now);
-  const bandTarget = landed <= 15 ? 27.5 : 33;
-  const target = active.launch ? active.pct : (store.cogs_target_pct != null ? active.pct : bandTarget);
-  const maxPct = Math.max(target, landed <= 15 ? 30 : 35);
-  let price = calculateSuggestedPricingFromCogsUsd(landed, { targetPct: target, maxPct }).price;
+  const explicit = explicitCogsTarget(store);
+  const target = active.launch ? active.pct : explicit;
+  let price;
+  if (target == null) {
+    price = calculateSuggestedPricingFromCogsUsd(landed).price;
+  } else {
+    const maxPct = Math.max(target, landed <= 15 ? 30 : 35);
+    price = calculateSuggestedPricingFromCogsUsd(landed, { targetPct: target, maxPct }).price;
+    if (landed < 12) price = 29.99;
+  }
   const floor = Math.max(0, Number(store.price_floor) || 0);
-  if (landed < 12) price = 29.99;
-  if (floor > 0 && price < floor) price = calculateSuggestedPricingFromCogsUsd(Math.max(landed, 12), { targetPct: target, maxPct }).price;
-  if (!isCharmPrice(price)) price = 29.99;
+  if (floor > 0 && price < floor) price = snapUpToCharmPrice(floor);
+  if (!isCharmPrice(price)) price = snapUpToCharmPrice(price || 29.99);
   return {
     cogs: landed,
     price,
     compare_at: extra.tier ? compareForTier(price, extra.tier) : null,
     compare_tier: extra.tier || null,
-    cogs_pct: target,
+    cogs_pct: target == null ? 33.5 : target,
+    actual_cogs_pct: Math.round(cogsPctOfGrossOrder(price, landed) * 10) / 10,
     launch: active.launch,
+    shipping_suggestion: SUGGESTION_SHIPPING,
+  };
+}
+
+// Competitor or USD source with no supplier cost: price at the competitor's
+// price snapped up to the next x4.99 / x9.99 charm. COGS is still unknown,
+// so the job shows Needs cost until someone enters it.
+export function provisionalQuote(competitorPrice, store = {}) {
+  const n = Number(competitorPrice);
+  if (!(n > 0)) return null;
+  return {
+    cogs: null,
+    price: snapUpToCharmPrice(n),
+    compare_at: null,
+    compare_tier: null,
+    cogs_pct: null,
+    launch: false,
+    provisional: true,
+    needs_cost: true,
+    competitor_price: money(n),
+    currency: store.currency || '',
     shipping_suggestion: SUGGESTION_SHIPPING,
   };
 }

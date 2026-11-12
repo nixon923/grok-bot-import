@@ -67,7 +67,8 @@ export function validateStoreSettings(body = {}) {
   if (body.shipping_local != null) patch.shipping_local = num(body.shipping_local, 0, 100000, 'Shipping estimate');
   if (body.duty_pct != null) patch.duty_pct = num(body.duty_pct, 0, 100, 'Duty');
   if (body.vat_pct != null) patch.vat_pct = num(body.vat_pct, 0, 100, 'VAT');
-  if (body.cogs_target_pct != null) patch.cogs_target_pct = num(body.cogs_target_pct, 5, 80, 'COGS %');
+  if (body.cogs_target_pct === '' || body.cogs_target_pct === 0 || body.cogs_target_pct === 'auto') patch.cogs_target_pct = 0;
+  else if (body.cogs_target_pct != null) patch.cogs_target_pct = num(body.cogs_target_pct, 5, 80, 'COGS %');
   if (body.launch_cogs_pct === '' || body.launch_cogs_pct === null) patch.launch_cogs_pct = null;
   else if (body.launch_cogs_pct != null) patch.launch_cogs_pct = num(body.launch_cogs_pct, 5, 80, 'Launch COGS %');
   if (body.launch_until != null) {

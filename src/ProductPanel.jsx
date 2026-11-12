@@ -22,6 +22,9 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
   const [color, setColor] = useState(product.colors?.[0]?.name || product.colors?.[0] || '');
   const [size, setSize] = useState(product.sizes?.[0] || '');
   const [shot, setShot] = useState(0);
+  const [cogsInput, setCogsInput] = useState('');
+  const [saving, setSaving] = useState(false);
+  const priced = Number(price) > 0;
   const quote = liveQuote(price, product.cogs, product.shipping || 0);
   const images = product.images?.length ? product.images : [product.image].filter(Boolean);
   const active = images[Math.min(shot, Math.max(images.length - 1, 0))];
@@ -35,7 +38,12 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
     setShot(0);
     setColor(product.colors?.[0]?.name || product.colors?.[0] || '');
     setSize(product.sizes?.[0] || '');
+    setCogsInput('');
   }, [product.id]);
+
+  useEffect(() => {
+    setPrice(product.price ?? '');
+  }, [product.price]);
 
   useEffect(() => {
     function onKey(event) {
@@ -46,8 +54,8 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
         else onClose?.();
       }
       if (typing) return;
-      if (event.key === 'a' || event.key === 'A') product.onApprove?.();
-      if (event.key === 's' || event.key === 'S') product.onSkip?.();
+      if ((event.key === 'a' || event.key === 'A') && product.onApprove && Number(product.price) > 0) product.onApprove();
+      if ((event.key === 's' || event.key === 'S') && product.onSkip) product.onSkip();
       if (event.key === 'ArrowLeft') onPrev?.();
       if (event.key === 'ArrowRight') onNext?.();
     }
@@ -97,10 +105,26 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
           {product.compare_at ? <s>{money(product.compare_at)}</s> : null}
         </p>
         <p className="pdp-stats">
-          <span>COGS {money(product.cogs)}</span>
+          <span>COGS {product.cogs ? money(product.cogs) : '—'}</span>
           <span>BEROAS {quote.beroas ?? '—'}</span>
           <span>{quote.cogs_pct ?? '—'}% COGS</span>
         </p>
+        {product.needs_cost ? (
+          <form
+            className="needs-cost"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!(Number(cogsInput) > 0) || saving) return;
+              setSaving(true);
+              Promise.resolve(product.onCost?.(Number(cogsInput))).finally(() => setSaving(false));
+            }}
+          >
+            <span className="flag">Needs cost</span>
+            {product.competitor_price ? <span className="hint">Comp {money(product.competitor_price)}</span> : null}
+            <input inputMode="decimal" type="number" step="0.01" min="0" placeholder="COGS" aria-label="COGS" value={cogsInput} onChange={(event) => setCogsInput(event.target.value)} />
+            <button type="submit" disabled={!(Number(cogsInput) > 0) || saving}>{saving ? '…' : 'Save'}</button>
+          </form>
+        ) : null}
         {product.compare_tier ? (
           <div className="seg pdp-tiers">
             {TIERS.map(([id, label]) => (
@@ -132,10 +156,14 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
           <div className="prose" onClick={() => setEdit('description')} dangerouslySetInnerHTML={{ __html: description || '<p></p>' }} />
         )}
         {product.size_chart?.length ? <SizeTable rows={product.size_chart} /> : null}
-        <div className="pdp-actions">
-          <button type="button" className="approve" onClick={() => product.onApprove?.()}>Approve</button>
-          <button type="button" className="skip-quiet" onClick={() => product.onSkip?.()}>Skip</button>
-        </div>
+        {product.onApprove || product.onSkip ? (
+          <div className="pdp-actions">
+            {product.onApprove ? (
+              <button type="button" className="approve" disabled={!priced} title={priced ? '' : 'Needs cost'} onClick={() => product.onApprove()}>{priced ? 'Approve' : 'Needs cost'}</button>
+            ) : null}
+            {product.onSkip ? <button type="button" className="skip-quiet" onClick={() => product.onSkip()}>Skip</button> : null}
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -177,12 +205,12 @@ function liveQuote(price, cogs, shipping) {
   };
 }
 
-export function Tile({ title, price, compare, image, onClick }) {
+export function Tile({ title, price, compare, image, onClick, note }) {
   return (
     <button type="button" className="pcard" onClick={onClick}>
       <span className="frame">{image ? <img src={image} alt="" referrerPolicy="no-referrer" /> : <span className="ph" />}</span>
       <span className="meta"><span>{title}</span></span>
-      <span className="prices"><span>{money(price)}</span>{compare ? <s>{money(compare)}</s> : null}</span>
+      <span className="prices">{note && !(Number(price) > 0) ? <span className="note">{note}</span> : <span>{money(price)}</span>}{compare ? <s>{money(compare)}</s> : null}{note && Number(price) > 0 ? <span className="note">{note}</span> : null}</span>
     </button>
   );
 }

@@ -25,7 +25,7 @@ function StoreSheet({ store, onSaved, onError }) {
           shipping_local: Number(draft.shipping_local),
           duty_pct: Number(draft.duty_pct),
           vat_pct: Number(draft.vat_pct),
-          cogs_target_pct: Number(draft.cogs_target_pct),
+          cogs_target_pct: draft.cogs_target_pct === '' || draft.cogs_target_pct == null ? '' : Number(draft.cogs_target_pct),
           launch_cogs_pct: draft.launch_cogs_pct === '' ? null : Number(draft.launch_cogs_pct),
           price_floor: Number(draft.price_floor),
           compare_at_multiplier: Number(draft.compare_at_multiplier),
@@ -86,7 +86,7 @@ function StoreSheet({ store, onSaved, onError }) {
         <label title="Landed shipping estimate in store currency">Shipping<input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => set('shipping_local', event.target.value)} /></label>
         <label title="Percent of the converted product cost">Duty %<input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => set('duty_pct', event.target.value)} /></label>
         <label title="Added inside the landed COGS percent">VAT %<input type="number" step="0.1" min="0" value={draft.vat_pct} onChange={(event) => set('vat_pct', event.target.value)} /></label>
-        <label title="Target COGS as a percent of the selling price. 34 means price = landed / 0.34">COGS %<input type="number" step="0.1" min="5" max="80" value={draft.cogs_target_pct} onChange={(event) => set('cogs_target_pct', event.target.value)} /></label>
+        <label title="Blank uses charm pricing: x4.99 or x9.99 nearest 33.5% COGS">COGS %<input type="number" step="0.1" min="5" max="80" value={draft.cogs_target_pct} placeholder="auto" onChange={(event) => set('cogs_target_pct', event.target.value)} /></label>
         <label title="Higher percent, lower price, until the end date">Launch COGS %<input type="number" step="0.1" min="5" max="80" value={draft.launch_cogs_pct} placeholder="off" onChange={(event) => set('launch_cogs_pct', event.target.value)} /></label>
         <label title="Launch pricing stops after this date">Launch ends<input type="date" value={draft.launch_until} onChange={(event) => set('launch_until', event.target.value)} /></label>
         <label title="Suggested price will not go below this">Floor<input type="number" step="0.01" min="0" value={draft.price_floor} onChange={(event) => set('price_floor', event.target.value)} /></label>
@@ -181,7 +181,7 @@ function sheetDraft(store) {
     shipping_local: store.shipping_local,
     duty_pct: store.duty_pct,
     vat_pct: store.vat_pct,
-    cogs_target_pct: store.cogs_target_pct,
+    cogs_target_pct: store.cogs_target_pct ?? '',
     launch_cogs_pct: store.launch_cogs_pct ?? '',
     launch_until: store.launch_until || '',
     price_ending: store.price_ending || 'none',

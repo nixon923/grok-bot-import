@@ -53,8 +53,11 @@ import {
   retryIntake,
   revokePluginToken,
   regenerateIntakeImage,
+  repriceIntakeJobs,
   runIntakeImages,
+  runIntakeMigrations,
   setJobCompareTier,
+  setJobCost,
   skipIntake,
 } from './intake/run.js';
 import cors from 'cors';
@@ -138,6 +141,7 @@ function knownError(res, error) {
 }
 
 export function createApp(db) {
+  runIntakeMigrations(db);
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -706,13 +710,31 @@ export function createApp(db) {
   }));
   api.post('/queue/approve', asyncRoute(async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
-    res.json(await approveIntake(db, ids));
+    const result = await approveIntake(db, ids);
+    const blocked = result.jobs.filter((job) => job.blocked);
+    if (ids.length && blocked.length === result.jobs.length && blocked.length) {
+      return res.status(409).json({ ...result, error: blocked[0].blocked_reason });
+    }
+    res.json(result);
   }));
   api.post('/queue/:id/regenerate', asyncRoute(async (req, res) => {
     const job = await regenerateIntakeImage(db, req.params.id, { index: req.body?.index, variant: req.body?.variant });
     if (!job) return res.status(404).json({ error: 'Queue job not found.' });
     res.json({ job });
   }));
+  api.post('/queue/:id/cost', (req, res) => {
+    try {
+      const job = setJobCost(db, req.params.id, req.body?.cogs);
+      if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+      res.json({ job });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/queue/reprice', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    res.json(repriceIntakeJobs(db, ids));
+  });
   api.post('/queue/:id/compare-tier', (req, res) => {
     try {
       const job = setJobCompareTier(db, req.params.id, String(req.body?.tier || ''));

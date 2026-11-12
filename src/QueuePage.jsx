@@ -70,7 +70,7 @@ export function QueuePage({ suggested = false }) {
       <Banner>{error}</Banner>
       {open ? (
         <ProductPanel
-          product={panelFromJob(open, load)}
+          product={panelFromJob(open, load, setError)}
           onClose={() => setOpenId('')}
           onPrev={() => step(-1)}
           onNext={() => step(1)}
@@ -99,6 +99,7 @@ function Group({ title, jobs, onOpen }) {
             title={job.copy?.title || job.title || 'Untitled'}
             price={job.quote?.price}
             compare={job.quote?.compare_at}
+            note={job.quote?.needs_cost || !(Number(job.quote?.price) > 0) ? 'Needs cost' : ''}
             image={job.image_url}
             onClick={() => onOpen(job.id)}
           />
@@ -108,7 +109,8 @@ function Group({ title, jobs, onOpen }) {
   );
 }
 
-function panelFromJob(job, reload) {
+function panelFromJob(job, reload, onError = () => {}) {
+  const fail = (err) => onError(err.message);
   return {
     id: job.id,
     title: job.copy?.title || job.title || '',
@@ -117,6 +119,8 @@ function panelFromJob(job, reload) {
     compare_at: job.quote?.compare_at,
     compare_tier: job.quote?.compare_tier,
     cogs: job.quote?.cogs,
+    needs_cost: Boolean(job.quote?.needs_cost) || !(Number(job.quote?.price) > 0),
+    competitor_price: job.quote?.competitor_price,
     shipping: 0,
     description: job.copy?.description_html || '',
     image: job.image_url,
@@ -125,8 +129,9 @@ function panelFromJob(job, reload) {
     sizes: job.sizes || [],
     oos: job.oos || [],
     size_chart: job.size_chart || [],
-    onApprove: () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload),
+    onApprove: () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload).catch(fail),
     onSkip: () => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(reload),
+    onCost: (cogs) => api(`/api/queue/${job.id}/cost`, { method: 'POST', body: { cogs } }).then(() => { onError(''); return reload(); }).catch(fail),
     onTier: (tier) => api(`/api/queue/${job.id}/compare-tier`, { method: 'POST', body: { tier } }).then(reload),
     onRegenerate: (index, variant) => api(`/api/queue/${job.id}/regenerate`, { method: 'POST', body: { index, variant } }).then(reload),
   };

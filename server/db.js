@@ -314,11 +314,7 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'shopify_token_cache_enc', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_token_expires_at', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_scopes', "TEXT NOT NULL DEFAULT ''");
-  if (addedCogs) {
-    for (const row of all(db, 'SELECT slug, vat_pct FROM stores')) {
-      run(db, 'UPDATE stores SET cogs_target_pct = ? WHERE slug = ?', equivalentCogsPct({ marginPct: 55, vatPct: row.vat_pct }), row.slug);
-    }
-  }
+  void addedCogs;
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
   ensurePicksSchema(db);
@@ -436,6 +432,19 @@ function seed(db) {
   seedExamples(db);
   seedSpyWatchlist(db, { getSetting, setSetting, now });
   backfillSpyClasses(db);
+  clearStaleCogsTarget(db);
+}
+
+// The old default stored 45% (or 37.5% with 20% VAT): the 55% margin rule
+// converted to COGS %. That overrode charm pricing. 0 means auto (null).
+function clearStaleCogsTarget(db) {
+  if (getSetting(db, 'migration_cogs_target_null') === 'done') return;
+  for (const row of all(db, 'SELECT slug, vat_pct, cogs_target_pct FROM stores')) {
+    const pct = Number(row.cogs_target_pct);
+    const stale = Math.abs(pct - 45) < 0.01 || Math.abs(pct - equivalentCogsPct({ marginPct: 55, vatPct: row.vat_pct })) < 0.01;
+    if (stale) run(db, 'UPDATE stores SET cogs_target_pct = 0 WHERE slug = ?', row.slug);
+  }
+  setSetting(db, 'migration_cogs_target_null', 'done');
 }
 
 function upgradeLegacyBrands(db) {
@@ -555,7 +564,7 @@ function hydrateStore(row) {
     inventory_qty: row.inventory_qty,
     listing_image_cap: row.listing_image_cap ?? 7,
     copy_candidates: row.copy_candidates ?? 3,
-    cogs_target_pct: row.cogs_target_pct || equivalentCogsPct({ vatPct: row.vat_pct }),
+    cogs_target_pct: Number(row.cogs_target_pct) > 0 ? row.cogs_target_pct : null,
     launch_cogs_pct: row.launch_cogs_pct,
     launch_until: row.launch_until || '',
     price_ending: row.price_ending || 'none',
@@ -666,7 +675,7 @@ export function createStore(db, { slug, name, market }) {
     run(
       db,
       'UPDATE stores SET cogs_target_pct = ?, fx_updated_at = ?, generate_images = 1 WHERE slug = ?',
-      equivalentCogsPct({ marginPct: 55, vatPct: economics.vat_pct }),
+      0,
       stamp.slice(0, 10),
       slug,
     );
@@ -801,7 +810,7 @@ export function updateStore(db, slug, patch) {
       compare_at_multiplier = ?, pick_quota = ?, pick_lead_weeks = ?, pick_departments = ?,
       fx_updated_at = CASE WHEN ? = 1 THEN ? ELSE fx_updated_at END
      WHERE slug = ?`,
-    Number(next.cogs_target_pct),
+    Number(next.cogs_target_pct) || 0,
     next.launch_cogs_pct == null || next.launch_cogs_pct === '' ? null : Number(next.launch_cogs_pct),
     String(next.launch_until || ''),
     next.price_ending || 'none',
