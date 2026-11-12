@@ -388,7 +388,7 @@ export function listOwnFeed(db, slug) {
      FROM spy_products p JOIN spy_stores s ON s.id = p.store_id
      WHERE ${where.join(' AND ')} AND p.status != 'skipped'
      ORDER BY p.first_seen_at DESC, p.id DESC
-     LIMIT 200`,
+     LIMIT 2000`,
     ...params,
   ).map((row) => ({
     id: row.id,
