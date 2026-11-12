@@ -82,7 +82,7 @@ export async function prepareListingImages({
     });
     const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
     const count = imageCount(store);
-    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background', count);
+    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background', count, candidate.category_path);
     const made = await Promise.all(prompts.map(async (prompt, index) => {
       usage.image_generations += 1;
       const image = await kie.generateImage({
@@ -241,7 +241,7 @@ export async function prepareListingImages({
         prompt: resolved.prompt || '',
       };
     } else {
-      const shots = shotPrompts(resolved.prompt, imageCount(store));
+      const shots = shotPrompts(resolved.prompt, imageCount(store), candidate.category_path);
       const qa = [];
       const made = (await Promise.all(shots.map(async (shot, index) => {
         const loop = await runQaLoop({
@@ -340,16 +340,50 @@ function imageCount(store) {
   return Math.min(4, Math.round(n));
 }
 
-function shotPrompts(base, count = 2) {
+export function shotPrompts(base, count = 2, categoryPath = '') {
   const text = String(base || 'Product photo on a clean background');
   const lines = [
-    `${text}\nFront on-model photograph of this garment.`,
-    `${text}\nDetail or alternate angle of the same garment. No text.`,
-    `${text}\nThree-quarter angle of the same garment. No text.`,
-    `${text}\nClose detail of the fabric. No text.`,
+    `${text}\nFront on-model photograph of this garment. Full front view.`,
+    secondShotPrompt(text, categoryPath),
+    secondShotPrompt(text, categoryPath, 'back'),
+    secondShotPrompt(text, categoryPath, 'fabric'),
   ];
   const n = Math.max(1, Math.min(lines.length, Number(count) || 2));
   return lines.slice(0, n);
+}
+
+const SECOND_SHOTS = {
+  clothing: 'Second photograph, not a copy of the front. Tight close-up of the fabric weave, the collar, and the closure (zip, buttons, or snaps). Those details fill the frame. The face stays out of frame. Do not show the full body and do not repeat the front pose. No text.',
+  bottom: 'Second photograph, not a copy of the front. Three-quarter or back view from the waist down. Show the waistband, the fabric, and how the garment falls. Not a straight-on front. No text.',
+  shoes: 'Second photograph, not a copy of the front. Three-quarter angle of the shoe so the profile, the closure, and the sole edge are visible. Not a straight-on front. No text.',
+  bags: 'Second photograph, not a copy of the front. Close-up of the closure and hardware, with the material texture filling the frame. Not a straight-on full-bag front. No text.',
+  home: 'Second photograph, not a copy of the first. Three-quarter angle with the camera moved to the side, so the depth and the material read differently. Not the same straight-on view. No text.',
+  back: 'Second photograph, not a copy of the front. Back view of the same garment, full length, so the back seam and the fall of the fabric are visible. Not a front pose. No text.',
+  fabric: 'Second photograph, not a copy of the front. Extreme close-up of the fabric weave only. No face, no full body. No text.',
+};
+
+export function shotKind(categoryPath) {
+  const path = String(categoryPath || '').toUpperCase();
+  if (path.includes('SHOE')) return 'shoes';
+  if (path.includes('BAG')) return 'bags';
+  if (path.includes('BOTTOM')) return 'bottom';
+  if (path.includes('HOME') || path.startsWith('MISC')) return 'home';
+  return 'clothing';
+}
+
+export function secondShotPrompt(base, categoryPath, kind) {
+  const note = SECOND_SHOTS[kind || shotKind(categoryPath)] || SECOND_SHOTS.clothing;
+  return `${note}\n\nIgnore any front-on, lips-to-hem, or full-length framing in the brief below. Keep the garment's color, cut, and texture, and keep the background.\n\n${stripFrontFraming(base)}`;
+}
+
+function stripFrontFraming(base) {
+  return String(base || '')
+    .replace(/Framing:[^\n]*/gi, 'Framing: follow the second-shot camera note above.')
+    .replace(/Frame starts at the lips[^.]*\./gi, '')
+    .replace(/facing the camera directly[^.]*\./gi, 'The face stays out of this frame.')
+    .replace(/\bfront-on\b/gi, 'not a repeat of the front')
+    .replace(/entire product is visible/gi, 'the detail named above is visible')
+    .replace(/the full length of the garment/gi, 'the detail named above');
 }
 
 function publicScore(item) {

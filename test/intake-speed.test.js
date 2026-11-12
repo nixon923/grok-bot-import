@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import sharp from 'sharp';
 import { buildIntakePrompt, collapseCopyWhitespace, estimateTokens, generateIntakeCopy, intakeCopyProblems, intakeExamples, listingToCopy } from '../server/copy.js';
-import { openDatabase } from '../server/db.js';
-import { prepareListingImages } from '../server/imagePipeline.js';
+import { createStore, openDatabase } from '../server/db.js';
+import { prepareListingImages, secondShotPrompt, shotKind, shotPrompts } from '../server/imagePipeline.js';
 import { cropFaceOff, downscaleForVision } from '../server/media.js';
 import { createModelClient } from '../server/modelClient.js';
 import { intakeConcurrency } from '../server/intake/run.js';
@@ -246,6 +246,31 @@ test('vision QA sends a 512px image and a short rubric', async () => {
     const meta = await sharp(Buffer.from(part.inlineData.data, 'base64')).metadata();
     assert.ok(meta.width <= 512 && meta.height <= 512);
   }
+});
+
+test('the second shot is a different camera angle for the category', () => {
+  const frontBrief = 'Framing: model centered. Frame starts at the lips (eyes and nose never visible) and ends at the hem. Facing the camera directly, front-on. The entire product is visible.';
+  const [front, clothing] = shotPrompts(frontBrief, 2, 'WOMEN>CLOTHING');
+  assert.match(front, /Full front view/);
+  assert.match(clothing, /close-up/i);
+  assert.match(clothing, /collar/i);
+  assert.match(clothing, /closure/i);
+  assert.equal(clothing.includes('Frame starts at the lips'), false);
+  assert.notEqual(front, clothing);
+  assert.match(shotPrompts(frontBrief, 2, 'WOMEN>SHOES')[1], /Three-quarter angle of the shoe/);
+  assert.match(shotPrompts(frontBrief, 2, 'MEN>BOTTOM')[1], /waist down/);
+  assert.match(shotPrompts(frontBrief, 2, 'WOMEN>BAGS')[1], /hardware/);
+  assert.match(shotPrompts(frontBrief, 2, 'MISC>ALL')[1], /Three-quarter angle/);
+  assert.equal(shotKind('MEN>SHOES'), 'shoes');
+  assert.match(secondShotPrompt(frontBrief, 'MEN>CLOTHING'), /fabric weave/);
+});
+
+test('a newly added shop generates images by default', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-new-shop-'));
+  const db = openDatabase({ dataDir: dir });
+  const store = createStore(db, { slug: 'adler-nord', name: 'Adler Nord', market: 'US' });
+  assert.equal(store.generate_images, true);
+  db.close();
 });
 
 test('intake concurrency defaults to 4', () => {

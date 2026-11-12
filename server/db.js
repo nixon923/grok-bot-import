@@ -352,7 +352,7 @@ function seed(db) {
   try {
     for (const entry of SEED_STORES) {
       const economics = MARKETS[entry.market];
-      run(
+      const inserted = run(
         db,
         `INSERT OR IGNORE INTO stores (
           slug, name, niche, market, language, currency, currency_symbol,
@@ -373,6 +373,7 @@ function seed(db) {
         stamp,
         stamp,
       );
+      if (inserted.changes) run(db, 'UPDATE stores SET generate_images = 1 WHERE slug = ?', entry.slug);
       const brand = { ...defaultBrand({ name: entry.name, market: entry.market }), ...entry.brand };
       const contexts = normalizeContexts(brand.contexts);
       const names = contexts.length ? flattenBrandNames(contexts) : brand.names;
@@ -662,7 +663,7 @@ export function createStore(db, { slug, name, market }) {
     );
     run(
       db,
-      'UPDATE stores SET cogs_target_pct = ?, fx_updated_at = ? WHERE slug = ?',
+      'UPDATE stores SET cogs_target_pct = ?, fx_updated_at = ?, generate_images = 1 WHERE slug = ?',
       equivalentCogsPct({ marginPct: 55, vatPct: economics.vat_pct }),
       stamp.slice(0, 10),
       slug,
