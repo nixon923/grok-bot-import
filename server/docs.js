@@ -29,7 +29,9 @@ export function docsHtml(origin) {
   <p>Machine-readable spec: <a href="${base}/openapi.json">${base}/openapi.json</a>. The desk UI is the same origin, section Settings.</p>
 
   <h2>Auth</h2>
-  <p>Every <code>/bot/v1</code> route needs <code>Authorization: Bearer &lt;BOT_API_KEY&gt;</code>. <code>GET /health</code>, <code>/docs</code>, and <code>/openapi.json</code> are open. Take the key from Settings, or set <code>BOT_API_KEY</code> in the environment (the environment wins).</p>
+  <p>Every <code>/bot/v1</code> route needs <code>Authorization: Bearer &lt;BOT_API_KEY&gt;</code>. <code>POST /bot/v1/intake</code> and <code>GET /bot/v1/queue</code> also accept a plugin token minted in Settings. <code>GET /health</code>, <code>/docs</code>, <code>/openapi.json</code>, and <code>/extension.zip</code> are open. Take the key from Settings, or set <code>BOT_API_KEY</code> in the environment (the environment wins).</p>
+  <h2>Send a product</h2>
+  <p><code>POST /bot/v1/intake</code> queues a 1688, AliExpress, Temu, or Shopify product URL. Send <code>scraped</code> when the page was already read in the browser and the desk will not fetch it. The same offer and shop returns the existing job. Stages are queued, reading, cleaning, pricing, images, ready for review, then publishing when that shop auto-approves.</p>
   <pre>curl -s ${base}/health
 curl -s ${base}/bot/v1/stores \\
   -H "Authorization: Bearer $BOT_API_KEY"</pre>

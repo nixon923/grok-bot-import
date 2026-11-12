@@ -314,6 +314,40 @@ export const openapi = {
         responses: { 201: { description: 'Candidate id' } },
       },
     },
+    '/bot/v1/intake': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Queue a product. Bearer is the bot key or a plugin token. A scraped body skips the fetch. The same normalized URL and shop returns the existing job.',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              example: {
+                url: 'https://detail.1688.com/offer/7123456789.html',
+                source: 'ai-plugin',
+                scraped: {
+                  title: "Women's wool coat",
+                  price: 48,
+                  currency: 'CNY',
+                  images: ['https://cbu01.alicdn.com/img/coat.jpg'],
+                  variants: [{ name: 'Black / M', sku: 'BLK-M', stock: 12, price: 48 }],
+                },
+              },
+            },
+          },
+        },
+        responses: { 201: { description: '{ jobs }' }, 401: { description: 'Bad token' } },
+      },
+    },
+    '/bot/v1/queue': {
+      get: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Intake jobs. filter=all|mine|failed.',
+        responses: { 200: { description: '{ jobs, grouped, needs_you }' } },
+      },
+    },
     '/bot/v1/jobs/{id}': {
       get: {
         tags: ['bot'],

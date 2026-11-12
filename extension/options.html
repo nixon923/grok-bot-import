@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>MOAR Send</title>
+    <style>
+      body { font: 14px/1.4 -apple-system, system-ui, sans-serif; background: #0e0e10; color: #f5f5f7; margin: 24px; }
+      label { display: block; margin: 12px 0; }
+      input { width: min(420px, 100%); margin-top: 4px; background: #161618; color: inherit; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; padding: 8px; }
+      button { margin-top: 8px; background: #5ce1ff; color: #041016; border: 0; border-radius: 8px; padding: 8px 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>MOAR Send</h1>
+    <p>Paste the desk URL and a plugin token once.</p>
+    <label>Server <input id="server" placeholder="https://moarbrands.com" /></label>
+    <label>Token <input id="token" type="password" /></label>
+    <label>Store slug (optional) <input id="store" placeholder="adler-bay" /></label>
+    <button id="save" type="button">Save</button>
+    <p id="status"></p>
+    <script src="options.js"></script>
+  </body>
+</html>

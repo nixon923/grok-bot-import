@@ -5,34 +5,39 @@ import { CopyPage } from './CopyPage.jsx';
 import { PicksPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { FindsPage } from './FindsPage.jsx';
-import { MyFeeds } from './MyFeeds.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
+import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['picks', 'spy', 'finds', 'mine', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['queue', 'picks', 'spy', 'finds', 'prompts', 'copy', 'brand', 'settings'];
 
-function readSection() {
-  const hash = window.location.hash.replace('#', '').toLowerCase();
-  if (hash === 'import') return 'picks';
-  return SECTIONS.includes(hash) ? hash : 'picks';
+function readRoute() {
+  const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
+  let section = parts[0] || 'queue';
+  if (section === 'import') section = 'picks';
+  if (section === 'mine') section = 'spy';
+  if (!SECTIONS.includes(section)) section = 'queue';
+  return { section, parts };
 }
 
 export function App() {
-  const [section, setSection] = useState(readSection);
+  const [route, setRoute] = useState(readRoute);
+  const section = route.section;
   const [gate, setGate] = useState('checking');
   const [password, setPassword] = useState('');
   const [gateError, setGateError] = useState('');
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const onHash = () => setSection(readSection());
+    const onHash = () => setRoute(readRoute());
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   useEffect(() => {
     const titles = {
+      queue: 'Queue',
       picks: 'Picks',
       spy: 'Spy',
       finds: 'Finds',
@@ -101,10 +106,10 @@ export function App() {
 
   return (
     <Shell section={section}>
+      {section === 'queue' && <QueuePage />}
       {section === 'picks' && <PicksPage />}
-      {section === 'spy' && <SpyPage />}
+      {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}
-      {section === 'mine' && <MyFeeds />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "MOAR Send",
+  "version": "0.1.0",
+  "description": "Send a product to the MOAR queue.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "action": { "default_title": "MOAR Send" },
+  "background": { "service_worker": "background.js" },
+  "options_page": "options.html",
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "css": ["button.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

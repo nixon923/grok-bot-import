@@ -93,8 +93,22 @@ export function AiPicks() {
               <span className="why">{(item.glyphs || []).slice(0, 2).map((glyph) => glyph.label).join(' · ')}</span>
             </span>
             <span className="meta">
-              <span>{item.title}</span>
+              {item.product_url
+                ? <a className="title-link" href={item.product_url} target="_blank" rel="noreferrer">{item.title}</a>
+                : <span>{item.title}</span>}
               <span>{(data?.stores || []).find((shop) => shop.slug === item.store)?.name || item.store}</span>
+            </span>
+            <span className="card-actions">
+              <button
+                className="icon-act"
+                type="button"
+                aria-label="Send"
+                onClick={() => api('/api/intake', { method: 'POST', body: { url: item.product_url, source: 'ui', store_slug: item.store } }).then(() => setToast({ text: 'Sent.', ids: [] })).catch((err) => setError(err.message))}
+              >
+                ♥
+              </button>
+              <button className="icon-act" type="button" aria-label="AliPrice" title="AliPrice is not connected">◎</button>
+              <button className="icon-act" type="button" aria-label="Skip" onClick={() => api('/api/picks/skip', { method: 'POST', body: { id: item.id } }).then(() => load()).catch((err) => setError(err.message))}>Skip</button>
             </span>
           </article>
         ))}

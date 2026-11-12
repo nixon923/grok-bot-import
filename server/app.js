@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { dataDirectory, readMediaFile } from './media.js';
 import {
   addSpyFind,
@@ -36,6 +37,19 @@ import {
 } from './picks/repo.js';
 import { patchStoreSettings, readStoreSettings } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
+import { createFolder, listFolders, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
+import { zipDirectory } from './extensionZip.js';
+import {
+  actorFromBearer,
+  approveIntake,
+  enqueueIntake,
+  listIntake,
+  listPluginTokens,
+  mintPluginToken,
+  queueSummary,
+  retryIntake,
+  revokePluginToken,
+} from './intake/run.js';
 import cors from 'cors';
 import express from 'express';
 import { keysMatch } from './crypto.js';
@@ -157,6 +171,34 @@ export function createApp(db) {
 
   app.get('/docs', (req, res) => {
     res.type('html').send(docsHtml(`${req.protocol}://${req.get('host')}`));
+  });
+
+  function intakeAuth(req, res, next) {
+    const header = String(req.get('authorization') || '');
+    const match = header.match(/^Bearer\s+(\S+)\s*$/i);
+    const actor = actorFromBearer(db, match?.[1] || '', resolveBotKey(db).value);
+    if (!actor) return res.status(401).json({ error: 'Missing or invalid bearer token.' });
+    req.actor = actor;
+    next();
+  }
+
+  app.post('/bot/v1/intake', intakeAuth, (req, res) => {
+    try {
+      res.status(201).json(enqueueIntake(db, req.body || {}, req.actor));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  app.get('/bot/v1/queue', intakeAuth, (req, res) => {
+    res.json(listIntake(db, { filter: String(req.query.filter || 'all'), actorId: req.actor.id }));
+  });
+  app.get('/extension/fixture.html', (_req, res) => {
+    res.type('html').send(`<!doctype html><html><head><title>Fixture coat</title></head><body data-moar-fixture='{"title":"Fixture coat","price":40,"currency":"CNY","images":["https://example.com/coat.jpg"],"variants":[{"name":"Black / M","sku":"BLK-M","stock":4,"price":40}]}'><h1>Fixture coat</h1><p class="price">40</p></body></html>`);
+  });
+  app.get('/extension.zip', (_req, res) => {
+    res.set('Content-Type', 'application/zip');
+    res.set('Content-Disposition', 'attachment; filename="extension.zip"');
+    res.send(zipDirectory(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension')));
   });
 
   const bot = express.Router();
@@ -566,6 +608,51 @@ export function createApp(db) {
   });
   api.post('/jobs', (req, res) => createJobHandler(db, req, res));
   api.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  api.get('/queue', (req, res) => {
+    res.json(listIntake(db, { filter: String(req.query.filter || 'all'), actorId: 'desk' }));
+  });
+  api.get('/queue/summary', (_req, res) => {
+    res.json(queueSummary(db));
+  });
+  api.post('/intake', (req, res) => {
+    try {
+      res.status(201).json(enqueueIntake(db, { ...(req.body || {}), source: req.body?.source || 'ui' }, { kind: 'desk', id: 'desk' }));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/queue/retry', asyncRoute(async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    res.json(await retryIntake(db, ids));
+  }));
+  api.post('/queue/approve', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    res.json(approveIntake(db, ids));
+  });
+  api.get('/plugin-tokens', (_req, res) => {
+    res.json({ tokens: listPluginTokens(db) });
+  });
+  api.post('/plugin-tokens', (req, res) => {
+    res.status(201).json(mintPluginToken(db, req.body?.name));
+  });
+  api.delete('/plugin-tokens/:id', (req, res) => {
+    try { res.json(revokePluginToken(db, req.params.id)); } catch (error) { knownError(res, error); }
+  });
+  api.get('/spy/home', (_req, res) => {
+    res.json(spyHome(db));
+  });
+  api.post('/spy/folders', (req, res) => {
+    try { res.status(201).json({ folder: createFolder(db, req.body || {}) }); } catch (error) { knownError(res, error); }
+  });
+  api.patch('/spy/folders/:id', (req, res) => {
+    try { res.json({ folder: renameFolder(db, Number(req.params.id), req.body || {}) }); } catch (error) { knownError(res, error); }
+  });
+  api.post('/spy/stores/:id/folder', (req, res) => {
+    try { res.json(moveStoreFolder(db, Number(req.params.id), req.body?.folder_id || null)); } catch (error) { knownError(res, error); }
+  });
+  api.get('/spy/folders', (_req, res) => {
+    res.json({ folders: listFolders(db) });
+  });
   api.get('/spy/stores', (_req, res) => {
     res.json({ stores: listSpyStores(db), monday: mondayOf() });
   });

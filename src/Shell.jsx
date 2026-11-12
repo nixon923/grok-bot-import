@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 const LINKS = [
-  ['spy', 'Spy', 'radar'],
-  ['finds', 'Finds', 'spark'],
-  ['mine', 'My Feeds', 'home'],
+  ['queue', 'Queue', 'radar'],
   ['picks', 'Picks', 'check'],
+  ['spy', 'Spy', 'home'],
+  ['finds', 'Finds', 'spark'],
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
   ['brand', 'Brand', 'mark'],
@@ -12,10 +12,10 @@ const LINKS = [
 ];
 
 const TABS = [
+  ['queue', 'Queue'],
+  ['picks', 'Picks'],
   ['spy', 'Spy'],
   ['finds', 'Finds'],
-  ['mine', 'Mine'],
-  ['picks', 'Picks'],
 ];
 
 function storedNav() {
@@ -33,6 +33,8 @@ export function Shell({ section, children }) {
   const userSet = useRef(saved != null);
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
+  const [more, setMore] = useState(false);
+  const [needsYou, setNeedsYou] = useState(0);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -74,7 +76,7 @@ export function Shell({ section, children }) {
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.code === 'Backslash') {
         event.preventDefault();
-        if (window.matchMedia('(max-width: 860px)').matches) setDrawer((value) => !value);
+        if (window.matchMedia('(max-width: 767px)').matches) setMore((value) => !value);
         else persist(!open);
       } else if (meta && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -87,7 +89,13 @@ export function Shell({ section, children }) {
       }
     }
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const tick = () => fetch('/api/queue/summary').then((res) => res.json()).then((body) => setNeedsYou(body.needs_you || 0)).catch(() => {});
+    tick();
+    const timer = setInterval(tick, 5000);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      clearInterval(timer);
+    };
   }, [open]);
 
   const matches = useMemo(() => {
@@ -110,6 +118,7 @@ export function Shell({ section, children }) {
             <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
               <Icon name={icon} />
               {label}
+              {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
             </a>
           ))}
         </nav>
@@ -130,7 +139,7 @@ export function Shell({ section, children }) {
             aria-label="Toggle sidebar"
             aria-expanded={open || drawer}
             onClick={() => {
-              if (window.matchMedia('(max-width: 860px)').matches) setDrawer((value) => !value);
+              if (window.matchMedia('(max-width: 767px)').matches) setMore((value) => !value);
               else persist(!open);
             }}
           >
@@ -142,13 +151,23 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={section === 'picks' || section === 'spy' || section === 'finds' || section === 'mine' ? 'wide' : ''}>{children}</main>
+        <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' ? 'wide' : ''}>{children}</main>
       </div>
+      {more ? (
+        <div className="more-sheet">
+          {[['prompts', 'Prompts'], ['copy', 'Copy'], ['brand', 'Brand'], ['settings', 'Settings']].map(([id, label]) => (
+            <a key={id} href={`#${id}`} className={section === id ? 'on' : ''} onClick={() => setMore(false)}>{label}</a>
+          ))}
+        </div>
+      ) : null}
       <nav className="tabbar" aria-label="Primary">
         {TABS.map(([id, label]) => (
-          <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>{label}</a>
+          <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+            {label}
+            {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
+          </a>
         ))}
-        <button type="button" onClick={() => setDrawer(true)}>More</button>
+        <button type="button" onClick={() => setMore((value) => !value)}>More</button>
       </nav>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">

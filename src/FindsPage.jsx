@@ -86,8 +86,8 @@ export function FindsPage() {
                       setBusy(String(find.id));
                       setError('');
                       try {
-                        const data = await api(`/api/spy/finds/${find.id}/import`, { method: 'POST', body: { store: shop } });
-                        setNotice(data.idempotent ? `Already on ${data.store}.` : `Sent to ${data.store}.`);
+                        const data = await api('/api/intake', { method: 'POST', body: { url: find.offer_url, source: 'ui', store_slug: shop, scraped: { title: find.title, price: find.price_cny, currency: 'CNY', images: find.image_url ? [find.image_url] : [] } } });
+                        setNotice(data.jobs?.[0]?.deduped ? 'Already in the queue.' : 'Sent.');
                         await load();
                       } catch (err) {
                         setError(err.message);
@@ -97,7 +97,7 @@ export function FindsPage() {
                     }}
                   >
                     {sent ? <Check /> : <Send />}
-                    {sent ? 'Sent' : 'Import'}
+                    {sent ? 'Sent' : 'Send'}
                   </button>
                 </article>
               );

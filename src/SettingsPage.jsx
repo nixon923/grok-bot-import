@@ -190,6 +190,9 @@ export function SettingsPage() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
+  const [tokens, setTokens] = useState([]);
+  const [tokenName, setTokenName] = useState('');
+  const [freshToken, setFreshToken] = useState('');
 
   async function load() {
     const [settingsData, storeData] = await Promise.all([api('/api/settings'), api('/api/stores')]);
@@ -208,6 +211,7 @@ export function SettingsPage() {
 
   useEffect(() => {
     load().catch((err) => setError(err.message));
+    api('/api/plugin-tokens').then((data) => setTokens(data.tokens || [])).catch(() => {});
   }, []);
 
   function patchDraft(slug, partial) {
@@ -350,6 +354,33 @@ export function SettingsPage() {
       </header>
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
+      <section className="panel">
+        <h2>Plugin tokens</h2>
+        <p className="muted">Load the unpacked extension from <a href="/extension.zip">extension.zip</a>. Unzip it, open chrome://extensions, and choose Load unpacked. Paste the desk URL and a token once in the extension options.</p>
+        <form className="sheet-row" onSubmit={async (event) => {
+          event.preventDefault();
+          const minted = await api('/api/plugin-tokens', { method: 'POST', body: { name: tokenName || 'Teammate' } });
+          setFreshToken(minted.token);
+          setTokenName('');
+          const data = await api('/api/plugin-tokens');
+          setTokens(data.tokens || []);
+        }}>
+          <input aria-label="Token name" value={tokenName} placeholder="Name" onChange={(event) => setTokenName(event.target.value)} />
+          <button className="btn" type="submit">Mint</button>
+        </form>
+        {freshToken ? <p className="good">Copy this token now. It is stored hashed and will not be shown again. {freshToken}</p> : null}
+        <ul className="store-list">
+          {tokens.map((token) => (
+            <li key={token.id}>
+              <span>{token.name}</span>
+              <span className="muted">{token.revoked_at ? 'Revoked' : 'Active'}</span>
+              {token.revoked_at ? null : (
+                <button className="btn ghost" type="button" onClick={() => api(`/api/plugin-tokens/${token.id}`, { method: 'DELETE' }).then(() => api('/api/plugin-tokens')).then((data) => setTokens(data.tokens || [])).catch((err) => setError(err.message))}>Revoke</button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
       {!settings ? <p className="muted">Loading settings…</p> : (
         <>
           <section className="panel">

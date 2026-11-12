@@ -19,6 +19,7 @@ import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
 import { ensurePicksSchema } from './picks/schema.js';
+import { ensureIntakeSchema } from './intake/schema.js';
 
 const SEED_STORES = [
   {
@@ -316,6 +317,7 @@ function migrate(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
   ensurePicksSchema(db);
+  ensureIntakeSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -554,6 +556,8 @@ function hydrateStore(row) {
     pick_quota: row.pick_quota || 100,
     pick_lead_weeks: row.pick_lead_weeks ?? 12,
     pick_departments: parseJson(row.pick_departments, ['women', 'men', 'home', 'misc']),
+    auto_approve: Boolean(row.auto_approve),
+    generate_images: Boolean(row.generate_images),
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,

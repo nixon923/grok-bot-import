@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { AiPicks } from './AiPicks.jsx';
 import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
+import { SpyHome } from './SpyHome.jsx';
 
 const TABS = [
   ['picks', 'AI Picks'],
@@ -24,8 +25,9 @@ const DEPARTMENTS = [
   ['misc', 'Misc'],
 ];
 
-export function SpyPage() {
-  const [tab, setTab] = useState('picks');
+export function SpyPage({ route = [] }) {
+  const home = route[1] !== 'store' && route[1] !== 'new';
+  const [tab, setTab] = useState(route[1] === 'new' ? 'recent' : 'picks');
   const [season, setSeason] = useState('');
   const [department, setDepartment] = useState('');
   const [store, setStore] = useState('');
@@ -53,9 +55,18 @@ export function SpyPage() {
     if (seasonValue) params.set('season', seasonValue);
     if (departmentValue) params.set('department', departmentValue);
     if (storeValue) params.set('store', storeValue);
+    if (route[1] === 'new') params.set('week', '1');
     const data = await api(`/api/spy/feed?${params}`);
     setFeed(data);
   }
+
+  useEffect(() => {
+    if (route[1] === 'store' && route[2]) {
+      setPage(1);
+      setStore(route[2]);
+      setTab('all');
+    }
+  }, [route]);
 
   useEffect(() => {
     Promise.all([
@@ -144,6 +155,21 @@ export function SpyPage() {
   const facets = feed?.facets || { season: {}, department: {} };
   const shopName = shops.find((item) => item.slug === shop)?.name || 'Shop';
 
+  async function sendProduct(product) {
+    setBusy(`send-${product.id}`);
+    setError('');
+    try {
+      const data = await api('/api/intake', { method: 'POST', body: { url: product.product_url, source: 'ui', store_slug: shop } });
+      setNotice(data.jobs?.[0]?.deduped ? 'Already in the queue.' : 'Sent.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  if (home) return <SpyHome />;
+
   return (
     <div className="hub-page">
       <div className="command">
@@ -209,15 +235,12 @@ export function SpyPage() {
       {feed && !products.length ? <p className="empty">Nothing in this view.</p> : null}
       <div className="dense" data-density={density}>
         {products.map((product, index) => (
-          <a
+          <article
             key={product.id}
             className={`pcard ${index === focus ? 'on' : ''}`}
-            href={product.product_url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={product.title}
             ref={(node) => { cards.current[index] = node; }}
             onFocus={() => setFocus(index)}
+            tabIndex={0}
           >
             <span className="frame">
               {product.image_url
@@ -231,10 +254,15 @@ export function SpyPage() {
                 : null}
             </span>
             <span className="meta">
-              <span>{product.title}</span>
+              <a className="title-link" href={product.product_url} target="_blank" rel="noreferrer">{product.title}</a>
               <span>{product.store_name}</span>
             </span>
-          </a>
+            <span className="card-actions">
+              <button className="icon-act" type="button" aria-label="Send" disabled={busy === `send-${product.id}`} onClick={() => sendProduct(product)}>♥</button>
+              <button className="icon-act" type="button" aria-label="AliPrice" title="AliPrice is not connected">◎</button>
+              <button className="icon-act" type="button" aria-label="Skip" onClick={() => act(product, 'skip')}>Skip</button>
+            </span>
+          </article>
         ))}
       </div>
       {tab === 'all' && feed && feed.pages > 1 ? (
