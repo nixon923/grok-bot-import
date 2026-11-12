@@ -155,9 +155,9 @@ function Mosaic({ images }) {
 }
 
 function Shot({ src }) {
-  const [ok, setOk] = useState(Boolean(src));
-  if (!ok || !src) return <span className="ph" />;
-  return <img src={src} alt="" referrerPolicy="no-referrer" onError={() => setOk(false)} />;
+  const [failed, setFailed] = useState('');
+  if (!src || failed === src) return <span className="ph" />;
+  return <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(src)} />;
 }
 
 function Rename({ folder, onRename }) {

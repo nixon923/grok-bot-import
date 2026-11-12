@@ -1,4 +1,5 @@
 import { classifyListing } from './signals.js';
+import { displayImageUrl } from './repo.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params);
@@ -129,8 +130,9 @@ export function spyHome(db) {
   const previews = new Map();
   for (const row of images) {
     const list = previews.get(row.store_id) || [];
-    if (list.length >= 4 || list.includes(row.image_url)) continue;
-    list.push(row.image_url);
+    const url = displayImageUrl(row.image_url);
+    if (list.length >= 4 || list.includes(url)) continue;
+    list.push(url);
     previews.set(row.store_id, list);
   }
   const tiles = stores.map((store) => ({
