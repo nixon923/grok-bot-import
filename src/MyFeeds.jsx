@@ -30,7 +30,7 @@ export function MyFeeds() {
               key={shop.slug}
               title={shop.name}
               price={shop.market}
-              image=""
+              image={products.find((product) => product.store === shop.slug)?.image_url || ''}
               onClick={() => { window.location.hash = `spy/store/${encodeURIComponent(shop.domain || shop.slug)}`; }}
             />
           ))}

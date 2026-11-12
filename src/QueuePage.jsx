@@ -77,12 +77,10 @@ export function QueuePage({ suggested = false }) {
           onChanged={load}
         />
       ) : null}
-      {filter === 'all' ? (
-        <>
-          <Group title="In progress" jobs={groups.in_progress} onOpen={setOpenId} />
-          <Group title="Needs you" jobs={groups.needs_you} onOpen={setOpenId} />
-          <Group title="Done today" jobs={groups.done_today} onOpen={setOpenId} />
-        </>
+      {!flat.length ? <p className="empty subtle">Nothing in the queue.</p> : filter === 'all' ? (
+        [['In progress', groups.in_progress], ['Needs you', groups.needs_you], ['Done today', groups.done_today]]
+          .filter(([, jobs]) => jobs.length)
+          .map(([title, jobs]) => <Group key={title} title={title} jobs={jobs} onOpen={setOpenId} />)
       ) : (
         <Group title={filter} jobs={visible} onOpen={setOpenId} />
       )}
@@ -94,7 +92,6 @@ function Group({ title, jobs, onOpen }) {
   return (
     <section className="queue-group">
       <h2>{title}</h2>
-      {!jobs?.length ? <p className="empty">Nothing here.</p> : null}
       <div className="dense">
         {(jobs || []).map((job) => (
           <Tile
@@ -123,7 +120,11 @@ function panelFromJob(job, reload) {
     shipping: 0,
     description: job.copy?.description_html || '',
     image: job.image_url,
-    images: [job.image_url, ...(job.generated_images || [])].filter(Boolean),
+    images: [...new Set([job.image_url, ...(job.generated_images || [])].filter(Boolean))],
+    colors: job.colors || [],
+    sizes: job.sizes || [],
+    oos: job.oos || [],
+    size_chart: job.size_chart || [],
     onApprove: () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload),
     onSkip: () => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(reload),
     onTier: (tier) => api(`/api/queue/${job.id}/compare-tier`, { method: 'POST', body: { tier } }).then(reload),

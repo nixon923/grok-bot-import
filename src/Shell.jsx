@@ -177,11 +177,17 @@ export function Shell({ section, children }) {
       <nav className="tabbar" aria-label="Primary">
         {TABS.map(([id, label]) => (
           <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
-            {label}
-            {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
+            <span className="tab-ico">
+              <Icon name={id === 'queue' ? 'radar' : id === 'mine' ? 'home' : id === 'finds' ? 'spark' : 'mark'} />
+              {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
+            </span>
+            <span>{label}</span>
           </a>
         ))}
-        <button type="button" onClick={() => setMore((value) => !value)}>More</button>
+        <button type="button" onClick={() => setMore((value) => !value)}>
+          <span className="tab-ico"><Icon name="gear" /></span>
+          <span>More</span>
+        </button>
       </nav>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
@@ -233,7 +239,7 @@ export function Shell({ section, children }) {
   );
 }
 
-function Icon({ name }) {
+export function Icon({ name }) {
   const paths = {
     radar: 'M8 8m-2.2 0a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M8 1.6v2.1M8 12.3v2.1M1.6 8h2.1M12.3 8h2.1M3.4 3.4l1.5 1.5M11.1 11.1l1.5 1.5M12.6 3.4l-1.5 1.5M4.9 11.1l-1.5 1.5',
     spark: 'M8 1.8l1.2 3.8L13 6.8l-3.8 1.2L8 11.8l-1.2-3.8L3 6.8l3.8-1.2L8 1.8zM12.2 10.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5.5-1.5z',

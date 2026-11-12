@@ -724,22 +724,75 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
 .product-panel {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 5;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 16px;
-  padding: 12px;
-  background: #0e0e10;
+  grid-template-columns: minmax(280px, 460px) minmax(320px, 1fr);
+  gap: 28px;
+  align-items: start;
+  width: 100%;
+  padding: 8px 0 18px;
+  margin: 0 0 8px;
+  background: #0c0c0e;
   border-bottom: 1px solid var(--line);
 }
-.product-panel .gallery { display: flex; gap: 8px; overflow: auto; }
-.product-panel figure { margin: 0; min-width: 140px; }
-.product-panel img { width: 140px; height: 175px; object-fit: cover; display: block; }
-.product-panel label { display: grid; gap: 4px; font-size: 12px; margin-bottom: 8px; }
-.product-panel input, .product-panel textarea { width: 100%; background: #121214; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
-.pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-.pills .oos { opacity: 0.35; }
-@media (max-width: 767px) { .product-panel { grid-template-columns: 1fr; } }
+.pdp-main { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; display: block; background: #161618; }
+.pdp-thumbs { display: flex; gap: 8px; margin-top: 8px; overflow: auto; }
+.pdp-thumbs button { position: relative; width: 64px; height: 80px; padding: 0; border: 1px solid transparent; background: #161618; flex: none; }
+.pdp-thumbs button.on { border-color: #f2f2f4; }
+.pdp-thumbs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pdp-thumbs .regen { position: absolute; left: 0; right: 0; bottom: 0; font-size: 9px; background: rgba(0,0,0,.55); color: #fff; }
+.pdp-title { margin: 0 0 4px; font-size: 28px; line-height: 1.15; font-weight: 560; letter-spacing: -0.02em; cursor: text; }
+.pdp-seo { margin: 0 0 14px; color: var(--soft); font-size: 13px; cursor: text; }
+.pdp-price { display: flex; align-items: baseline; gap: 12px; margin: 0 0 8px; }
+.pdp-price strong { font-size: 26px; font-weight: 560; cursor: text; }
+.pdp-price s { color: var(--soft); font-size: 16px; }
+.pdp-price input, .pdp-title-input, .pdp-seo-input, .pdp-buy textarea {
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  font: inherit;
+  padding: 0 0 4px;
+}
+.pdp-stats { display: flex; gap: 16px; margin: 0 0 14px; color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pdp-tiers { margin-bottom: 14px; }
+.swatches { display: flex; gap: 8px; margin: 0 0 12px; }
+.swatch { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
+.swatch.on { box-shadow: 0 0 0 1px #f2f2f4; }
+.size-pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.size-pills button { border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: transparent; color: inherit; padding: 6px 12px; font-size: 13px; }
+.size-pills button.on { border-color: #f2f2f4; }
+.size-pills button.oos { opacity: .35; text-decoration: line-through; }
+.prose { font-size: 14px; line-height: 1.5; cursor: text; }
+.prose p { margin: 0 0 8px; }
+.prose ul { margin: 0; padding-left: 18px; }
+.size-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 16px; }
+.size-table th, .size-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); text-transform: capitalize; }
+.pdp-actions { display: flex; align-items: center; gap: 16px; margin-top: 18px; }
+.approve { background: #f2f2f4; color: #111; border: 0; border-radius: 8px; padding: 12px 28px; font-size: 15px; font-weight: 650; }
+.skip-quiet { background: transparent; border: 0; color: var(--soft); font-size: 14px; padding: 12px 8px; }
+.empty.subtle { color: var(--soft); text-align: center; padding: 48px 0; }
+@media (max-width: 767px) {
+  .product-panel { grid-template-columns: 1fr; position: static; }
+  .pdp-main { aspect-ratio: 1 / 1; max-height: 30vh; object-fit: contain; background: #ececee; }
+  .pdp-thumbs button { width: 52px; height: 64px; }
+  .pdp-title { font-size: 22px; }
+  .pdp-buy { padding-bottom: 76px; }
+  .pdp-actions {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    z-index: 11;
+    margin: 0;
+    padding: 8px 12px;
+    background: #0c0c0e;
+    border-top: 1px solid var(--line);
+    justify-content: space-between;
+  }
+  .approve { flex: 1; }
+}
 .pcard {
   display: flex;
   flex-direction: column;
@@ -786,12 +839,12 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   color: rgba(180, 180, 186, 0.85);
 }
 .pcard .meta span:first-child, .pcard .title-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pcard .meta span:last-child { color: rgba(180, 180, 186, 0.5); flex: none; }
+.pcard .meta span:last-child:not(:first-child) { display: none; }
 .pcard .title-link { color: inherit; text-decoration: none; min-width: 0; }
 .pcard:hover { transform: none; filter: none; }
 .pcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pcard.on { box-shadow: none; }
-.card-actions { display: flex; gap: 4px; padding: 0 6px 6px; }
+.card-actions { display: none; }
 .icon-act {
   border: 0;
   background: transparent;
@@ -1011,16 +1064,25 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   }
   .tabbar a, .tabbar button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 0;
     text-align: center;
     text-decoration: none;
     color: var(--soft);
     background: transparent;
     border: 0;
-    font-size: 12px;
-    padding: 8px 0;
+    font-size: 10px;
+    line-height: 1.1;
+    padding: 4px 0 2px;
     border-radius: 8px;
   }
-  .tabbar a[aria-current="page"] { color: var(--ink); box-shadow: none; background: rgba(255, 255, 255, 0.06); }
+  .tab-ico { position: relative; display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; }
+  .tabbar .badge { position: absolute; top: -7px; right: -11px; margin: 0; min-width: 14px; height: 14px; line-height: 14px; padding: 0 3px; }
+  .tabbar a[aria-current="page"], .tabbar button[aria-pressed="true"] { color: var(--ink); box-shadow: none; background: transparent; }
   .more-sheet {
     display: flex;
     gap: 8px;
