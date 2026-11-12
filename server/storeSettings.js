@@ -30,6 +30,8 @@ export function publicSettings(store) {
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
     background_key: store.background_key || '',
+    intake_copy_n: store.intake_copy_n ?? 1,
+    generated_image_count: store.generated_image_count ?? 2,
   };
 }
 
@@ -91,6 +93,8 @@ export function validateStoreSettings(body = {}) {
   if (body.background_key != null || body.background != null) {
     patch.background_key = String(body.background_key ?? body.background ?? '').trim().slice(0, 80);
   }
+  if (body.intake_copy_n != null) patch.intake_copy_n = Math.round(num(body.intake_copy_n, 1, 5, 'Intake copy alternatives'));
+  if (body.generated_image_count != null) patch.generated_image_count = Math.round(num(body.generated_image_count, 1, 4, 'Generated images'));
   if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
   if (body.shopify_domain != null) {
     const raw = String(body.shopify_domain).trim();

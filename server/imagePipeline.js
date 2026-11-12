@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { selectListingSet } from './curate.js';
 import { faceShouldBeHidden, runQaLoop } from './qaLoop.js';
-import { cropToFile, readImageSource, sha256 } from './media.js';
+import { cropToFile, downscaleForVision, readImageSource, sha256 } from './media.js';
 import { resolveForCandidate } from './promptLibrary.js';
 import { createKieClient, createMockKie } from './kie.js';
 
@@ -81,44 +81,76 @@ export async function prepareListingImages({
       aspectRatio: aspect,
     });
     const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
-    usage.image_generations += 1;
-    const image = await kie.generateImage({
-      prompt: resolved.prompt || candidate.keyword_title || 'Product photo on a clean background',
-      reference: { url: referenceUrl },
-      aspect,
-    });
-    usage.image_credits += Number(image.cost?.credits) || 0;
-    usage.image_usd += Number(image.cost?.usd) || 0;
-    const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
+    const count = imageCount(store);
+    const files = [];
+    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background');
+    for (let index = 0; index < count; index += 1) {
+      usage.image_generations += 1;
+      const image = await kie.generateImage({
+        prompt: prompts[index] || prompts[0],
+        reference: { url: referenceUrl },
+        aspect,
+      });
+      usage.image_credits += Number(image.cost?.credits) || 0;
+      usage.image_usd += Number(image.cost?.usd) || 0;
+      const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
+      files.push({
+        id: sha256(stored.bytes).slice(0, 12),
+        role: index === 0 ? 'front' : 'detail',
+        generated: true,
+        token: stored.token,
+        url: `/m/${stored.token}`,
+        bytes: stored.bytes,
+        mime: stored.mime,
+        filename: index === 0 ? 'front.jpg' : 'detail.jpg',
+        width: stored.width,
+        height: stored.height,
+      });
+    }
     return {
       image_status: 'generated',
       curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'skipped', reason: 'Vision scoring was skipped. Kie used the supplier photo.' },
       generation: {
         status: 'passed',
         reasons: [],
-        url: `/m/${stored.token}`,
+        url: files[0]?.url || '',
         prompt: resolved.prompt || '',
         model: kie.model,
         background: resolved.background,
         credits: usage.image_credits,
       },
-      files: [{
-        id: sha256(stored.bytes).slice(0, 12),
-        role: 'generated',
-        token: stored.token,
-        url: `/m/${stored.token}`,
-        bytes: stored.bytes,
-        mime: stored.mime,
-        filename: 'generated.jpg',
-        width: stored.width,
-        height: stored.height,
-      }],
+      files,
       usage,
     };
   }
 
   const loaded = [];
-  for (const url of urls) {
+  if (urls.length === 1) {
+    const source = await readImageSource(urls[0], { dataDir, fetchImpl, publicDir: path.join(process.cwd(), 'public') });
+    if (source) {
+      loaded.push({
+        id: source.sha256.slice(0, 12),
+        sha256: source.sha256,
+        url: source.url,
+        name: source.name,
+        bytes: source.bytes,
+        mime: source.mime,
+        sharpness: 0.8,
+        resolution_ok: true,
+        watermark: false,
+        text_overlay: false,
+        collage: false,
+        size_chart: false,
+        banner: false,
+        presentation: 'on-model',
+        background: 'clean',
+        angle: 'front',
+        variant: '',
+        product_box: { x: 0.1, y: 0.05, w: 0.8, h: 0.9 },
+      });
+    }
+  }
+  for (const url of urls.length === 1 ? [] : urls) {
     const source = await readImageSource(url, {
       dataDir,
       fetchImpl,
@@ -132,7 +164,8 @@ export async function prepareListingImages({
       verdict = cached;
       usage.vision_cache_hits += 1;
     } else {
-      verdict = await client.classify(source);
+      const small = await downscaleForVision(source.bytes);
+      verdict = await client.classify({ ...source, bytes: small.bytes, mime: small.mime });
       const { usage: callUsage, ...score } = verdict;
       addUsage(usage, callUsage);
       usage.vision_calls += 1;
@@ -209,9 +242,13 @@ export async function prepareListingImages({
         prompt: resolved.prompt || '',
       };
     } else {
+      const shots = shotPrompts(resolved.prompt);
+      const qa = [];
+      const made = [];
+      for (let index = 0; index < imageCount(store); index += 1) {
       const loop = await runQaLoop({
-        prompt: resolved.prompt,
-        maxRetries: 2,
+        prompt: shots[index] || shots[0],
+        maxRetries: 1,
         faceShouldBeCropped: faceShouldBeHidden(resolved.prompt),
         generate: async (promptUsed) => {
           const imageClient = kie || (client?.source === 'mock' ? createMockKie() : createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }));
@@ -242,43 +279,42 @@ export async function prepareListingImages({
           return decisionQa;
         },
       });
+      if (!loop.reasons?.length && loop.attempts?.some((item) => !item.pass)) {
+        qa.push(...loop.attempts.filter((item) => !item.pass).flatMap((item) => item.reasons));
+      }
+      if (loop.status !== 'passed') qa.push(...(loop.reasons || []));
       if (loop.status === 'passed' && loop.image?.bytes) {
         const stored = await cropToFile(dataDir, loop.image.bytes, { aspect, focus: null });
         const generated = {
           id: sha256(stored.bytes).slice(0, 12),
-          role: 'generated',
+          role: index === 0 ? 'generated' : 'detail',
+          generated: true,
           reference: false,
           reasons: ['Generated image passed vision QA.'],
           token: stored.token,
           url: `/m/${stored.token}`,
           bytes: stored.bytes,
           mime: stored.mime,
-          filename: 'generated.jpg',
+          filename: index === 0 ? 'generated.jpg' : 'detail.jpg',
           width: stored.width,
           height: stored.height,
         };
-        files.unshift(generated);
+        made.push(generated);
         imageStatus = 'generated';
-        generation = {
-          status: 'passed',
-          reasons: [],
-          attempts: loop.attempts,
-          url: generated.url,
-          prompt: resolved.prompt,
-          model: client.label,
-          background: resolved.background,
-          source: resolved.source,
-        };
-      } else {
-        imageStatus = 'needs_review';
-        generation = {
-          status: 'needs_review',
-          reasons: loop.reasons,
-          attempts: loop.attempts,
-          prompt: resolved.prompt,
-          model: client.label,
-        };
       }
+      }
+      if (made.length) files.unshift(...made);
+      generation = {
+        status: imageStatus === 'generated' ? 'passed' : 'needs_review',
+        reasons: qa,
+        qa,
+        url: made[0]?.url || '',
+        prompt: resolved.prompt,
+        model: client.label,
+        background: resolved.background,
+        source: resolved.source,
+      };
+      if (imageStatus !== 'generated') imageStatus = 'needs_review';
     }
   }
 
@@ -298,6 +334,20 @@ export async function prepareListingImages({
     public_files: publicFiles,
     usage,
   };
+}
+
+function imageCount(store) {
+  const n = Number(store?.generated_image_count ?? 2);
+  if (!Number.isFinite(n) || n < 1) return 2;
+  return Math.min(4, Math.round(n));
+}
+
+function shotPrompts(base) {
+  const text = String(base || 'Product photo on a clean background');
+  return [
+    `${text}\nFront on-model photograph of this garment.`,
+    `${text}\nDetail or alternate angle of the same garment. No text.`,
+  ];
 }
 
 function publicScore(item) {

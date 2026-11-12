@@ -44,6 +44,7 @@ export async function runQaLoop({ generate, review, prompt, maxRetries = 2, face
       return { status: 'passed', attempts, image, reasons: [] };
     }
     notes = decision.reasons.length ? decision.reasons : ['Vision QA failed.'];
+    console.error(`Vision QA rejected attempt ${attempt + 1}: ${notes.join(' ')}`);
   }
   return { status: 'needs_review', attempts, image: null, reasons: notes };
 }

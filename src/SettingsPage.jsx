@@ -79,6 +79,8 @@ function StoreSheet({ store, onSaved, onError }) {
       <div className="sheet-grid">
         <label title="Curated supplier photos kept. Default 7">Image cap<input type="number" step="1" min="1" max="24" value={draft.listing_image_cap} onChange={(event) => set('listing_image_cap', event.target.value)} /></label>
         <label title="Titles and descriptions written, then the best is kept. Default 3">Copy alts<input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => set('copy_candidates', event.target.value)} /></label>
+        <label title="Intake listing calls. Default 1">Intake N<input type="number" step="1" min="1" max="5" value={draft.intake_copy_n} onChange={(event) => set('intake_copy_n', event.target.value)} /></label>
+        <label title="Kie images per product. Default 2">Gen images<input type="number" step="1" min="1" max="4" value={draft.generated_image_count} onChange={(event) => set('generated_image_count', event.target.value)} /></label>
         <label title="Named background from the prompt library. Blank uses the category default.">Background<input value={draft.background_key} onChange={(event) => set('background_key', event.target.value)} /></label>
         <label className="check" title="Kie generates images for intake when this is on">
           <input type="checkbox" checked={draft.generate_images} onChange={(event) => set('generate_images', event.target.checked)} />
@@ -150,6 +152,8 @@ function sheetDraft(store) {
     platform_fee_pct: store.platform_fee_pct,
     listing_image_cap: store.listing_image_cap ?? 7,
     copy_candidates: store.copy_candidates ?? 3,
+    intake_copy_n: store.intake_copy_n ?? 1,
+    generated_image_count: store.generated_image_count ?? 2,
     generate_images: Boolean(store.generate_images),
     auto_approve: Boolean(store.auto_approve),
     background_key: store.background_key || '',

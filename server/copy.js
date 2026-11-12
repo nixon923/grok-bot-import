@@ -304,12 +304,23 @@ function promptUse(bundle) {
   };
 }
 
+export function collapseCopyWhitespace(value) {
+  return String(value || '')
+    .replace(/\s*\[BRAND\]\s*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ ([.,;:!?])/g, '$1')
+    .replace(/\s+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function proseToHtml(prose, bullets, brandName) {
-  const parts = String(prose || '').split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
+  const clean = collapseCopyWhitespace(String(prose || '').replace(/\s*\[BRAND\]\s*/g, brandName ? ` ${brandName} ` : ' '));
+  const parts = clean.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
   const paras = parts.map((part) => `<p>${escapeHtml(part).replaceAll('\n', '<br>')}</p>`).join('');
-  const items = (bullets || []).map((bullet) => String(bullet).trim()).filter(Boolean);
+  const items = (bullets || []).map((bullet) => collapseCopyWhitespace(bullet)).filter(Boolean);
   const list = items.length ? `<ul>${items.map((bullet) => `<li>${escapeHtml(bullet)}</li>`).join('')}</ul>` : '';
-  return `${paras}${list}`.replaceAll('[BRAND]', escapeHtml(brandName || ''));
+  return `${paras}${list}`;
 }
 
 function textList(value) {
@@ -343,13 +354,16 @@ export function listingToCopy(json, { category, brandName }) {
     .map((title) => clip(String(title), 150))
     .filter(Boolean);
   const index = Number(json?.seo_best_index);
-  const seoTitle = (Number.isInteger(index) && seoList[index]) || seoList[0] || chosen;
+  const seoTitle = clip(String(json?.seo_title || ''), 150)
+    || (Number.isInteger(index) && seoList[index])
+    || seoList[0]
+    || chosen;
   return {
     titles,
     chosen_title: chosen,
-    description_html: /<[a-z][\s\S]*>/i.test(prose)
+    description_html: collapseCopyWhitespace(/<[a-z][\s\S]*>/i.test(prose)
       ? sanitizeHtml(prose)
-      : sanitizeHtml(proseToHtml(prose, first.bullets, brandName)),
+      : sanitizeHtml(proseToHtml(prose, first.bullets, brandName))),
     description_options: descriptions.slice(0, 6).map((row) => ({
       label: String(row?.label || '').slice(0, 40),
       description: String(row?.description || '').slice(0, 2000),
@@ -452,22 +466,24 @@ function readListing(text, options) {
   }
 }
 
-async function generateWithEndpoint({ url, apiKey, bearer, system, user }) {
+async function generateWithEndpoint({ url, apiKey, bearer, system, user, thinkingBudget }) {
   const headers = { 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   else headers['x-goog-api-key'] = apiKey;
+  const generationConfig = {
+    temperature: 0.4,
+    responseMimeType: 'application/json',
+  };
+  if (thinkingBudget != null) generationConfig.thinkingConfig = { thinkingBudget };
   const response = await fetch(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: {
-        temperature: 0.4,
-        responseMimeType: 'application/json',
-      },
+      generationConfig,
     }),
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(20000),
   });
   const raw = await response.text();
   if (!response.ok) {
@@ -495,26 +511,28 @@ export function vertexUrl({ project, location, model }) {
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }
 
-async function callModel({ gemini, vertex, model, system, user }) {
+async function callModel({ gemini, vertex, model, system, user, thinkingBudget }) {
   const attempts = [];
   if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
     attempts.push(['Vertex', async () => {
       const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model });
       if (vertex.credentials) {
         const bearer = await mintServiceAccountToken(vertex.credentials);
-        return generateWithEndpoint({ url, bearer, system, user });
+        return generateWithEndpoint({ url, bearer, system, user, thinkingBudget });
       }
-      return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user });
+      return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user, thinkingBudget });
     }]);
   }
   if (gemini?.apiKey) {
-    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user })]);
+    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user, thinkingBudget })]);
   }
   const errors = [];
   for (const [label, run] of attempts) {
     try {
       const result = await run();
-      return { text: result.text, tokens: Number(result.tokens) || 0, source: label.toLowerCase(), errors };
+      const tokens = Number(result.tokens) || 0;
+      console.log(`copy ${label} ${model || ''} ${tokens} tokens`);
+      return { text: result.text, tokens, source: label.toLowerCase(), errors };
     } catch (error) {
       errors.push(`${label}: ${safeModelError(error)}`);
     }
@@ -544,7 +562,7 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
   const errors = [];
   let tokens = 0;
   try {
-    const listing = await callModel({ gemini, vertex, model, ...bundle.listing });
+    let listing = await callModel({ gemini, vertex, model, ...bundle.listing });
     tokens += listing.tokens || 0;
     errors.push(...(listing.errors || []));
     let parsed;
@@ -585,6 +603,93 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     stub.tokens = tokens;
     return stamp(stub);
   }
+}
+
+const INTAKE_SYSTEM = `You write one Shopify listing. Return only JSON {"title":"","description":"","seo_title":"","tags":[]}.
+Title is "{Brand} {what it is}", 35-65 characters, brand once at the start. No color when variants include a color. No promo words.
+Description is two short sentences. Do not leave a double space where a word was removed.
+SEO title is a shopper query: no brand suffix, no size, no color. Tags are four short words.
+Match the example shape. Do not copy the example products.`;
+
+const INTAKE_EXAMPLES = {
+  women: [
+    'Léa Chunky Cable Knit Balloon Sleeve Sweater',
+    "Women's Chunky Cable Knit Sweater, Crew Neck Balloon Sleeve Pullover",
+    'Penelope Soft Wool Crewneck Jumper',
+  ],
+  men: [
+    'Sterling Faux Suede Yoke Quarter-Zip',
+    "Men's Quarter-Zip Sweater, Faux Suede Shoulder Panel, Ribbed Knit",
+    'Blake Holloway Merino Polo Shirt',
+  ],
+  shoes: [
+    'Trailblazer Waterproof Mid Hiking Boots',
+    "Men's Waterproof Hiking Boots, Mid Cut Trail Shoe, Grippy Outsole",
+    'A%lise Leather Mary Jane',
+  ],
+  home: [
+    'Ridge Stonewashed Linen Cushion Cover',
+    'Linen Cushion Cover, Stonewashed, Hidden Zip',
+    'Summit Cotton Throw Blanket',
+  ],
+};
+
+export function intakeExamples(categoryPath) {
+  const path = String(categoryPath || '').toUpperCase();
+  if (path.includes('SHOE')) return INTAKE_EXAMPLES.shoes;
+  if (path.startsWith('MEN')) return INTAKE_EXAMPLES.men;
+  if (path.includes('HOME')) return INTAKE_EXAMPLES.home;
+  return INTAKE_EXAMPLES.women;
+}
+
+export function estimateTokens(text) {
+  return Math.ceil(String(text || '').length / 4);
+}
+
+export function buildIntakePrompt({ categoryPath, market, language, title, price, currency }) {
+  const examples = intakeExamples(categoryPath).slice(0, 3);
+  return {
+    system: INTAKE_SYSTEM,
+    user: [
+      `Category: ${categoryPath || 'Apparel'}`,
+      `Market: ${market || 'US'}`,
+      `Language: ${language || 'English'}`,
+      `Product: ${title || ''}`,
+      `Price: ${price ?? ''} ${currency || ''}`.trim(),
+      'Examples:',
+      ...examples.map((line) => `- ${line}`),
+    ].join('\n'),
+    examples,
+  };
+}
+
+export async function generateIntakeCopy({ candidate, store, gemini, vertex, model }) {
+  const prompt = buildIntakePrompt({
+    categoryPath: candidate?.category_path,
+    market: store?.market,
+    language: store?.language,
+    title: candidate?.keyword_title,
+    price: candidate?.cost_cny,
+    currency: 'CNY',
+  });
+  const listing = await callModel({
+    gemini,
+    vertex,
+    model: model || 'gemini-2.5-flash',
+    system: prompt.system,
+    user: prompt.user,
+    thinkingBudget: 0,
+  });
+  const json = extractJson(listing.text);
+  const parsed = listingToCopy(json, { category: candidate?.category || 'Apparel', brandName: '' });
+  if (Array.isArray(json.tags) && json.tags.length) {
+    parsed.tags = json.tags.map((tag) => String(tag).slice(0, 40)).slice(0, 8);
+  }
+  parsed.description_html = collapseCopyWhitespace(parsed.description_html);
+  parsed.source = listing.source;
+  parsed.tokens = listing.tokens;
+  parsed.calls = [{ tokens: listing.tokens }];
+  return parsed;
 }
 
 function safeModelError(error) {

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { generateCopy } from '../copy.js';
+import { generateIntakeCopy } from '../copy.js';
 import { pickBestCopy } from '../copyRank.js';
 import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork } from '../db.js';
 import { prepareListingImages } from '../imagePipeline.js';
@@ -160,11 +160,34 @@ export function enqueueIntake(db, body, actor = { kind: 'bot', id: 'bot' }, opti
 }
 
 const running = new Set();
+const waiting = [];
+let activeJobs = 0;
+
+export function intakeConcurrency() {
+  const n = Number(process.env.INTAKE_CONCURRENCY);
+  if (!Number.isFinite(n) || n < 1) return 4;
+  return Math.min(16, Math.round(n));
+}
 
 function schedule(db, id) {
-  setImmediate(() => {
-    runIntakeJob(db, id).catch(() => {});
-  });
+  if (running.has(id) || waiting.some((item) => item.id === id)) return;
+  waiting.push({ db, id });
+  pump();
+}
+
+function pump() {
+  while (activeJobs < intakeConcurrency() && waiting.length) {
+    const next = waiting.shift();
+    activeJobs += 1;
+    setImmediate(() => {
+      runIntakeJob(next.db, next.id)
+        .catch(() => {})
+        .finally(() => {
+          activeJobs -= 1;
+          pump();
+        });
+    });
+  }
 }
 
 function mark(db, id, patch) {
@@ -249,26 +272,9 @@ export async function runIntakeJob(db, id, options = {}) {
     const cost = (currency === 'CNY' || (currency === '' && payload.kind === '1688')) ? Number(read.scraped.price) : null;
     const quote = Number.isFinite(cost) && cost > 0 ? quoteOffer(cost, store) : null;
 
-    started = Date.now();
-    const copyResult = await writeIntakeCopy(db, {
-      store,
-      scraped: read.scraped,
-      listing,
-      quote,
-      kind: payload.kind,
-      options,
-    });
-    times.copy = Date.now() - started;
-    tokens += copyResult.tokens;
-    payload.copy = copyResult.copy;
-    payload.stage_usage.copy = { ms: times.copy, tokens: copyResult.tokens };
-
-    mark(db, id, { stage: 'pricing', title: copyResult.copy?.title || read.scraped.title || row.title, payload_json: JSON.stringify(payload), tokens_used: tokens, stage_ms_json: JSON.stringify(times) });
-    started = Date.now();
-    times.pricing = Date.now() - started;
+    times.pricing = 0;
     payload.quote = quote;
-    payload.stage_usage.pricing = { ms: times.pricing, tokens: 0 };
-
+    payload.stage_usage.pricing = { ms: 0, tokens: 0 };
     const stock = variantStockFromScraped(read.scraped).filter((item) => !item.oos && item.qty !== 0);
     const { candidate } = putCandidate(db, {
       store: store.slug,
@@ -284,7 +290,7 @@ export async function runIntakeJob(db, id, options = {}) {
       margin_pct: 55,
       keyword_volume: null,
       trend_score: null,
-      notes: `Intake ${payload.kind}. ${payload.copy?.source || 'rules'}.`,
+      notes: `Intake ${payload.kind}.`,
       category: listing.department === 'home' ? 'Home' : 'Apparel',
       competitor_url: payload.kind === 'shopify' ? row.url : '',
       competitor_price: currency && currency !== 'CNY' ? Number(read.scraped.price) || null : null,
@@ -297,22 +303,36 @@ export async function runIntakeJob(db, id, options = {}) {
     if (read.scraped.size_table) {
       db.prepare('UPDATE candidates SET size_table_json = ? WHERE id = ?').run(JSON.stringify(read.scraped.size_table), candidate.id);
     }
-    if (payload.copy) {
-      saveCandidateWork(db, candidate.id, {
-        copy_options: { pinned: false, chosen: payload.copy },
-      });
-    }
-
     mark(db, id, { stage: 'images', candidate_id: candidate.id, payload_json: JSON.stringify(payload), tokens_used: tokens, stage_ms_json: JSON.stringify(times) });
-    started = Date.now();
-    const images = await runIntakeImages(db, id, { ...options, candidateId: candidate.id, store });
-    times.images = Date.now() - started;
-    tokens += images.tokens || 0;
-    payload.credits = images.credits || 0;
-    payload.generated_images = images.urls || [];
-    payload.images = images.summary;
-    payload.stage_usage.images = { ms: times.images, tokens: images.tokens || 0, credits: images.credits || 0 };
-    if (images.urls?.[0]) payload.image_url = images.urls[0];
+    const startedBoth = Date.now();
+    const [copySettled, imageSettled] = await Promise.allSettled([
+      writeIntakeCopy(db, { store, scraped: read.scraped, listing, quote, options }),
+      runIntakeImages(db, id, { ...options, candidateId: candidate.id, store }),
+    ]);
+    const elapsedBoth = Date.now() - startedBoth;
+    if (imageSettled.status === 'fulfilled') {
+      const images = imageSettled.value;
+      times.images = elapsedBoth;
+      tokens += images.tokens || 0;
+      payload.credits = images.credits || 0;
+      payload.generated_images = images.urls || [];
+      payload.images = images.summary;
+      payload.stage_usage.images = { ms: elapsedBoth, tokens: images.tokens || 0, credits: images.credits || 0, qa: images.summary?.qa || [] };
+      if (images.urls?.[0]) payload.image_url = images.urls[0];
+    } else {
+      payload.images = { ran: false, reason: imageSettled.reason?.message || 'Images failed.', reasons: [] };
+    }
+    if (copySettled.status === 'rejected') {
+      const error = copySettled.reason || new Error('Copy failed.');
+      error.stage = error.stage || 'copy';
+      throw error;
+    }
+    const copyResult = copySettled.value;
+    times.copy = elapsedBoth;
+    tokens += copyResult.tokens;
+    payload.copy = copyResult.copy;
+    payload.stage_usage.copy = { ms: elapsedBoth, tokens: copyResult.tokens, calls: copyResult.calls || [] };
+    saveCandidateWork(db, candidate.id, { copy_options: { pinned: false, chosen: payload.copy } });
 
     mark(db, id, { stage: 'ready_for_review', image_url: payload.image_url || read.scraped.images?.[0] || '', payload_json: JSON.stringify(payload), stage_ms_json: JSON.stringify(times), tokens_used: tokens });
     started = Date.now();
@@ -370,12 +390,13 @@ export async function runIntakeJob(db, id, options = {}) {
 }
 
 async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
-  const generate = options.generateCopy || generateCopy;
+  const generate = options.generateCopy || generateIntakeCopy;
   const brand = readBrand(db, store);
   const pricing = quote ? { retail: quote.price, currency: store.currency, landed: quote.cogs } : publishPricing({ cost_cny: 0 }, store);
   const copies = [];
   const failures = [];
-  const alternatives = Math.max(1, Math.min(5, Number(store.copy_candidates) || 3));
+  const calls = [];
+  const alternatives = Math.max(1, Math.min(5, Number(store.intake_copy_n ?? 1)));
   for (let index = 0; index < alternatives; index += 1) {
     const next = await generate({
       candidate: {
@@ -398,6 +419,8 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       alternativeIndex: index,
     });
     copies.push(next);
+    if (next.calls) calls.push(...next.calls);
+    else if (next.tokens) calls.push({ tokens: next.tokens });
     if (next.source === 'stub') {
       const reason = next.fallback_reason || 'Copy model returned no usable listing.';
       console.error('Intake copy alternative failed:', reason);
@@ -415,6 +438,7 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
   const chosen = ranked.chosen?.copy || usable[0] || {};
   return {
     tokens: copies.reduce((sum, copy) => sum + (Number(copy.tokens) || 0), 0),
+    calls,
     copy: {
       title: chosen.chosen_title || '',
       description_html: chosen.description_html || '',
@@ -454,7 +478,7 @@ export async function runIntakeImages(db, id, options = {}) {
     kie,
     fetchImpl: options.fetchImpl,
   });
-  const urls = (prepared.files || []).filter((file) => file.role === 'generated').map((file) => file.url).filter(Boolean);
+  const urls = (prepared.files || []).filter((file) => file.generated).map((file) => file.url).filter(Boolean);
   if (urls.length || prepared.generation) {
     saveCandidateWork(db, candidate.id, { image_status: prepared.image_status, generation: prepared.generation, curation: prepared.curation });
   }
@@ -467,6 +491,7 @@ export async function runIntakeImages(db, id, options = {}) {
       status: prepared.generation?.status || '',
       reason: prepared.generation?.reasons?.[0] || prepared.curation?.reason || '',
       reasons: prepared.generation?.reasons || [],
+      qa: prepared.generation?.qa || [],
     },
   };
 }

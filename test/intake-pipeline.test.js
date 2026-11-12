@@ -75,13 +75,13 @@ test('intake writes Vertex copy, records tokens, and Kie credits when images are
     assert.equal(job.stage, 'ready_for_review');
     assert.equal(job.copy.title, 'Wool Coat');
     assert.match(job.copy.description_html, /wool coat/i);
-    assert.equal(job.copy.seo_title, 'Wool coat for women');
+    assert.equal(job.copy.seo_title, 'Wool coat');
     assert.ok(job.tokens_used >= 18);
-    assert.equal(job.credits, 4);
+    assert.equal(job.credits, 8);
     assert.ok(job.quote?.price > 0);
     assert.equal(job.images.ran, true);
-    assert.equal(job.stage_usage.images.credits, 4);
-    assert.ok(job.generated_images.length >= 1);
+    assert.equal(job.stage_usage.images.credits, 8);
+    assert.equal(job.generated_images.length, 2);
   } finally {
     global.fetch = original;
     db.close();

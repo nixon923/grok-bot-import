@@ -61,6 +61,16 @@ export function readMediaFile(dataDir, token) {
   return file;
 }
 
+export async function downscaleForVision(bytes, maxEdge = 512) {
+  const image = sharp(bytes, { failOn: 'none' });
+  const meta = await image.metadata();
+  const edge = Math.max(meta.width || 0, meta.height || 0);
+  if (edge && edge <= maxEdge) return { bytes, mime: 'image/jpeg', width: meta.width || edge, height: meta.height || edge };
+  const out = await image.resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 70 }).toBuffer();
+  const sized = await sharp(out).metadata();
+  return { bytes: out, mime: 'image/jpeg', width: sized.width || maxEdge, height: sized.height || maxEdge };
+}
+
 export async function readImageSource(url, { dataDir, fetchImpl = fetch, publicDir }) {
   const value = String(url || '').trim();
   if (!value) return null;

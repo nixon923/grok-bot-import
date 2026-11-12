@@ -559,6 +559,8 @@ function hydrateStore(row) {
     auto_approve: Boolean(row.auto_approve),
     generate_images: Boolean(row.generate_images),
     background_key: row.background_key || '',
+    intake_copy_n: row.intake_copy_n ?? 1,
+    generated_image_count: row.generated_image_count ?? 2,
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -601,6 +603,8 @@ export function toPublicStore(store) {
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
     background_key: store.background_key || '',
+    intake_copy_n: store.intake_copy_n ?? 1,
+    generated_image_count: store.generated_image_count ?? 2,
   };
 }
 
@@ -694,6 +698,8 @@ export function updateStore(db, slug, patch) {
     auto_approve: patch.auto_approve == null ? current.auto_approve : Boolean(patch.auto_approve),
     generate_images: patch.generate_images == null ? current.generate_images : Boolean(patch.generate_images),
     background_key: patch.background_key == null ? current.background_key : String(patch.background_key || '').slice(0, 80),
+    intake_copy_n: patch.intake_copy_n == null ? current.intake_copy_n : patch.intake_copy_n,
+    generated_image_count: patch.generated_image_count == null ? current.generated_image_count : patch.generated_image_count,
     access_token: current.access_token,
   };
   const fxChanged = patch.cny_per_currency != null && Number(patch.cny_per_currency) !== Number(current.cny_per_currency);
@@ -736,6 +742,13 @@ export function updateStore(db, slug, patch) {
     next.auto_approve ? 1 : 0,
     next.generate_images ? 1 : 0,
     next.background_key || '',
+    slug,
+  );
+  run(
+    db,
+    'UPDATE stores SET intake_copy_n = ?, generated_image_count = ? WHERE slug = ?',
+    Math.max(1, Math.min(5, Math.round(Number(next.intake_copy_n) || 1))),
+    Math.max(1, Math.min(4, Math.round(Number(next.generated_image_count) || 2))),
     slug,
   );
   run(
