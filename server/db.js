@@ -558,6 +558,7 @@ function hydrateStore(row) {
     pick_departments: parseJson(row.pick_departments, ['women', 'men', 'home', 'misc']),
     auto_approve: Boolean(row.auto_approve),
     generate_images: Boolean(row.generate_images),
+    background_key: row.background_key || '',
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -597,6 +598,9 @@ export function toPublicStore(store) {
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
     pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
+    auto_approve: Boolean(store.auto_approve),
+    generate_images: Boolean(store.generate_images),
+    background_key: store.background_key || '',
   };
 }
 
@@ -687,6 +691,9 @@ export function updateStore(db, slug, patch) {
     pick_quota: patch.pick_quota ?? current.pick_quota,
     pick_lead_weeks: patch.pick_lead_weeks ?? current.pick_lead_weeks,
     pick_departments: patch.pick_departments ?? current.pick_departments,
+    auto_approve: patch.auto_approve == null ? current.auto_approve : Boolean(patch.auto_approve),
+    generate_images: patch.generate_images == null ? current.generate_images : Boolean(patch.generate_images),
+    background_key: patch.background_key == null ? current.background_key : String(patch.background_key || '').slice(0, 80),
     access_token: current.access_token,
   };
   const fxChanged = patch.cny_per_currency != null && Number(patch.cny_per_currency) !== Number(current.cny_per_currency);
@@ -721,6 +728,14 @@ export function updateStore(db, slug, patch) {
     Math.round(Number(next.listing_image_cap) || 7),
     Math.round(Number(next.copy_candidates) || 3),
     now(),
+    slug,
+  );
+  run(
+    db,
+    'UPDATE stores SET auto_approve = ?, generate_images = ?, background_key = ? WHERE slug = ?',
+    next.auto_approve ? 1 : 0,
+    next.generate_images ? 1 : 0,
+    next.background_key || '',
     slug,
   );
   run(

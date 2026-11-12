@@ -44,4 +44,5 @@ export function ensureIntakeSchema(db) {
   const storeCols = db.prepare('PRAGMA table_info(stores)').all().map((col) => col.name);
   if (!storeCols.includes('auto_approve')) db.exec('ALTER TABLE stores ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
   if (!storeCols.includes('generate_images')) db.exec('ALTER TABLE stores ADD COLUMN generate_images INTEGER NOT NULL DEFAULT 0');
+  if (!storeCols.includes('background_key')) db.exec(`ALTER TABLE stores ADD COLUMN background_key TEXT NOT NULL DEFAULT ''`);
 }

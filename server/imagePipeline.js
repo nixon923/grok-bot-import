@@ -54,21 +54,65 @@ export async function prepareListingImages({
     };
   }
   if (!client) {
+    if (!(candidate.generate_images && kie)) {
+      return {
+        image_status: candidate.generate_images ? 'needs_review' : '',
+        curation: {
+          kept: [],
+          dropped: [],
+          reference_id: '',
+          primary_variant: '',
+          cap,
+          status: 'skipped',
+          reason: 'No Vertex vision model is configured. Scores were not invented.',
+        },
+        generation: candidate.generate_images
+          ? { status: 'needs_review', reasons: ['Generate images is on, but KIE_API_KEY is not set. No image was generated.'] }
+          : { status: 'rip', reasons: ['Generate images is off.'] },
+        files: [],
+        usage,
+      };
+    }
+    const resolved = resolveForCandidate(db, {
+      storeSlug: store.slug,
+      brandName,
+      categoryPath: candidate.category_path,
+      backgroundName: candidate.background_key,
+      aspectRatio: aspect,
+    });
+    const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
+    usage.image_generations += 1;
+    const image = await kie.generateImage({
+      prompt: resolved.prompt || candidate.keyword_title || 'Product photo on a clean background',
+      reference: { url: referenceUrl },
+      aspect,
+    });
+    usage.image_credits += Number(image.cost?.credits) || 0;
+    usage.image_usd += Number(image.cost?.usd) || 0;
+    const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
     return {
-      image_status: candidate.generate_images ? 'needs_review' : '',
-      curation: {
-        kept: [],
-        dropped: [],
-        reference_id: '',
-        primary_variant: '',
-        cap,
-        status: 'skipped',
-        reason: 'No Gemini or Vertex vision model is configured. Scores were not invented.',
+      image_status: 'generated',
+      curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'skipped', reason: 'Vision scoring was skipped. Kie used the supplier photo.' },
+      generation: {
+        status: 'passed',
+        reasons: [],
+        url: `/m/${stored.token}`,
+        prompt: resolved.prompt || '',
+        model: kie.model,
+        background: resolved.background,
+        credits: usage.image_credits,
       },
-      generation: candidate.generate_images
-        ? { status: 'needs_review', reasons: ['Generate images is on, but KIE_API_KEY is not set. No image was generated.'] }
-        : { status: 'rip', reasons: ['Generate images is off.'] },
-      files: [],
+      files: [{
+        id: sha256(stored.bytes).slice(0, 12),
+        role: 'generated',
+        token: stored.token,
+        url: `/m/${stored.token}`,
+        bytes: stored.bytes,
+        mime: stored.mime,
+        filename: 'generated.jpg',
+        width: stored.width,
+        height: stored.height,
+      }],
       usage,
     };
   }

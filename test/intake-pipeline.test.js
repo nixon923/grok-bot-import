@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { createApp } from '../server/app.js';
+import { openDatabase } from '../server/db.js';
+import { enqueueIntake, runIntakeJob } from '../server/intake/run.js';
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+function listingJson() {
+  return JSON.stringify({
+    product_titles: ['Wool Coat'],
+    descriptions: [{ label: 'Witty', description: 'A warm wool coat.', bullets: ['Wool'] }],
+    seo_titles: ['Wool coat'],
+    seo_best_index: 0,
+  });
+}
+
+function vertexFetch() {
+  let calls = 0;
+  return async () => {
+    calls += 1;
+    const text = calls % 2 === 1
+      ? listingJson()
+      : JSON.stringify({ candidates: [{ id: 'a', seo_title: 'Wool coat for women' }], recommended_candidate_id: 'a' });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        candidates: [{ content: { parts: [{ text }] } }],
+        usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 7 },
+      }),
+    };
+  };
+}
+
+test('intake writes Vertex copy, records tokens, and Kie credits when images are on', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-pipe-'));
+  const previousData = process.env.DATA_DIR;
+  process.env.DATA_DIR = dir;
+  const db = openDatabase({ dataDir: dir });
+  db.prepare('UPDATE stores SET generate_images = 1, background_key = ?, copy_candidates = 1 WHERE slug = ?').run('Studio', 'adler-house');
+  const enqueued = enqueueIntake(db, {
+    url: 'https://detail.1688.com/offer/9123000001.html',
+    store_slug: 'adler-house',
+    source: 'bot',
+    scraped: {
+      title: "Women's wool coat",
+      price: 48,
+      currency: 'CNY',
+      images: ['https://cdn.test/coat.jpg'],
+      variants: [{ name: 'Black / M', stock: 3, price: 48 }],
+    },
+  }, { kind: 'bot', id: 'bot' }, { process: false });
+  const original = global.fetch;
+  global.fetch = vertexFetch();
+  const kie = {
+    model: 'nano-banana-2-1',
+    async generateImage() {
+      return { bytes: PNG, mime: 'image/png', cost: { credits: 4, usd: 0.02 }, usage: { input_tokens: 0, output_tokens: 0 } };
+    },
+  };
+  try {
+    const job = await runIntakeJob(db, enqueued.jobs[0].id, {
+      kie,
+      client: null,
+      vertex: { project: 'demo', location: 'us-central1', apiKey: 'vertex-test' },
+      gemini: null,
+      fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => PNG }),
+    });
+    assert.equal(job.stage, 'ready_for_review');
+    assert.equal(job.copy.title, 'Wool Coat');
+    assert.match(job.copy.description_html, /wool coat/i);
+    assert.equal(job.copy.seo_title, 'Wool coat for women');
+    assert.ok(job.tokens_used >= 18);
+    assert.equal(job.credits, 4);
+    assert.equal(job.stage_usage.images.credits, 4);
+    assert.ok(job.generated_images.length >= 1);
+  } finally {
+    global.fetch = original;
+    db.close();
+    if (previousData == null) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = previousData;
+  }
+});
+
+test('queue skip, delete, spy stores, and run-images are bot routes', async () => {
+  const previous = process.env.BOT_API_KEY;
+  process.env.BOT_API_KEY = 'pipeline-key';
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-pipe-http-'));
+  const db = openDatabase({ dataDir: dir });
+  const enqueued = enqueueIntake(db, {
+    url: 'https://detail.1688.com/offer/9123000002.html',
+    store_slug: 'adler-bay',
+    source: 'bot',
+    scraped: { title: 'Linen dress', price: 30, currency: 'CNY', images: ['https://cdn.test/dress.jpg'] },
+  }, { kind: 'bot', id: 'bot' }, { process: false });
+  await runIntakeJob(db, enqueued.jobs[0].id, {
+    forceStub: true,
+    kie: null,
+    client: null,
+  });
+  const app = createApp(db);
+  const server = await new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { authorization: 'Bearer pipeline-key' };
+  try {
+    const one = await fetch(`${base}/bot/v1/queue/${enqueued.jobs[0].id}`, { headers });
+    const job = await one.json();
+    assert.equal(one.status, 200);
+    assert.equal(job.job.copy.source, 'stub');
+    const stores = await fetch(`${base}/bot/v1/spy/stores`, { headers });
+    const listed = await stores.json();
+    assert.equal(stores.status, 200);
+    assert.ok(listed.stores.some((store) => store.domain && 'product_count' in store && 'new_this_week' in store && 'folder_path' in store && 'crawl_status' in store));
+    const skipped = await fetch(`${base}/bot/v1/queue/${enqueued.jobs[0].id}/skip`, { method: 'POST', headers });
+    assert.equal((await skipped.json()).job.stage, 'skipped');
+    const removed = await fetch(`${base}/bot/v1/queue/${enqueued.jobs[0].id}`, { method: 'DELETE', headers });
+    assert.equal((await removed.json()).deleted, true);
+    const settings = await fetch(`${base}/bot/v1/stores/adler-house/settings`, {
+      method: 'PATCH',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ auto_approve: true, generate_images: true, background_key: 'Studio' }),
+    });
+    const saved = await settings.json();
+    assert.equal(saved.settings.auto_approve, true);
+    assert.equal(saved.settings.generate_images, true);
+    assert.equal(saved.settings.background_key, 'Studio');
+  } finally {
+    server.close();
+    db.close();
+    if (previous == null) delete process.env.BOT_API_KEY;
+    else process.env.BOT_API_KEY = previous;
+  }
+});

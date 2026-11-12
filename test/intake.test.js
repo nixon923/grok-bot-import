@@ -100,7 +100,7 @@ test('intake dedupes, records stages, fails, and retries', async () => {
   const { retryIntake } = await import('../server/intake/run.js');
   const retried = await retryIntake(db, [broken.jobs[0].id]);
   assert.equal(retried.jobs[0].stage, 'ready_for_review');
-  assert.equal(retried.jobs[0].title, 'Retried coat');
+  assert.equal(retried.jobs[0].title, 'Retried Coat');
   db.close();
 });
 
@@ -161,7 +161,7 @@ test('bot key and plugin token auth, then a shopify product.js read', async () =
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(job.stage, 'ready_for_review');
-    assert.equal(job.title, 'Public coat');
+    assert.equal(job.title, 'Public Coat');
     assert.equal(job.tokens_used, 0);
     const zip = await fetch(`${base}/extension.zip`);
     assert.equal(zip.status, 200);

@@ -408,7 +408,9 @@ async function generateWithEndpoint({ url, apiKey, bearer, system, user }) {
   const parts = data.candidates?.[0]?.content?.parts || [];
   const text = parts.map((p) => p.text || '').join('');
   if (!text.trim()) throw new Error('Model returned no text.');
-  return text;
+  const usage = data.usageMetadata || {};
+  const tokens = (Number(usage.promptTokenCount) || 0) + (Number(usage.candidatesTokenCount) || 0);
+  return { text, tokens };
 }
 
 export function geminiUrl(model) {
@@ -442,8 +444,8 @@ async function callModel({ gemini, vertex, model, system, user }) {
   const errors = [];
   for (const [label, run] of attempts) {
     try {
-      const text = await run();
-      return { text, source: label.toLowerCase(), errors };
+      const result = await run();
+      return { text: result.text, tokens: Number(result.tokens) || 0, source: label.toLowerCase(), errors };
     } catch (error) {
       errors.push(`${label}: ${safeModelError(error)}`);
     }
@@ -471,8 +473,10 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
   }
 
   const errors = [];
+  let tokens = 0;
   try {
     const listing = await callModel({ gemini, vertex, model, ...bundle.listing });
+    tokens += listing.tokens || 0;
     errors.push(...(listing.errors || []));
     let parsed;
     try {
@@ -488,17 +492,20 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
       : { gemini, model };
     try {
       const seo = await callModel({ ...provider, ...bundle.seo });
+      tokens += seo.tokens || 0;
       parsed.seo_title = seoSimpleTitle(extractJson(seo.text));
       parsed.seo_source = listing.source;
     } catch (error) {
       parsed.seo_fallback = safeModelError(error);
     }
+    parsed.tokens = tokens;
     return stamp(parsed);
   } catch (error) {
     errors.push(safeModelError(error));
     const stub = stubCopy({ candidate, brand, store, brandName });
     stub.category = category;
     stub.fallback_reason = errors.filter(Boolean).join(' | ');
+    stub.tokens = tokens;
     return stamp(stub);
   }
 }

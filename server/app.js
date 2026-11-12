@@ -37,19 +37,23 @@ import {
 } from './picks/repo.js';
 import { patchStoreSettings, readStoreSettings } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
-import { createFolder, listFolders, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
+import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
 import { acceptKieCallback } from './kie.js';
 import {
   actorFromBearer,
   approveIntake,
+  deleteIntake,
   enqueueIntake,
+  getIntakeJob,
   listIntake,
   listPluginTokens,
   mintPluginToken,
   queueSummary,
   retryIntake,
   revokePluginToken,
+  runIntakeImages,
+  skipIntake,
 } from './intake/run.js';
 import cors from 'cors';
 import express from 'express';
@@ -192,6 +196,47 @@ export function createApp(db) {
   });
   app.get('/bot/v1/queue', intakeAuth, (req, res) => {
     res.json(listIntake(db, { filter: String(req.query.filter || 'all'), actorId: req.actor.id }));
+  });
+  app.get('/bot/v1/queue/:id', intakeAuth, (req, res) => {
+    const job = getIntakeJob(db, req.params.id);
+    if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json({ job });
+  });
+  app.post('/bot/v1/queue/:id/skip', intakeAuth, (req, res) => {
+    const job = skipIntake(db, req.params.id);
+    if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json({ job });
+  });
+  app.delete('/bot/v1/queue/:id', intakeAuth, (req, res) => {
+    const result = deleteIntake(db, req.params.id);
+    if (!result) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json(result);
+  });
+  app.post('/bot/v1/queue/:id/run-images', intakeAuth, asyncRoute(async (req, res) => {
+    try {
+      const images = await runIntakeImages(db, req.params.id, { force: true });
+      const row = db.prepare('SELECT payload_json, tokens_used FROM intake_jobs WHERE id = ?').get(req.params.id);
+      if (row) {
+        const payload = JSON.parse(row.payload_json || '{}');
+        payload.generated_images = images.urls;
+        payload.credits = (Number(payload.credits) || 0) + (images.credits || 0);
+        payload.images = images.summary;
+        db.prepare('UPDATE intake_jobs SET payload_json = ?, tokens_used = tokens_used + ?, image_url = CASE WHEN ? != "" THEN ? ELSE image_url END, updated_at = ? WHERE id = ?').run(
+          JSON.stringify(payload),
+          images.tokens || 0,
+          images.urls?.[0] || '',
+          images.urls?.[0] || '',
+          new Date().toISOString(),
+          req.params.id,
+        );
+      }
+      res.json({ images, job: getIntakeJob(db, req.params.id) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  }));
+  app.get('/bot/v1/spy/stores', intakeAuth, (_req, res) => {
+    res.json({ stores: listSpyForBot(db) });
   });
   app.post('/api/kie/callback', (req, res) => {
     res.json(acceptKieCallback(req.body || {}));
@@ -629,9 +674,19 @@ export function createApp(db) {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     res.json(await retryIntake(db, ids));
   }));
-  api.post('/queue/approve', (req, res) => {
+  api.post('/queue/approve', asyncRoute(async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
-    res.json(approveIntake(db, ids));
+    res.json(await approveIntake(db, ids));
+  }));
+  api.post('/queue/:id/skip', (req, res) => {
+    const job = skipIntake(db, req.params.id);
+    if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json({ job });
+  });
+  api.delete('/queue/:id', (req, res) => {
+    const result = deleteIntake(db, req.params.id);
+    if (!result) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json(result);
   });
   api.get('/plugin-tokens', (_req, res) => {
     res.json({ tokens: listPluginTokens(db) });

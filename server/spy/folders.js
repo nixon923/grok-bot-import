@@ -158,3 +158,30 @@ export function spyHome(db) {
   });
   return { folders: folderTiles, stores: tiles };
 }
+
+export function listSpyForBot(db) {
+  const home = spyHome(db);
+  const byId = new Map(home.folders.map((folder) => [folder.id, folder]));
+  function folderPath(folderId) {
+    const names = [];
+    let current = byId.get(folderId);
+    const seen = new Set();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      names.unshift(current.name);
+      current = current.parent_id ? byId.get(current.parent_id) : null;
+    }
+    return names.join(' / ');
+  }
+  return home.stores.filter((store) => store.cohort !== 'own').map((store) => ({
+    id: store.id,
+    domain: store.domain,
+    name: store.name,
+    market: store.market,
+    product_count: store.product_count,
+    new_this_week: store.new_week,
+    folder_path: folderPath(store.folder_id),
+    last_crawl: store.last_fetch_at || null,
+    crawl_status: store.last_fetch_at ? (store.health || 'ok') : 'not_crawled',
+  }));
+}

@@ -815,7 +815,10 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   background: rgba(255,255,255,0.03);
 }
 .queue-row.selecting { grid-template-columns: 18px 44px minmax(0, 1fr) auto; }
-.queue-row .warn { grid-column: 1 / -1; margin: 0; }
+.queue-row .warn, .queue-copyline, .row-menu { grid-column: 1 / -1; margin: 0; }
+.queue-copyline { color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-menu { display: flex; gap: 8px; }
+.row-menu button { border: 0; background: transparent; color: var(--ink); font-size: 12px; }
 .queue-copy { min-width: 0; }
 .queue-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .queue-meta { display: flex; gap: 6px; align-items: center; min-width: 0; color: var(--soft); font-size: 11px; }

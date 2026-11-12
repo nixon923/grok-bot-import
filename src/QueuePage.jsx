@@ -85,6 +85,7 @@ function Group({ title, jobs, picked, selecting, onToggle, onHold }) {
 
 function QueueRow({ job, selected, selecting, onToggle, onHold }) {
   const timer = useRef(0);
+  const [menu, setMenu] = useState(false);
   return (
     <li
       className={`queue-row ${selecting ? 'selecting' : ''}`}
@@ -103,7 +104,17 @@ function QueueRow({ job, selected, selecting, onToggle, onHold }) {
           <span>{job.tokens_used} tok</span>
         </span>
       </span>
-      <Stage stage={job.stage} />
+      <span className="queue-end">
+        <Stage stage={job.stage} />
+        <button type="button" className="icon-act" aria-label="Job menu" onClick={(event) => { event.stopPropagation(); setMenu((open) => !open); }}>···</button>
+      </span>
+      {menu ? (
+        <span className="row-menu">
+          <button type="button" onClick={() => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(() => window.location.reload())}>Skip</button>
+          <button type="button" onClick={() => api(`/api/queue/${job.id}`, { method: 'DELETE' }).then(() => window.location.reload())}>Delete</button>
+        </span>
+      ) : null}
+      {job.copy?.title ? <p className="queue-copyline">{job.copy.seo_title || job.copy.title}</p> : null}
       {job.error ? <p className="warn">{job.error}</p> : null}
     </li>
   );

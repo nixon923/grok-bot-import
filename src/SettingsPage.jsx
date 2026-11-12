@@ -79,6 +79,15 @@ function StoreSheet({ store, onSaved, onError }) {
       <div className="sheet-grid">
         <label title="Curated supplier photos kept. Default 7">Image cap<input type="number" step="1" min="1" max="24" value={draft.listing_image_cap} onChange={(event) => set('listing_image_cap', event.target.value)} /></label>
         <label title="Titles and descriptions written, then the best is kept. Default 3">Copy alts<input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => set('copy_candidates', event.target.value)} /></label>
+        <label title="Named background from the prompt library. Blank uses the category default.">Background<input value={draft.background_key} onChange={(event) => set('background_key', event.target.value)} /></label>
+        <label className="check" title="Kie generates images for intake when this is on">
+          <input type="checkbox" checked={draft.generate_images} onChange={(event) => set('generate_images', event.target.checked)} />
+          Generate images
+        </label>
+        <label className="check" title="Intake publishes a Shopify draft when the token is saved">
+          <input type="checkbox" checked={draft.auto_approve} onChange={(event) => set('auto_approve', event.target.checked)} />
+          Auto-approve
+        </label>
         <label title="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300">Inventory<input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => set('inventory_qty', event.target.value)} /></label>
       </div>
       <p className="sheet-group">Connection</p>
@@ -141,6 +150,9 @@ function sheetDraft(store) {
     platform_fee_pct: store.platform_fee_pct,
     listing_image_cap: store.listing_image_cap ?? 7,
     copy_candidates: store.copy_candidates ?? 3,
+    generate_images: Boolean(store.generate_images),
+    auto_approve: Boolean(store.auto_approve),
+    background_key: store.background_key || '',
     inventory_qty: store.inventory_qty ?? 300,
     shopify_domain: store.shopify_domain || '',
     access_token: '',

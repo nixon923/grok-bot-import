@@ -27,6 +27,9 @@ export function publicSettings(store) {
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
     pick_departments: store.pick_departments || DEPARTMENTS,
+    auto_approve: Boolean(store.auto_approve),
+    generate_images: Boolean(store.generate_images),
+    background_key: store.background_key || '',
   };
 }
 
@@ -83,6 +86,11 @@ export function validateStoreSettings(body = {}) {
   if (body.platform_fee_pct != null) patch.platform_fee_pct = num(body.platform_fee_pct, 0, 40, 'Platform fee');
   if (body.listing_image_cap != null) patch.listing_image_cap = Math.round(num(body.listing_image_cap, 1, 24, 'Image cap'));
   if (body.copy_candidates != null) patch.copy_candidates = Math.round(num(body.copy_candidates, 1, 5, 'Copy alternatives'));
+  if (body.auto_approve != null) patch.auto_approve = Boolean(body.auto_approve);
+  if (body.generate_images != null) patch.generate_images = Boolean(body.generate_images);
+  if (body.background_key != null || body.background != null) {
+    patch.background_key = String(body.background_key ?? body.background ?? '').trim().slice(0, 80);
+  }
   if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
   if (body.shopify_domain != null) {
     const raw = String(body.shopify_domain).trim();

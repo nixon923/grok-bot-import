@@ -348,6 +348,48 @@ export const openapi = {
         responses: { 200: { description: '{ jobs, grouped, needs_you }' } },
       },
     },
+    '/bot/v1/queue/{id}': {
+      get: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'One intake job, including generated copy, images, tokens, and Kie credits.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: '{ job }' }, 404: { description: 'Missing' } },
+      },
+      delete: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Delete a queue job.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: '{ id, deleted }' } },
+      },
+    },
+    '/bot/v1/queue/{id}/skip': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Skip a queue job. It leaves the Needs you list.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: '{ job }' } },
+      },
+    },
+    '/bot/v1/queue/{id}/run-images': {
+      post: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Run Kie images for one job. For a single test, not the whole queue.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { 200: { description: '{ images, job }' } },
+      },
+    },
+    '/bot/v1/spy/stores': {
+      get: {
+        tags: ['bot'],
+        security: [{ bearer: [] }],
+        summary: 'Spy stores with product_count, new_this_week, folder_path, last_crawl, and crawl_status.',
+        responses: { 200: { description: '{ stores }' } },
+      },
+    },
     '/bot/v1/jobs/{id}': {
       get: {
         tags: ['bot'],
