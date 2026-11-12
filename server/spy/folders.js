@@ -103,7 +103,17 @@ export function spyHome(db) {
   const counts = rows(db, `SELECT store_id, COUNT(*) AS n FROM spy_products WHERE status != 'skipped' GROUP BY store_id`);
   const week = new Date();
   week.setUTCDate(week.getUTCDate() - 7);
-  const fresh = rows(db, `SELECT store_id, COUNT(*) AS n FROM spy_products WHERE first_seen_at >= ? GROUP BY store_id`, week.toISOString());
+  const fresh = rows(
+    db,
+    `SELECT p.store_id, COUNT(*) AS n
+     FROM spy_products p
+     JOIN spy_stores s ON s.id = p.store_id
+     WHERE s.catalog_fetches >= 2
+       AND p.first_seen_at > IFNULL(s.baseline_at, '')
+       AND p.first_seen_at >= ?
+     GROUP BY p.store_id`,
+    week.toISOString(),
+  );
   const dominant = rows(
     db,
     `SELECT store_id, class_department, COUNT(*) AS n FROM spy_products GROUP BY store_id, class_department`,

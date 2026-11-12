@@ -779,6 +779,8 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   font-size: 12px;
   padding: 2px 4px;
 }
+.icon-only { width: 26px; padding: 0; justify-content: center; }
+.spy-command .hud { flex-wrap: nowrap; }
 .ui-btn, .ui-chip, span.ui-chip {
   display: inline-flex;
   align-items: center;
@@ -1017,6 +1019,7 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   .finds-body, .finds-body.rail-closed { grid-template-columns: 1fr; }
   .rail { position: static; }
   .hud { flex-wrap: wrap; }
+  .spy-command .hud { flex-wrap: nowrap; overflow-x: auto; }
   .count-sub { margin-left: 0; }
   main { padding-bottom: 88px; }
 }

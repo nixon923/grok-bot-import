@@ -1,4 +1,4 @@
-import { refreshEnabledStores } from './repo.js';
+import { refreshEnabledStores, refreshUncrawledStores } from './repo.js';
 
 export function startSpyScheduler(db) {
   if (process.env.NODE_ENV === 'test') return { stop() {} };
@@ -11,5 +11,16 @@ export function startSpyScheduler(db) {
     });
   }, interval);
   timer.unref?.();
-  return { stop() { clearInterval(timer); } };
+  const boot = setTimeout(() => {
+    refreshUncrawledStores(db, { concurrency: 1 }).catch((error) => {
+      console.error('Spy baseline crawl failed', error?.message || error);
+    });
+  }, 1500);
+  boot.unref?.();
+  return {
+    stop() {
+      clearInterval(timer);
+      clearTimeout(boot);
+    },
+  };
 }

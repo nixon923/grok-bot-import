@@ -6,7 +6,9 @@ import test from 'node:test';
 import { openDatabase } from '../server/db.js';
 import { classifyResponse, fetchWithBackoff, projectSpyRun } from '../server/spy/http.js';
 import { bestSellerJsonOrderIsReal, parseBestSellerHandles } from '../server/spy/parse.js';
+import { crawlStore } from '../server/spy/crawl.js';
 import { refreshSpyStore } from '../server/spy/repo.js';
+import { spyHome } from '../server/spy/folders.js';
 import { sameProduct, seasonOf, signalsForProduct } from '../server/spy/signals.js';
 import { SPY_WATCHLIST } from '../server/spy/watchlist.js';
 
@@ -145,6 +147,53 @@ test('watchlist seeds and a crawl records health without fake ranks', async () =
   assert.equal(blocked.store.health, 'blocked_401');
   assert.equal(blocked.store.best_sellers, '');
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM spy_products WHERE store_id = ?`).get(blocked.store.id).n, 0);
+  db.close();
+});
+
+test('the production watchlist does not include the screenshot shops', () => {
+  const banned = new Set(['allbirds.com', 'kith.com', 'parachutehome.com']);
+  assert.equal(SPY_WATCHLIST.some((row) => banned.has(String(row.domain).replace(/^www\./, ''))), false);
+});
+
+test('catalog crawl keeps the whole feed and the first crawl is not all new', async () => {
+  const pages = { 1: 250, 2: 3 };
+  const result = await crawlStore({ domain: 'shop.example', category: "Women's Fashion" }, {
+    sleep: async () => {},
+    limits: { productPages: 16, bestPages: 1, delayMs: 0, newest: 200, best: 200 },
+    fetchImpl: async (url) => {
+      if (String(url).includes('page=3')) return { status: 200, url, text: async () => JSON.stringify({ products: [] }), headers: { get: () => null } };
+      const page = Number((String(url).match(/page=(\d+)/) || [])[1] || 0);
+      if (page) {
+        const products = Array.from({ length: pages[page] || 0 }, (_, index) => product(`p${page}-${index}`, `Item ${index}`, '2020-01-01T00:00:00Z', '10.00'));
+        return { status: 200, url, text: async () => JSON.stringify({ products }), headers: { get: () => null } };
+      }
+      if (String(url).includes('products.json?limit=1')) {
+        return { status: 200, url, text: async () => JSON.stringify({ products: [product('probe', 'Probe', '2020-01-01T00:00:00Z', '10')] }), headers: { get: () => null } };
+      }
+      return { status: 200, url, text: async () => (String(url).includes('collections') ? '<a href="/products/p1-0"></a>' : '{}'), headers: { get: () => null } };
+    },
+  });
+  assert.equal(result.products.length, 253);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-spy-base-'));
+  const db = openDatabase({ dataDir: dir });
+  const store = db.prepare(`SELECT id FROM spy_stores WHERE domain = 'york-fashion.com'`).get();
+  const one = { products: [product('coat', "Women's Wool Coat", '2026-11-01T00:00:00Z', '40.00')] };
+  const fetchImpl = async (url) => ({
+    status: 200,
+    url,
+    text: async () => (String(url).includes('collections') ? '<a href="/products/coat"></a>' : JSON.stringify(url.includes('limit=1') ? { products: [one.products[0]] } : one)),
+    headers: { get: () => null },
+  });
+  await refreshSpyStore(db, store.id, { sleep: async () => {}, limits: { productPages: 1, bestPages: 1, delayMs: 0 }, fetchImpl });
+  const first = spyHome(db).stores.find((item) => item.id === store.id);
+  assert.equal(first.product_count, 1);
+  assert.equal(first.new_week, 0);
+  one.products.push(product('dress', "Women's Linen Dress", '2026-11-08T00:00:00Z', '50.00'));
+  await refreshSpyStore(db, store.id, { sleep: async () => {}, limits: { productPages: 1, bestPages: 1, delayMs: 0 }, fetchImpl });
+  const second = spyHome(db).stores.find((item) => item.id === store.id);
+  assert.equal(second.product_count, 2);
+  assert.equal(second.new_week, 1);
   db.close();
 });
 

@@ -207,9 +207,12 @@ export async function refreshSpyStore(db, storeId, options = {}) {
       `INSERT INTO spy_signals (product_id, store_id, run_id, kind, score, detail, detected_at) VALUES (?, ?, ?, 'cross_store', 60, ?, ?)`,
     ).run(productId, store.id, runId, 'Same product seen on another watched store.', stamp);
   }
+  const catalogued = result.health === 'ok' ? 1 : 0;
   db.prepare(
     `UPDATE spy_stores SET health = ?, health_detail = ?, best_sellers = ?, last_fetch_at = ?, last_duration_ms = ?, last_request_count = ?, updated_at = ?,
-      currency = CASE WHEN ? != '' THEN ? ELSE currency END
+      currency = CASE WHEN ? != '' THEN ? ELSE currency END,
+      baseline_at = CASE WHEN ? = 1 AND (baseline_at IS NULL OR baseline_at = '') THEN ? ELSE baseline_at END,
+      catalog_fetches = catalog_fetches + ?
      WHERE id = ?`,
   ).run(
     result.health,
@@ -221,6 +224,9 @@ export async function refreshSpyStore(db, storeId, options = {}) {
     stamp,
     result.currency || '',
     result.currency || '',
+    catalogued,
+    stamp,
+    catalogued,
     store.id,
   );
   pruneRuns(db, store.id);
@@ -241,6 +247,14 @@ export function enqueueSpyRefresh(db, storeId, options) {
   const job = chain.then(() => refreshSpyStore(db, storeId, options));
   chain = job.catch(() => {});
   return job;
+}
+
+export async function refreshUncrawledStores(db, options = {}) {
+  const stores = rows(db, `SELECT * FROM spy_stores WHERE enabled = 1 AND cohort != 'own' AND (last_fetch_at IS NULL OR last_fetch_at = '') ORDER BY id`);
+  return crawlPool(stores, (store) => refreshSpyStore(db, store.id, options).catch((error) => ({
+    store_id: store.id,
+    error: String(error.message || error),
+  })), options.concurrency ?? 1);
 }
 
 export async function refreshEnabledStores(db, options = {}) {

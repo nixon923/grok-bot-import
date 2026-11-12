@@ -17,7 +17,7 @@ import {
 const LIMITS = {
   newest: 200,
   best: 200,
-  productPages: 4,
+  productPages: 16,
   bestPages: 8,
   delayMs: 400,
 };
@@ -174,7 +174,11 @@ export async function crawlStore(store, options = {}) {
     chosen.set(handle, row);
   });
 
-  const products = [...chosen.values()].map((product) => decorate(product, store));
+  const products = [...catalog.values()].map((product) => decorate({
+    ...product,
+    newestRank: chosen.get(product.handle)?.newestRank || null,
+    bestRank: chosen.get(product.handle)?.bestRank || null,
+  }, store));
   const previous = options.previous || null;
   const signals = [];
   for (const product of products) {

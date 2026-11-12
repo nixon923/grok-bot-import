@@ -117,6 +117,8 @@ export function ensureSpySchema(db) {
     CREATE INDEX IF NOT EXISTS idx_spy_finds_supplier ON spy_finds(supplier_id, created_at);
   `);
   ensureColumn(db, 'spy_stores', 'currency', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_stores', 'baseline_at', 'TEXT');
+  ensureColumn(db, 'spy_stores', 'catalog_fetches', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'spy_products', 'class_season', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_department', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_confidence', `TEXT NOT NULL DEFAULT ''`);
@@ -195,9 +197,11 @@ export function seedSpyWatchlist(db, { getSetting, setSetting, now }) {
   if (getSetting(db, 'spy_watchlist') === 'seeded') return 0;
   const stamp = now();
   let added = 0;
+  const notProduction = new Set(['allbirds.com', 'kith.com', 'parachutehome.com']);
   for (const row of SPY_WATCHLIST) {
     let domain;
     try { domain = normalizeDomain(row.domain); } catch { continue; }
+    if (notProduction.has(domain)) continue;
     const info = db.prepare(
       `INSERT OR IGNORE INTO spy_stores (
         domain, name, cohort, category, market, trustpilot_reviews, own_slug, enabled,

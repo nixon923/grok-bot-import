@@ -40,7 +40,7 @@ export function SpyHome({ route = [] }) {
 
   return (
     <div className="hub-page">
-      <div className="command">
+      <div className="command spy-command">
         <div className="hud">
           <p className="count">{stores.length}<span>stores</span></p>
           <nav className="crumb-row" aria-label="Category">
@@ -51,7 +51,7 @@ export function SpyHome({ route = [] }) {
           </nav>
           <a className="ui-chip" href="#spy/new">All new this week</a>
           <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit structure'}</Button>
-          <Button kind="ghost" onClick={() => setCreating((value) => !value)}>+ Create</Button>
+          <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button>
         </div>
         {creating ? (
           <form className="sheet-row" onSubmit={async (event) => {
@@ -106,11 +106,9 @@ export function SpyHome({ route = [] }) {
 }
 
 function sectionFor(folder, folders, stores) {
-  const children = folders.filter((item) => item.parent_id === folder.id);
-  const tiles = children.length
-    ? children.filter((child) => child.store_count).map((child) => folderTile(child))
-    : stores.filter((store) => store.folder_id === folder.id).map(storeTile);
-  return { key: `f-${folder.id}`, title: folder.name, folder, href: `#spy/folder/${folder.id}`, tiles };
+  const childIds = new Set(folders.filter((item) => item.parent_id === folder.id).map((item) => item.id));
+  const members = stores.filter((store) => store.folder_id === folder.id || childIds.has(store.folder_id));
+  return { key: `f-${folder.id}`, title: folder.name, folder, href: `#spy/folder/${folder.id}`, tiles: members.map(storeTile) };
 }
 
 function unsortedSection(stores) {
@@ -119,18 +117,6 @@ function unsortedSection(stores) {
     title: 'Unsorted',
     href: '',
     tiles: stores.filter((store) => !store.folder_id && store.product_count).map(storeTile),
-  };
-}
-
-function folderTile(folder) {
-  return {
-    key: `folder-${folder.id}`,
-    name: folder.name,
-    href: `#spy/folder/${folder.id}`,
-    images: folder.images || [],
-    count: folder.product_count || 0,
-    fresh: folder.new_week || 0,
-    flag: '',
   };
 }
 
