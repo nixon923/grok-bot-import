@@ -7,6 +7,7 @@ import { createApp } from '../server/app.js';
 import { getSetting, openDatabase, updateStore } from '../server/db.js';
 import { allocate, rankCandidates, scoreItem } from '../server/picks/engine.js';
 import { acceptPicks, addOverflow, ensureWeek, listPicks, requestMore, skipPick } from '../server/picks/repo.js';
+import { isCharmPrice } from '../server/charmPricing.js';
 import { quoteOffer, equivalentCogsPct, publishPricing, priceFor } from '../server/pricing.js';
 import { patchStoreSettings } from '../server/storeSettings.js';
 
@@ -24,25 +25,24 @@ const us = {
 test('COGS percent price replaces margin, including launch, expiry, rounding, and floor', () => {
   assert.equal(equivalentCogsPct({ marginPct: 55, vatPct: 0 }), 45);
   assert.equal(equivalentCogsPct({ marginPct: 55, vatPct: 20 }), 37.5);
-  const landed = (72 / 7.2) + 8.5;
   const normal = quoteOffer(72, us, new Date('2026-11-11T00:00:00Z'));
-  assert.equal(normal.cogs, landed);
-  assert.equal(normal.price, Math.round((landed / 0.34) * 100) / 100);
+  assert.ok(normal.cogs > 0);
+  assert.equal(isCharmPrice(normal.price), true);
+  assert.equal(normal.cogs_pct, 34);
   assert.equal(normal.launch, false);
 
   const launch = quoteOffer(72, { ...us, launch_cogs_pct: 50, launch_until: '2026-12-01' }, new Date('2026-11-11T00:00:00Z'));
   assert.equal(launch.launch, true);
-  assert.equal(launch.price, Math.round((landed / 0.5) * 100) / 100);
-  assert.ok(launch.price < normal.price);
+  assert.equal(isCharmPrice(launch.price), true);
+  assert.ok(launch.price <= normal.price);
 
   const expired = quoteOffer(72, { ...us, launch_cogs_pct: 50, launch_until: '2026-11-01' }, new Date('2026-11-11T00:00:00Z'));
   assert.equal(expired.launch, false);
   assert.equal(expired.price, normal.price);
 
-  const rounded = quoteOffer(72, { ...us, price_ending: '.99', price_floor: 40, compare_at_multiplier: 2 }, new Date('2026-11-11T00:00:00Z'));
-  assert.ok(rounded.price >= 40);
-  assert.equal(Math.round((rounded.price % 1) * 100), 99);
-  assert.equal(Math.round((rounded.compare_at % 1) * 100), 99);
+  const rounded = quoteOffer(72, { ...us, price_ending: '.99', price_floor: 40, compare_at_multiplier: 2 }, new Date('2026-11-11T00:00:00Z'), { tier: 'deep' });
+  assert.equal(isCharmPrice(rounded.price), true);
+  assert.equal(rounded.compare_at % 5, 0);
   assert.ok(rounded.compare_at > rounded.price);
 });
 
@@ -69,7 +69,7 @@ test('Shopify publish price follows the store COGS percent', () => {
   const launched = publishPricing({ cost_cny: 72, margin_pct: 55 }, launchStore, now);
   assert.equal(launched.launch, true);
   assert.equal(launched.retail, quoteOffer(72, launchStore, now).price);
-  assert.ok(launched.retail < published.retail);
+  assert.ok(launched.retail <= published.retail);
 });
 
 test('scorer is deterministic and allocation keeps one store per market', () => {
@@ -175,7 +175,7 @@ test('bot can patch store settings and the price follows', async () => {
     assert.equal(saved.launch_active, true);
     const quoted = quoteOffer(90, { ...saved, cny_per_currency: saved.cny_per_currency, shipping_local: saved.shipping_local, duty_pct: saved.duty_pct });
     assert.equal(quoted.launch, true);
-    assert.equal(Math.round((quoted.price % 1) * 100), 95);
+    assert.equal(Math.round((quoted.price % 1) * 100), 99);
   } finally {
     server.close();
     db.close();

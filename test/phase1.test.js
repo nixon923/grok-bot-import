@@ -34,25 +34,21 @@ const store = {
   platform_fee_pct: 0,
 };
 
-test('BEROAS is price divided by price minus COGS minus fees', () => {
+test('BEROAS is net divided by net minus COGS', () => {
   const priced = beroasFor({ price: 100, cogs: 40, store });
   assert.equal(priced.fees, 3.2);
   assert.equal(priced.contribution, 56.8);
-  assert.equal(priced.beroas, 1.76);
-  assert.equal(priced.formula, 'price / (price - COGS - fees)');
+  assert.equal(priced.beroas, 1.7);
+  assert.equal(priced.formula, 'net / (net - COGS)');
   assert.equal(priced.assumptions.payment_fee_pct, 2.9);
   assert.equal(priced.assumptions.payment_fee_fixed, 0.3);
 
   const tight = beroasFor({ price: 10, cogs: 9.5, store });
   assert.equal(tight.beroas, null);
 
-  const custom = beroasFor({
-    price: 50,
-    cogs: 20,
-    store: { payment_fee_pct: 0, payment_fee_fixed: 0, platform_fee_pct: 10 },
-  });
-  assert.equal(custom.fees, 5);
-  assert.equal(custom.beroas, 2);
+  const custom = beroasFor({ price: 50, cogs: 20, store: { shipping_local: 0 } });
+  assert.equal(custom.fees, 1.75);
+  assert.equal(custom.beroas, 1.71);
 });
 
 test('prompt resolution prefers a brand override and fills size and background', () => {

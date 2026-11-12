@@ -100,6 +100,7 @@ function QueueRow({ job, selected, selecting, onToggle, onHold }) {
         <strong>{job.title || job.url}</strong>
         <span className="queue-meta">
           <span className="ui-chip">{job.store}</span>
+          {job.quote?.compare_tier ? <CompareTier job={job} /> : null}
           <span>{elapsed(job.created_at)}</span>
           <span>{job.tokens_used} tok</span>
         </span>
@@ -117,6 +118,25 @@ function QueueRow({ job, selected, selecting, onToggle, onHold }) {
       {job.copy?.title ? <p className="queue-copyline">{job.copy.seo_title || job.copy.title}</p> : null}
       {job.error ? <p className="warn">{job.error}</p> : null}
     </li>
+  );
+}
+
+function CompareTier({ job }) {
+  const tiers = [['deep', '49%'], ['mid', '30%'], ['light', '10%'], ['none', 'No compare']];
+  return (
+    <span className="seg">
+      {tiers.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          className={job.quote.compare_tier === id ? 'on' : ''}
+          onClick={(event) => {
+            event.stopPropagation();
+            api(`/api/queue/${job.id}/compare-tier`, { method: 'POST', body: { tier: id } }).then(() => window.location.reload());
+          }}
+        >{label}</button>
+      ))}
+    </span>
   );
 }
 

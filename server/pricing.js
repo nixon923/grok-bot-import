@@ -1,3 +1,11 @@
+import {
+  calculateSuggestedPricingFromCogsUsd,
+  isCharmPrice,
+  landedFromSupplier,
+  SUGGESTION_SHIPPING,
+} from './charmPricing.js';
+import { compareForTier } from './compareTiers.js';
+
 export function money(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -137,24 +145,28 @@ export function charmPrice(price, ending) {
 }
 
 // Suggested price for Finds and AI Picks. Does not call priceFor.
-export function quoteOffer(costCny, store = {}, now = new Date()) {
-  const landed = landedCogs(costCny, store);
+export function quoteOffer(costCny, store = {}, now = new Date(), extra = {}) {
+  const landed = landedFromSupplier(costCny, store);
   if (!(landed > 0)) {
-    return { cogs: 0, price: null, compare_at: null, cogs_pct: null, launch: false };
+    return { cogs: 0, price: null, compare_at: null, cogs_pct: null, launch: false, shipping_suggestion: SUGGESTION_SHIPPING };
   }
   const active = activeCogsPct(store, now);
-  let price = charmPrice(landed / (active.pct / 100), store.price_ending || 'none');
+  const bandTarget = landed <= 15 ? 27.5 : 33;
+  const target = active.launch ? active.pct : (store.cogs_target_pct != null ? active.pct : bandTarget);
+  const maxPct = Math.max(target, landed <= 15 ? 30 : 35);
+  let price = calculateSuggestedPricingFromCogsUsd(landed, { targetPct: target, maxPct }).price;
   const floor = Math.max(0, Number(store.price_floor) || 0);
-  if (floor > 0 && price < floor) price = charmPrice(floor, store.price_ending || 'none');
-  if (floor > 0 && price < floor) price = money(floor);
-  const mult = Number(store.compare_at_multiplier);
-  const compare = Number.isFinite(mult) && mult > 1 ? charmPrice(price * mult, store.price_ending || 'none') : null;
+  if (landed < 12) price = 29.99;
+  if (floor > 0 && price < floor) price = calculateSuggestedPricingFromCogsUsd(Math.max(landed, 12), { targetPct: target, maxPct }).price;
+  if (!isCharmPrice(price)) price = 29.99;
   return {
     cogs: landed,
-    price: money(price),
-    compare_at: compare,
-    cogs_pct: active.pct,
+    price,
+    compare_at: extra.tier ? compareForTier(price, extra.tier) : null,
+    compare_tier: extra.tier || null,
+    cogs_pct: target,
     launch: active.launch,
+    shipping_suggestion: SUGGESTION_SHIPPING,
   };
 }
 
@@ -176,22 +188,28 @@ export function publishPricing(candidate, store, now = new Date()) {
   };
 }
 
-export function beroasFor({ price, cogs, store }) {
+export function beroasFor({ price, cogs, store, shipping }) {
   const selling = money(price);
   const landed = money(Math.max(0, Number(cogs) || 0));
-  const { assumptions, fees } = feesOnPrice(selling, store);
-  const contribution = money(selling - landed - fees);
+  const ship = shipping != null ? Math.max(0, Number(shipping) || 0) : Math.max(0, Number(store?.shipping_local) || 0);
+  const gross = selling + ship;
+  const fees = money(gross * 0.029 + 0.3);
+  const net = money(gross - fees);
+  const contribution = money(net - landed);
   const result = {
     price: selling,
     cogs: landed,
+    shipping: ship,
     fees,
+    net,
     contribution,
     beroas: null,
-    formula: 'price / (price - COGS - fees)',
-    fees_formula: 'price * (payment_fee_pct + platform_fee_pct) / 100 + payment_fee_fixed',
-    assumptions,
+    cogs_pct: gross > 0 ? Math.round((landed / gross) * 1000) / 10 : null,
+    formula: 'net / (net - COGS)',
+    fees_formula: '(price + shipping) * 2.9% + 0.30',
+    assumptions: { payment_fee_pct: 2.9, payment_fee_fixed: 0.3, shipping: ship },
   };
-  if (!(selling > 0) || contribution <= 0) return result;
-  result.beroas = Math.round((selling / contribution) * 100) / 100;
+  if (!(net > 0) || contribution <= 0) return result;
+  result.beroas = Math.round((net / contribution) * 100) / 100;
   return result;
 }

@@ -606,11 +606,15 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
   }
 }
 
-const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[]}.
+const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"brand_name":"","title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[],"perceived_value":7}.
+
+BRAND
+- Invent one new designer name for this product. Two Title Case words. Men: Blake Holloway, Rhys Calder. Women: Léa Moreau, Élise Varenne. Home or unisex: a neutral house name. Do not reuse a name from Used brands.
+- brand_name is that name. The title starts with it, once. The SEO title does not contain it.
 
 TITLE, the storefront name
-- Shape: "{Brand} {what it is}". Title Case. 3 to 8 words. About 35 to 65 characters. Brand once, at the start.
-- Use one allowed brand. A short first name is right: Blake Expedition Hooded Parka, Penelope Soft Wool Crewneck. Never a mood word such as Warmth, Luxe, or Cozy, and never a keyword sentence.
+- Shape: "{Brand} {what it is}". Title Case. 3 to 8 words. About 35 to 65 characters.
+- Never a mood word such as Warmth, Luxe, or Cozy, and never a keyword sentence.
 - One standout detail: construction, silhouette, or use. Clear what it is. High perceived value, not a search query.
 - No color words when the product has color variants. No sizes.
 
@@ -632,7 +636,9 @@ tags is four short words. Match the example voice. Do not copy the example produ
 
 Pick one title angle only: signature style, key feature, material, occasion, or comfort. The storefront name should feel like a brand the shopper remembers. The hook sells the benefit in a calm voice. The bullets hold the specs.
 
-Before you return, check the title is 3-8 Title Case words starting with an allowed brand, the SEO title is Title Case and 50-70 characters with no brand, color, or size, and there are 4 or 5 bullets covering fabric, fit, a feature, and care.`;
+perceived_value is an integer 1-10: how likely a shopper is to want this and pay a compared-at price. 10 is the strongest.
+
+Before you return, check the title is 3-8 Title Case words starting with brand_name, the SEO title is Title Case and 50-70 characters with no brand, color, or size, and there are 4 or 5 bullets covering fabric, fit, a feature, and care.`;
 
 const INTAKE_EXAMPLES = {
   women: [
@@ -737,11 +743,22 @@ export function intakeCopyProblems(copy, { brandNames = [] } = {}) {
   if (words.length < 3 || words.length > 8 || !isTitleCase(title)) {
     problems.push('Title must be 3-8 words in Title Case, like Blake Expedition Hooded Parka.');
   }
+  const brandName = String(copy?.brand_name || '').trim();
+  const brandWords = brandName.split(/\s+/).filter(Boolean);
+  if (brandWords.length < 2 || !isTitleCase(brandName)) {
+    problems.push('brand_name must be a new two-word Title Case designer name.');
+  } else if (!title.toLowerCase().startsWith(`${brandName.toLowerCase()} `)) {
+    problems.push('Title must start with brand_name.');
+  }
   const prefixes = brandPrefixes(brandNames);
   if (prefixes.length) {
     const lower = title.toLowerCase();
     const hit = prefixes.some((name) => lower === name.toLowerCase() || lower.startsWith(`${name.toLowerCase()} `));
     if (!hit) problems.push(`Title must start with an allowed brand (${brandNames.join(', ')}), not a mood word.`);
+  }
+  const perceived = Number(copy?.perceived_value);
+  if (!Number.isInteger(perceived) || perceived < 1 || perceived > 10) {
+    problems.push('perceived_value must be an integer from 1 to 10.');
   }
   const html = String(copy?.description_html || '');
   const items = html.match(/<li\b/gi) || [];
@@ -751,6 +768,8 @@ export function intakeCopyProblems(copy, { brandNames = [] } = {}) {
   const seo = String(copy?.seo_title || '').trim();
   if (seo.length < 50 || seo.length > 70 || !isTitleCase(seo)) {
     problems.push('SEO title must be Title Case and 50-70 characters, with audience then material then product type.');
+  } else if (brandName && seo.toLowerCase().includes(brandName.toLowerCase())) {
+    problems.push('SEO title must not contain the brand name.');
   }
   return problems;
 }
@@ -775,7 +794,8 @@ function intakeJsonToCopy(json, { category }) {
     seo_description: clip(hook, 155),
     tags,
     category,
-    brand_name: '',
+    brand_name: collapseCopyWhitespace(json?.brand_name || ''),
+    perceived_value: Number(json?.perceived_value) || 0,
   };
 }
 
@@ -788,13 +808,16 @@ function exampleLines(example) {
   ];
 }
 
-export function buildIntakePrompt({ categoryPath, market, language, title, price, currency, brandNames }) {
+export function buildIntakePrompt({ categoryPath, market, language, title, price, currency, brandNames, usedBrands, brandMode }) {
   const examples = intakeExamples(categoryPath).slice(0, 2);
   const names = (brandNames || []).map((name) => String(name).trim()).filter(Boolean).slice(0, 8);
+  const used = (usedBrands || []).map((name) => String(name).trim()).filter(Boolean).slice(0, 40);
+  const pool = brandMode === 'pool' && names.length;
   return {
     system: INTAKE_SYSTEM,
     user: [
-      `Allowed brands: ${names.join(', ') || 'one short western brand name'}`,
+      pool ? `Allowed brands: ${names.join(', ')}` : 'Brand mode: auto. Invent a new two-word designer name.',
+      used.length ? `Used brands: ${used.join(', ')}` : 'Used brands: none',
       `Category: ${categoryPath || 'Apparel'}`,
       `Market: ${market || 'US'}`,
       `Language: ${language || 'English'}`,
@@ -807,8 +830,9 @@ export function buildIntakePrompt({ categoryPath, market, language, title, price
   };
 }
 
-export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model }) {
-  const brandNames = poolForPath(brand, candidate?.category_path).names;
+export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model, usedBrands = [] }) {
+  const brandMode = store?.brand_mode === 'pool' ? 'pool' : 'auto';
+  const brandNames = brandMode === 'pool' ? poolForPath(brand, candidate?.category_path).names : [];
   const prompt = buildIntakePrompt({
     categoryPath: candidate?.category_path,
     market: store?.market,
@@ -817,6 +841,8 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
     price: candidate?.cost_cny,
     currency: 'CNY',
     brandNames,
+    usedBrands,
+    brandMode,
   });
   const calls = [];
   let problems = [];
@@ -843,6 +869,9 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
     try {
       const parsed = intakeJsonToCopy(extractJson(listing.text), { category: candidate?.category || 'Apparel' });
       problems = intakeCopyProblems(parsed, { brandNames });
+      if (usedBrands.some((name) => name.toLowerCase() === String(parsed.brand_name || '').toLowerCase())) {
+        problems.push(`Brand ${parsed.brand_name} is already used in this shop. Invent another.`);
+      }
       if (!problems.length) {
         parsed.source = listing.source;
         parsed.tokens = calls.reduce((sum, call) => sum + (Number(call.tokens) || 0), 0);

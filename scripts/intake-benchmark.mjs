@@ -32,7 +32,9 @@ global.fetch = async () => ({
   status: 200,
   text: async () => JSON.stringify({
     candidates: [{ content: { parts: [{ text: JSON.stringify({
-      title: 'Penelope Wool Hooded Coat',
+      brand_name: 'Penelope Lane',
+      perceived_value: 8,
+      title: 'Penelope Lane Wool Hooded Coat',
       description: 'A wool hooded coat that blocks the wind and still layers cleanly.',
       bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip with a storm flap', 'Drawcord hood', 'Machine wash cold'],
       seo_title: "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit",

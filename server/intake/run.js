@@ -7,6 +7,7 @@ import { prepareListingImages } from '../imagePipeline.js';
 import { bytesForToken } from '../media.js';
 import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
+import { compareForTier, retierCompare, takeCompareTier } from '../compareTiers.js';
 import { publishPricing, quoteOffer } from '../pricing.js';
 import { resolveGemini, resolveModel, resolveVertex } from '../settings.js';
 import { buildProductPayload, pushDraftProduct, shopifyConfigured } from '../shopify.js';
@@ -331,6 +332,17 @@ export async function runIntakeJob(db, id, options = {}) {
     times.copy = elapsedBoth;
     tokens += copyResult.tokens;
     payload.copy = copyResult.copy;
+    const perceived = Number(copyResult.copy?.perceived_value) || 5;
+    if (payload.quote?.price) {
+      const assigned = takeCompareTier(db, store.slug, perceived);
+      payload.quote = {
+        ...payload.quote,
+        compare_tier: assigned.tier,
+        compare_at: compareForTier(payload.quote.price, assigned.tier),
+        perceived_value: perceived,
+        compare_week: assigned.week,
+      };
+    }
     payload.stage_usage.copy = { ms: elapsedBoth, tokens: copyResult.tokens, calls: copyResult.calls || [] };
     saveCandidateWork(db, candidate.id, { copy_options: { pinned: false, chosen: payload.copy } });
 
@@ -391,6 +403,11 @@ export async function runIntakeJob(db, id, options = {}) {
 
 async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
   const generate = options.generateCopy || generateIntakeCopy;
+  const usedBrands = rows(db, 'SELECT payload_json FROM intake_jobs WHERE store_slug = ? ORDER BY created_at DESC LIMIT 80', store.slug)
+    .map((row) => {
+      try { return JSON.parse(row.payload_json || '{}').copy?.brand_name || ''; } catch { return ''; }
+    })
+    .filter(Boolean);
   const brand = readBrand(db, store);
   const pricing = quote ? { retail: quote.price, currency: store.currency, landed: quote.cogs } : publishPricing({ cost_cny: 0 }, store);
   const copies = [];
@@ -414,6 +431,7 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       gemini: options.gemini ?? resolveGemini(db),
       vertex: options.vertex ?? resolveVertex(db),
       model: options.model || resolveModel(db),
+      usedBrands,
       forceStub: options.forceStub === true,
       brandName: '',
       alternativeIndex: index,
@@ -447,6 +465,7 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       tags: chosen.tags || [],
       source: chosen.source || '',
       brand_name: chosen.brand_name || '',
+      perceived_value: Number(chosen.perceived_value) || 0,
       fallback_reason: failures.join(' | '),
     },
   };
@@ -552,6 +571,24 @@ export async function retryIntake(db, ids, options = {}) {
     out.push(await runIntakeJob(db, id, options));
   }
   return { jobs: out };
+}
+
+const COMPARE_TIERS = new Set(['deep', 'mid', 'light', 'none']);
+
+export function setJobCompareTier(db, id, tier) {
+  if (!COMPARE_TIERS.has(tier)) throw new Error('Compare tier must be deep, mid, light, or none.');
+  const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+  if (!row) return null;
+  const payload = JSON.parse(row.payload_json || '{}');
+  const from = payload.quote?.compare_tier || null;
+  if (from !== tier) retierCompare(db, row.store_slug, from, tier);
+  payload.quote = {
+    ...(payload.quote || {}),
+    compare_tier: tier,
+    compare_at: compareForTier(payload.quote?.price, tier),
+  };
+  mark(db, id, { payload_json: JSON.stringify(payload) });
+  return getIntakeJob(db, id);
 }
 
 export async function approveIntake(db, ids, options = {}) {

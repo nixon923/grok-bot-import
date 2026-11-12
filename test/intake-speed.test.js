@@ -25,7 +25,7 @@ test('intake prompt keeps listing rules inside the token budget and sends only t
   const tokens = estimateTokens(`${women.system}\n${women.user}`);
   assert.equal(women.examples.length, 2);
   assert.equal(shoes.examples.length, 2);
-  assert.match(women.system, /Blake Expedition Hooded Parka/);
+  assert.match(women.system, /Blake Holloway/);
   assert.match(women.system, /4 or 5 items/);
   assert.match(women.system, /Title Case/);
   assert.equal(women.system.includes('wool coat'), false);
@@ -46,10 +46,12 @@ test('thin copy fails validation and a complete listing passes', () => {
   assert.ok(thin.some((problem) => /<ul>/i.test(problem)));
   assert.ok(thin.some((problem) => /50-70/i.test(problem)));
   const good = intakeCopyProblems({
-    chosen_title: 'Blake Expedition Hooded Parka',
+    brand_name: 'Blake Holloway',
+    perceived_value: 8,
+    chosen_title: 'Blake Holloway Expedition Hooded Parka',
     description_html: '<p>A hooded parka that blocks the wind.</p><ul><li>Wool blend shell</li><li>Relaxed fit</li><li>Full zip</li><li>Drawcord hood</li><li>Machine wash cold</li></ul>',
     seo_title: "Men's Wool Hooded Parka, Full Zip Winter Coat, Relaxed Fit",
-  }, { brandNames: ['Blake Holloway'] });
+  });
   assert.deepEqual(good, []);
 });
 
@@ -61,7 +63,9 @@ test('intake copy retries once when the first listing is too thin', async () => 
     const text = bodies.length === 1
       ? JSON.stringify({ title: 'Warmth Jacket Coat', description: 'A warm coat for cold days.', seo_title: 'wool coat' })
       : JSON.stringify({
-        title: 'Penelope Wool Hooded Coat',
+        brand_name: 'Penelope Lane',
+        perceived_value: 8,
+        title: 'Penelope Lane Wool Hooded Coat',
         description: 'A wool hooded coat that blocks the wind and still layers cleanly.',
         bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip with a storm flap', 'Drawcord hood', 'Machine wash cold'],
         seo_title: "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit",
@@ -85,8 +89,10 @@ test('intake copy retries once when the first listing is too thin', async () => 
       vertex: null,
     });
     assert.equal(bodies.length, 2);
-    assert.match(bodies[1].contents[0].parts[0].text, /allowed brand|Title must/);
-    assert.equal(copy.chosen_title, 'Penelope Wool Hooded Coat');
+    assert.match(bodies[1].contents[0].parts[0].text, /brand_name|Title must|bullets/);
+    assert.equal(copy.chosen_title, 'Penelope Lane Wool Hooded Coat');
+    assert.equal(copy.brand_name, 'Penelope Lane');
+    assert.equal(copy.perceived_value, 8);
     assert.ok((copy.description_html.match(/<li/g) || []).length >= 4);
     assert.equal(copy.calls.length, 2);
     assert.equal(bodies[0].generationConfig.thinkingConfig.thinkingBudget, 0);

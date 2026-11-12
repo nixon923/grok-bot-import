@@ -53,6 +53,7 @@ import {
   retryIntake,
   revokePluginToken,
   runIntakeImages,
+  setJobCompareTier,
   skipIntake,
 } from './intake/run.js';
 import cors from 'cors';
@@ -701,6 +702,15 @@ export function createApp(db) {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     res.json(await approveIntake(db, ids));
   }));
+  api.post('/queue/:id/compare-tier', (req, res) => {
+    try {
+      const job = setJobCompareTier(db, req.params.id, String(req.body?.tier || ''));
+      if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+      res.json({ job });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   api.post('/queue/:id/skip', (req, res) => {
     const job = skipIntake(db, req.params.id);
     if (!job) return res.status(404).json({ error: 'Queue job not found.' });

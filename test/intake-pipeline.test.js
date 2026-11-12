@@ -13,7 +13,9 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 function listingJson() {
   return JSON.stringify({
-    title: 'Penelope Wool Hooded Coat',
+    brand_name: 'Penelope Lane',
+    title: 'Penelope Lane Wool Hooded Coat',
+    perceived_value: 8,
     description: 'A wool hooded coat that blocks the wind and still layers cleanly.',
     bullets: ['Wool blend shell', 'Relaxed fit through the body', 'Full zip with a storm flap', 'Drawcord hood', 'Machine wash cold'],
     seo_title: "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit",
@@ -67,7 +69,7 @@ test('intake writes Vertex copy, records tokens, and Kie credits when images are
       fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => PNG }),
     });
     assert.equal(job.stage, 'ready_for_review');
-    assert.equal(job.copy.title, 'Penelope Wool Hooded Coat');
+    assert.equal(job.copy.title, 'Penelope Lane Wool Hooded Coat');
     assert.match(job.copy.description_html, /<ul>/);
     assert.ok((job.copy.description_html.match(/<li/g) || []).length >= 4);
     assert.equal(job.copy.seo_title, "Women's Wool Hooded Coat, Full Zip Winter Parka, Relaxed Fit");
