@@ -13,7 +13,8 @@ import { getSetting, setSetting } from '../db.js';
 import { resolveGemini, resolveModel, resolveVertex } from '../settings.js';
 import { buildProductPayload, pushDraftProduct, shopifyConfigured } from '../shopify.js';
 import { classifyListing } from '../spy/signals.js';
-import { adaptIntakeBody, normalizeIntakeUrl, variantMapFromScraped, variantStockFromScraped } from './normalize.js';
+import { kieWithBackground } from '../backgrounds.js';
+import { adaptIntakeBody, normalizeIntakeUrl, scrapedFromShopifyProduct, variantMapFromScraped, variantStockFromScraped } from './normalize.js';
 
 function nowIso() {
   return new Date().toISOString();
@@ -188,6 +189,11 @@ function present(row, domains = {}) {
     quote: payload.quote || null,
     images: payload.images || null,
     generated_images: payload.generated_images || [],
+    gallery: payload.scraped?.images || [],
+    variant_images: payload.scraped?.variant_images || {},
+    variant_generated: payload.variant_generated || {},
+    variant_busy: payload.variant_busy || [],
+    background: payload.background || '',
     ...variantFacets(payload),
     size_chart: sizeChartRows(payload),
     shopify_product_id: payload.shopify_product_id ? String(payload.shopify_product_id) : '',
@@ -354,21 +360,7 @@ async function readSource(payload, fetchImpl) {
     if (!response.ok) throw new Error(`Product page returned ${response.status}.`);
     const data = await response.json();
     const product = data.product || data;
-    const scraped = {
-      title: product.title || '',
-      price: storefrontPrice(product.variants?.[0]?.price),
-      currency: '',
-      images: (product.images || []).map((image) => (typeof image === 'string' ? image : image.src)).filter(Boolean),
-      variants: (product.variants || []).map((variant) => ({
-        name: variant.title || variant.name || '',
-        sku: variant.sku || '',
-        stock: variant.available === false ? 0 : null,
-        price: storefrontPrice(variant.price),
-      })),
-      size_table: null,
-      size_chart_image_url: '',
-      category_hint: product.product_type || '',
-    };
+    const scraped = scrapedFromShopifyProduct(product, storefrontPrice);
     return { scraped, tokens: 0, fetched: true };
   }
   throw new Error('No scraped payload, and this URL is not fetched by the desk. Send scraped data from the plugin.');
@@ -666,7 +658,8 @@ export async function runIntakeImages(db, id, options = {}) {
   if (!options.force && !store.generate_images && !candidate.generate_images) {
     return { tokens: 0, credits: 0, urls: [], summary: { ran: false, reason: 'Image generation is off for this shop.' } };
   }
-  const kie = options.kie === undefined ? createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }) : options.kie;
+  const rawKie = options.kie === undefined ? createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }) : options.kie;
+  const kie = kieWithBackground(rawKie, jobBackground(row, store));
   const client = options.client === undefined ? createModelClient({
     gemini: resolveGemini(db),
     vertex: resolveVertex(db),
@@ -975,4 +968,85 @@ export function runIntakeMigrations(db) {
       console.error(`Reprice migration failed: ${error.message}`);
     }
   }
+}
+
+function jobPayload(row) {
+  try { return JSON.parse(row?.payload_json || '{}'); } catch { return {}; }
+}
+
+// Per-product background override, else the shop default.
+export function jobBackground(row, store) {
+  return jobPayload(row).background || store?.background_key || '';
+}
+
+export function setJobBackground(db, ids, key) {
+  const value = String(key || '').trim().slice(0, 40);
+  const out = [];
+  for (const id of ids || []) {
+    const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+    if (!row) continue;
+    const payload = jobPayload(row);
+    payload.background = value;
+    mark(db, id, { payload_json: JSON.stringify(payload) });
+    out.push(getIntakeJob(db, id));
+  }
+  return out;
+}
+
+export function jobColors(payload = {}) {
+  const colors = variantFacets(payload).colors;
+  for (const color of Object.keys(payload.scraped?.variant_images || {})) pushUnique(colors, color);
+  return colors;
+}
+
+function variantReference(payload, color) {
+  const images = payload.scraped?.variant_images || {};
+  const key = Object.keys(images).find((name) => name.toLowerCase() === String(color).toLowerCase());
+  return (key && images[key]) || payload.scraped?.images?.[0] || '';
+}
+
+// One on-model photo per colour, from that colour's own source photo.
+// Only ever runs on a user action (panel button or bulk bar).
+export async function generateVariantImages(db, id, { colors = [], background } = {}, options = {}) {
+  const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+  if (!row) return null;
+  const store = listStores(db).find((item) => item.slug === row.store_slug);
+  const rawKie = options.kie === undefined ? createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }) : options.kie;
+  if (!rawKie) throw new Error('KIE_API_KEY is not set. No image was generated.');
+  let payload = jobPayload(row);
+  if (background != null) payload.background = String(background).slice(0, 40);
+  const all = jobColors(payload);
+  const wanted = (colors.length ? colors : all).map(String).filter(Boolean).slice(0, 12);
+  const targets = wanted.length ? wanted : [''];
+  payload.variant_busy = targets;
+  mark(db, id, { payload_json: JSON.stringify(payload) });
+  const kie = kieWithBackground(rawKie, payload.background || store?.background_key || '');
+  const dir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data');
+  const title = payload.copy?.title || payload.scraped?.title || row.title || 'this garment';
+  const results = await Promise.allSettled(targets.map(async (color) => {
+    const reference = variantReference(payload, color);
+    const prompt = `Front on-model photograph of ${title}${color ? ` in ${color}` : ''}. Keep the garment's exact colour, cut, fabric and details from the reference. Full garment in frame. No text, no logos, no watermark.`;
+    const image = await kie.generateImage({ prompt, reference: { url: /^https:\/\//i.test(reference) ? reference : '' }, aspect: '4:5' });
+    const stored = await cropToFile(dir, image.bytes, { aspect: '4:5', focus: null });
+    return { color, url: `/m/${stored.token}`, credits: Number(image.cost?.credits) || 0 };
+  }));
+  payload = jobPayload(one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id));
+  const generated = payload.variant_generated && typeof payload.variant_generated === 'object' ? payload.variant_generated : {};
+  const urls = Array.isArray(payload.generated_images) ? payload.generated_images.slice() : [];
+  const errors = [];
+  for (const result of results) {
+    if (result.status !== 'fulfilled') { errors.push(result.reason?.message || 'Generation failed.'); continue; }
+    const { color, url, credits } = result.value;
+    const key = color || 'Main';
+    generated[key] = [url, ...(generated[key] || [])].slice(0, 6);
+    if (!urls.includes(url)) urls.push(url);
+    payload.credits = (Number(payload.credits) || 0) + credits;
+  }
+  payload.variant_generated = generated;
+  payload.generated_images = urls;
+  payload.variant_busy = [];
+  payload.variant_error = errors[0] || '';
+  mark(db, id, { image_url: row.image_url || urls[0] || '', payload_json: JSON.stringify(payload) });
+  if (errors.length && errors.length === results.length) throw new Error(errors[0]);
+  return getIntakeJob(db, id);
 }

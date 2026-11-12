@@ -383,7 +383,10 @@ export function listSpyFeed(db, query = {}) {
   const { whereSql, params } = feedWhere(query);
   const facets = facetCounts(db, tab, feedWhere(query, { dropClass: true }).whereSql, feedWhere(query, { dropClass: true }).params);
   const fromSql = 'FROM spy_products p JOIN spy_stores s ON s.id = p.store_id';
-  const total = one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).n;
+  // In a store, "total" is that store's feed size, not the whole Spy feed.
+  const total = query.store
+    ? one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped' AND store_id = ?`, Number(query.store)).n
+    : one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).n;
   const select = `SELECT p.*, s.domain, s.name AS store_name, s.cohort, s.category AS store_category,
       s.market AS store_market, s.currency, s.health, s.best_sellers`;
 

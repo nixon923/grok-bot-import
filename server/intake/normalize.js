@@ -1,4 +1,4 @@
-const SOURCES = new Set(['brandr-plugin', 'ai-plugin', 'bot', 'ui']);
+const SOURCES = new Set(['brandr-plugin', 'ai-plugin', 'bot', 'ui', 'spy']);
 
 export function normalizeIntakeUrl(raw) {
   let url;
@@ -51,6 +51,8 @@ function normalizeScraped(raw) {
       sku: row.sku ? String(row.sku).slice(0, 80) : '',
       stock: stock == null || stock === '' ? null : Number(stock),
       price: row.price == null || row.price === '' ? null : Number(row.price),
+      ...(row.options && typeof row.options === 'object' ? { options: row.options } : {}),
+      ...(absoluteImageUrl(row.image || row.featured_image) ? { image: absoluteImageUrl(row.image || row.featured_image) } : {}),
     };
   }).filter(Boolean);
   const price = raw.price ?? raw.price_cny ?? raw.priceInfo?.price ?? null;
@@ -63,6 +65,7 @@ function normalizeScraped(raw) {
     size_table: raw.size_table || raw.sizeTable || raw.size_chart || null,
     size_chart_image_url: String(raw.size_chart_image_url || raw.sizeChartImage || raw.size_chart_url || '').trim(),
     category_hint: String(raw.category_hint || raw.category || raw.product_type || '').slice(0, 120),
+    ...(raw.variant_images && typeof raw.variant_images === 'object' ? { variant_images: raw.variant_images } : {}),
   };
 }
 
@@ -156,4 +159,71 @@ export function variantStockFromScraped(scraped) {
     const qty = Number.isFinite(variant.stock) ? variant.stock : null;
     return { options, qty, oos: qty === 0 };
   }).filter((row) => Object.keys(row.options).length);
+}
+
+// Shopify storefront product (/products/<handle>.js or .json) -> scraped.
+// Brings the whole gallery (images + media + variant images) and maps each
+// colour to its own photo so per-variant generation has the right reference.
+export function absoluteImageUrl(value) {
+  const raw = typeof value === 'string' ? value : (value?.src || value?.url || '');
+  const url = String(raw || '').trim();
+  if (!url) return '';
+  if (url.startsWith('//')) return `https:${url}`;
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
+const COLOR_RE = /colou?r|shade|farbe|couleur|colore|tone|wash/i;
+const SIZE_RE = /size|gr(ö|o)(ß|ss)e|taille|talla|fit/i;
+
+export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => value) {
+  const gallery = [];
+  const byId = new Map();
+  const add = (value) => {
+    const url = absoluteImageUrl(value);
+    if (url && !gallery.includes(url)) gallery.push(url);
+    return url;
+  };
+  for (const image of product.images || []) {
+    const url = add(image);
+    if (image && typeof image === 'object' && image.id != null && url) byId.set(String(image.id), url);
+  }
+  const alts = [];
+  for (const media of product.media || []) {
+    if (media?.media_type && media.media_type !== 'image') continue;
+    const url = add(media?.src || media?.preview_image?.src);
+    if (url) alts.push({ url, alt: String(media.alt || '') });
+  }
+  const optionNames = (product.options || []).map((option) => String(option?.name ?? option ?? ''));
+  let colorAt = optionNames.findIndex((name) => COLOR_RE.test(name));
+  const sizeAt = optionNames.findIndex((name) => SIZE_RE.test(name));
+  if (colorAt < 0 && optionNames.length >= 2) colorAt = sizeAt === 0 ? 1 : 0;
+  const variantImages = {};
+  const variants = (product.variants || []).map((variant) => {
+    const values = [variant.option1, variant.option2, variant.option3].filter((value) => value != null && value !== '');
+    const color = colorAt >= 0 ? String(values[colorAt] || '').trim() : '';
+    const size = sizeAt >= 0 ? String(values[sizeAt] || '').trim() : '';
+    let image = add(variant.featured_image) || (variant.image_id != null ? byId.get(String(variant.image_id)) || '' : '');
+    if (!image && color) image = alts.find((item) => item.alt.toLowerCase().includes(color.toLowerCase()))?.url || '';
+    if (color && image && !variantImages[color]) variantImages[color] = image;
+    const name = color && size ? `${color} / ${size}` : (color || size || variant.title || variant.name || '');
+    return {
+      name,
+      sku: variant.sku || '',
+      stock: variant.available === false ? 0 : null,
+      price: priceOf(variant.price),
+      options: { ...(color ? { Color: color } : {}), ...(size ? { Size: size } : {}) },
+      image,
+    };
+  });
+  return {
+    title: product.title || '',
+    price: priceOf(product.variants?.[0]?.price),
+    currency: '',
+    images: gallery,
+    variants,
+    variant_images: variantImages,
+    size_table: null,
+    size_chart_image_url: '',
+    category_hint: product.product_type || '',
+  };
 }

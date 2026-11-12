@@ -53,6 +53,8 @@ import {
   retryIntake,
   revokePluginToken,
   regenerateIntakeImage,
+  generateVariantImages,
+  setJobBackground,
   repriceIntakeJobs,
   runIntakeImages,
   runIntakeMigrations,
@@ -733,6 +735,38 @@ export function createApp(db) {
     }
     res.json(result);
   }));
+  // Per-variant photos. Starts work and returns at once; the queue polls.
+  const startVariants = (id, body = {}) => {
+    const colors = Array.isArray(body.colors) ? body.colors.map(String) : [];
+    return generateVariantImages(db, id, { colors, background: body.background }).catch((error) => {
+      try {
+        const row = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(id);
+        const payload = JSON.parse(row?.payload_json || '{}');
+        payload.variant_busy = [];
+        payload.variant_error = error.message || 'Generation failed.';
+        db.prepare('UPDATE intake_jobs SET payload_json = ? WHERE id = ?').run(JSON.stringify(payload), id);
+      } catch { /* job gone */ }
+    });
+  };
+  api.post('/queue/:id/variant-images', (req, res) => {
+    if (!getIntakeJob(db, req.params.id)) return res.status(404).json({ error: 'Queue job not found.' });
+    if (!(process.env.KIE_API_KEY || '').trim()) return res.status(409).json({ error: 'KIE_API_KEY is not set. No image was generated.' });
+    startVariants(req.params.id, req.body || {});
+    res.status(202).json({ job: getIntakeJob(db, req.params.id) });
+  });
+  api.post('/queue/background', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 500) : [];
+    res.json({ jobs: setJobBackground(db, ids, req.body?.background) });
+  });
+  // Bulk: apply a background and generate every colour, one product at a time.
+  api.post('/queue/variant-images', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 100) : [];
+    if (!(process.env.KIE_API_KEY || '').trim()) return res.status(409).json({ error: 'KIE_API_KEY is not set. No image was generated.' });
+    const found = ids.filter((id) => getIntakeJob(db, id));
+    if (req.body?.background != null) setJobBackground(db, found, req.body.background);
+    found.reduce((chain, id) => chain.then(() => startVariants(id, {})), Promise.resolve());
+    res.status(202).json({ started: found.length });
+  });
   api.post('/queue/:id/regenerate', asyncRoute(async (req, res) => {
     const job = await regenerateIntakeImage(db, req.params.id, { index: req.body?.index, variant: req.body?.variant });
     if (!job) return res.status(404).json({ error: 'Queue job not found.' });
@@ -906,6 +940,18 @@ export function createApp(db) {
       knownError(res, error);
     }
   }));
+  // One-tap import from Spy: the normal intake, at the competitor's price.
+  api.post('/spy/products/:id/import', (req, res) => {
+    try {
+      const product = db.prepare('SELECT id, product_url FROM spy_products WHERE id = ?').get(Number(req.params.id));
+      if (!product?.product_url) return res.status(404).json({ error: 'Spy product not found.' });
+      const result = enqueueIntake(db, { url: product.product_url, source: 'spy', store_slug: String(req.body?.store || '') }, { kind: 'user', id: 'ui' });
+      setSpyProductStatus(db, product.id, 'approved');
+      res.status(201).json({ jobs: result.jobs.map((job) => ({ id: job.id, store: job.store, deduped: job.deduped })) });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   api.post('/spy/products/:id/skip', (req, res) => {
     try {
       setSpyProductStatus(db, Number(req.params.id), 'skipped');
