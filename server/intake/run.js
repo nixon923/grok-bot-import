@@ -846,7 +846,40 @@ export function queueSummary(db) {
 
 // Enter a landed COGS (shop currency) for a job. Reprices with the same
 // deterministic charm rule and keeps or assigns the compare-at tier.
+// Competitor price for a job with no supplier cost: from the quote, else
+// from the scraped source when it is not a CNY supplier price.
+export function competitorPriceOf(payload) {
+  const fromQuote = Number(payload?.quote?.competitor_price);
+  if (fromQuote > 0) return fromQuote;
+  const scraped = payload?.scraped || {};
+  const currency = String(scraped.currency || '').toUpperCase();
+  if (currency === 'CNY' || (currency === '' && payload?.kind === '1688')) return null;
+  const amount = Number(scraped.price);
+  return amount > 0 ? amount : null;
+}
+
+// Back to the competitor price with Needs cost (keeps the weekly compare tier).
+function provisionalFor(db, store, payload) {
+  const competitor = competitorPriceOf(payload);
+  const base = provisionalQuote(competitor, store);
+  if (!base) return null;
+  const fresh = repricedQuote(db, store, payload, base);
+  return { ...fresh, competitor_price: base.competitor_price, provisional: true, needs_cost: true };
+}
+
 export function setJobCost(db, id, cogs) {
+  if (cogs === null || cogs === '' || cogs === undefined) {
+    const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+    if (!row) return null;
+    const store = listStores(db).find((item) => item.slug === row.store_slug);
+    if (!store) throw new Error('Shop disappeared.');
+    const payload = JSON.parse(row.payload_json || '{}');
+    const quote = provisionalFor(db, store, payload);
+    if (!quote) throw new Error('No competitor price to fall back to.');
+    payload.quote = quote;
+    mark(db, id, { payload_json: JSON.stringify(payload) });
+    return getIntakeJob(db, id);
+  }
   const amount = Number(cogs);
   if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) throw new Error('COGS must be a number above 0.');
   const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
@@ -904,7 +937,35 @@ export function repriceIntakeJobs(db, ids = null) {
 }
 
 // One-time data fixes that run on boot. Safe to call repeatedly.
+// Jobs still on a provisional (no cost) price move to the exact competitor price.
+export function repriceProvisionalJobs(db) {
+  const stores = listStores(db);
+  const changed = [];
+  for (const row of rows(db, `SELECT * FROM intake_jobs WHERE stage IN ('ready_for_review', 'failed')`)) {
+    const payload = JSON.parse(row.payload_json || '{}');
+    if (Number(payload.quote?.cogs) > 0) continue;
+    const store = stores.find((item) => item.slug === row.store_slug);
+    if (!store) continue;
+    const quote = provisionalFor(db, store, payload);
+    if (!quote) continue;
+    const before = payload.quote?.price ?? null;
+    payload.quote = quote;
+    mark(db, row.id, { payload_json: JSON.stringify(payload) });
+    changed.push({ id: row.id, before, after: quote.price });
+  }
+  return { jobs: changed };
+}
+
 export function runIntakeMigrations(db) {
+  if (getSetting(db, 'migration_competitor_price_v1') !== 'done') {
+    try {
+      const result = repriceProvisionalJobs(db);
+      if (result.jobs.length) console.log(`Set ${result.jobs.length} provisional jobs to the competitor price.`);
+      setSetting(db, 'migration_competitor_price_v1', 'done');
+    } catch (error) {
+      console.error(`Competitor price migration failed: ${error.message}`);
+    }
+  }
   if (getSetting(db, 'migration_reprice_charm_v1') !== 'done') {
     try {
       const result = repriceIntakeJobs(db);

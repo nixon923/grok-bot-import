@@ -193,14 +193,14 @@ export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
 }
 
 // Competitor or USD source with no supplier cost: price at the competitor's
-// price snapped up to the next x4.99 / x9.99 charm. COGS is still unknown,
-// so the job shows Needs cost until someone enters it.
+// exact price (no charm snap). COGS is still unknown, so the job shows
+// Needs cost; entering a cost reprices with the normal charm rule.
 export function provisionalQuote(competitorPrice, store = {}) {
   const n = Number(competitorPrice);
   if (!(n > 0)) return null;
   return {
     cogs: null,
-    price: snapUpToCharmPrice(n),
+    price: money(n),
     compare_at: null,
     compare_tier: null,
     cogs_pct: null,
