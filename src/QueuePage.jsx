@@ -111,6 +111,7 @@ function Group({ title, jobs, onOpen }) {
 
 function panelFromJob(job, reload, onError = () => {}) {
   const fail = (err) => onError(err.message);
+  const actionable = !['done', 'publishing', 'skipped'].includes(job.stage) && !job.shopify_product_id;
   return {
     id: job.id,
     title: job.copy?.title || job.title || '',
@@ -131,8 +132,9 @@ function panelFromJob(job, reload, onError = () => {}) {
     sizes: job.sizes || [],
     oos: job.oos || [],
     size_chart: job.size_chart || [],
-    onApprove: () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload).catch(fail),
-    onSkip: () => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(reload),
+    // Done or sending: the draft already exists, so no Approve / Skip.
+    onApprove: actionable ? () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload).catch(fail) : null,
+    onSkip: actionable ? () => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(reload).catch(fail) : null,
     onCost: (cogs) => api(`/api/queue/${job.id}/cost`, { method: 'POST', body: { cogs } }).then(() => { onError(''); return reload(); }).catch(fail),
     onTier: (tier) => api(`/api/queue/${job.id}/compare-tier`, { method: 'POST', body: { tier } }).then(reload),
     onRegenerate: (index, variant) => api(`/api/queue/${job.id}/regenerate`, { method: 'POST', body: { index, variant } }).then(reload),
