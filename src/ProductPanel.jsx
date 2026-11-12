@@ -25,7 +25,22 @@ const SWATCH = {
   pink: '#e3b5bd',
   apricot: '#f0b48a',
   coffee: '#5a3e2b',
+  gold: '#c9a54a',
+  silver: '#b8b8bc',
+  ivory: '#f1ecdf',
+  purple: '#5b3f7a',
+  yellow: '#e2c84a',
+  orange: '#d9792f',
 };
+
+export function swatchOf(name) {
+  const lower = String(name || '').toLowerCase().trim();
+  const last = lower.split(/\s+/).pop();
+  if (SWATCH[lower]) return SWATCH[lower];
+  const compact = lower.replace(/\s+/g, '');
+  if (typeof CSS !== 'undefined' && CSS.supports?.('color', compact)) return compact;
+  return SWATCH[lower.split(/\s+/)[0]] || SWATCH[last] || '#777';
+}
 
 export function ProductPanel({ product, onClose, onPrev, onNext }) {
   const [title, setTitle] = useState(product.title || '');
@@ -86,7 +101,7 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
             {images.map((src, index) => (
               <button key={`${src}-${index}`} type="button" className={index === shot ? 'on' : ''} onClick={() => setShot(index)}>
                 <img src={src} alt="" referrerPolicy="no-referrer" />
-                {product.onRegenerate ? (
+                {product.onRegenerate && String(src).startsWith('/m/') ? (
                   <span className="regen" onClick={(event) => { event.stopPropagation(); product.onRegenerate(index, color); }}>Regen</span>
                 ) : null}
               </button>
@@ -156,7 +171,7 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
           <div className="swatches" role="listbox" aria-label="Colour">
             {product.colors.map((item) => {
               const name = item.name || item;
-              const hex = item.hex || SWATCH[String(name).toLowerCase()] || '#888';
+              const hex = item.hex || swatchOf(name);
               return (
                 <button key={name} type="button" className={`swatch ${color === name ? 'on' : ''}`} style={{ background: hex }} aria-label={name} title={name} onClick={() => setColor(name)} />
               );
@@ -228,7 +243,7 @@ function VariantPhotos({ product, onShow }) {
           return (
             <li key={color || 'main'}>
               <span className="vname">
-                {color ? <i className="vswatch" style={{ background: SWATCH[String(color).toLowerCase()] || '#555' }} /> : null}
+                {color ? <i className="vswatch" style={{ background: swatchOf(color) }} /> : null}
                 {color || 'Main'}
               </span>
               <span className="vthumbs">

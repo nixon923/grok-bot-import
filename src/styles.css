@@ -1376,3 +1376,8 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .bg-setting .bg-pick button { text-transform: none; letter-spacing: 0; }
 .spy-waiting { font-size: 12px; color: rgba(180,180,186,0.6); margin: 0 0 6px; }
 .sheet2 .seg2 button { padding: 6px 8px; flex: 1 1 auto; }
+.product-panel > * { min-width: 0; }
+@media (max-width: 767px) { .product-panel { grid-template-columns: minmax(0, 1fr); } }
+.vphotos { max-width: 100%; }
+.vphotos li { grid-template-columns: 96px minmax(0, 1fr) auto; }
+.bg-pick button { flex: 0 0 auto; }
