@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api.js';
 
 const PRODUCTS = [
   ['queue', 'Imports', 'radar'],
@@ -94,7 +95,7 @@ export function Shell({ section, children }) {
       }
     }
     window.addEventListener('keydown', onKey);
-    const tick = () => fetch('/api/queue/summary').then((res) => res.json()).then((body) => setNeedsYou(body.needs_you || 0)).catch(() => {});
+    const tick = () => api('/api/queue/summary').then((body) => setNeedsYou(body.needs_you || 0)).catch(() => {});
     tick();
     const timer = setInterval(tick, 5000);
     return () => {
