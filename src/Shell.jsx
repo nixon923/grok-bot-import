@@ -17,12 +17,11 @@ const SETTINGS = [
 
 const LINKS = [...PRODUCTS, ...SETTINGS];
 
-const TABS = [
-  ['queue', 'Imports'],
-  ['mine', 'Feeds'],
-  ['finds', 'Finds'],
-  ['spy', 'Spy'],
-];
+const MOBILE = '(max-width: 860px)';
+
+function isMobile() {
+  return typeof window !== 'undefined' && window.matchMedia(MOBILE).matches;
+}
 
 function storedNav() {
   try {
@@ -39,7 +38,6 @@ export function Shell({ section, children }) {
   const userSet = useRef(saved != null);
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
-  const [more, setMore] = useState(false);
   const [needsYou, setNeedsYou] = useState(0);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
@@ -82,7 +80,7 @@ export function Shell({ section, children }) {
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.code === 'Backslash') {
         event.preventDefault();
-        if (window.matchMedia('(max-width: 767px)').matches) setMore((value) => !value);
+        if (isMobile()) setDrawer((value) => !value);
         else persist(!open);
       } else if (meta && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -122,7 +120,7 @@ export function Shell({ section, children }) {
         <nav aria-label="Sections">
           <p className="nav-label">Products</p>
           {PRODUCTS.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
               <Icon name={icon} />
               {label}
               {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
@@ -130,7 +128,7 @@ export function Shell({ section, children }) {
           ))}
           <p className="nav-label">Settings</p>
           {SETTINGS.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
               <Icon name={icon} />
               {label}
             </a>
@@ -150,16 +148,17 @@ export function Shell({ section, children }) {
           <button
             className="icon-btn"
             type="button"
-            aria-label="Toggle sidebar"
-            aria-expanded={open || drawer}
+            aria-label="Menu"
+            aria-expanded={isMobile() ? drawer : open}
             onClick={() => {
-              if (window.matchMedia('(max-width: 767px)').matches) setMore((value) => !value);
+              if (isMobile()) setDrawer((value) => !value);
               else persist(!open);
             }}
           >
             <span aria-hidden="true" />
           </button>
           <h1>{title}</h1>
+          {needsYou ? <a className="top-badge" href="#queue" aria-label={`${needsYou} need you`}>{needsYou}</a> : null}
           <button className="search-btn" type="button" onClick={() => { setPalette(true); setQuery(''); setCursor(0); }}>
             Search
             <kbd>{mod}K</kbd>
@@ -167,29 +166,6 @@ export function Shell({ section, children }) {
         </header>
         <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' ? 'wide' : ''}>{children}</main>
       </div>
-      {more ? (
-        <div className="more-sheet">
-          <p className="nav-label">Settings</p>
-          {SETTINGS.map(([id, label]) => (
-            <a key={id} href={`#${id}`} className={section === id ? 'on' : ''} onClick={() => setMore(false)}>{label}</a>
-          ))}
-        </div>
-      ) : null}
-      <nav className="tabbar" aria-label="Primary">
-        {TABS.map(([id, label]) => (
-          <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
-            <span className="tab-ico">
-              <Icon name={id === 'queue' ? 'radar' : id === 'mine' ? 'home' : id === 'finds' ? 'spark' : 'mark'} />
-              {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
-            </span>
-            <span>{label}</span>
-          </a>
-        ))}
-        <button type="button" onClick={() => setMore((value) => !value)}>
-          <span className="tab-ico"><Icon name="gear" /></span>
-          <span>More</span>
-        </button>
-      </nav>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
           <button className="scrim" type="button" aria-label="Close search" onClick={() => setPalette(false)} />
