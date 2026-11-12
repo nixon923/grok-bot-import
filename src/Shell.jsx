@@ -8,6 +8,8 @@ const PRODUCTS = [
   ['spy', 'Spy', 'mark'],
 ];
 
+const ADS = [['ads', 'Performance', 'chart']];
+
 const SETTINGS = [
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
@@ -15,7 +17,7 @@ const SETTINGS = [
   ['settings', 'Store Settings', 'gear'],
 ];
 
-const LINKS = [...PRODUCTS, ...SETTINGS];
+const LINKS = [...PRODUCTS, ...ADS, ...SETTINGS];
 
 const MOBILE = '(max-width: 860px)';
 
@@ -126,6 +128,13 @@ export function Shell({ section, children }) {
               {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
             </a>
           ))}
+          <p className="nav-label">Ads</p>
+          {ADS.map(([id, label, icon]) => (
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
+              <Icon name={icon} />
+              {label}
+            </a>
+          ))}
           <p className="nav-label">Settings</p>
           {SETTINGS.map(([id, label, icon]) => (
             <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
@@ -164,7 +173,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' ? 'wide' : ''}>{children}</main>
+        <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' || section === 'ads' ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
@@ -225,6 +234,7 @@ export function Icon({ name }) {
     lines: 'M3 4.5h10M3 8h7.5M3 11.5h10',
     home: 'M3 7.2L8 3.2l5 4V13H9.5V9.5h-3V13H3V7.2z',
     mark: 'M8 2.2l1.6 3.4 3.7.4-2.8 2.5.8 3.6L8 10.3 4.7 12.1l.8-3.6L2.7 6l3.7-.4L8 2.2z',
+    chart: 'M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5',
     gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
   };
   return (

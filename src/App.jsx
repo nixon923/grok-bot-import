@@ -9,8 +9,9 @@ import { SpyPage } from './SpyPage.jsx';
 import { MyFeeds } from './MyFeeds.jsx';
 import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
+import { AdsPage } from './ads/AdsPage.jsx';
 
-const SECTIONS = ['queue', 'mine', 'spy', 'finds', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['queue', 'mine', 'spy', 'finds', 'ads', 'prompts', 'copy', 'brand', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -41,6 +42,7 @@ export function App() {
       spy: 'Spy',
       finds: 'Finds',
       mine: 'My Feeds',
+      ads: 'Performance',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
@@ -109,6 +111,7 @@ export function App() {
       {section === 'mine' && <MyFeeds />}
       {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}
+      {section === 'ads' && <AdsPage route={route.parts} />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

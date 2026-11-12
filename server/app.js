@@ -106,6 +106,7 @@ import { docsHtml } from './docs.js';
 import { enqueueJob, prepareCandidate } from './jobs.js';
 import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
+import { mountAds } from './ads/routes.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -997,6 +998,7 @@ export function createApp(db) {
     if (!store) return res.status(404).json({ error: 'Store not found.' });
     res.json(await testShopConnection(store, { db }));
   }));
+  mountAds(api, db);
   app.use('/api', api);
 
   if (process.env.NODE_ENV === 'production') {

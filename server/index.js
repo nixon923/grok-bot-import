@@ -4,6 +4,7 @@ import { openDatabase } from './db.js';
 import { copyMode } from './settings.js';
 import { startSpyScheduler } from './spy/schedule.js';
 import { startPicksScheduler } from './picks/schedule.js';
+import { startAdsScheduler } from './ads/schedule.js';
 
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 22) {
@@ -15,6 +16,7 @@ const db = openDatabase();
 const app = createApp(db);
 const spySchedule = startSpyScheduler(db);
 const picksSchedule = startPicksScheduler(db);
+const adsSchedule = startAdsScheduler(db);
 const port = Number(process.env.PORT) || 4317;
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`MOAR Import API  http://127.0.0.1:${port}`);
@@ -27,6 +29,7 @@ const server = app.listen(port, '0.0.0.0', () => {
 function shutdown() {
   spySchedule.stop();
   picksSchedule.stop();
+  adsSchedule.stop();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }

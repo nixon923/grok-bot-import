@@ -1381,3 +1381,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .vphotos { max-width: 100%; }
 .vphotos li { grid-template-columns: 96px minmax(0, 1fr) auto; }
 .bg-pick button { flex: 0 0 auto; }
+
+/* Ads performance */
+.ads { display: flex; flex-direction: column; gap: 10px; }
+.ads-empty-sync { display: flex; flex-direction: column; align-items: center; gap: 10px; }

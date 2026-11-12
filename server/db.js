@@ -20,6 +20,7 @@ import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
 import { ensurePicksSchema } from './picks/schema.js';
 import { ensureIntakeSchema } from './intake/schema.js';
+import { ensureAdsSchema } from './ads/schema.js';
 
 const SEED_STORES = [
   {
@@ -320,6 +321,7 @@ function migrate(db) {
   ensureSpySchema(db);
   ensurePicksSchema(db);
   ensureIntakeSchema(db);
+  ensureAdsSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
