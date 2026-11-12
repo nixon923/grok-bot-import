@@ -221,7 +221,7 @@ export function createApp(db) {
         payload.generated_images = images.urls;
         payload.credits = (Number(payload.credits) || 0) + (images.credits || 0);
         payload.images = images.summary;
-        db.prepare('UPDATE intake_jobs SET payload_json = ?, tokens_used = tokens_used + ?, image_url = CASE WHEN ? != "" THEN ? ELSE image_url END, updated_at = ? WHERE id = ?').run(
+        db.prepare(`UPDATE intake_jobs SET payload_json = ?, tokens_used = tokens_used + ?, image_url = CASE WHEN ? != '' THEN ? ELSE image_url END, updated_at = ? WHERE id = ?`).run(
           JSON.stringify(payload),
           images.tokens || 0,
           images.urls?.[0] || '',
@@ -237,6 +237,15 @@ export function createApp(db) {
   }));
   app.get('/bot/v1/spy/stores', intakeAuth, (_req, res) => {
     res.json({ stores: listSpyForBot(db) });
+  });
+  app.get('/bot/v1/spy/finds', intakeAuth, (req, res) => {
+    const finds = listSpyFinds(db);
+    if (req.query.id) {
+      const find = finds.find((item) => String(item.id) === String(req.query.id));
+      if (!find) return res.status(404).json({ error: 'Find not found.' });
+      return res.json({ find });
+    }
+    res.json({ finds });
   });
   app.post('/api/kie/callback', (req, res) => {
     res.json(acceptKieCallback(req.body || {}));

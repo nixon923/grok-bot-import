@@ -181,6 +181,9 @@ export async function prepareListingImages({
     item.crop = cropped.crop;
     delete item.bytes;
   }
+  const looseReference = decision.reference && !decision.kept.some((item) => item.id === decision.reference.id)
+    ? { bytes: decision.reference.bytes, mime: decision.reference.mime, url: decision.reference.url, id: decision.reference.id }
+    : null;
   for (const item of decision.dropped) delete item.bytes;
 
   let generation = { status: 'rip', reasons: ['Generate images is off. The curated supplier set is the listing.'] };
@@ -193,7 +196,11 @@ export async function prepareListingImages({
       backgroundName: candidate.background_key,
       aspectRatio: aspect,
     });
-    const reference = files.find((file) => file.reference) || files[0];
+    const reference = files.find((file) => file.reference) || files[0] || (looseReference ? {
+      source_bytes: looseReference.bytes,
+      source_mime: looseReference.mime || 'image/jpeg',
+      source_url: looseReference.url || '',
+    } : null);
     if (!resolved.ok || !reference) {
       imageStatus = 'needs_review';
       generation = {

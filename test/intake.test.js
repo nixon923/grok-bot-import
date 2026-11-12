@@ -73,7 +73,15 @@ test('intake dedupes, records stages, fails, and retries', async () => {
   }, { kind: 'bot', id: 'bot' }, { process: false });
   assert.equal(again.jobs[0].id, first.jobs[0].id);
   assert.equal(again.jobs[0].deduped, true);
-  const done = await runIntakeJob(db, first.jobs[0].id);
+  const fakeCopy = async () => ({
+    source: 'vertex',
+    chosen_title: 'Retried Coat',
+    description_html: '<p>Warm.</p>',
+    seo_title: 'Wool coat',
+    tokens: 0,
+    tags: [],
+  });
+  const done = await runIntakeJob(db, first.jobs[0].id, { generateCopy: fakeCopy, kie: null });
   assert.equal(done.stage, 'ready_for_review');
   assert.equal(done.tokens_used, 0);
   assert.ok(done.stages.reading >= 0);
@@ -98,7 +106,7 @@ test('intake dedupes, records stages, fails, and retries', async () => {
     scraped: { ...scraped, title: 'Retried coat' },
   }), broken.jobs[0].id);
   const { retryIntake } = await import('../server/intake/run.js');
-  const retried = await retryIntake(db, [broken.jobs[0].id]);
+  const retried = await retryIntake(db, [broken.jobs[0].id], { generateCopy: fakeCopy, kie: null });
   assert.equal(retried.jobs[0].stage, 'ready_for_review');
   assert.equal(retried.jobs[0].title, 'Retried Coat');
   db.close();
@@ -160,8 +168,9 @@ test('bot key and plugin token auth, then a shopify product.js read', async () =
       if (job && job.stage !== 'queued' && job.stage !== 'reading') break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.equal(job.stage, 'ready_for_review');
-    assert.equal(job.title, 'Public Coat');
+    assert.equal(job.stage, 'failed');
+    assert.match(job.error, /Copy failed/);
+    assert.match(job.title, /Public coat/i);
     assert.equal(job.tokens_used, 0);
     const zip = await fetch(`${base}/extension.zip`);
     assert.equal(zip.status, 200);

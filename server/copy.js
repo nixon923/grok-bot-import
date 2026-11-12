@@ -245,7 +245,10 @@ function brief(text, max) {
 
 export function buildCopyPrompt({ candidate, brand, store, copyPrompts, pricing, brandName: chosenName }) {
   const matched = matchBrandContext(brand, candidate);
-  const brandName = chosenName || pickBrandName(matched.brandNames.length ? matched.brandNames : brand.names, candidate.keyword_title);
+  const exampleBrand = (matched.productTitles || []).find((row) => row.brandName)?.brandName || '';
+  const brandName = chosenName != null
+    ? (chosenName || exampleBrand)
+    : pickBrandName(matched.brandNames.length ? matched.brandNames : brand.names, candidate.keyword_title);
   const category = candidate.category || matched.contextKey || brand.category || 'Apparel';
   const bounds = seoTitleBounds(candidate.variant_map);
   const listing = copyPromptPair(copyPrompts, 'listing');
@@ -309,15 +312,33 @@ function proseToHtml(prose, bullets, brandName) {
   return `${paras}${list}`.replaceAll('[BRAND]', escapeHtml(brandName || ''));
 }
 
-export function listingToCopy(json, { category, brandName }) {
-  const titles = (Array.isArray(json?.product_titles) ? json.product_titles : [])
-    .map((title) => clip(String(title), 80))
-    .filter(Boolean);
+function textList(value) {
+  if (!value) return [];
+  const list = Array.isArray(value) ? value : [value];
+  return list.map((item) => clip(String(item || ''), 80)).filter(Boolean);
+}
+
+function descriptionProse(json) {
+  if (json?.description_html) return String(json.description_html);
+  if (json?.description) return String(json.description);
   const descriptions = Array.isArray(json?.descriptions) ? json.descriptions : [];
-  const first = descriptions.find((row) => String(row?.description || '').trim()) || {};
-  const prose = String(first.description || '').trim();
-  const chosen = titles[0];
-  if (!chosen || !prose) throw new Error('Listing JSON is missing product_titles or descriptions.');
+  const first = descriptions.find((row) => (typeof row === 'string' ? row : row?.description || row?.description_html || '').trim()) || {};
+  if (typeof first === 'string') return first;
+  return String(first.description_html || first.description || '');
+}
+
+export function listingToCopy(json, { category, brandName }) {
+  const titles = [
+    ...textList(json?.title),
+    ...textList(json?.chosen_title),
+    ...textList(json?.product_titles),
+    ...textList(json?.titles),
+  ];
+  const descriptions = Array.isArray(json?.descriptions) ? json.descriptions : [];
+  const first = descriptions.find((row) => row && typeof row === 'object' && (row.description || row.description_html)) || {};
+  const prose = descriptionProse(json).trim();
+  const chosen = shapeProductTitle(titles[0], brandName);
+  if (!chosen || !prose) throw new Error('Listing JSON is missing a title or a description.');
   const seoList = (Array.isArray(json?.seo_titles) ? json.seo_titles : [])
     .map((title) => clip(String(title), 150))
     .filter(Boolean);
@@ -326,7 +347,9 @@ export function listingToCopy(json, { category, brandName }) {
   return {
     titles,
     chosen_title: chosen,
-    description_html: sanitizeHtml(proseToHtml(prose, first.bullets, brandName)),
+    description_html: /<[a-z][\s\S]*>/i.test(prose)
+      ? sanitizeHtml(prose)
+      : sanitizeHtml(proseToHtml(prose, first.bullets, brandName)),
     description_options: descriptions.slice(0, 6).map((row) => ({
       label: String(row?.label || '').slice(0, 40),
       description: String(row?.description || '').slice(0, 2000),
@@ -342,6 +365,7 @@ export function listingToCopy(json, { category, brandName }) {
 }
 
 export function seoSimpleTitle(json) {
+  if (json?.seo_title) return clip(String(json.seo_title), 150);
   const candidates = Array.isArray(json?.candidates) ? json.candidates : [];
   const picked = candidates.find((row) => row?.id && row.id === json.recommended_candidate_id)
     || candidates.find((row) => String(row?.seo_title || '').trim())
@@ -351,24 +375,59 @@ export function seoSimpleTitle(json) {
   return title;
 }
 
-function extractJson(text) {
-  const trimmed = String(text || '').trim();
+export function extractJson(text) {
+  let trimmed = String(text || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
   try {
     return JSON.parse(trimmed);
-  } catch {
-    const start = trimmed.indexOf('{');
-    const end = trimmed.lastIndexOf('}');
-    if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
-    throw new Error('Model did not return JSON.');
+  } catch { /* keep looking */ }
+  const start = trimmed.indexOf('{');
+  if (start < 0) throw new Error('Model did not return JSON.');
+  const slice = trimmed.slice(start);
+  const end = slice.lastIndexOf('}');
+  if (end > 0) {
+    try { return JSON.parse(slice.slice(0, end + 1)); } catch { /* repair */ }
   }
+  return JSON.parse(repairJson(slice));
+}
+
+function repairJson(input) {
+  let text = String(input || '').trim().replace(/,\s*$/, '');
+  const stack = [];
+  let inString = false;
+  let escape = false;
+  for (const ch of text) {
+    if (inString) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') stack.push(ch);
+    else if ((ch === '}' || ch === ']') && stack.length) stack.pop();
+  }
+  if (inString) text += '"';
+  while (stack.length) text += stack.pop() === '{' ? '}' : ']';
+  return text;
+}
+
+export function shapeProductTitle(title, brandName) {
+  const brand = String(brandName || '').trim();
+  let text = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!brand || !text) return text;
+  const escaped = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  text = text.replace(new RegExp(`^(?:${escaped}\\s+)+`, 'i'), `${brand} `);
+  if (!new RegExp(`^${escaped}\\b`, 'i').test(text)) text = `${brand} ${text}`;
+  return text.replace(/\s+/g, ' ').trim();
 }
 
 export function parseModelCopy(text, fallbackCategory) {
   const json = extractJson(text);
-  const chosen = clip(String(json.chosen_title || ''), 80);
-  const description = sanitizeHtml(String(json.description_html || ''));
+  const chosen = shapeProductTitle(json.chosen_title || json.title || (Array.isArray(json.product_titles) ? json.product_titles[0] : ''), '');
+  const rawDescription = json.description_html || json.description || descriptionProse(json);
+  const description = /<[a-z][\s\S]*>/i.test(rawDescription) ? sanitizeHtml(String(rawDescription)) : sanitizeHtml(proseToHtml(rawDescription, [], ''));
   if (!chosen || !description) {
-    throw new Error('Model JSON is missing chosen_title or description_html.');
+    throw new Error('Model JSON is missing a title or a description.');
   }
   const titles = Array.isArray(json.titles) ? json.titles.map((t) => clip(String(t), 80)) : [];
   const tags = Array.isArray(json.tags) ? json.tags.map((t) => String(t).slice(0, 40)).slice(0, 20) : [];
@@ -381,6 +440,16 @@ export function parseModelCopy(text, fallbackCategory) {
     tags,
     category: fallbackCategory,
   };
+}
+
+function readListing(text, options) {
+  const json = extractJson(text);
+  try {
+    return listingToCopy(json, options);
+  } catch (error) {
+    const parsed = parseModelCopy(text, options.category);
+    return { ...parsed, brand_name: options.brandName || '' };
+  }
 }
 
 async function generateWithEndpoint({ url, apiKey, bearer, system, user }) {
@@ -480,9 +549,17 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     errors.push(...(listing.errors || []));
     let parsed;
     try {
-      parsed = listingToCopy(extractJson(listing.text), { category, brandName: bundle.brandName });
-    } catch {
-      parsed = { ...parseModelCopy(listing.text, category), brand_name: bundle.brandName };
+      parsed = readListing(listing.text, { category, brandName: bundle.brandName });
+    } catch (error) {
+      console.error('Listing JSON rejected:', safeModelError(error));
+      const nudged = await callModel({
+        gemini, vertex, model,
+        system: bundle.listing.system,
+        user: `${bundle.listing.user}\n\nReturn ONLY valid JSON. No markdown.`,
+      });
+      tokens += nudged.tokens || 0;
+      listing = nudged;
+      parsed = readListing(listing.text, { category, brandName: bundle.brandName });
     }
     parsed.source = listing.source;
     parsed.brand_context = bundle.contextKey;

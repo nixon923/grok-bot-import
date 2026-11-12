@@ -2,8 +2,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { generateCopy } from '../copy.js';
 import { pickBestCopy } from '../copyRank.js';
-import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork, takeProductName } from '../db.js';
+import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork } from '../db.js';
 import { prepareListingImages } from '../imagePipeline.js';
+import { bytesForToken } from '../media.js';
 import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
 import { publishPricing, quoteOffer } from '../pricing.js';
@@ -77,6 +78,8 @@ function present(row) {
     stages,
     stage_usage: payload.stage_usage || {},
     copy: payload.copy || null,
+    quote: payload.quote || null,
+    images: payload.images || null,
     generated_images: payload.generated_images || [],
     candidate_id: row.candidate_id,
     actor_id: row.actor_id,
@@ -323,7 +326,7 @@ export async function runIntakeJob(db, id, options = {}) {
         if (!store.shopify_domain || !store.access_token) {
           throw new Error('Approved, but Shopify is not connected. Publish was not called.');
         }
-        const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote, scraped: read.scraped, copy: payload.copy, push: options.pushDraft });
+        const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote, scraped: read.scraped, copy: payload.copy, images: payload.generated_images, push: options.pushDraft });
         payload.shopify_product_id = pushed.product_id;
         stage = 'done';
         finished = nowIso();
@@ -346,7 +349,20 @@ export async function runIntakeJob(db, id, options = {}) {
     });
     return getIntakeJob(db, id);
   } catch (error) {
-    mark(db, id, { stage: 'failed', error: error.message || 'Intake failed.', finished_at: nowIso() });
+    const copyFailure = error.stage === 'copy';
+    const current = one(db, 'SELECT payload_json FROM intake_jobs WHERE id = ?', id);
+    let body = {};
+    try { body = JSON.parse(current?.payload_json || '{}'); } catch { body = {}; }
+    if (copyFailure) {
+      body.copy = { source: 'failed', title: '', fallback_reason: error.fallback_reason || error.message };
+      body.failed_stage = 'copy';
+    }
+    mark(db, id, {
+      stage: 'failed',
+      error: copyFailure ? `Copy failed. ${error.fallback_reason || error.message}` : (error.message || 'Intake failed.'),
+      payload_json: JSON.stringify(body),
+      finished_at: nowIso(),
+    });
     return getIntakeJob(db, id);
   } finally {
     running.delete(id);
@@ -356,9 +372,9 @@ export async function runIntakeJob(db, id, options = {}) {
 async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
   const generate = options.generateCopy || generateCopy;
   const brand = readBrand(db, store);
-  const picked = takeProductName(db, store, brand, { category_path: listing.category_path || '', keyword_title: scraped.title || '' });
   const pricing = quote ? { retail: quote.price, currency: store.currency, landed: quote.cogs } : publishPricing({ cost_cny: 0 }, store);
   const copies = [];
+  const failures = [];
   const alternatives = Math.max(1, Math.min(5, Number(store.copy_candidates) || 3));
   for (let index = 0; index < alternatives; index += 1) {
     const next = await generate({
@@ -378,24 +394,36 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       vertex: options.vertex ?? resolveVertex(db),
       model: options.model || resolveModel(db),
       forceStub: options.forceStub === true,
-      brandName: picked.name || store.name,
+      brandName: '',
       alternativeIndex: index,
     });
     copies.push(next);
-    if (next.source === 'stub') break;
+    if (next.source === 'stub') {
+      const reason = next.fallback_reason || 'Copy model returned no usable listing.';
+      console.error('Intake copy alternative failed:', reason);
+      failures.push(reason);
+    }
   }
-  const ranked = pickBestCopy(copies, { candidate: { keyword_title: scraped.title || '' }, store });
-  const chosen = ranked.chosen?.copy || copies[0] || {};
+  const usable = copies.filter((copy) => copy.source !== 'stub');
+  if (!usable.length) {
+    const error = new Error(failures[0] || 'Copy failed.');
+    error.stage = 'copy';
+    error.fallback_reason = failures.join(' | ') || error.message;
+    throw error;
+  }
+  const ranked = pickBestCopy(usable, { candidate: { keyword_title: scraped.title || '' }, store });
+  const chosen = ranked.chosen?.copy || usable[0] || {};
   return {
     tokens: copies.reduce((sum, copy) => sum + (Number(copy.tokens) || 0), 0),
     copy: {
-      title: chosen.chosen_title || scraped.title || '',
+      title: chosen.chosen_title || '',
       description_html: chosen.description_html || '',
       seo_title: chosen.seo_title || '',
       seo_description: chosen.seo_description || '',
       tags: chosen.tags || [],
-      source: chosen.source || 'stub',
-      brand_name: chosen.brand_name || picked.name || store.name,
+      source: chosen.source || '',
+      brand_name: chosen.brand_name || '',
+      fallback_reason: failures.join(' | '),
     },
   };
 }
@@ -434,11 +462,16 @@ export async function runIntakeImages(db, id, options = {}) {
     tokens: (prepared.usage?.input_tokens || 0) + (prepared.usage?.output_tokens || 0),
     credits: prepared.usage?.image_credits || 0,
     urls,
-    summary: { ran: Boolean(kie) && store.generate_images, status: prepared.generation?.status || '', reason: prepared.generation?.reasons?.[0] || prepared.curation?.reason || '' },
+    summary: {
+      ran: (prepared.usage?.image_generations || 0) > 0,
+      status: prepared.generation?.status || '',
+      reason: prepared.generation?.reasons?.[0] || prepared.curation?.reason || '',
+      reasons: prepared.generation?.reasons || [],
+    },
   };
 }
 
-async function publishIntakeDraft(db, { store, candidateId, quote, scraped, copy, push }) {
+async function publishIntakeDraft(db, { store, candidateId, quote, scraped, copy, images = [], push }) {
   const saved = getCandidate(db, candidateId);
   const retail = quote?.price ?? (Number(scraped?.price) || 0);
   const draft = buildProductPayload({
@@ -456,6 +489,17 @@ async function publishIntakeDraft(db, { store, candidateId, quote, scraped, copy
     },
     pricing: { retail, compare_at: quote?.compare_at || null },
   });
+  const dir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data');
+  const uploadFiles = [];
+  for (const url of images || []) {
+    const match = String(url).match(/\/m\/([a-f0-9]{20,64})/);
+    const bytes = match ? bytesForToken(dir, match[1]) : null;
+    if (bytes) uploadFiles.push({ bytes, mime: 'image/jpeg', filename: 'generated.jpg', alt: copy?.title || 'Product' });
+  }
+  if (uploadFiles.length) {
+    delete draft.product.images;
+    draft.uploadFiles = uploadFiles;
+  }
   const send = push || pushDraftProduct;
   return send(store, draft);
 }
@@ -474,13 +518,13 @@ export function listIntake(db, { filter = 'all', actorId = '' } = {}) {
   return { jobs, grouped, needs_you: grouped.needs_you.length };
 }
 
-export async function retryIntake(db, ids) {
+export async function retryIntake(db, ids, options = {}) {
   const out = [];
   for (const id of ids) {
     const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
     if (!row) continue;
     mark(db, id, { stage: 'queued', error: '', finished_at: null });
-    out.push(await runIntakeJob(db, id));
+    out.push(await runIntakeJob(db, id, options));
   }
   return { jobs: out };
 }
@@ -503,6 +547,7 @@ export async function approveIntake(db, ids, options = {}) {
         quote: payload.quote,
         scraped: payload.scraped,
         copy: payload.copy,
+        images: payload.generated_images,
         push: options.pushDraft,
       });
       payload.shopify_product_id = pushed.product_id;

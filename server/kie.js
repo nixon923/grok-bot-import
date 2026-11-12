@@ -59,7 +59,7 @@ export function createKieClient({
   model = process.env.KIE_IMAGE_MODEL || DEFAULT_MODEL,
   fetchImpl = fetch,
   pause = sleep,
-  timeoutMs = 120000,
+  timeoutMs = 180000,
   pollMs = 1500,
   attempts = 3,
   log = defaultLog,

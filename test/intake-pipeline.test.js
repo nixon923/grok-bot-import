@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/db.js';
+import { extractJson, listingToCopy, shapeProductTitle } from '../server/copy.js';
+import { selectListingSet } from '../server/curate.js';
 import { enqueueIntake, runIntakeJob } from '../server/intake/run.js';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -76,6 +78,8 @@ test('intake writes Vertex copy, records tokens, and Kie credits when images are
     assert.equal(job.copy.seo_title, 'Wool coat for women');
     assert.ok(job.tokens_used >= 18);
     assert.equal(job.credits, 4);
+    assert.ok(job.quote?.price > 0);
+    assert.equal(job.images.ran, true);
     assert.equal(job.stage_usage.images.credits, 4);
     assert.ok(job.generated_images.length >= 1);
   } finally {
@@ -112,7 +116,9 @@ test('queue skip, delete, spy stores, and run-images are bot routes', async () =
     const one = await fetch(`${base}/bot/v1/queue/${enqueued.jobs[0].id}`, { headers });
     const job = await one.json();
     assert.equal(one.status, 200);
-    assert.equal(job.job.copy.source, 'stub');
+    assert.equal(job.job.stage, 'failed');
+    assert.match(job.job.error, /Copy failed/);
+    assert.ok(job.job.copy.fallback_reason);
     const stores = await fetch(`${base}/bot/v1/spy/stores`, { headers });
     const listed = await stores.json();
     assert.equal(stores.status, 200);
@@ -130,10 +136,52 @@ test('queue skip, delete, spy stores, and run-images are bot routes', async () =
     assert.equal(saved.settings.auto_approve, true);
     assert.equal(saved.settings.generate_images, true);
     assert.equal(saved.settings.background_key, 'Studio');
+    const finds = await fetch(`${base}/bot/v1/spy/finds`, { headers });
+    assert.equal(finds.status, 200);
+    assert.ok(Array.isArray((await finds.json()).finds));
   } finally {
     server.close();
     db.close();
     if (previous == null) delete process.env.BOT_API_KEY;
     else process.env.BOT_API_KEY = previous;
   }
+});
+
+test('listing parser accepts alternate keys, fences, and a truncated object', () => {
+  const fenced = '```json\n{"title":"Wool Coat","description":"A warm wool coat."}\n```';
+  const parsed = listingToCopy(extractJson(fenced), { category: 'Apparel', brandName: '' });
+  assert.equal(parsed.chosen_title, 'Wool Coat');
+  assert.match(parsed.description_html, /warm wool coat/i);
+  const truncated = extractJson('{"product_titles":["Trailblazer Parka"],"descriptions":[{"description":"Warm shell."');
+  assert.equal(truncated.product_titles[0], 'Trailblazer Parka');
+  assert.equal(shapeProductTitle('LAca LAca Expedition Parka', 'LAca'), 'LAca Expedition Parka');
+  assert.equal(shapeProductTitle('Expedition Hooded Parka', ''), 'Expedition Hooded Parka');
+});
+
+test('a text overlay is kept as the generation reference and left out of the listing set', () => {
+  const only = {
+    id: 'overlay',
+    sha256: 'overlay',
+    sharpness: 0.8,
+    resolution_ok: true,
+    text_overlay: true,
+    watermark: false,
+    collage: false,
+    size_chart: false,
+    banner: false,
+    presentation: 'on-model',
+    background: 'clean',
+    angle: 'front',
+    variant: 'Black',
+  };
+  const set = selectListingSet([only], { cap: 7 });
+  assert.equal(set.kept.length, 0);
+  assert.equal(set.reference_id, 'overlay');
+  assert.match(set.reference.reasons.join(' '), /generation reference/i);
+});
+
+test('queue image update uses SQL string quotes', () => {
+  const source = fs.readFileSync(new URL('../server/app.js', import.meta.url), 'utf8');
+  assert.equal(source.includes('!= ""'), false);
+  assert.match(source, /!= ''/);
 });

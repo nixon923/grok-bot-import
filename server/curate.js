@@ -136,17 +136,32 @@ export function selectListingSet(images, { cap = 7 } = {}) {
     });
   }
 
-  const reference = [...kept].sort(byQuality)[0] || null;
+  let reference = [...kept].sort(byQuality)[0] || null;
   if (reference) {
     const slot = kept.find((item) => item.id === reference.id);
     slot.reference = true;
     slot.reasons = [...slot.reasons, 'Best generation reference: sharpest clean view of this variant.'];
+  } else {
+    const usable = (images || []).filter((image) => !image.size_chart && !image.collage && !image.banner && !image.watermark);
+    const fallback = [...usable].sort(byQuality)[0] || [...(images || [])].sort(byQuality)[0] || null;
+    if (fallback) {
+      const note = fallback.text_overlay
+        ? 'Text overlay is fine as a generation reference. It stays out of the listing set.'
+        : 'Only image left. Kept as the generation reference.';
+      reference = { ...fallback, reference: true, reasons: [note] };
+      const already = dropped.find((item) => item.id === fallback.id);
+      if (already) {
+        already.reference = true;
+        already.reasons = [...(already.reasons || []), note];
+      }
+    }
   }
 
   return {
     kept,
     dropped,
     reference_id: reference?.id || '',
+    reference,
     primary_variant: primary,
     cap: limit,
   };
