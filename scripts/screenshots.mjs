@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { openDatabase } from '../server/db.js';
+import { screenshotFixturesAllowed } from './fixtureGuard.js';
 
 const dataDir = process.env.DATA_DIR;
 const base = process.env.SHOT_BASE || 'http://127.0.0.1:4317';
@@ -245,6 +246,10 @@ function seed(db) {
 
 let storeId = '';
 if (dataDir && process.argv.includes('--seed')) {
+  if (!screenshotFixturesAllowed()) {
+    console.error('Screenshot fixtures were not loaded. They require SCREENSHOT_FIXTURES=1 and NODE_ENV other than production.');
+    process.exit(process.env.NODE_ENV === 'production' ? 1 : 0);
+  }
   const db = openDatabase({ dataDir });
   seed(db);
   storeId = String(db.prepare(`SELECT id FROM spy_stores WHERE cohort != 'own' ORDER BY id LIMIT 1`).get()?.id || '');
