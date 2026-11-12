@@ -1218,3 +1218,17 @@ nav a[aria-current="page"] svg { color: var(--ink); }
 @media (max-width: 860px) {
   .search-btn kbd { display: none; }
 }
+
+/* My Feeds shops */
+.shop-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; margin: 10px 0 14px; }
+.shop-tile { display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, 0.04); color: var(--ink); text-align: left; }
+.shop-tile.on { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.shop-cover { width: 44px; height: 54px; flex: none; border-radius: 6px; overflow: hidden; background: #1c1c1e; display: grid; place-items: center; }
+.shop-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.shop-cover .mono { font: 600 14px/1 Outfit, sans-serif; letter-spacing: 0.06em; color: var(--soft); }
+.shop-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.shop-meta strong { font-size: 13px; font-weight: 560; }
+.shop-meta span { font-size: 11px; color: var(--soft); }
+@media (max-width: 860px) {
+  .shop-row { grid-template-columns: 1fr 1fr; }
+}

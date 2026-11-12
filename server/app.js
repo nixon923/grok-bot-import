@@ -401,8 +401,24 @@ export function createApp(db) {
   const api = express.Router();
   api.use((req, res, next) => requireAdmin(req, res, next));
   api.get('/feeds', (req, res) => {
+    const linked = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
+    if (linked.length < listStores(db).filter((store) => store.feed_domain || store.shopify_domain).length) setOwnStores(db, true);
     res.json(listOwnFeed(db, String(req.query.store || '')));
   });
+  api.post('/feeds/refresh', asyncRoute(async (req, res) => {
+    setOwnStores(db, true);
+    const own = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
+    const results = [];
+    for (const store of own) {
+      try {
+        const done = await enqueueSpyRefresh(db, store.id);
+        results.push({ store: store.own_slug, domain: store.domain, products: done.products, via: done.store?.health_detail || '' });
+      } catch (error) {
+        results.push({ store: store.own_slug, domain: store.domain, error: String(error.message || error).slice(0, 160) });
+      }
+    }
+    res.json({ results, ...listOwnFeed(db, '') });
+  }));
   api.get('/picks', (req, res) => {
     res.json(listPicks(db, { store: String(req.query.store || ''), week: String(req.query.week || '') }));
   });

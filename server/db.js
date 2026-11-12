@@ -314,6 +314,7 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'shopify_token_cache_enc', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_token_expires_at', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_scopes', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'feed_domain', "TEXT NOT NULL DEFAULT ''");
   void addedCogs;
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
@@ -433,6 +434,15 @@ function seed(db) {
   seedSpyWatchlist(db, { getSetting, setSetting, now });
   backfillSpyClasses(db);
   clearStaleCogsTarget(db);
+  seedFeedDomains(db);
+}
+
+// Public storefront for My Feeds when a shop has no Admin connection yet.
+// Adler Bay's storefront is adlerbay.com (products.json is public).
+function seedFeedDomains(db) {
+  if (getSetting(db, 'migration_feed_domains_v1') === 'done') return;
+  run(db, "UPDATE stores SET feed_domain = 'adlerbay.com' WHERE slug = 'adler-bay' AND feed_domain = '' AND shopify_domain = ''");
+  setSetting(db, 'migration_feed_domains_v1', 'done');
 }
 
 // The old default stored 45% (or 37.5% with 20% VAT): the 55% margin rule
@@ -554,6 +564,7 @@ function hydrateStore(row) {
     shopify_client_id: decryptAppSecret(row.shopify_client_id_enc),
     shopify_client_secret: decryptAppSecret(row.shopify_client_secret_enc),
     shopify_scopes: row.shopify_scopes || '',
+    feed_domain: row.feed_domain || '',
     shipping_local: row.shipping_local,
     duty_pct: row.duty_pct,
     vat_pct: row.vat_pct,

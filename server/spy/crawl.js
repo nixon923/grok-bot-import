@@ -204,7 +204,7 @@ export async function crawlStore(store, options = {}) {
   });
 }
 
-function decorate(product, store) {
+export function decorate(product, store) {
   const listing = classifyListing({
     title: product.title,
     productType: product.product_type,

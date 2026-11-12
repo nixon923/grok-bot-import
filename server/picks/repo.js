@@ -360,12 +360,22 @@ export function reassignPick(db, id, storeSlug) {
 }
 
 export function listOwnFeed(db, slug) {
-  const shops = listStores(db).map((store) => ({
-    slug: store.slug,
-    name: store.name,
-    domain: store.shopify_domain || '',
-    market: store.market,
-  }));
+  const own = rows(db, `SELECT s.id, s.domain, s.own_slug, s.health, s.health_detail, s.last_fetch_at,
+      (SELECT COUNT(*) FROM spy_products p WHERE p.store_id = s.id AND p.status != 'skipped') AS products
+    FROM spy_stores s WHERE s.cohort = 'own' AND s.enabled = 1`);
+  const shops = listStores(db).map((store) => {
+    const feed = own.find((row) => row.own_slug === store.slug) || null;
+    return {
+      slug: store.slug,
+      name: store.name,
+      domain: feed?.domain || store.feed_domain || store.shopify_domain || '',
+      market: store.market,
+      spy_store_id: feed?.id || null,
+      products: feed?.products || 0,
+      health: feed?.health || '',
+      last_fetch_at: feed?.last_fetch_at || '',
+    };
+  });
   const where = [`s.cohort = 'own'`];
   const params = [];
   if (slug) {

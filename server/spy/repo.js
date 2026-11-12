@@ -5,6 +5,8 @@ import sharp from 'sharp';
 import { putCandidate, listStores } from '../db.js';
 import { dataDirectory } from '../media.js';
 import { crawlPool, crawlStore, spyLimits } from './crawl.js';
+import { crawlOwnAdmin } from './ownAdmin.js';
+import { shopifyConfigured } from '../shopifyAuth.js';
 import { normalizeDomain } from './parse.js';
 import { CLASSIFIER_VERSION, imageFilename, sameProduct, titleSignature } from './signals.js';
 import { canonicalSupplierUrl } from '../supplier.js';
@@ -74,9 +76,10 @@ export function setOwnStores(db, enabled) {
     return listSpyStores(db).filter((store) => store.cohort === 'own');
   }
   for (const shop of listStores(db)) {
-    if (!shop.shopify_domain) continue;
+    const source = shop.feed_domain || shop.shopify_domain;
+    if (!source) continue;
     let domain;
-    try { domain = normalizeDomain(shop.shopify_domain); } catch { continue; }
+    try { domain = normalizeDomain(source); } catch { continue; }
     addSpyStores(db, [{
       domain,
       name: shop.name,
@@ -104,7 +107,13 @@ export async function refreshSpyStore(db, storeId, options = {}) {
   const store = getSpyStore(db, storeId);
   if (!store) throw new Error('Spy store not found.');
   const previous = previousSnapshot(db, store.id);
-  const result = await crawlStore(store, { ...options, previous, priceSignals: options.priceSignals === true });
+  const ownShop = store.cohort === 'own' && store.own_slug
+    ? listStores(db).find((shop) => shop.slug === store.own_slug)
+    : null;
+  const viaAdmin = ownShop && !options.publicOnly && shopifyConfigured(ownShop);
+  const result = viaAdmin
+    ? await crawlOwnAdmin(db, store, ownShop, { fetchImpl: options.adminFetch || options.fetchImpl })
+    : await crawlStore(store, { ...options, previous, priceSignals: options.priceSignals === true });
   const stamp = nowIso();
   const run = db.prepare(
     `INSERT INTO spy_runs (store_id, started_at, finished_at, health, best_sellers, request_count, duration_ms, error)
