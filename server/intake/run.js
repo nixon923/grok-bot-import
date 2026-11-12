@@ -61,7 +61,87 @@ export function actorFromBearer(db, token, botKey) {
   return { kind: 'plugin', id: row.id, name: row.name };
 }
 
-function present(row) {
+const SIZE_RE = /^(xxs|xs|s|m|l|xl|xxl|xxxl|[2-6]xl|one size|os|free( size)?|\d{1,3}(\.\d)?|(eu|uk|us)\s?\d{1,2}(\.\d)?|\d{2}\/\d{2}|w\d{2}(\s?l\d{2})?)$/i;
+
+function looksLikeSize(value) {
+  return SIZE_RE.test(String(value || '').trim());
+}
+
+function pushUnique(list, value) {
+  const text = String(value || '').trim();
+  if (text && !list.includes(text)) list.push(text);
+}
+
+// Colors, sizes, and fully out-of-stock options from the cleaned listing
+// variants first, then the raw supplier variant names ("Black / M").
+export function variantFacets(payload = {}) {
+  const colors = [];
+  const sizes = [];
+  for (const item of Array.isArray(payload.colors) ? payload.colors : []) pushUnique(colors, item?.name || item);
+  for (const item of Array.isArray(payload.sizes) ? payload.sizes : []) pushUnique(sizes, item);
+  const cleaned = Array.isArray(payload.copy?.variants) ? payload.copy.variants : [];
+  for (const item of cleaned) {
+    pushUnique(colors, item?.color);
+    pushUnique(sizes, item?.size);
+  }
+  const stock = new Map();
+  for (const variant of payload.scraped?.variants || []) {
+    const parts = String(variant?.name || '').split('/').map((part) => part.trim()).filter(Boolean);
+    let color = '';
+    let size = '';
+    if (parts.length >= 2) [color, size] = parts;
+    else if (parts.length === 1) {
+      if (looksLikeSize(parts[0])) size = parts[0];
+      else color = parts[0];
+    }
+    if (!cleaned.length) {
+      pushUnique(colors, color);
+      pushUnique(sizes, size);
+    }
+    if (size) {
+      const entry = stock.get(size) || { any: false };
+      if (variant.stock !== 0) entry.any = true;
+      stock.set(size, entry);
+    }
+  }
+  const oos = Array.isArray(payload.oos) && payload.oos.length
+    ? payload.oos
+    : [...stock.entries()].filter(([, entry]) => !entry.any).map(([size]) => size);
+  return { colors, sizes, oos };
+}
+
+// One size chart shape for the panel: an array of row objects.
+export function sizeChartRows(payload = {}) {
+  const sources = [payload.size_chart, payload.copy?.size_chart_cm, payload.scraped?.size_table];
+  for (const source of sources) {
+    const rowsIn = Array.isArray(source) ? source : (Array.isArray(source?.rows) ? source.rows : null);
+    if (!rowsIn?.length) continue;
+    if (Array.isArray(rowsIn[0])) {
+      const [head, ...body] = rowsIn;
+      const keys = head.map((cell, index) => String(cell || `col${index + 1}`));
+      const out = body.filter((row) => Array.isArray(row)).map((row) => Object.fromEntries(keys.map((key, index) => [key, row[index] ?? ''])));
+      if (out.length) return out;
+      continue;
+    }
+    const out = rowsIn.filter((row) => row && typeof row === 'object' && Object.keys(row).length);
+    if (out.length) return out;
+  }
+  return [];
+}
+
+function shopifyAdminUrl(payload, domain) {
+  if (payload.shopify_admin_url) return payload.shopify_admin_url;
+  if (!payload.shopify_product_id || !domain) return '';
+  return `https://${domain}/admin/products/${payload.shopify_product_id}`;
+}
+
+function shopDomains(db) {
+  const map = {};
+  for (const store of listStores(db)) map[store.slug] = String(store.shopify_domain || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  return map;
+}
+
+function present(row, domains = {}) {
   let stages = {};
   let payload = {};
   try { stages = JSON.parse(row.stage_ms_json || '{}'); } catch { stages = {}; }
@@ -83,10 +163,11 @@ function present(row) {
     quote: payload.quote || null,
     images: payload.images || null,
     generated_images: payload.generated_images || [],
-    colors: payload.colors || [],
-    sizes: payload.sizes || [],
-    oos: payload.oos || [],
-    size_chart: payload.size_chart || [],
+    ...variantFacets(payload),
+    size_chart: sizeChartRows(payload),
+    shopify_product_id: payload.shopify_product_id ? String(payload.shopify_product_id) : '',
+    admin_url: shopifyAdminUrl(payload, domains[row.store_slug]),
+    shopify_status: payload.shopify_product_id ? (payload.shopify_status || 'draft') : '',
     candidate_id: row.candidate_id,
     actor_id: row.actor_id,
     created_at: row.created_at,
@@ -98,7 +179,7 @@ function present(row) {
 
 export function getIntakeJob(db, id) {
   const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
-  return row ? present(row) : null;
+  return row ? present(row, shopDomains(db)) : null;
 }
 
 function assignStores(stores, department) {
@@ -133,7 +214,7 @@ export function enqueueIntake(db, body, actor = { kind: 'bot', id: 'bot' }, opti
   for (const store of targets) {
     const existing = one(db, 'SELECT * FROM intake_jobs WHERE url_key = ? AND store_slug = ?', normalized.key, store.slug);
     if (existing) {
-      jobs.push({ ...present(existing), deduped: true });
+      jobs.push({ ...present(existing, shopDomains(db)), deduped: true });
       continue;
     }
     const id = `q_${randomBytes(8).toString('hex')}`;
@@ -394,6 +475,8 @@ export async function runIntakeJob(db, id, options = {}) {
         }
         const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote: payload.quote, scraped: read.scraped, copy: payload.copy, images: payload.generated_images, push: options.pushDraft });
         payload.shopify_product_id = pushed.product_id;
+        payload.shopify_admin_url = pushed.admin_url || '';
+        payload.shopify_status = 'draft';
         stage = 'done';
         finished = nowIso();
       } catch (publishError) {
@@ -632,7 +715,8 @@ async function publishIntakeDraft(db, { store, candidateId, quote, scraped, copy
 }
 
 export function listIntake(db, { filter = 'all', actorId = '' } = {}) {
-  const all = rows(db, 'SELECT * FROM intake_jobs ORDER BY updated_at DESC LIMIT 300').map(present).filter((job) => job.stage !== 'skipped');
+  const domains = shopDomains(db);
+  const all = rows(db, 'SELECT * FROM intake_jobs ORDER BY updated_at DESC LIMIT 300').map((row) => present(row, domains)).filter((job) => job.stage !== 'skipped');
   const today = nowIso().slice(0, 10);
   const grouped = {
     in_progress: all.filter((job) => ['queued', 'reading', 'cleaning', 'pricing', 'images', 'publishing'].includes(job.stage)),
@@ -704,6 +788,8 @@ export async function approveIntake(db, ids, options = {}) {
         push: options.pushDraft,
       });
       payload.shopify_product_id = pushed.product_id;
+      payload.shopify_admin_url = pushed.admin_url || '';
+      payload.shopify_status = 'draft';
       db.prepare(`UPDATE candidates SET status = 'published', updated_at = ? WHERE id = ?`).run(nowIso(), row.candidate_id);
       mark(db, id, { stage: 'done', error: '', payload_json: JSON.stringify(payload), finished_at: nowIso() });
     } catch (error) {

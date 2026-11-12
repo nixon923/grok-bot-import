@@ -11,6 +11,19 @@ const SWATCH = {
   cream: '#f3efe6',
   brown: '#6b4226',
   blue: '#3d5a80',
+  white: '#f5f5f2',
+  grey: '#8a8a8e',
+  gray: '#8a8a8e',
+  charcoal: '#3a3a3e',
+  beige: '#d8c8a8',
+  camel: '#b5884f',
+  red: '#9b2c2c',
+  burgundy: '#5e1f2b',
+  wine: '#5e1f2b',
+  green: '#3f5a3c',
+  pink: '#e3b5bd',
+  apricot: '#f0b48a',
+  coffee: '#5a3e2b',
 };
 
 export function ProductPanel({ product, onClose, onPrev, onNext }) {
