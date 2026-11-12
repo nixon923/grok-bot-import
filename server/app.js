@@ -3,8 +3,10 @@ import path from 'node:path';
 import { dataDirectory, readMediaFile } from './media.js';
 import {
   addSpyFind,
+  addSpyFinds,
   addSpyStores,
   addSpySupplier,
+  addSpySuppliers,
   approveSpyProduct,
   enqueueSpyRefresh,
   importSpyFind,
@@ -232,10 +234,25 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
+  bot.get('/spy/suppliers', (_req, res) => {
+    res.json({ suppliers: listSpySuppliers(db) });
+  });
+  bot.post('/spy/suppliers', (req, res) => {
+    try {
+      const body = req.body;
+      const many = Array.isArray(body) || Array.isArray(body?.suppliers);
+      const suppliers = addSpySuppliers(db, many ? (Array.isArray(body) ? body : body.suppliers) : body);
+      res.status(201).json({ suppliers });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
   bot.post('/spy/finds', (req, res) => {
     try {
-      const find = addSpyFind(db, req.body || {});
-      res.status(201).json({ find });
+      const body = req.body || {};
+      const many = Array.isArray(body) || Array.isArray(body.finds);
+      const finds = addSpyFinds(db, many ? (Array.isArray(body) ? body : body.finds) : body);
+      res.status(201).json(many ? { finds } : { find: finds[0], finds });
     } catch (error) {
       knownError(res, error);
     }

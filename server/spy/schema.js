@@ -122,6 +122,19 @@ export function ensureSpySchema(db) {
   ensureColumn(db, 'spy_products', 'class_confidence', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_version', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn(db, 'spy_products', 'class_manual', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn(db, 'spy_suppliers', 'category', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_finds', 'sort_source', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_finds', 'sales_30d', 'REAL');
+  ensureColumn(db, 'spy_finds', 'variant_map_json', `TEXT NOT NULL DEFAULT '{}'`);
+  ensureColumn(db, 'spy_finds', 'variant_stock_json', `TEXT NOT NULL DEFAULT '[]'`);
+  ensureColumn(db, 'spy_finds', 'size_chart_image_url', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_finds', 'size_table_json', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_finds', 'sizing_ok', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'spy_finds', 'sizing_note', `TEXT NOT NULL DEFAULT ''`);
+  ensureColumn(db, 'spy_finds', 'min_order', 'INTEGER');
+  ensureColumn(db, 'spy_finds', 'ship_hours', 'INTEGER');
+  ensureColumn(db, 'spy_finds', 'tokens_used', 'INTEGER');
+  ensureColumn(db, 'spy_finds', 'notes', `TEXT NOT NULL DEFAULT ''`);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_spy_products_class ON spy_products(class_season, class_department, status);
     CREATE INDEX IF NOT EXISTS idx_spy_products_created ON spy_products(created_at_shop);

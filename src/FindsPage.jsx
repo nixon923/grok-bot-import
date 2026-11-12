@@ -70,6 +70,7 @@ export function FindsPage() {
                       : <span className="ph" />}
                   </span>
                   <span className="prices">
+                    {find.sizing_ok ? <Ruler /> : null}
                     <span>COGS {money(find.cogs, find.currency)}</span>
                     <span>→ {money(find.suggested_price, find.currency)}</span>
                   </span>
@@ -151,6 +152,14 @@ export function FindsPage() {
         ) : null}
       </div>
     </div>
+  );
+}
+
+function Ruler() {
+  return (
+    <svg className="ruler" viewBox="0 0 16 16" width="12" height="12" aria-label="Sizing checked" role="img">
+      <path fill="none" stroke="currentColor" strokeWidth="1.4" d="M2 11.5h12M3.5 11.5v-2M6 11.5v-3M8.5 11.5v-2M11 11.5v-3M13.5 11.5v-2" />
+    </svg>
   );
 }
 

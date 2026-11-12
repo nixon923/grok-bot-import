@@ -69,6 +69,34 @@ curl -s ${base}/bot/v1/stores \\
   }'</pre>
   <p>Response includes <code>id</code>, <code>status: "candidate"</code>, and <code>store</code>. The same <code>supplier_url</code> and <code>store</code> returns the existing candidate with <code>idempotent: true</code> instead of a second row. 1688 offer links are canonicalized, so tracking parameters do not create duplicates. <code>margin_pct</code> defaults to 55 and is capped at 90. At most three variant options. Optional <code>category</code> overrides the shop default for that product (useful for a cushion in a fashion shop). Optional <code>competitor_url</code>, <code>competitor_price</code>, <code>category_path</code> (such as <code>WOMEN&gt;CLOTHING</code>), <code>week</code>, <code>generate_images</code>, <code>background</code>, and <code>variant_stock</code> are stored when you send them. A variant with <code>qty: 0</code> or <code>oos: true</code> is left off the Shopify draft. If every variant is out of stock, the job fails and nothing is created. In-stock variants are created with tracked inventory, 300 unless that shop’s Settings quantity says otherwise.</p>
 
+  <h2>Weekly 1688 suppliers and finds</h2>
+  <p>Add the shop first. The same host is one supplier. Then post finds, one object or an array of up to 200. The same 1688 offer URL, including tracking parameters, updates that one row. <code>sales_30d</code> is supplier-reported, not measured by us. Import copies <code>variant_map</code>, in-stock <code>variant_stock</code>, the size chart URL, and <code>size_table</code> onto the candidate.</p>
+  <pre>curl -s -X POST ${base}/bot/v1/spy/finds \\
+  -H "Authorization: Bearer $BOT_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "offer_url": "https://detail.1688.com/offer/7123456789.html?spm=a.b",
+    "supplier_ref": "shop123.1688.com",
+    "image_url": "https://cbu01.alicdn.com/img/coat.jpg",
+    "price_cny": 48,
+    "title": "Women's wool coat",
+    "season": "winter",
+    "department": "women",
+    "sort_source": "sales",
+    "sales_30d": 1200,
+    "variant_map": {"Color": ["Black", "Camel"], "Size": ["S", "M"]},
+    "variant_stock": [
+      {"options": {"Color": "Black", "Size": "S"}, "qty": 20},
+      {"options": {"Color": "Black", "Size": "M"}, "qty": 0}
+    ],
+    "size_chart_image_url": "https://cbu01.alicdn.com/img/chart.jpg",
+    "size_table": {"unit": "cm", "rows": [{"size": "S", "chest": 96, "length": 68}]},
+    "sizing_ok": true,
+    "min_order": 2,
+    "ship_hours": 48,
+    "tokens_used": 900
+  }'</pre>
+
   <h2>From a URL only</h2>
   <p>When a bot has a supplier link and maybe a keyword, it does not need a browser extension. The desk fetches the page once, caches the extract, and reuses it for every shop.</p>
   <pre>curl -s -X POST ${base}/bot/v1/candidates/from-url \\

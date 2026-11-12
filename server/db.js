@@ -295,6 +295,7 @@ function migrate(db) {
   ensureColumn(db, 'candidates', 'curation_json', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'candidates', 'generation_json', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'candidates', 'copy_options_json', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'candidates', 'size_table_json', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'listing_image_cap', 'INTEGER NOT NULL DEFAULT 7');
   ensureColumn(db, 'stores', 'copy_candidates', 'INTEGER NOT NULL DEFAULT 3');
   const addedCogs = ensureColumn(db, 'stores', 'cogs_target_pct', 'REAL NOT NULL DEFAULT 0');
@@ -974,6 +975,7 @@ function hydrateCandidate(row) {
     curation: parseJson(row.curation_json, null),
     generation: parseJson(row.generation_json, null),
     copy_options: parseJson(row.copy_options_json, null),
+    size_table: parseJson(row.size_table_json, null),
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,

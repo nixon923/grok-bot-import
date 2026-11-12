@@ -7,6 +7,8 @@ import { dataDirectory } from '../media.js';
 import { crawlPool, crawlStore, spyLimits } from './crawl.js';
 import { normalizeDomain } from './parse.js';
 import { CLASSIFIER_VERSION, imageFilename, sameProduct, titleSignature } from './signals.js';
+import { canonicalSupplierUrl } from '../supplier.js';
+import { cleanVariantMap, cleanVariantStock } from '../validate.js';
 
 function nowIso() {
   return new Date().toISOString();
@@ -600,12 +602,36 @@ export function addSpySupplier(db, input = {}) {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Supplier shop URL must be http or https.');
   const shop = `${url.origin}${url.pathname}`.replace(/\/$/, '') || url.origin;
   const host = url.hostname.replace(/^www\./, '').toLowerCase();
-  const note = String(input.note || '').slice(0, 500);
+  const note = input.note == null ? null : String(input.note).slice(0, 500);
+  const category = input.category == null ? null : String(input.category).slice(0, 80);
+  const existing = one(db, 'SELECT * FROM spy_suppliers WHERE host = ?', host);
+  if (existing) {
+    db.prepare('UPDATE spy_suppliers SET note = ?, category = ? WHERE id = ?').run(
+      note == null ? existing.note : note,
+      category == null ? existing.category || '' : category,
+      existing.id,
+    );
+    return { ...one(db, 'SELECT * FROM spy_suppliers WHERE id = ?', existing.id), created: false };
+  }
   db.prepare(
-    `INSERT INTO spy_suppliers (shop_url, host, note, created_at) VALUES (?, ?, ?, ?)
-     ON CONFLICT(shop_url) DO UPDATE SET note = excluded.note, host = excluded.host`,
-  ).run(shop, host, note, nowIso());
-  return one(db, 'SELECT * FROM spy_suppliers WHERE shop_url = ?', shop);
+    `INSERT INTO spy_suppliers (shop_url, host, note, category, created_at) VALUES (?, ?, ?, ?, ?)`,
+  ).run(shop, host, note || '', category || '', nowIso());
+  return { ...one(db, 'SELECT * FROM spy_suppliers WHERE host = ?', host), created: true };
+}
+
+export function addSpySuppliers(db, inputs) {
+  const list = Array.isArray(inputs) ? inputs : [inputs];
+  if (!list.length) throw new Error('Send a shop_url or an array of suppliers.');
+  if (list.length > 200) throw new Error('At most 200 suppliers per request.');
+  db.exec('BEGIN');
+  try {
+    const suppliers = list.map((input) => addSpySupplier(db, input || {}));
+    db.exec('COMMIT');
+    return suppliers;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function removeSpySupplier(db, id) {
@@ -650,29 +676,116 @@ function classFromFind(input) {
   };
 }
 
+function jsonOr(value, fallback) {
+  if (value == null || value === '') return fallback;
+  if (typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return fallback; }
+  }
+  return value;
+}
+
+function cleanSizeTable(input) {
+  if (input == null || input === '') return null;
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Error('size_table must be an object.');
+  const unitRaw = String(input.unit || 'cm').toLowerCase();
+  const unit = unitRaw === 'inch' || unitRaw === 'inches' ? 'in' : unitRaw;
+  if (unit !== 'cm' && unit !== 'in') throw new Error('size_table.unit must be cm or in.');
+  if (!Array.isArray(input.rows)) throw new Error('size_table.rows must be an array.');
+  if (input.rows.length > 40) throw new Error('size_table.rows supports at most 40 sizes.');
+  const rows = input.rows.map((row, index) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error(`size_table.rows[${index}] must be an object.`);
+    const out = {};
+    for (const [key, value] of Object.entries(row)) {
+      const name = String(key).trim().slice(0, 24);
+      if (!name) continue;
+      out[name] = typeof value === 'number' && Number.isFinite(value) ? value : String(value ?? '').slice(0, 40);
+    }
+    return out;
+  });
+  return { unit, rows };
+}
+
+function optionalUrl(value, label) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  let url;
+  try { url = new URL(raw); } catch { throw new Error(`${label} is not a valid URL.`); }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`${label} must be http or https.`);
+  return raw.slice(0, 2000);
+}
+
+function presentFind(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    supplier_id: row.supplier_id,
+    offer_url: row.offer_url,
+    image_url: row.image_url,
+    price_cny: row.price_cny,
+    title: row.title,
+    season: row.season,
+    department: row.department,
+    confidence: row.confidence,
+    supplier_ref: row.supplier_ref,
+    status: row.status,
+    candidate_id: row.candidate_id,
+    created_at: row.created_at,
+    shop_url: row.shop_url,
+    host: row.host,
+    note: row.note,
+    sort_source: row.sort_source || '',
+    sales_30d: row.sales_30d,
+    sales_30d_label: 'supplier-reported',
+    variant_map: jsonOr(row.variant_map_json, {}),
+    variant_stock: jsonOr(row.variant_stock_json, []),
+    size_chart_image_url: row.size_chart_image_url || '',
+    size_table: jsonOr(row.size_table_json, null),
+    sizing_ok: Boolean(row.sizing_ok),
+    sizing_note: row.sizing_note || '',
+    min_order: row.min_order,
+    ship_hours: row.ship_hours,
+    tokens_used: row.tokens_used,
+    notes: row.notes || '',
+  };
+}
+
 export function addSpyFind(db, input = {}) {
-  let offer;
-  try { offer = new URL(String(input.offer_url || input.supplier_offer_url || '').trim()); } catch {
+  if (!String(input.supplier_ref || '').trim()) throw new Error('supplier_ref is required.');
+  let offerUrl;
+  try { offerUrl = canonicalSupplierUrl(input.offer_url || input.supplier_offer_url || ''); } catch {
     throw new Error('Offer URL is not a valid URL.');
   }
-  if (offer.protocol !== 'https:' && offer.protocol !== 'http:') throw new Error('Offer URL must be http or https.');
-  const imageRaw = String(input.image_url || '').trim();
-  if (imageRaw) {
-    let image;
-    try { image = new URL(imageRaw); } catch { throw new Error('Image URL is not a valid URL.'); }
-    if (image.protocol !== 'https:' && image.protocol !== 'http:') throw new Error('Image URL must be http or https.');
-  }
-  const supplier = resolveSupplier(db, { supplier_ref: input.supplier_ref, offer_url: offer.toString() });
+  const imageRaw = optionalUrl(input.image_url, 'Image URL');
+  const chartRaw = optionalUrl(input.size_chart_image_url, 'size_chart_image_url');
+  const supplier = resolveSupplier(db, { supplier_ref: input.supplier_ref, offer_url: offerUrl });
   if (!supplier) throw new Error('Find must belong to a saved supplier. Add the shop first, then pass its id or host as supplier_ref.');
   const listing = classFromFind(input);
   const price = input.price_cny == null || input.price_cny === '' ? null : Number(input.price_cny);
   if (price != null && !Number.isFinite(price)) throw new Error('price_cny must be a number.');
+  const sales = input.sales_30d == null || input.sales_30d === '' ? null : Number(input.sales_30d);
+  if (sales != null && !Number.isFinite(sales)) throw new Error('sales_30d must be a number. It is supplier-reported.');
+  const sort = String(input.sort_source || '').toLowerCase();
+  if (sort && !['comprehensive', 'sales', 'newest'].includes(sort)) {
+    throw new Error('sort_source must be comprehensive, sales, or newest.');
+  }
+  const variantMap = cleanVariantMap(input.variant_map);
+  const variantStock = cleanVariantStock(input.variant_stock);
+  const sizeTable = cleanSizeTable(input.size_table);
+  const minOrder = input.min_order == null || input.min_order === '' ? null : Math.round(Number(input.min_order));
+  if (minOrder != null && !Number.isFinite(minOrder)) throw new Error('min_order must be a number.');
+  const shipHours = input.ship_hours == null || input.ship_hours === '' ? null : Math.round(Number(input.ship_hours));
+  if (shipHours != null && !Number.isFinite(shipHours)) throw new Error('ship_hours must be a number.');
+  const tokens = input.tokens_used == null || input.tokens_used === '' ? null : Math.round(Number(input.tokens_used));
+  if (tokens != null && !Number.isFinite(tokens)) throw new Error('tokens_used must be an integer.');
   const title = String(input.title || '').slice(0, 300);
-  const ref = String(input.supplier_ref || supplier.host).slice(0, 200);
+  const ref = String(input.supplier_ref).slice(0, 200);
+  const sizingOk = input.sizing_ok === true || input.sizing_ok === 1 || input.sizing_ok === '1' || input.sizing_ok === 'true';
   db.prepare(
     `INSERT INTO spy_finds (
-      supplier_id, offer_url, image_url, price_cny, title, season, department, confidence, supplier_ref, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
+      supplier_id, offer_url, image_url, price_cny, title, season, department, confidence, supplier_ref, status, created_at,
+      sort_source, sales_30d, variant_map_json, variant_stock_json, size_chart_image_url, size_table_json,
+      sizing_ok, sizing_note, min_order, ship_hours, tokens_used, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(offer_url) DO UPDATE SET
       image_url = excluded.image_url,
       price_cny = excluded.price_cny,
@@ -680,15 +793,65 @@ export function addSpyFind(db, input = {}) {
       season = excluded.season,
       department = excluded.department,
       confidence = excluded.confidence,
-      supplier_ref = excluded.supplier_ref`,
-  ).run(supplier.id, offer.toString(), imageRaw, price, title, listing.season, listing.department, listing.confidence, ref, nowIso());
-  return one(
+      supplier_ref = excluded.supplier_ref,
+      sort_source = excluded.sort_source,
+      sales_30d = excluded.sales_30d,
+      variant_map_json = excluded.variant_map_json,
+      variant_stock_json = excluded.variant_stock_json,
+      size_chart_image_url = excluded.size_chart_image_url,
+      size_table_json = excluded.size_table_json,
+      sizing_ok = excluded.sizing_ok,
+      sizing_note = excluded.sizing_note,
+      min_order = excluded.min_order,
+      ship_hours = excluded.ship_hours,
+      tokens_used = excluded.tokens_used,
+      notes = excluded.notes`,
+  ).run(
+    supplier.id,
+    offerUrl,
+    imageRaw,
+    price,
+    title,
+    listing.season,
+    listing.department,
+    listing.confidence,
+    ref,
+    nowIso(),
+    sort,
+    sales,
+    JSON.stringify(variantMap),
+    JSON.stringify(variantStock),
+    chartRaw,
+    sizeTable ? JSON.stringify(sizeTable) : '',
+    sizingOk ? 1 : 0,
+    String(input.sizing_note || '').slice(0, 500),
+    minOrder,
+    shipHours,
+    tokens,
+    String(input.notes || '').slice(0, 1000),
+  );
+  return presentFind(one(
     db,
     `SELECT f.*, s.shop_url, s.host, s.note
      FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
      WHERE f.offer_url = ?`,
-    offer.toString(),
-  );
+    offerUrl,
+  ));
+}
+
+export function addSpyFinds(db, inputs) {
+  const list = Array.isArray(inputs) ? inputs : [inputs];
+  if (!list.length) throw new Error('Send an offer_url or an array of finds.');
+  if (list.length > 200) throw new Error('At most 200 finds per request.');
+  db.exec('BEGIN');
+  try {
+    const finds = list.map((input) => addSpyFind(db, input || {}));
+    db.exec('COMMIT');
+    return finds;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function listSpyFinds(db) {
@@ -698,7 +861,7 @@ export function listSpyFinds(db) {
      FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
      ORDER BY f.created_at DESC, f.id DESC
      LIMIT 200`,
-  );
+  ).map(presentFind);
 }
 
 export function importSpyFind(db, id, shopSlug) {
@@ -711,6 +874,15 @@ export function importSpyFind(db, id, shopSlug) {
   const shop = listStores(db).find((store) => store.slug === shopSlug);
   if (!shop) throw new Error(`Unknown shop "${shopSlug}".`);
   const path = find.department === 'women' ? 'WOMEN>CLOTHING' : find.department === 'men' ? 'MEN>CLOTHING' : find.department === 'home' ? 'MISC>ALL' : '';
+  const variantMap = cleanVariantMap(jsonOr(find.variant_map_json, {}));
+  const variantStock = cleanVariantStock(jsonOr(find.variant_stock_json, [])).filter((row) => !row.oos && row.qty !== 0);
+  const sizeTable = jsonOr(find.size_table_json, null);
+  const noteBits = [
+    `Weekly 1688 find from ${find.shop_url}.`,
+    find.note ? find.note : '',
+    find.notes || '',
+    find.sizing_note || '',
+  ].filter(Boolean);
   const { candidate, created } = putCandidate(db, {
     store: shop.slug,
     supplier_url: find.offer_url,
@@ -719,13 +891,13 @@ export function importSpyFind(db, id, shopSlug) {
     cost_cny: find.price_cny || 0,
     cost_currency: 'CNY',
     keyword_title: (find.title || '1688 find').slice(0, 300),
-    variant_map: {},
-    size_chart_url: '',
+    variant_map: variantMap,
+    size_chart_url: find.size_chart_image_url || '',
     aspect_ratio: '4:5',
     margin_pct: 55,
     keyword_volume: null,
     trend_score: null,
-    notes: `Weekly 1688 find from ${find.shop_url}.${find.note ? ` ${find.note}` : ''}`,
+    notes: noteBits.join(' '),
     category: find.department === 'home' ? 'Home' : 'Apparel',
     competitor_url: '',
     competitor_price: null,
@@ -733,8 +905,11 @@ export function importSpyFind(db, id, shopSlug) {
     week_tag: isoWeek(new Date()),
     generate_images: false,
     background_key: '',
-    variant_stock: [],
+    variant_stock: variantStock,
   });
+  if (sizeTable) {
+    db.prepare('UPDATE candidates SET size_table_json = ? WHERE id = ?').run(JSON.stringify(sizeTable), candidate.id);
+  }
   db.prepare(`UPDATE spy_finds SET status = 'imported', candidate_id = ? WHERE id = ?`).run(candidate.id, find.id);
   return { candidate, created, find_id: find.id };
 }
