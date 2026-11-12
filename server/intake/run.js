@@ -141,6 +141,24 @@ function shopDomains(db) {
   return map;
 }
 
+// Approve only ever creates a Shopify draft. Never call that published.
+export function statusLabel(stage, payload = {}) {
+  if (stage === 'done' && payload.shopify_product_id) return (payload.shopify_status || 'draft') === 'active' ? 'Live in Shopify' : 'Draft in Shopify';
+  const labels = {
+    queued: 'Queued',
+    reading: 'Reading',
+    cleaning: 'Cleaning',
+    pricing: 'Pricing',
+    images: 'Writing',
+    ready_for_review: needsCost(payload.quote) ? 'Needs cost' : 'Ready',
+    publishing: 'Sending draft',
+    failed: 'Failed',
+    skipped: 'Skipped',
+    done: 'Draft in Shopify',
+  };
+  return labels[stage] || stage;
+}
+
 function present(row, domains = {}) {
   let stages = {};
   let payload = {};
@@ -168,6 +186,7 @@ function present(row, domains = {}) {
     shopify_product_id: payload.shopify_product_id ? String(payload.shopify_product_id) : '',
     admin_url: shopifyAdminUrl(payload, domains[row.store_slug]),
     shopify_status: payload.shopify_product_id ? (payload.shopify_status || 'draft') : '',
+    status_label: statusLabel(row.stage, payload),
     candidate_id: row.candidate_id,
     actor_id: row.actor_id,
     created_at: row.created_at,
@@ -790,7 +809,7 @@ export async function approveIntake(db, ids, options = {}) {
       payload.shopify_product_id = pushed.product_id;
       payload.shopify_admin_url = pushed.admin_url || '';
       payload.shopify_status = 'draft';
-      db.prepare(`UPDATE candidates SET status = 'published', updated_at = ? WHERE id = ?`).run(nowIso(), row.candidate_id);
+      db.prepare(`UPDATE candidates SET status = 'published', updated_at = ? WHERE id = ?`).run(nowIso(), row.candidate_id); // candidate status enum; the job label says Draft in Shopify
       mark(db, id, { stage: 'done', error: '', payload_json: JSON.stringify(payload), finished_at: nowIso() });
     } catch (error) {
       mark(db, id, { stage: 'failed', error: error.message || 'Publish failed.', finished_at: nowIso() });

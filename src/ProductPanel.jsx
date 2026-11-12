@@ -122,6 +122,12 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
           <span>BEROAS {quote.beroas ?? '—'}</span>
           <span>{quote.cogs_pct ?? '—'}% COGS</span>
         </p>
+        {product.status_label === 'Draft in Shopify' ? (
+          <p className="pdp-state">
+            <span className="flag draft">Draft in Shopify</span>
+            {product.admin_url ? <a className="quiet-link" href={product.admin_url} target="_blank" rel="noreferrer">Open draft</a> : null}
+          </p>
+        ) : null}
         {product.needs_cost ? (
           <form
             className="needs-cost"

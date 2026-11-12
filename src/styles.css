@@ -1194,3 +1194,7 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
 .needs-cost button { background: #f2f2f4; color: #111; border: 0; border-radius: 7px; padding: 6px 12px; font-size: 13px; font-weight: 600; }
 .needs-cost button:disabled, .approve:disabled { opacity: 0.4; cursor: default; }
 .prices .note { color: var(--gold); font-size: 10px; }
+.pdp-state { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-size: 12px; }
+.flag.draft { font-size: 11px; letter-spacing: 0.04em; color: var(--ink); padding: 3px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); }
+.quiet-link { color: var(--soft); text-decoration: none; font-size: 12px; }
+.quiet-link:hover { color: var(--ink); }

@@ -78,7 +78,7 @@ export function QueuePage({ suggested = false }) {
         />
       ) : null}
       {!flat.length ? <p className="empty subtle">Nothing in the queue.</p> : filter === 'all' ? (
-        [['In progress', groups.in_progress], ['Needs you', groups.needs_you], ['Done today', groups.done_today]]
+        [['In progress', groups.in_progress], ['Needs you', groups.needs_you], ['Draft in Shopify', groups.done_today]]
           .filter(([, jobs]) => jobs.length)
           .map(([title, jobs]) => <Group key={title} title={title} jobs={jobs} onOpen={setOpenId} />)
       ) : (
@@ -99,7 +99,7 @@ function Group({ title, jobs, onOpen }) {
             title={job.copy?.title || job.title || 'Untitled'}
             price={job.quote?.price}
             compare={job.quote?.compare_at}
-            note={job.quote?.needs_cost || !(Number(job.quote?.price) > 0) ? 'Needs cost' : ''}
+            note={job.stage === 'done' ? 'Draft' : (job.quote?.needs_cost || !(Number(job.quote?.price) > 0) ? 'Needs cost' : '')}
             image={job.image_url}
             onClick={() => onOpen(job.id)}
           />
@@ -121,6 +121,8 @@ function panelFromJob(job, reload, onError = () => {}) {
     cogs: job.quote?.cogs,
     needs_cost: Boolean(job.quote?.needs_cost) || !(Number(job.quote?.price) > 0),
     competitor_price: job.quote?.competitor_price,
+    status_label: job.status_label || '',
+    admin_url: job.admin_url || '',
     shipping: 0,
     description: job.copy?.description_html || '',
     image: job.image_url,
@@ -206,8 +208,9 @@ function Thumb({ src }) {
 function Stage({ stage }) {
   const failed = stage === 'failed';
   const n = stage === 'done' ? STEPS.length : Math.max(0, STEPS.indexOf(stage) + 1);
+  const label = stage === 'done' ? 'Draft in Shopify' : stage.replaceAll('_', ' ');
   return (
-    <span className="stage-dots" aria-label={stage.replaceAll('_', ' ')} title={stage.replaceAll('_', ' ')}>
+    <span className="stage-dots" aria-label={label} title={label}>
       {STEPS.map((step, index) => <i key={step} className={failed ? 'bad' : index < n ? 'on' : ''} />)}
     </span>
   );
