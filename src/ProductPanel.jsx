@@ -224,7 +224,8 @@ function liveQuote(price, cogs, shipping) {
   };
 }
 
-export function Tile({ title, price, compare, image, onClick, note }) {
+export function Tile({ title, price, compare: rawCompare, image, onClick, note }) {
+  const compare = Number(rawCompare) > Number(price || 0) ? rawCompare : null;
   return (
     <button type="button" className="pcard" onClick={onClick}>
       <span className="frame">{image ? <img src={image} alt="" referrerPolicy="no-referrer" /> : <span className="ph" />}</span>
