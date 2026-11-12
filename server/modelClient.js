@@ -2,6 +2,7 @@ import { geminiUrl, vertexUrl } from './copy.js';
 import { downscaleForVision } from './media.js';
 import { mintServiceAccountToken } from './vertexAuth.js';
 import { qaDecision, faceShouldBeHidden } from './qaLoop.js';
+import { withVertexGate } from './vertexGate.js';
 
 const QA_RUBRIC = `Score image 2 against image 1. JSON only:
 {"colour_preserved":true,"cut_preserved":true,"texture_preserved":true,"extra_limbs":false,"missing_limbs":false,"bad_fingers":false,"face_visible":false,"text":false,"logos":false,"watermarks":false,"product_in_frame":true}
@@ -52,7 +53,11 @@ export function createModelClient({ gemini, vertex, visionModel, imageModel }) {
   if (!ready) return null;
   const source = vertex?.project && (vertex.apiKey || vertex.credentials) ? 'vertex' : 'gemini';
 
-  async function endpoint(model, body) {
+  function endpoint(model, body) {
+    return withVertexGate(() => endpointOnce(model, body));
+  }
+
+  async function endpointOnce(model, body) {
     if (source === 'gemini') {
       return postJson(geminiUrl(model), { apiKey: gemini.apiKey, body });
     }

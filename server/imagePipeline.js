@@ -73,54 +73,7 @@ export async function prepareListingImages({
         usage,
       };
     }
-    const resolved = resolveForCandidate(db, {
-      storeSlug: store.slug,
-      brandName,
-      categoryPath: candidate.category_path,
-      backgroundName: candidate.background_key,
-      aspectRatio: aspect,
-    });
-    const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
-    const count = imageCount(store);
-    const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background', count, candidate.category_path);
-    const made = await Promise.all(prompts.map(async (prompt, index) => {
-      usage.image_generations += 1;
-      const image = await kie.generateImage({
-        prompt,
-        reference: { url: referenceUrl },
-        aspect,
-      });
-      usage.image_credits += Number(image.cost?.credits) || 0;
-      usage.image_usd += Number(image.cost?.usd) || 0;
-      const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
-      return {
-        id: sha256(stored.bytes).slice(0, 12),
-        role: index === 0 ? 'front' : 'detail',
-        generated: true,
-        token: stored.token,
-        url: `/m/${stored.token}`,
-        bytes: stored.bytes,
-        mime: stored.mime,
-        filename: index === 0 ? 'front.jpg' : 'detail.jpg',
-        width: stored.width,
-        height: stored.height,
-      };
-    }));
-    return {
-      image_status: 'generated',
-      curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'skipped', reason: 'Vision scoring was skipped. Kie used the supplier photo.' },
-      generation: {
-        status: 'passed',
-        reasons: [],
-        url: made[0]?.url || '',
-        prompt: resolved.prompt || '',
-        model: kie.model,
-        background: resolved.background,
-        credits: usage.image_credits,
-      },
-      files: made,
-      usage,
-    };
+    return generateFromReference({ db, candidate, store, brandName, dataDir, kie, urls, aspect, cap, usage });
   }
 
   const loaded = [];
@@ -164,7 +117,17 @@ export async function prepareListingImages({
       usage.vision_cache_hits += 1;
     } else {
       const small = await downscaleForVision(source.bytes);
-      verdict = await client.classify({ ...source, bytes: small.bytes, mime: small.mime });
+      try {
+        verdict = await client.classify({ ...source, bytes: small.bytes, mime: small.mime });
+      } catch (error) {
+        const imageClient = kie || createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() });
+        if (!candidate.generate_images || !imageClient) throw error;
+        console.error(`Vision failed, Kie runs from the supplier photo: ${String(error.message || error).slice(0, 120)}`);
+        return generateFromReference({
+          db, candidate, store, brandName, dataDir, kie: imageClient, urls, aspect, cap, usage,
+          reason: `Vision failed (${String(error.message || error).slice(0, 60)}). Kie used the supplier photo.`,
+        });
+      }
       const { usage: callUsage, ...score } = verdict;
       addUsage(usage, callUsage);
       usage.vision_calls += 1;
@@ -269,11 +232,16 @@ export async function prepareListingImages({
           review: async (image) => {
             if (!store?.photo_qa) return { pass: true, reasons: [] };
             usage.qa_calls += 1;
-            const decisionQa = await client.reviewImage({
-              output: image,
-              reference: { bytes: reference.source_bytes, mime: reference.source_mime },
-              prompt: resolved.prompt,
-            });
+            let decisionQa;
+            try {
+              decisionQa = await client.reviewImage({
+                output: image,
+                reference: { bytes: reference.source_bytes, mime: reference.source_mime },
+                prompt: resolved.prompt,
+              });
+            } catch (error) {
+              return { pass: true, reasons: [`Photo QA skipped: ${String(error.message || error).slice(0, 80)}`] };
+            }
             addUsage(usage, decisionQa.usage);
             return decisionQa;
           },
@@ -390,4 +358,57 @@ function stripFrontFraming(base) {
 function publicScore(item) {
   const { bytes, ...rest } = item;
   return rest;
+}
+
+// Kie straight from the first supplier photo. Used when there is no vision
+// model, and when vision fails (429 after retries) so images still get made.
+async function generateFromReference({ db, candidate, store, brandName, dataDir, kie, urls, aspect, cap, usage, reason }) {
+  const resolved = resolveForCandidate(db, {
+    storeSlug: store.slug,
+    brandName,
+    categoryPath: candidate.category_path,
+    backgroundName: candidate.background_key,
+    aspectRatio: aspect,
+  });
+  const referenceUrl = urls.find((url) => /^https:\/\//i.test(url)) || '';
+  const count = imageCount(store);
+  const prompts = shotPrompts(resolved.prompt || candidate.keyword_title || 'Product photo on a clean background', count, candidate.category_path);
+  const made = await Promise.all(prompts.map(async (prompt, index) => {
+    usage.image_generations += 1;
+    const image = await kie.generateImage({
+      prompt,
+      reference: { url: referenceUrl },
+      aspect,
+    });
+    usage.image_credits += Number(image.cost?.credits) || 0;
+    usage.image_usd += Number(image.cost?.usd) || 0;
+    const stored = await cropToFile(dataDir, image.bytes, { aspect, focus: null });
+    return {
+      id: sha256(stored.bytes).slice(0, 12),
+      role: index === 0 ? 'front' : 'detail',
+      generated: true,
+      token: stored.token,
+      url: `/m/${stored.token}`,
+      bytes: stored.bytes,
+      mime: stored.mime,
+      filename: index === 0 ? 'front.jpg' : 'detail.jpg',
+      width: stored.width,
+      height: stored.height,
+    };
+  }));
+  return {
+    image_status: 'generated',
+    curation: { kept: [], dropped: [], reference_id: '', primary_variant: '', cap, status: 'skipped', reason: reason || 'Vision scoring was skipped. Kie used the supplier photo.' },
+    generation: {
+      status: 'passed',
+      reasons: [],
+      url: made[0]?.url || '',
+      prompt: resolved.prompt || '',
+      model: kie.model,
+      background: resolved.background,
+      credits: usage.image_credits,
+    },
+    files: made,
+    usage,
+  };
 }

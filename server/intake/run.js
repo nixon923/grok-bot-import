@@ -3,7 +3,7 @@ import path from 'node:path';
 import { generateIntakeCopy } from '../copy.js';
 import { pickBestCopy } from '../copyRank.js';
 import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork } from '../db.js';
-import { prepareListingImages } from '../imagePipeline.js';
+import { prepareListingImages, supplierImageList } from '../imagePipeline.js';
 import { bytesForToken, cropToFile, downscaleForVision } from '../media.js';
 import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
@@ -565,7 +565,14 @@ export async function runIntakeImages(db, id, options = {}) {
   }) : options.client;
   const prepared = await prepareListingImages({
     db,
-    candidate: { ...candidate, generate_images: true, background_key: candidate.background_key || store.background_key || '' },
+    // Intake publishes only generated images, so one supplier photo is the
+    // reference. No per-photo vision scoring: fewer Vertex calls, no 429 storm.
+    candidate: {
+      ...candidate,
+      supplier_images: supplierImageList(candidate).slice(0, 1),
+      generate_images: true,
+      background_key: candidate.background_key || store.background_key || '',
+    },
     store,
     brandName: store.name,
     dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data'),

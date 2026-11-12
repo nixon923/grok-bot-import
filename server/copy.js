@@ -1,4 +1,5 @@
 import { matchBrandContext } from './brandProfiles.js';
+import { withVertexGate } from './vertexGate.js';
 import { mintServiceAccountToken } from './vertexAuth.js';
 import { languageName, marketVocabGuide } from './markets.js';
 import { poolForPath } from './names.js';
@@ -532,7 +533,7 @@ async function callModel({ gemini, vertex, model, system, user, thinkingBudget, 
   const errors = [];
   for (const [label, run] of attempts) {
     try {
-      const result = await run();
+      const result = await withVertexGate(() => run());
       const tokens = Number(result.tokens) || 0;
       console.log(`copy ${label} ${model || ''} ${tokens} tokens`);
       return { text: result.text, tokens, source: label.toLowerCase(), errors };
