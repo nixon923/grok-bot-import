@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
+import { BackgroundPicker } from './ProductPanel.jsx';
 
 function StoreSheet({ store, onSaved, onError }) {
   const [draft, setDraft] = useState(() => sheetDraft(store));
@@ -106,7 +107,7 @@ function StoreSheet({ store, onSaved, onError }) {
         <label title="Titles and descriptions written, then the best is kept. Default 3">Copy alts<input type="number" step="1" min="1" max="5" value={draft.copy_candidates} onChange={(event) => set('copy_candidates', event.target.value)} /></label>
         <label title="Intake listing calls. Default 1">Intake N<input type="number" step="1" min="1" max="5" value={draft.intake_copy_n} onChange={(event) => set('intake_copy_n', event.target.value)} /></label>
         <label title="Kie images per product. Default 2">Gen images<input type="number" step="1" min="1" max="4" value={draft.generated_image_count} onChange={(event) => set('generated_image_count', event.target.value)} /></label>
-        <label title="Named background from the prompt library. Blank uses the category default.">Background<input value={draft.background_key} onChange={(event) => set('background_key', event.target.value)} /></label>
+        <div className="span-4 bg-setting"><span>Default background</span><BackgroundPicker value={draft.background_key || 'studio-white'} onChange={(key) => set('background_key', key)} /></div>
         <label className="check" title="Kie generates images for intake when this is on">
           <input type="checkbox" checked={draft.generate_images} onChange={(event) => set('generate_images', event.target.checked)} />
           Generate images

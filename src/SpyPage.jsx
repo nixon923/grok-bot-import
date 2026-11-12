@@ -4,6 +4,7 @@ import { AiPicks } from './AiPicks.jsx';
 import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
 import { SpyHome } from './SpyHome.jsx';
+import { SpyStore } from './SpyStore.jsx';
 
 const STORE_TABS = [
   ['all', 'Entire Feed'],
@@ -25,6 +26,13 @@ const DEPARTMENTS = [
 ];
 
 export function SpyPage({ route = [] }) {
+  if (route[1] === 'store' || route[1] === 'new') return <SpyStore key={route.join('/')} storeId={route[1] === 'store' ? route[2] : ''} weekOnly={route[1] === 'new'} />;
+  if (route[1] === 'manage') return <SpyManage route={['spy', 'store']} />;
+  return <SpyHome route={route} />;
+}
+
+// Old all-filters feed, kept as "Manage stores" (CSV add, refresh, health).
+function SpyManage({ route = [] }) {
   const home = route[1] !== 'store' && route[1] !== 'new';
   const storePage = route[1] === 'store';
   const tabs = storePage ? STORE_TABS : [['recent', 'New this week']];
@@ -42,7 +50,7 @@ export function SpyPage({ route = [] }) {
   const [focus, setFocus] = useState(0);
   const [csv, setCsv] = useState('');
   const [busy, setBusy] = useState('');
-  const [showStores, setShowStores] = useState(false);
+  const [showStores, setShowStores] = useState(true);
   const [density, setDensity] = useDensity();
   const cards = useRef([]);
 
@@ -169,7 +177,6 @@ export function SpyPage({ route = [] }) {
     }
   }
 
-  if (home) return <SpyHome route={route} />;
 
   return (
     <div className="hub-page">

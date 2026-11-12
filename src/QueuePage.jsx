@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
-import { ProductPanel, Tile } from './ProductPanel.jsx';
+import { BackgroundPicker, ProductPanel, Tile } from './ProductPanel.jsx';
+import { Sheet } from './Sheet.jsx';
 import { Banner, Button, Chip } from './ui.jsx';
 
 const FILTERS = [['all', 'All'], ['mine', 'Mine'], ['failed', 'Failed']];
@@ -13,6 +14,13 @@ export function QueuePage({ suggested = false }) {
   const [picked, setPicked] = useState([]);
   const [selecting, setSelecting] = useState(false);
   const [openId, setOpenId] = useState('');
+  const [photos, setPhotos] = useState(false);
+  const [bulkBg, setBulkBg] = useState('studio-white');
+  const [defaults, setDefaults] = useState({});
+
+  useEffect(() => {
+    api('/api/stores').then((body) => setDefaults(Object.fromEntries(body.stores.map((store) => [store.slug, store.background_key || ''])))).catch(() => {});
+  }, []);
 
   async function load(next = filter) {
     const body = await api(`/api/queue?filter=${next}`);
@@ -62,6 +70,7 @@ export function QueuePage({ suggested = false }) {
           {picked.length ? (
             <>
               <Button kind="ghost" onClick={() => api('/api/queue/retry', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Retry</Button>
+              <Button kind="ghost" onClick={() => setPhotos(true)}>Photos</Button>
               <Button kind="ghost" onClick={() => api('/api/queue/approve', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Approve</Button>
             </>
           ) : null}
@@ -70,7 +79,7 @@ export function QueuePage({ suggested = false }) {
       <Banner>{error}</Banner>
       {open ? (
         <ProductPanel
-          product={panelFromJob(open, load, setError)}
+          product={panelFromJob(open, load, setError, defaults[open.store])}
           onClose={() => setOpenId('')}
           onPrev={() => step(-1)}
           onNext={() => step(1)}
@@ -80,15 +89,26 @@ export function QueuePage({ suggested = false }) {
       {!flat.length ? <p className="empty subtle">Nothing in the queue.</p> : filter === 'all' ? (
         [['In progress', groups.in_progress], ['Needs you', groups.needs_you], ['Draft in Shopify', groups.done_today]]
           .filter(([, jobs]) => jobs.length)
-          .map(([title, jobs]) => <Group key={title} title={title} jobs={jobs} onOpen={setOpenId} />)
+          .map(([title, jobs]) => <Group key={title} title={title} jobs={jobs} onOpen={selecting ? toggle : setOpenId} picked={selecting ? picked : null} />)
       ) : (
-        <Group title={filter} jobs={visible} onOpen={setOpenId} />
+        <Group title={filter} jobs={visible} onOpen={selecting ? toggle : setOpenId} picked={selecting ? picked : null} />
       )}
+      <Sheet open={photos} onClose={() => setPhotos(false)} title={`Photos for ${picked.length}`}>
+        <p className="sheet2-label">Background</p>
+        <BackgroundPicker value={bulkBg} onChange={setBulkBg} />
+        <div className="sheet2-actions">
+          <button type="button" className="spy2-ghost" onClick={() => api('/api/queue/background', { method: 'POST', body: { ids: picked, background: bulkBg } }).then(() => { setPhotos(false); return load(); }).catch((err) => setError(err.message))}>Set background only</button>
+          <button type="button" className="spy2-primary" onClick={() => api('/api/queue/variant-images', { method: 'POST', body: { ids: picked, background: bulkBg } }).then(() => { setPhotos(false); return load(); }).catch((err) => setError(err.message))}>
+            Generate ≈{flat.filter((job) => picked.includes(job.id)).reduce((sum, job) => sum + Math.max(1, (job.variant_colors || []).length), 0)} photos
+          </button>
+        </div>
+        <p className="sheet2-note">One photo per colour. Uses Kie credits.</p>
+      </Sheet>
     </div>
   );
 }
 
-function Group({ title, jobs, onOpen }) {
+function Group({ title, jobs, onOpen, picked = null }) {
   return (
     <section className="queue-group">
       <h2>{title}</h2>
@@ -101,6 +121,7 @@ function Group({ title, jobs, onOpen }) {
             compare={job.quote?.compare_at}
             note={job.stage === 'done' ? 'Draft' : (job.quote?.needs_cost || !(Number(job.quote?.price) > 0) ? 'Needs cost' : '')}
             image={job.image_url}
+            selected={picked ? picked.includes(job.id) : null}
             onClick={() => onOpen(job.id)}
           />
         ))}
@@ -109,7 +130,7 @@ function Group({ title, jobs, onOpen }) {
   );
 }
 
-function panelFromJob(job, reload, onError = () => {}) {
+function panelFromJob(job, reload, onError = () => {}, defaultBackground = '') {
   const fail = (err) => onError(err.message);
   const actionable = !['done', 'publishing', 'skipped'].includes(job.stage) && !job.shopify_product_id;
   return {
@@ -127,7 +148,17 @@ function panelFromJob(job, reload, onError = () => {}) {
     shipping: 0,
     description: job.copy?.description_html || '',
     image: job.image_url,
-    images: [...new Set([job.image_url, ...(job.generated_images || [])].filter(Boolean))],
+    images: [...new Set([job.image_url, ...(job.generated_images || []), ...(job.gallery || [])].filter(Boolean))],
+    gallery: job.gallery || [],
+    variant_colors: job.variant_colors || [],
+    variant_images: job.variant_images || {},
+    variant_generated: job.variant_generated || {},
+    variant_busy: job.variant_busy || [],
+    variant_error: job.variant_error || '',
+    background: job.background || '',
+    default_background: defaultBackground,
+    onVariants: (colors, background) => api(`/api/queue/${job.id}/variant-images`, { method: 'POST', body: { colors, background } }).then(reload).catch(fail),
+    onBackground: (background) => api('/api/queue/background', { method: 'POST', body: { ids: [job.id], background } }).then(reload).catch(fail),
     colors: job.colors || [],
     sizes: job.sizes || [],
     oos: job.oos || [],

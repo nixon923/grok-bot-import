@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { snapUpToCharmPrice } from '../server/charmPricing.js';
+import { BACKGROUNDS } from '../server/backgrounds.js';
 
 const TIERS = [['deep', '49%'], ['mid', '30%'], ['light', '10%'], ['none', 'No compare']];
 const SWATCH = {
@@ -169,6 +170,7 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
             ))}
           </div>
         ) : null}
+        {product.onVariants ? <VariantPhotos product={product} onShow={(src) => { const at = images.indexOf(src); if (at >= 0) setShot(at); }} /> : null}
         {edit === 'description' ? (
           <textarea value={description} autoFocus rows={6} onChange={(event) => setDescription(event.target.value)} onBlur={() => setEdit('')} />
         ) : (
@@ -184,6 +186,61 @@ export function ProductPanel({ product, onClose, onPrev, onNext }) {
           </div>
         ) : null}
       </div>
+    </section>
+  );
+}
+
+const BG_SHORT = { 'studio-white': 'White', 'studio-grey': 'Grey', street: 'Street', indoor: 'Indoor', original: 'Original' };
+
+export function BackgroundPicker({ value, onChange, label = 'Background' }) {
+  return (
+    <div className="bg-pick" role="radiogroup" aria-label={label}>
+      {BACKGROUNDS.map((item) => (
+        <button key={item.key} type="button" role="radio" aria-checked={value === item.key} title={item.label} className={`${value === item.key ? 'on' : ''}`} onClick={() => onChange(item.key)}>
+          <i className={`bg-dot ${item.key}`} aria-hidden="true" />
+          <span>{BG_SHORT[item.key]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// One row per colour: its source photo, what was generated, one Generate.
+function VariantPhotos({ product, onShow }) {
+  const colors = product.variant_colors?.length ? product.variant_colors : [''];
+  const busy = product.variant_busy || [];
+  const background = product.background || product.default_background || 'studio-white';
+  return (
+    <section className="vphotos" aria-label="Variant photos">
+      <header>
+        <span>Photos</span>
+        <button type="button" className="vgen-all" disabled={busy.length > 0} onClick={() => product.onVariants(colors.filter(Boolean), background)}>
+          {busy.length ? 'Generating…' : colors.length > 1 ? `Generate all ${colors.length}` : 'Generate'}
+        </button>
+      </header>
+      <BackgroundPicker value={background} onChange={(key) => product.onBackground?.(key)} />
+      {product.variant_error ? <p className="vphotos-error">{product.variant_error}</p> : null}
+      <ul>
+        {colors.map((color) => {
+          const source = color ? product.variant_images?.[color] : product.gallery?.[0];
+          const made = product.variant_generated?.[color || 'Main'] || [];
+          const working = busy.includes(color);
+          return (
+            <li key={color || 'main'}>
+              <span className="vname">
+                {color ? <i className="vswatch" style={{ background: SWATCH[String(color).toLowerCase()] || '#555' }} /> : null}
+                {color || 'Main'}
+              </span>
+              <span className="vthumbs">
+                {source ? <img src={source} alt="" className="src" referrerPolicy="no-referrer" onClick={() => onShow(source)} /> : null}
+                {made.map((src) => <img key={src} src={src} alt="" onClick={() => onShow(src)} />)}
+                {working ? <span className="vspin" aria-label="Generating" /> : null}
+              </span>
+              <button type="button" className="vgen" disabled={working} onClick={() => product.onVariants(color ? [color] : [], background)}>{working ? '…' : made.length ? 'Again' : 'Generate'}</button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -224,11 +281,11 @@ function liveQuote(price, cogs, shipping) {
   };
 }
 
-export function Tile({ title, price, compare: rawCompare, image, onClick, note }) {
+export function Tile({ title, price, compare: rawCompare, image, onClick, note, selected = null }) {
   const compare = Number(rawCompare) > Number(price || 0) ? rawCompare : null;
   return (
-    <button type="button" className="pcard" onClick={onClick}>
-      <span className="frame">{image ? <img src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}</span>
+    <button type="button" className={`pcard ${selected ? 'picked' : ''}`} onClick={onClick} aria-pressed={selected == null ? undefined : selected}>
+      <span className="frame">{image ? <img src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}{selected != null ? <span className={`spy2-check ${selected ? 'on' : ''}`} aria-hidden="true">{selected ? '✓' : ''}</span> : null}</span>
       <span className="meta"><span>{title}</span></span>
       <span className="prices">{note && !(Number(price) > 0) ? <span className="note">{note}</span> : <span>{money(price)}</span>}{compare ? <s>{money(compare)}</s> : null}{note && Number(price) > 0 ? <span className="note">{note}</span> : null}</span>
     </button>

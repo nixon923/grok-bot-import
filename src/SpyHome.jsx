@@ -10,6 +10,7 @@ export function SpyHome({ route = [] }) {
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
+  const [q, setQ] = useState('');
   const folderId = route[1] === 'folder' ? Number(route[2]) : 0;
 
   async function load() {
@@ -21,7 +22,8 @@ export function SpyHome({ route = [] }) {
   }, []);
 
   const folders = data?.folders || [];
-  const stores = (data?.stores || []).filter((store) => store.cohort !== 'own');
+  const needle = q.trim().toLowerCase();
+  const stores = (data?.stores || []).filter((store) => store.cohort !== 'own' && (!needle || `${store.name} ${store.domain}`.toLowerCase().includes(needle)));
   const current = folders.find((folder) => folder.id === folderId) || null;
   const crumbs = [];
   if (current?.parent_id) {
@@ -31,7 +33,9 @@ export function SpyHome({ route = [] }) {
   if (current) crumbs.push(current);
 
   const waiting = stores.filter((store) => !store.folder_id && !store.product_count).length;
-  const sections = current
+  const sections = needle
+    ? [{ key: 'search', title: 'Results', href: '', tiles: stores.map(storeTile) }]
+    : current
     ? [sectionFor(current, folders, stores)]
     : [
       ...folders.filter((folder) => !folder.parent_id).map((folder) => sectionFor(folder, folders, stores)),
@@ -41,7 +45,7 @@ export function SpyHome({ route = [] }) {
   return (
     <div className="hub-page">
       <div className="command spy-command">
-        <div className="hud">
+        <div className="hud spy-home-hud">
           <p className="count">{stores.length}<span>stores</span></p>
           {crumbs.length ? (
             <nav className="crumb-row" aria-label="Category">
@@ -51,9 +55,11 @@ export function SpyHome({ route = [] }) {
               ))}
             </nav>
           ) : null}
-          <a className="ui-chip" href="#spy/new">All new this week</a>
-          <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit structure'}</Button>
-          <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button>
+          <input className="spy-search" type="search" placeholder="Search stores" aria-label="Search stores" value={q} onChange={(event) => setQ(event.target.value)} />
+          <a className="ui-chip" href="#spy/new">New this week</a>
+          <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit'}</Button>
+          {editing ? <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button> : null}
+          {editing ? <a className="ui-chip" href="#spy/manage">Manage stores</a> : null}
         </div>
         {creating ? (
           <form className="sheet-row" onSubmit={async (event) => {
@@ -81,7 +87,7 @@ export function SpyHome({ route = [] }) {
               <a key={tile.key} className="collection-tile" href={tile.href} onClick={(event) => { if (editing && tile.store) event.preventDefault(); }}>
                 <Mosaic images={tile.images} />
                 <strong>{tile.name}</strong>
-                <span className="tile-meta">{tile.count} · +{tile.fresh} this week {tile.flag || ''}</span>
+                <span className="tile-meta">{tile.count.toLocaleString()} products{tile.fresh ? <em> · +{tile.fresh} new</em> : null}{tile.flag ? ` ${tile.flag}` : ''}</span>
                 {editing && tile.store ? (
                   <select aria-label="Move store" value={tile.store.folder_id || ''} onClick={(event) => event.preventDefault()} onChange={(event) => move(tile.store.id, event.target.value ? Number(event.target.value) : null)}>
                     <option value="">Unsorted</option>

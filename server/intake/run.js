@@ -193,6 +193,8 @@ function present(row, domains = {}) {
     variant_images: payload.scraped?.variant_images || {},
     variant_generated: payload.variant_generated || {},
     variant_busy: payload.variant_busy || [],
+    variant_error: payload.variant_error || '',
+    variant_colors: jobColors(payload),
     background: payload.background || '',
     ...variantFacets(payload),
     size_chart: sizeChartRows(payload),
