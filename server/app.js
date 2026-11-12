@@ -35,7 +35,7 @@ import {
   skipPick,
   undoAccept,
 } from './picks/repo.js';
-import { patchStoreSettings, readStoreSettings } from './storeSettings.js';
+import { patchStoreSettings, readStoreSettings, saveShopifyApp } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
@@ -278,6 +278,20 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
+  bot.put('/stores/:slug/shopify', (req, res) => {
+    try {
+      const saved = saveShopifyApp(db, req.params.slug, req.body || {});
+      if (!saved) return res.status(404).json({ error: 'Store not found.' });
+      res.json(saved);
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  bot.get('/stores/:slug/shopify/test', asyncRoute(async (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json(await testShopConnection(store, { db }));
+  }));
   bot.get('/picks', (req, res) => {
     res.json(listPicks(db, { store: String(req.query.store || ''), week: String(req.query.week || '') }));
   });
@@ -859,10 +873,24 @@ export function createApp(db) {
   api.post('/settings/test-vertex', asyncRoute(async (_req, res) => {
     res.json(await testVertexConnection(resolveVertex(db)));
   }));
+  api.put('/stores/:slug/shopify', (req, res) => {
+    try {
+      const saved = saveShopifyApp(db, req.params.slug, req.body || {});
+      if (!saved) return res.status(404).json({ error: 'Store not found.' });
+      res.json(saved);
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.get('/stores/:slug/shopify/test', asyncRoute(async (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json(await testShopConnection(store, { db }));
+  }));
   api.post('/stores/:slug/test', asyncRoute(async (req, res) => {
     const store = getStore(db, req.params.slug);
     if (!store) return res.status(404).json({ error: 'Store not found.' });
-    res.json(await testShopConnection(store));
+    res.json(await testShopConnection(store, { db }));
   }));
   app.use('/api', api);
 

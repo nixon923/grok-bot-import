@@ -30,6 +30,10 @@ export function publicSettings(store) {
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
     background_key: store.background_key || '',
+    shop_domain: store.shopify_domain || '',
+    shopify_client_id_set: Boolean(store.shopify_client_id),
+    shopify_client_secret_set: Boolean(store.shopify_client_secret),
+    access_token_set: Boolean(store.access_token),
     intake_copy_n: store.intake_copy_n ?? 1,
     generated_image_count: store.generated_image_count ?? 2,
   };
@@ -96,10 +100,15 @@ export function validateStoreSettings(body = {}) {
   if (body.intake_copy_n != null) patch.intake_copy_n = Math.round(num(body.intake_copy_n, 1, 5, 'Intake copy alternatives'));
   if (body.generated_image_count != null) patch.generated_image_count = Math.round(num(body.generated_image_count, 1, 4, 'Generated images'));
   if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
-  if (body.shopify_domain != null) {
-    const raw = String(body.shopify_domain).trim();
+  if (body.shopify_domain != null || body.shop_domain != null) {
+    const raw = String(body.shop_domain ?? body.shopify_domain ?? '').trim();
     patch.shopify_domain = raw ? normalizeShopDomain(raw) : '';
   }
+  const clientId = body.client_id ?? body.shopify_client_id;
+  const clientSecret = body.client_secret ?? body.shopify_client_secret;
+  if (clientId != null && String(clientId).trim()) patch.shopify_client_id = String(clientId).trim().slice(0, 200);
+  if (clientSecret != null && String(clientSecret).trim()) patch.shopify_client_secret = String(clientSecret).trim().slice(0, 400);
+  if (body.clear_client || body.clear_shopify_client) patch.clear_shopify_client = true;
   if (body.access_token != null && String(body.access_token).trim()) patch.access_token = String(body.access_token).trim();
   if (body.clear_access_token) patch.clear_access_token = true;
   if (body.pick_departments != null) {
@@ -117,6 +126,29 @@ export function readStoreSettings(db, slug) {
   const store = getStore(db, slug);
   if (!store) return null;
   return publicSettings(store);
+}
+
+export function presentShopify(store) {
+  return {
+    ok: true,
+    shop_domain: store.shopify_domain || '',
+    client_id_set: Boolean(store.shopify_client_id),
+    client_secret_set: Boolean(store.shopify_client_secret),
+    access_token_set: Boolean(store.access_token),
+  };
+}
+
+export function saveShopifyApp(db, slug, body) {
+  const patch = validateStoreSettings({
+    shop_domain: body.shop_domain ?? body.shopify_domain,
+    client_id: body.client_id ?? body.shopify_client_id,
+    client_secret: body.client_secret ?? body.shopify_client_secret,
+    clear_client: body.clear_client,
+  });
+  if (body.shop_domain == null && body.shopify_domain == null) delete patch.shopify_domain;
+  const updated = updateStore(db, slug, patch);
+  if (!updated) return null;
+  return presentShopify(updated);
 }
 
 export function patchStoreSettings(db, slug, body) {

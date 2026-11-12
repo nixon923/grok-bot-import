@@ -10,7 +10,7 @@ import {
   normalizeContexts,
   sameNameList,
 } from './brandProfiles.js';
-import { decrypt, encrypt, initCrypto } from './crypto.js';
+import { decrypt, decryptAppSecret, encrypt, encryptAppSecret, initCrypto } from './crypto.js';
 import { EXAMPLE_CANDIDATES } from './examples.js';
 import { defaultBrand, MARKETS } from './markets.js';
 import { pickRandomName, resolveNamePool } from './names.js';
@@ -309,6 +309,11 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'pick_quota', 'INTEGER NOT NULL DEFAULT 100');
   ensureColumn(db, 'stores', 'pick_lead_weeks', 'INTEGER NOT NULL DEFAULT 12');
   ensureColumn(db, 'stores', 'pick_departments', `TEXT NOT NULL DEFAULT '["women","men","home","misc"]'`);
+  ensureColumn(db, 'stores', 'shopify_client_id_enc', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'shopify_client_secret_enc', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'shopify_token_cache_enc', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'shopify_token_expires_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'stores', 'shopify_scopes', "TEXT NOT NULL DEFAULT ''");
   if (addedCogs) {
     for (const row of all(db, 'SELECT slug, vat_pct FROM stores')) {
       run(db, 'UPDATE stores SET cogs_target_pct = ? WHERE slug = ?', equivalentCogsPct({ marginPct: 55, vatPct: row.vat_pct }), row.slug);
@@ -536,6 +541,9 @@ function hydrateStore(row) {
     currency_symbol: row.currency_symbol,
     shopify_domain: row.shopify_domain,
     access_token: decrypt(row.access_token_enc),
+    shopify_client_id: decryptAppSecret(row.shopify_client_id_enc),
+    shopify_client_secret: decryptAppSecret(row.shopify_client_secret_enc),
+    shopify_scopes: row.shopify_scopes || '',
     shipping_local: row.shipping_local,
     duty_pct: row.duty_pct,
     vat_pct: row.vat_pct,
@@ -577,8 +585,11 @@ export function toPublicStore(store) {
     currency: store.currency,
     currency_symbol: store.currency_symbol,
     shopify_domain: store.shopify_domain,
-    shopify_connected: Boolean(store.shopify_domain && store.access_token),
+    shop_domain: store.shopify_domain,
+    shopify_connected: Boolean(store.shopify_domain && ((store.shopify_client_id && store.shopify_client_secret) || store.access_token)),
     access_token_set: Boolean(store.access_token),
+    shopify_client_id_set: Boolean(store.shopify_client_id),
+    shopify_client_secret_set: Boolean(store.shopify_client_secret),
     shipping_local: store.shipping_local,
     duty_pct: store.duty_pct,
     vat_pct: store.vat_pct,
@@ -707,6 +718,15 @@ export function updateStore(db, slug, patch) {
     next.access_token = patch.access_token.trim();
   }
   if (patch.clear_access_token) next.access_token = '';
+  const clientId = patch.clear_shopify_client
+    ? ''
+    : (patch.shopify_client_id != null ? String(patch.shopify_client_id).trim() : null);
+  const clientSecret = patch.clear_shopify_client
+    ? ''
+    : (patch.shopify_client_secret != null ? String(patch.shopify_client_secret).trim() : null);
+  const clientIdEnc = clientId == null ? null : encryptAppSecret(clientId);
+  const clientSecretEnc = clientSecret == null ? null : encryptAppSecret(clientSecret);
+  const credsChanged = clientId != null || clientSecret != null || (patch.shopify_domain != null && patch.shopify_domain !== current.shopify_domain);
   run(
     db,
     `UPDATE stores SET
@@ -751,6 +771,24 @@ export function updateStore(db, slug, patch) {
     Math.max(1, Math.min(4, Math.round(Number(next.generated_image_count) || 2))),
     slug,
   );
+  if (clientIdEnc != null || clientSecretEnc != null || credsChanged) {
+    run(
+      db,
+      `UPDATE stores SET
+        shopify_client_id_enc = COALESCE(?, shopify_client_id_enc),
+        shopify_client_secret_enc = COALESCE(?, shopify_client_secret_enc),
+        shopify_token_cache_enc = CASE WHEN ? = 1 THEN '' ELSE shopify_token_cache_enc END,
+        shopify_token_expires_at = CASE WHEN ? = 1 THEN '' ELSE shopify_token_expires_at END,
+        shopify_scopes = CASE WHEN ? = 1 THEN '' ELSE shopify_scopes END
+       WHERE slug = ?`,
+      clientIdEnc,
+      clientSecretEnc,
+      credsChanged ? 1 : 0,
+      credsChanged ? 1 : 0,
+      credsChanged ? 1 : 0,
+      slug,
+    );
+  }
   run(
     db,
     `UPDATE stores SET
@@ -1024,7 +1062,7 @@ export function toPublicCandidate(candidate, store, latestJob) {
     market: store?.market || null,
     language: store?.language || null,
     niche: store?.niche || '',
-    shopify_connected: Boolean(store?.shopify_domain && store?.access_token),
+    shopify_connected: Boolean(store?.shopify_domain && ((store?.shopify_client_id && store?.shopify_client_secret) || store?.access_token)),
     supplier_url: candidate.supplier_url,
     supplier_image_url: candidate.supplier_image_url,
     cost_cny: candidate.cost_cny,

@@ -9,7 +9,7 @@ import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
 import { publishPricing, quoteOffer } from '../pricing.js';
 import { resolveGemini, resolveModel, resolveVertex } from '../settings.js';
-import { buildProductPayload, pushDraftProduct } from '../shopify.js';
+import { buildProductPayload, pushDraftProduct, shopifyConfigured } from '../shopify.js';
 import { classifyListing } from '../spy/signals.js';
 import { adaptIntakeBody, normalizeIntakeUrl, variantMapFromScraped, variantStockFromScraped } from './normalize.js';
 
@@ -343,7 +343,7 @@ export async function runIntakeJob(db, id, options = {}) {
       const publishStarted = Date.now();
       mark(db, id, { stage: 'publishing', candidate_id: candidate.id, stage_ms_json: JSON.stringify(times) });
       try {
-        if (!store.shopify_domain || !store.access_token) {
+        if (!shopifyConfigured(store)) {
           throw new Error('Approved, but Shopify is not connected. Publish was not called.');
         }
         const pushed = await publishIntakeDraft(db, { id, store, candidateId: candidate.id, quote, scraped: read.scraped, copy: payload.copy, images: payload.generated_images, push: options.pushDraft });
@@ -526,7 +526,7 @@ async function publishIntakeDraft(db, { store, candidateId, quote, scraped, copy
     draft.uploadFiles = uploadFiles;
   }
   const send = push || pushDraftProduct;
-  return send(store, draft);
+  return send(store, draft, { db });
 }
 
 export function listIntake(db, { filter = 'all', actorId = '' } = {}) {
@@ -563,7 +563,7 @@ export async function approveIntake(db, ids, options = {}) {
     const payload = JSON.parse(row.payload_json || '{}');
     mark(db, id, { stage: 'publishing', error: '' });
     try {
-      if (!store?.shopify_domain || !store?.access_token) {
+      if (!shopifyConfigured(store)) {
         throw new Error('Approved, but Shopify is not connected. Publish was not called.');
       }
       const pushed = await publishIntakeDraft(db, {

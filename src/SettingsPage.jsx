@@ -5,6 +5,7 @@ import { Banner, Field } from './ui.jsx';
 function StoreSheet({ store, onSaved, onError }) {
   const [draft, setDraft] = useState(() => sheetDraft(store));
   const [busy, setBusy] = useState(false);
+  const [shopTest, setShopTest] = useState(null);
   useEffect(() => { setDraft(sheetDraft(store)); }, [store]);
 
   function set(key, value) {
@@ -39,8 +40,32 @@ function StoreSheet({ store, onSaved, onError }) {
           shopify_domain: draft.shopify_domain,
           ...(draft.access_token.trim() ? { access_token: draft.access_token } : {}),
           ...(draft.clear_access_token ? { clear_access_token: true } : {}),
+          ...(draft.shopify_client_id.trim() ? { shopify_client_id: draft.shopify_client_id.trim() } : {}),
+          ...(draft.shopify_client_secret.trim() ? { shopify_client_secret: draft.shopify_client_secret.trim() } : {}),
         },
       });
+      await onSaved();
+    } catch (err) {
+      onError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testShopify() {
+    setBusy(true);
+    setShopTest(null);
+    try {
+      await api(`/api/stores/${store.slug}/shopify`, {
+        method: 'PUT',
+        body: {
+          shop_domain: draft.shopify_domain,
+          ...(draft.shopify_client_id.trim() ? { client_id: draft.shopify_client_id.trim() } : {}),
+          ...(draft.shopify_client_secret.trim() ? { client_secret: draft.shopify_client_secret.trim() } : {}),
+        },
+      });
+      const result = await api(`/api/stores/${store.slug}/shopify/test`);
+      setShopTest(result);
       await onSaved();
     } catch (err) {
       onError(err.message);
@@ -92,13 +117,27 @@ function StoreSheet({ store, onSaved, onError }) {
         </label>
         <label title="Tracked on Shopify. Out-of-stock supplier variants are skipped. Default 300">Inventory<input type="number" step="1" min="0" value={draft.inventory_qty} onChange={(event) => set('inventory_qty', event.target.value)} /></label>
       </div>
-      <p className="sheet-group">Connection</p>
+      <p className="sheet-group">Connect Shopify</p>
       <div className="sheet-grid">
-        <label className="span-2" title="myshopify.com host, or the shop handle">Shopify domain<input value={draft.shopify_domain} placeholder="shop.myshopify.com" onChange={(event) => set('shopify_domain', event.target.value)} /></label>
-        <label className="span-2" title={store.access_token_set ? 'A token is saved. Leave blank to keep it. Needs write_products.' : 'Empty. Jobs fail clearly until this is set. The saved token is never shown.'}>
-          Admin token
-          <input type="password" autoComplete="off" value={draft.access_token} placeholder={store.access_token_set ? 'Saved' : 'Not set'} onChange={(event) => set('access_token', event.target.value)} />
+        <label className="span-2" title="myshopify.com host, or the shop handle">Shop domain<input value={draft.shopify_domain} placeholder="shop.myshopify.com" onChange={(event) => set('shopify_domain', event.target.value)} /></label>
+        <label className="span-2" title={store.shopify_client_id_set ? 'A client id is saved. Leave blank to keep it. The saved value is never shown.' : 'Dev Dashboard client id. Saved encrypted. Never shown again.'}>
+          Client id
+          <input type="password" autoComplete="off" value={draft.shopify_client_id} placeholder={store.shopify_client_id_set ? 'Set' : 'Not set'} onChange={(event) => set('shopify_client_id', event.target.value)} />
         </label>
+        <label className="span-2" title={store.shopify_client_secret_set ? 'A client secret is saved. Leave blank to keep it. The saved value is never shown.' : 'Dev Dashboard client secret. Saved encrypted. Never shown again.'}>
+          Client secret
+          <input type="password" autoComplete="off" value={draft.shopify_client_secret} placeholder={store.shopify_client_secret_set ? 'Set' : 'Not set'} onChange={(event) => set('shopify_client_secret', event.target.value)} />
+        </label>
+        <label className="span-2" title={store.access_token_set ? 'A static token is saved. Leave blank to keep it. Used only when client credentials are empty.' : 'Optional. A static Admin API token, used only when the client id and secret are empty.'}>
+          Static token
+          <input type="password" autoComplete="off" value={draft.access_token} placeholder={store.access_token_set ? 'Set' : 'Not set'} onChange={(event) => set('access_token', event.target.value)} />
+        </label>
+      </div>
+      <div className="sheet-row">
+        <button type="button" disabled={busy} onClick={testShopify}>Test</button>
+        {shopTest?.ok ? (
+          <span>{shopTest.shop_name} · {shopTest.currency} · {shopTest.product_count} products{shopTest.missing_scopes?.length ? ` · Missing: ${shopTest.missing_scopes.join(', ')}` : ' · Scopes ok'}</span>
+        ) : (shopTest?.error ? <span>{shopTest.error}</span> : null)}
       </div>
       {store.access_token_set ? (
         <label className="check" title="Clears the saved token">
@@ -158,7 +197,9 @@ function sheetDraft(store) {
     auto_approve: Boolean(store.auto_approve),
     background_key: store.background_key || '',
     inventory_qty: store.inventory_qty ?? 300,
-    shopify_domain: store.shopify_domain || '',
+    shopify_domain: store.shopify_domain || store.shop_domain || '',
+    shopify_client_id: '',
+    shopify_client_secret: '',
     access_token: '',
     clear_access_token: false,
   };

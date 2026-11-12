@@ -1,3 +1,10 @@
+import { getShopifyAccessToken, missingScopes, parseScopes, shopifyAdminFetch, shopifyConfigured } from './shopifyAuth.js';
+
+export { shopifyConfigured };
+
+// Staged product images. PRODUCT_IMAGE is authorized by write_products. IMAGE and FILE need write_files.
+export const STAGED_UPLOAD_RESOURCE = 'PRODUCT_IMAGE';
+
 export function normalizeShopDomain(input) {
   if (!input) return '';
   let domain = String(input).trim().toLowerCase();
@@ -264,39 +271,37 @@ function handleFor(title, id) {
 export function assertShopifyReady(store) {
   let domain = '';
   try {
-    domain = normalizeShopDomain(store.shopify_domain);
+    domain = normalizeShopDomain(store.shopify_domain || store.shop_domain);
   } catch (error) {
     const wrapped = new Error(error.message);
     wrapped.code = 'SHOPIFY_MISSING';
     throw wrapped;
   }
-  const token = (store.access_token || '').trim();
-  if (!domain || !token) {
+  const client = Boolean(String(store.shopify_client_id || '').trim() && String(store.shopify_client_secret || '').trim());
+  const token = String(store.access_token || '').trim();
+  if (!domain || (!client && !token)) {
     const missing = [];
     if (!domain) missing.push('shop domain');
-    if (!token) missing.push('Admin API access token');
+    if (!client && !token) missing.push('Dev Dashboard client id and secret, or an Admin API access token');
     const error = new Error(
       `Shopify credentials missing for ${store.slug} (${store.name}): ${missing.join(' and ')}. Add them in Settings. Copy and pricing were still generated and saved on this job.`,
     );
     error.code = 'SHOPIFY_MISSING';
     throw error;
   }
-  return { domain, token };
+  return { domain, mode: client ? 'client' : 'static' };
 }
 
-export async function pushDraftProduct(store, payload) {
-  const { domain, token } = assertShopifyReady(store);
-  const send = (product) =>
-    fetch(`https://${domain}/admin/api/2024-10/products.json`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': token,
-        'User-Agent': 'MOAR-Import/0.1',
-      },
-      body: JSON.stringify({ product }),
-      signal: AbortSignal.timeout(20000),
-    });
+export async function pushDraftProduct(store, payload, options = {}) {
+  const { domain } = assertShopifyReady(store);
+  const db = options.db || null;
+  const fetchImpl = options.fetchImpl || fetch;
+  const send = (product) => shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/products.json`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ product }),
+    signal: AbortSignal.timeout(20000),
+  }, { fetchImpl });
 
   let response = await send(payload.product);
   let text = await response.text();
@@ -322,7 +327,7 @@ export async function pushDraftProduct(store, payload) {
   }
   let inventoryWarning = '';
   try {
-    await applyInventoryQuantities(domain, token, product, payload.inventoryQty);
+    await applyInventoryQuantities(db, store, domain, product, payload.inventoryQty, fetchImpl);
   } catch (error) {
     inventoryWarning = String(error?.message || error).slice(0, 300);
   }
@@ -330,7 +335,7 @@ export async function pushDraftProduct(store, payload) {
   let imagesAttached = 0;
   if (Array.isArray(payload.uploadFiles) && payload.uploadFiles.length) {
     try {
-      imagesAttached = await attachStagedImages(domain, token, product.id, payload.uploadFiles);
+      imagesAttached = await attachStagedImages(db, store, domain, product.id, payload.uploadFiles, fetchImpl);
     } catch (error) {
       imageWarning = String(error?.message || error).slice(0, 300);
     }
@@ -347,13 +352,8 @@ export async function pushDraftProduct(store, payload) {
   };
 }
 
-export async function attachStagedImages(domain, token, productId, files, fetchImpl = fetch) {
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Shopify-Access-Token': token,
-    'User-Agent': 'MOAR-Import/0.1',
-  };
-  const staged = await graphql(domain, headers, `mutation($input:[StagedUploadInput!]!){
+export async function attachStagedImages(db, store, domain, productId, files, fetchImpl = fetch) {
+  const staged = await graphql(db, store, domain, `mutation($input:[StagedUploadInput!]!){
     stagedUploadsCreate(input:$input){
       stagedTargets{ url resourceUrl parameters{ name value } }
       userErrors{ message }
@@ -362,7 +362,7 @@ export async function attachStagedImages(domain, token, productId, files, fetchI
     input: files.map((file) => ({
       filename: file.filename || 'image.jpg',
       mimeType: file.mime || 'image/jpeg',
-      resource: 'IMAGE',
+      resource: STAGED_UPLOAD_RESOURCE,
       httpMethod: 'POST',
       fileSize: String(file.bytes?.length || 0),
     })),
@@ -382,7 +382,7 @@ export async function attachStagedImages(domain, token, productId, files, fetchI
     if (!uploaded.ok) throw new Error(`Staged image upload failed (HTTP ${uploaded.status}). The draft still exists.`);
     sources.push(target.resourceUrl);
   }
-  const created = await graphql(domain, headers, `mutation($productId:ID!,$media:[CreateMediaInput!]!){
+  const created = await graphql(db, store, domain, `mutation($productId:ID!,$media:[CreateMediaInput!]!){
     productCreateMedia(productId:$productId, media:$media){
       media{ alt status }
       mediaUserErrors{ message }
@@ -400,13 +400,13 @@ export async function attachStagedImages(domain, token, productId, files, fetchI
   return sources.length;
 }
 
-async function graphql(domain, headers, query, variables, fetchImpl) {
-  const response = await fetchImpl(`https://${domain}/admin/api/2024-10/graphql.json`, {
+async function graphql(db, store, domain, query, variables, fetchImpl) {
+  const response = await shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/graphql.json`, {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(30000),
-  });
+  }, { fetchImpl });
   const text = await response.text();
   if (!response.ok) throw new Error(`Shopify GraphQL failed (HTTP ${response.status}). The draft still exists.`);
   let body;
@@ -419,17 +419,11 @@ async function graphql(domain, headers, query, variables, fetchImpl) {
   return body.data || {};
 }
 
-async function applyInventoryQuantities(domain, token, product, qty) {
+async function applyInventoryQuantities(db, store, domain, product, qty, fetchImpl) {
   const amount = Number.isFinite(Number(qty)) ? Number(qty) : 300;
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-Shopify-Access-Token': token,
-    'User-Agent': 'MOAR-Import/0.1',
-  };
-  const locations = await fetch(`https://${domain}/admin/api/2024-10/locations.json`, {
-    headers,
+  const locations = await shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/locations.json`, {
     signal: AbortSignal.timeout(15000),
-  });
+  }, { fetchImpl });
   const locationText = await locations.text();
   if (!locations.ok) {
     throw new Error(`Could not set inventory of ${amount}. Locations request failed (HTTP ${locations.status}). The draft still exists. The token needs write_inventory.`);
@@ -444,33 +438,39 @@ async function applyInventoryQuantities(domain, token, product, qty) {
   if (!location?.id) throw new Error('Could not set inventory. Shopify returned no location. The draft still exists.');
   for (const variant of product.variants || []) {
     if (!variant.inventory_item_id) continue;
-    const set = await fetch(`https://${domain}/admin/api/2024-10/inventory_levels/set.json`, {
+    const set = await shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/inventory_levels/set.json`, {
       method: 'POST',
-      headers,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         location_id: location.id,
         inventory_item_id: variant.inventory_item_id,
         available: amount,
       }),
       signal: AbortSignal.timeout(15000),
-    });
+    }, { fetchImpl });
     if (!set.ok) {
       throw new Error(`Could not set inventory of ${amount} (HTTP ${set.status}). The draft still exists. The token needs write_inventory.`);
     }
   }
 }
 
-export async function testShopConnection(store, fetchImpl = fetch) {
-  const { domain, token } = assertShopifyReady(store);
+export async function testShopConnection(store, fetchImplOrOptions = fetch) {
+  const options = typeof fetchImplOrOptions === 'function' ? { fetchImpl: fetchImplOrOptions } : (fetchImplOrOptions || {});
+  const fetchImpl = options.fetchImpl || fetch;
+  const db = options.db || null;
+  let domain = '';
+  let auth;
+  try {
+    auth = await getShopifyAccessToken(db, store, { fetchImpl });
+    domain = auth.domain;
+  } catch (error) {
+    return { ok: false, connected: false, domain: store.shopify_domain || '', error: error.message };
+  }
   let response;
   try {
-    response = await fetchImpl(`https://${domain}/admin/api/2024-10/shop.json`, {
-      headers: {
-        'X-Shopify-Access-Token': token,
-        'User-Agent': 'MOAR-Import/0.1',
-      },
+    response = await shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/shop.json`, {
       signal: AbortSignal.timeout(12000),
-    });
+    }, { fetchImpl });
   } catch {
     return { ok: false, connected: false, domain, error: 'Could not reach Shopify.' };
   }
@@ -484,6 +484,20 @@ export async function testShopConnection(store, fetchImpl = fetch) {
   } catch {
     return { ok: false, connected: false, domain, error: 'Shopify shop.json was not JSON.' };
   }
+  let scopes = parseScopes(auth.scopes);
+  if (!scopes.length && auth.mode === 'static') {
+    scopes = await staticScopes(db, store, domain, fetchImpl);
+  }
+  let productCount = null;
+  try {
+    const countResponse = await shopifyAdminFetch(db, store, `https://${domain}/admin/api/2024-10/products/count.json`, {
+      signal: AbortSignal.timeout(12000),
+    }, { fetchImpl });
+    const countText = await countResponse.text();
+    if (countResponse.ok) productCount = Number(JSON.parse(countText).count);
+  } catch {
+    productCount = null;
+  }
   return {
     ok: true,
     connected: true,
@@ -491,7 +505,25 @@ export async function testShopConnection(store, fetchImpl = fetch) {
     shop_name: body.shop?.name || domain,
     currency: body.shop?.currency || '',
     plan: body.shop?.plan_name || '',
+    product_count: Number.isFinite(productCount) ? productCount : null,
+    scopes,
+    missing_scopes: missingScopes(scopes),
+    auth: auth.mode,
+    draft: true,
   };
+}
+
+async function staticScopes(db, store, domain, fetchImpl) {
+  try {
+    const response = await shopifyAdminFetch(db, store, `https://${domain}/admin/oauth/access_scopes.json`, {
+      signal: AbortSignal.timeout(12000),
+    }, { fetchImpl });
+    if (!response.ok) return [];
+    const body = JSON.parse(await response.text());
+    return (body.access_scopes || []).map((scope) => scope.handle).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 function shopifyError(status, text, domain) {
@@ -503,7 +535,7 @@ function shopifyError(status, text, domain) {
     // keep the raw slice
   }
   if (status === 401 || status === 403) {
-    return `Shopify rejected the access token for ${domain} (HTTP ${status}). Use an Admin API token with write_products and paste it in Settings.`;
+    return `Shopify rejected the access token for ${domain} (HTTP ${status}). Check the Dev Dashboard credentials in Settings. The app needs write_products.`;
   }
   if (status === 404) {
     return `Shopify shop not found at ${domain} (HTTP 404). Use the shop's myshopify.com domain.`;

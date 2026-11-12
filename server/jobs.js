@@ -210,7 +210,7 @@ export async function runJob(db, jobId) {
     }
     patchJob(db, jobId, { result: partial });
 
-    const pushed = await pushDraftProduct(store, payload);
+    const pushed = await pushDraftProduct(store, payload, { db });
     partial.shopify = pushed;
     patchJob(db, jobId, {
       status: 'published',
