@@ -1,0 +1,145 @@
+# CLAUDE.md
+
+This is the MOAR Brands product-import desk: `moar-brands-ai/grok-bot-import`.
+
+A person (or the BRANDR / Send-to-AI plugin) sends a supplier or competitor product. The desk prices it in code, writes listing copy with Vertex, generates photos with Kie, and on approval creates a **Shopify draft**. Nothing goes live without a human.
+
+Live site: https://moarbrands.com
+Origin repo: https://origin.cursor.com/moar-brands-ai/grok-bot-import.git
+
+Do not modify the separate legacy app Product-Import-Employee-v2.
+
+## Stack
+
+- Node.js 22+
+- Express API + React 19 / Vite desk
+- SQLite on disk (`DATA_DIR`, default `./data`; production volume `/app/data`)
+- Railway (Dockerfile via `railway.toml`). One instance only — SQLite is local to the process.
+
+## Shops
+
+| Slug | Name | Market | Currency |
+| --- | --- | --- | --- |
+| `adler-house` | Adler House | US | USD |
+| `adler-bay` | Adler Bay | UK | GBP |
+
+## Folder map
+
+- `server/` — API, jobs, pricing, Shopify, Spy, intake, Vertex, Kie, SQLite
+  - `server/pricing.js`, `server/charmPricing.js` — sale prices (no AI)
+  - `server/compareTiers.js` — weekly compare-at mix
+  - `server/modelClient.js`, `server/copy.js`, `server/vertexAuth.js` — text
+  - `server/kie.js`, `server/imagePipeline.js` — images
+  - `server/shopify.js` — always creates `status: "draft"`
+  - `server/intake/` — plugin / bot intake
+  - `server/spy/` — competitor store watches (image URLs only)
+- `src/` — desk UI
+  - `src/Shell.jsx` — sidebar. On mobile it is the same sidebar, behind a menu button. No bottom tab bar.
+- `test/` — `node --test`
+- `scripts/` — `dev.mjs`, smokes, screenshots
+- `extension/` — MOAR Send Chrome extension
+- `extension-brandr/` — BRANDR plugin with a Local app / moarbrands.com toggle; zip is served at `/extension-brandr.zip`
+- `public/` — static assets
+- `.env.example` — environment variable names only. Never commit `.env` or secrets.
+
+## Run and test locally
+
+```bash
+npm install
+npm run dev
+```
+
+- Desk: http://127.0.0.1:4318
+- API: http://127.0.0.1:4317
+- Bot docs: http://127.0.0.1:4317/docs
+
+Production-style (one process, desk + API on `PORT` or 4317):
+
+```bash
+npm run build
+npm start
+```
+
+```bash
+npm test
+```
+
+Copy `.env.example` to `.env` for local keys. Do not commit it. `data/` is gitignored.
+
+## Product flow
+
+1. Send — plugin, bot (`POST /bot/v1/intake` or candidates), Spy, or 1688 Finds.
+2. Read — code fetches the supplier/competitor page (photos, variants, stock, cost). No AI.
+3. Filter — drop out-of-stock variants; the person can remove weak ones.
+4. Price — code only. See pricing rules below.
+5. Write — one Vertex text call (Gemini is an optional fallback if Vertex is not configured; templates if neither is set). Returns title, SEO, description, cleaned variant names, keywords, category, cm size chart, confidence, `perceived_value`, and a random designer-style brand name (unique per shop).
+6. Photos — Kie only (`nano-banana-2-1`). Photo QA (`photo_qa`) is a per-shop setting and is off by default.
+7. Review — Shopify-like product panel. Approve, skip, or regenerate a photo.
+8. Shopify — approval creates a **draft**. Never publish.
+
+Grok Bot is not used inside this import pipeline.
+
+## Pricing rules (code, never AI)
+
+Default retail (when a supplier cost exists):
+
+- Charm round-up only, to **x4.99** or **x9.99**. Prices only move up.
+- Pick the charm nearest **33.5% COGS** of `(sale + $7.99)`, never under about **32%**. Prefer the higher price when distances tie.
+- Floor: **$29.99** when COGS is under $12 (unless a shop/launch COGS % override is set).
+- A shop COGS % or an active launch COGS % overrides the 33.5% target.
+- BEROAS = net / (net − COGS), with 2.9% + $0.30 processing and the shop's shipping (Adler shipping is $0).
+
+Competitor items with no supplier cost:
+
+- Use the **exact competitor price**. Do not charm-snap it.
+- The job shows "Needs cost". Entering a real cost switches to the normal charm rule.
+
+Compare-at, per shop, per ISO week, in batches of 50 (proportional 40/20/20/20):
+
+- 20 at ~49% off (`deep`, compare = price / 0.51, rounded up to the next $5)
+- 10 at 30% off (`mid`, / 0.7)
+- 10 at 10% off (`light`, / 0.9)
+- 10 with no discount (`none`)
+
+Tiers are assigned by `perceived_value` and counted in `compare_batches`. Example: $44.99 deep → $90.
+
+## Model rules
+
+- **Vertex only for text.** Gemini is a fallback when Vertex is not configured. Do not generate images with Vertex or Gemini.
+- **Kie only for images.** Do not use Kie for copy.
+- One listing text call per product. Keep it that way.
+- `MOAR_MODEL_MOCK=1` is local demo only. Label output as mock.
+
+## Design
+
+Compact dark macOS. Less is more. Minimal text. Mobile-friendly. Same sidebar on phone (drawer behind the menu button). Minimal cards: no hover link, no blue border. Sticky Shopify-like product view. Bulk, quick, obvious controls.
+
+Sidebar:
+
+- **Products:** Imports, My Feeds, 1688 Finds, Spy
+- **Settings:** Prompts, Copy, Brand, Store Settings
+
+## Hard rules
+
+- Never publish to Shopify. Drafts only.
+- Never commit secrets: `.env`, API keys, Shopify tokens, `ENCRYPTION_KEY`, Vertex JSON, plugin Bearer tokens, Railway tokens.
+- Never force-push `main`.
+- Do not change pricing to an AI step.
+- Deploys to Railway stay with Tony unless he asked you to run `railway up` and the Railway CLI is logged in on this machine.
+
+## Git / Origin
+
+Remote: `https://origin.cursor.com/moar-brands-ai/grok-bot-import.git`
+
+```bash
+# after origin auth login
+git add -A
+git status
+git commit -m "Clear, specific message"
+git pull --rebase origin main
+git push origin main
+```
+
+Tell Tony after you push. He pulls from Origin. No files to email or zip.
+
+If `main` moved, rebase and push again. Do not `--force`.
