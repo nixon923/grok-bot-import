@@ -67,8 +67,15 @@ function looksLikeSize(value) {
   return SIZE_RE.test(String(value || '').trim());
 }
 
-function pushUnique(list, value) {
+// Supplier codes like "MY06-Blue" or "A12 Black" become "Blue" / "Black".
+export function cleanOptionLabel(value) {
   const text = String(value || '').trim();
+  const stripped = text.replace(/^(?=[A-Za-z]*\d)[A-Za-z0-9]{2,8}[\s_\-#:.]+(?=\S)/, '').trim();
+  return stripped || text;
+}
+
+function pushUnique(list, value) {
+  const text = cleanOptionLabel(value);
   if (text && !list.includes(text)) list.push(text);
 }
 

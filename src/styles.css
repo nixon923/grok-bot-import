@@ -1232,3 +1232,5 @@ nav a[aria-current="page"] svg { color: var(--ink); }
 @media (max-width: 860px) {
   .shop-row { grid-template-columns: 1fr 1fr; }
 }
+a.ui-chip { text-decoration: none; color: var(--soft); }
+.hud .ui-chip, .hud .ui-btn { white-space: nowrap; }

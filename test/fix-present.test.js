@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../server/db.js';
 import { encrypt } from '../server/crypto.js';
-import { approveIntake, enqueueIntake, getIntakeJob, listIntake, runIntakeJob, sizeChartRows, variantFacets } from '../server/intake/run.js';
+import { approveIntake, cleanOptionLabel, enqueueIntake, getIntakeJob, listIntake, runIntakeJob, sizeChartRows, variantFacets } from '../server/intake/run.js';
 
 function freshDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-fix3-'));
@@ -34,6 +34,11 @@ test('variant facets and size chart fall back across listing and supplier data',
   assert.deepEqual(sizeChartRows({ scraped: { size_table: { unit: 'cm', rows: [{ size: 'S', chest: 96 }] } } }), [{ size: 'S', chest: 96 }]);
   assert.deepEqual(sizeChartRows({ copy: { size_chart_cm: [['Size', 'Chest'], ['S', 96]] } }), [{ Size: 'S', Chest: 96 }]);
   assert.deepEqual(sizeChartRows({}), []);
+  assert.equal(cleanOptionLabel('MY06-Blue'), 'Blue');
+  assert.equal(cleanOptionLabel('A12 Black'), 'Black');
+  assert.equal(cleanOptionLabel('Navy Blue'), 'Navy Blue');
+  assert.equal(cleanOptionLabel('2XL'), '2XL');
+  assert.equal(cleanOptionLabel('Off-White'), 'Off-White');
 });
 
 test('present() returns size chart, colors, sizes, and the Shopify draft id and admin URL', async () => {

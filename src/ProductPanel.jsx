@@ -213,7 +213,7 @@ function money(value) {
 function liveQuote(price, cogs, shipping) {
   const sale = Number(price);
   const cost = Number(cogs);
-  if (!(sale > 0)) return { beroas: null, cogs_pct: null };
+  if (!(sale > 0) || !(cost > 0)) return { beroas: null, cogs_pct: null };
   const gross = sale + Number(shipping || 0);
   const fees = gross * 0.029 + 0.3;
   const net = gross - fees;
