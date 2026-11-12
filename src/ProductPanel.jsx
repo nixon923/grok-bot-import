@@ -228,7 +228,7 @@ export function Tile({ title, price, compare: rawCompare, image, onClick, note }
   const compare = Number(rawCompare) > Number(price || 0) ? rawCompare : null;
   return (
     <button type="button" className="pcard" onClick={onClick}>
-      <span className="frame">{image ? <img src={image} alt="" referrerPolicy="no-referrer" /> : <span className="ph" />}</span>
+      <span className="frame">{image ? <img src={image} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}</span>
       <span className="meta"><span>{title}</span></span>
       <span className="prices">{note && !(Number(price) > 0) ? <span className="note">{note}</span> : <span>{money(price)}</span>}{compare ? <s>{money(compare)}</s> : null}{note && Number(price) > 0 ? <span className="note">{note}</span> : null}</span>
     </button>

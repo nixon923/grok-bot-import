@@ -1234,3 +1234,4 @@ nav a[aria-current="page"] svg { color: var(--ink); }
 }
 a.ui-chip { text-decoration: none; color: var(--soft); }
 .hud .ui-chip, .hud .ui-btn { white-space: nowrap; }
+.more-row { display: flex; justify-content: center; padding: 16px 0 8px; }

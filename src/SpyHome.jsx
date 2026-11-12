@@ -43,12 +43,14 @@ export function SpyHome({ route = [] }) {
       <div className="command spy-command">
         <div className="hud">
           <p className="count">{stores.length}<span>stores</span></p>
-          <nav className="crumb-row" aria-label="Category">
-            <a href="#spy">All</a>
-            {crumbs.map((crumb) => (
-              <span key={crumb.id}><span aria-hidden="true">›</span><a href={`#spy/folder/${crumb.id}`}>{crumb.name}</a></span>
-            ))}
-          </nav>
+          {crumbs.length ? (
+            <nav className="crumb-row" aria-label="Category">
+              <a href="#spy">All</a>
+              {crumbs.map((crumb) => (
+                <span key={crumb.id}><span aria-hidden="true">›</span><a href={`#spy/folder/${crumb.id}`}>{crumb.name}</a></span>
+              ))}
+            </nav>
+          ) : null}
           <a className="ui-chip" href="#spy/new">All new this week</a>
           <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit structure'}</Button>
           <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button>

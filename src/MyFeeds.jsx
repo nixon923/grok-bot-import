@@ -8,6 +8,7 @@ export function MyFeeds() {
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [store, setStore] = useState('');
+  const [limit, setLimit] = useState(60);
   const tried = useRef(false);
 
   async function sync() {
@@ -61,10 +62,10 @@ export function MyFeeds() {
                 key={shop.slug}
                 type="button"
                 className={`shop-tile ${store === shop.slug ? 'on' : ''}`}
-                onClick={() => setStore((current) => (current === shop.slug ? '' : shop.slug))}
+                onClick={() => { setLimit(60); setStore((current) => (current === shop.slug ? '' : shop.slug)); }}
               >
                 <span className="shop-cover">
-                  {cover ? <img src={cover} alt="" referrerPolicy="no-referrer" /> : <span className="mono">{shop.name.split(' ').map((word) => word[0]).join('').slice(0, 2)}</span>}
+                  {cover ? <img src={cover} alt="" decoding="async" referrerPolicy="no-referrer" /> : <span className="mono">{shop.name.split(' ').map((word) => word[0]).join('').slice(0, 2)}</span>}
                 </span>
                 <span className="shop-meta">
                   <strong>{shop.name}</strong>
@@ -78,10 +79,11 @@ export function MyFeeds() {
       <section>
         {!products.length ? <p className="empty subtle">{syncing ? 'Syncing your shops…' : 'No products yet. Tap Sync.'}</p> : null}
         <div className="dense">
-          {products.map((product) => (
+          {products.slice(0, limit).map((product) => (
             <Tile key={product.id} title={product.title} price={product.price} compare={product.compare_at_price} image={product.image_url} />
           ))}
         </div>
+        {products.length > limit ? <div className="more-row"><Button kind="ghost" onClick={() => setLimit((value) => value + 60)}>Show more · {products.length - limit}</Button></div> : null}
       </section>
     </div>
   );
