@@ -3,13 +3,13 @@
 export const ADLER_CONTEXTS = [
   {
     contextKey: 'women:tops:All:All',
-    brandNames: ['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa'],
+    brandNames: ['Léa', 'Penelope', 'Avéra', 'Luciel', 'Rosella', 'Odessa'],
     productTitles: [],
     descriptions: [],
   },
   {
     contextKey: 'women:shoes:All:All',
-    brandNames: ['A%lise'],
+    brandNames: ['Élise'],
     productTitles: [],
     descriptions: [],
   },

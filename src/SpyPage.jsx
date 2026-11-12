@@ -5,8 +5,7 @@ import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
 import { SpyHome } from './SpyHome.jsx';
 
-const TABS = [
-  ['picks', 'AI Picks'],
+const STORE_TABS = [
   ['all', 'Entire Feed'],
   ['bestsellers', 'Top 200'],
   ['recent', 'Recent 200'],
@@ -27,7 +26,9 @@ const DEPARTMENTS = [
 
 export function SpyPage({ route = [] }) {
   const home = route[1] !== 'store' && route[1] !== 'new';
-  const [tab, setTab] = useState(route[1] === 'new' ? 'recent' : 'picks');
+  const storePage = route[1] === 'store';
+  const tabs = storePage ? STORE_TABS : [['recent', 'New this week']];
+  const [tab, setTab] = useState(route[1] === 'new' || !storePage ? 'recent' : 'all');
   const [season, setSeason] = useState('');
   const [department, setDepartment] = useState('');
   const [store, setStore] = useState('');
@@ -192,10 +193,9 @@ export function SpyPage({ route = [] }) {
         </div>
         ) : null}
         <div className="seg" role="tablist" aria-label="Feed">
-          {TABS.map(([id, label]) => (
-            <button key={id} type="button" role="tab" aria-selected={tab === id} className={`${tab === id ? 'on' : ''} ${id === 'picks' ? 'spark' : ''}`} onClick={() => { setPage(1); setTab(id); }}>
-              {id === 'picks' ? <Spark /> : null}
-              {label}
+          {tabs.map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => { setPage(1); setTab(id); }}>
+              {label}{id === 'all' && feed?.total != null ? ` (${feed.total})` : ''}
             </button>
           ))}
         </div>

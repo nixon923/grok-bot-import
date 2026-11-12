@@ -360,6 +360,12 @@ export function reassignPick(db, id, storeSlug) {
 }
 
 export function listOwnFeed(db, slug) {
+  const shops = listStores(db).map((store) => ({
+    slug: store.slug,
+    name: store.name,
+    domain: store.shopify_domain || '',
+    market: store.market,
+  }));
   const where = [`s.cohort = 'own'`];
   const params = [];
   if (slug) {
@@ -385,5 +391,9 @@ export function listOwnFeed(db, slug) {
     store: row.own_slug,
     store_name: row.store_name,
   }));
-  return { products, stores: rows(db, `SELECT id, name, domain, own_slug FROM spy_stores WHERE cohort = 'own' AND enabled = 1 ORDER BY name`) };
+  return {
+    products,
+    shops,
+    stores: rows(db, `SELECT id, name, domain, own_slug FROM spy_stores WHERE cohort = 'own' AND enabled = 1 ORDER BY name`),
+  };
 }

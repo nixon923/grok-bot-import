@@ -720,6 +720,26 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
 }
 .dense[data-density="s"] { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 .dense[data-density="l"] { grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); }
+.nav-label { margin: 14px 12px 4px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--soft); }
+.product-panel {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px;
+  background: #0e0e10;
+  border-bottom: 1px solid var(--line);
+}
+.product-panel .gallery { display: flex; gap: 8px; overflow: auto; }
+.product-panel figure { margin: 0; min-width: 140px; }
+.product-panel img { width: 140px; height: 175px; object-fit: cover; display: block; }
+.product-panel label { display: grid; gap: 4px; font-size: 12px; margin-bottom: 8px; }
+.product-panel input, .product-panel textarea { width: 100%; background: #121214; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pills .oos { opacity: 0.35; }
+@media (max-width: 767px) { .product-panel { grid-template-columns: 1fr; } }
 .pcard {
   display: flex;
   flex-direction: column;
@@ -728,8 +748,7 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   border-radius: var(--radius);
   background: #0e0e10;
   border: 0;
-  outline: 1px solid rgba(255, 255, 255, 0.14);
-  outline-offset: -1px;
+  outline: none;
   color: inherit;
   text-decoration: none;
   min-width: 0;
@@ -769,7 +788,8 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
 .pcard .meta span:first-child, .pcard .title-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pcard .meta span:last-child { color: rgba(180, 180, 186, 0.5); flex: none; }
 .pcard .title-link { color: inherit; text-decoration: none; min-width: 0; }
-.pcard:hover { transform: translateY(-2px); filter: brightness(1.06); }
+.pcard:hover { transform: none; filter: none; }
+.pcard:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pcard.on { box-shadow: none; }
 .card-actions { display: flex; gap: 4px; padding: 0 6px 6px; }
 .icon-act {

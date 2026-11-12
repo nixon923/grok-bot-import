@@ -107,7 +107,7 @@ test('jobs fill the owner listing and SEO prompts', () => {
   assert.match(bundle.seo.system, /ONLY job is seo_title/);
   assert.match(bundle.seo.user, /Adler House/);
   assert.equal(bundle.contextKey, 'women:tops:All:All');
-  assert.ok(['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa'].includes(bundle.brandName));
+  assert.ok(['Léa', 'Penelope', 'Avéra', 'Luciel', 'Rosella', 'Odessa'].includes(bundle.brandName));
 });
 
 test('category context picks shoes and mens names', () => {
@@ -116,7 +116,7 @@ test('category context picks shoes and mens names', () => {
     brand: { ...brand, contexts: ADLER_CONTEXTS },
     store: house,
   });
-  assert.equal(shoes.brand_name, 'A%lise');
+  assert.equal(shoes.brand_name, 'Élise');
   assert.equal(shoes.brand_context, 'women:shoes:All:All');
   const shirt = stubCopy({
     candidate: { keyword_title: "Men's Cotton Oxford Shirt", variant_map: {}, category: '' },

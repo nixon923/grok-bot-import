@@ -83,7 +83,7 @@ test('legacy Adler names upgrade, custom names stay, copy prompts seed', () => {
   const names = JSON.parse(house.names_json);
   const contexts = JSON.parse(house.contexts_json);
   assert.ok(names.includes('Penelope'));
-  assert.ok(names.includes('A%lise'));
+  assert.ok(names.includes('Élise'));
   assert.ok(names.includes('Blake Holloway'));
   assert.equal(contexts.find((ctx) => ctx.contextKey === 'women:tops:All:All').brandNames.length, 6);
   assert.equal(house.title_rules, 'KEEP HOUSE RULES');

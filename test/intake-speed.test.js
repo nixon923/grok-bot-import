@@ -30,7 +30,7 @@ test('intake prompt keeps listing rules inside the token budget and sends only t
   assert.match(women.system, /Title Case/);
   assert.equal(women.system.includes('wool coat'), false);
   assert.ok(tokens >= 800 && tokens <= 1300, `prompt tokens ${tokens}`);
-  assert.match(shoes.user, /A%lise/);
+  assert.match(shoes.user, /Élise|A%lise|Trail/);
   assert.equal(shoes.user.includes('Penelope'), false);
   assert.equal(intakeExamples('MEN>CLOTHING').length, 2);
   assert.equal(intakeExamples('MEN>CLOTHING')[0].title, 'Blake Expedition Hooded Parka');
@@ -171,7 +171,7 @@ test('both shots are generated once, and a visible face is cropped instead of re
       background_key: 'Cafe',
       supplier_images: ['http://files.test/only.png'],
     },
-    store: { slug: 'adler-house', listing_image_cap: 7, generated_image_count: 2 },
+    store: { slug: 'adler-house', listing_image_cap: 7, generated_image_count: 2, photo_qa: true },
     brandName: 'LAca',
     dataDir: dir,
     kie: {

@@ -111,6 +111,10 @@ function StoreSheet({ store, onSaved, onError }) {
           <input type="checkbox" checked={draft.generate_images} onChange={(event) => set('generate_images', event.target.checked)} />
           Generate images
         </label>
+        <label className="check" title="Vision checks each generated photo. Off by default.">
+          <input type="checkbox" checked={Boolean(draft.photo_qa)} onChange={(event) => set('photo_qa', event.target.checked)} />
+          Photo QA
+        </label>
         <label className="check" title="Intake publishes a Shopify draft when the token is saved">
           <input type="checkbox" checked={draft.auto_approve} onChange={(event) => set('auto_approve', event.target.checked)} />
           Auto-approve
@@ -194,6 +198,7 @@ function sheetDraft(store) {
     intake_copy_n: store.intake_copy_n ?? 1,
     generated_image_count: store.generated_image_count ?? 2,
     generate_images: Boolean(store.generate_images),
+    photo_qa: Boolean(store.photo_qa),
     auto_approve: Boolean(store.auto_approve),
     background_key: store.background_key || '',
     inventory_qty: store.inventory_qty ?? 300,

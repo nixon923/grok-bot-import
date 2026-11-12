@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { ProductPanel, Tile } from './ProductPanel.jsx';
 import { Banner, Button, Chip } from './ui.jsx';
 
 const FILTERS = [['all', 'All'], ['mine', 'Mine'], ['failed', 'Failed']];
 const STEPS = ['reading', 'cleaning', 'pricing', 'images', 'ready_for_review', 'publishing'];
 
-export function QueuePage() {
+export function QueuePage({ suggested = false }) {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('all');
   const [error, setError] = useState('');
   const [picked, setPicked] = useState([]);
   const [selecting, setSelecting] = useState(false);
+  const [openId, setOpenId] = useState('');
 
   async function load(next = filter) {
     const body = await api(`/api/queue?filter=${next}`);
@@ -35,6 +37,15 @@ export function QueuePage() {
 
   const groups = data?.grouped || { in_progress: [], needs_you: [], done_today: [] };
   const visible = filter === 'all' ? null : (data?.jobs || []);
+  const flat = filter === 'all'
+    ? [...groups.in_progress, ...groups.needs_you, ...groups.done_today]
+    : (visible || []);
+  const open = flat.find((job) => job.id === openId) || null;
+  function step(delta) {
+    const index = flat.findIndex((job) => job.id === openId);
+    const next = flat[index + delta];
+    if (next) setOpenId(next.id);
+  }
 
   return (
     <div className="hub-page">
@@ -45,6 +56,7 @@ export function QueuePage() {
             {FILTERS.map(([id, label]) => (
               <Chip key={id} pressed={filter === id} onClick={() => setFilter(id)}>{label}</Chip>
             ))}
+            <Chip pressed={suggested} onClick={() => { window.location.hash = suggested ? 'queue' : 'queue/suggested'; }}>Suggested</Chip>
           </div>
           <Button kind="ghost" onClick={() => { setSelecting((on) => !on); setPicked([]); }}>{selecting ? 'Done' : 'Select'}</Button>
           {picked.length ? (
@@ -56,31 +68,67 @@ export function QueuePage() {
         </div>
       </div>
       <Banner>{error}</Banner>
+      {open ? (
+        <ProductPanel
+          product={panelFromJob(open, load)}
+          onClose={() => setOpenId('')}
+          onPrev={() => step(-1)}
+          onNext={() => step(1)}
+          onChanged={load}
+        />
+      ) : null}
       {filter === 'all' ? (
         <>
-          <Group title="In progress" jobs={groups.in_progress} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
-          <Group title="Needs you" jobs={groups.needs_you} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
-          <Group title="Done today" jobs={groups.done_today} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
+          <Group title="In progress" jobs={groups.in_progress} onOpen={setOpenId} />
+          <Group title="Needs you" jobs={groups.needs_you} onOpen={setOpenId} />
+          <Group title="Done today" jobs={groups.done_today} onOpen={setOpenId} />
         </>
       ) : (
-        <Group title={filter} jobs={visible} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
+        <Group title={filter} jobs={visible} onOpen={setOpenId} />
       )}
     </div>
   );
 }
 
-function Group({ title, jobs, picked, selecting, onToggle, onHold }) {
+function Group({ title, jobs, onOpen }) {
   return (
     <section className="queue-group">
       <h2>{title}</h2>
       {!jobs?.length ? <p className="empty">Nothing here.</p> : null}
-      <ul className="queue-list">
+      <div className="dense">
         {(jobs || []).map((job) => (
-          <QueueRow key={job.id} job={job} selected={picked.includes(job.id)} selecting={selecting} onToggle={() => onToggle(job.id)} onHold={() => onHold(job.id)} />
+          <Tile
+            key={job.id}
+            title={job.copy?.title || job.title || 'Untitled'}
+            price={job.quote?.price}
+            compare={job.quote?.compare_at}
+            image={job.image_url}
+            onClick={() => onOpen(job.id)}
+          />
         ))}
-      </ul>
+      </div>
     </section>
   );
+}
+
+function panelFromJob(job, reload) {
+  return {
+    id: job.id,
+    title: job.copy?.title || job.title || '',
+    seo_title: job.copy?.seo_title || '',
+    price: job.quote?.price,
+    compare_at: job.quote?.compare_at,
+    compare_tier: job.quote?.compare_tier,
+    cogs: job.quote?.cogs,
+    shipping: 0,
+    description: job.copy?.description_html || '',
+    image: job.image_url,
+    images: [job.image_url, ...(job.generated_images || [])].filter(Boolean),
+    onApprove: () => api('/api/queue/approve', { method: 'POST', body: { ids: [job.id] } }).then(reload),
+    onSkip: () => api(`/api/queue/${job.id}/skip`, { method: 'POST' }).then(reload),
+    onTier: (tier) => api(`/api/queue/${job.id}/compare-tier`, { method: 'POST', body: { tier } }).then(reload),
+    onRegenerate: (index, variant) => api(`/api/queue/${job.id}/regenerate`, { method: 'POST', body: { index, variant } }).then(reload),
+  };
 }
 
 function QueueRow({ job, selected, selecting, onToggle, onHold }) {

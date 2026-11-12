@@ -570,6 +570,7 @@ function hydrateStore(row) {
     background_key: row.background_key || '',
     intake_copy_n: row.intake_copy_n ?? 1,
     generated_image_count: row.generated_image_count ?? 2,
+    photo_qa: Boolean(row.photo_qa),
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -617,6 +618,7 @@ export function toPublicStore(store) {
     background_key: store.background_key || '',
     intake_copy_n: store.intake_copy_n ?? 1,
     generated_image_count: store.generated_image_count ?? 2,
+    photo_qa: Boolean(store.photo_qa),
   };
 }
 
@@ -712,6 +714,7 @@ export function updateStore(db, slug, patch) {
     background_key: patch.background_key == null ? current.background_key : String(patch.background_key || '').slice(0, 80),
     intake_copy_n: patch.intake_copy_n == null ? current.intake_copy_n : patch.intake_copy_n,
     generated_image_count: patch.generated_image_count == null ? current.generated_image_count : patch.generated_image_count,
+    photo_qa: patch.photo_qa == null ? current.photo_qa : Boolean(patch.photo_qa),
     access_token: current.access_token,
   };
   const fxChanged = patch.cny_per_currency != null && Number(patch.cny_per_currency) !== Number(current.cny_per_currency);
@@ -759,10 +762,11 @@ export function updateStore(db, slug, patch) {
   );
   run(
     db,
-    'UPDATE stores SET auto_approve = ?, generate_images = ?, background_key = ? WHERE slug = ?',
+    'UPDATE stores SET auto_approve = ?, generate_images = ?, background_key = ?, photo_qa = ? WHERE slug = ?',
     next.auto_approve ? 1 : 0,
     next.generate_images ? 1 : 0,
     next.background_key || '',
+    next.photo_qa ? 1 : 0,
     slug,
   );
   run(

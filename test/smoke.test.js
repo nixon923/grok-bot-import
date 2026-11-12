@@ -155,8 +155,8 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
 
     const houseBrand = await request(base, '/api/brands/adler-house');
     const tops = houseBrand.brand.contexts.find((ctx) => ctx.contextKey === 'women:tops:All:All');
-    assert.deepEqual(tops.brandNames, ['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa']);
-    assert.ok(houseBrand.brand.contexts.some((ctx) => ctx.brandNames.includes('A%lise')));
+    assert.deepEqual(tops.brandNames, ['Léa', 'Penelope', 'Avéra', 'Luciel', 'Rosella', 'Odessa']);
+    assert.ok(houseBrand.brand.contexts.some((ctx) => ctx.brandNames.includes('Élise')));
     assert.ok(houseBrand.brand.names.includes('Blake Holloway'));
     const bayBrand = await request(base, '/api/brands/adler-bay');
     assert.ok(bayBrand.brand.contexts.some((ctx) => ctx.contextKey === 'men:tops:All:All'));
@@ -224,7 +224,7 @@ test('candidate to job fails clearly when Shopify is not connected', async () =>
     assert.ok(knit.logs.some((line) => /market UK/.test(line.message)));
     assert.match(knit.result.copy.prompts_used.listing_system, /British English|United Kingdom|UK/);
     assert.equal(knit.result.copy.brand_context, 'women:tops:All:All');
-    assert.ok(['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa'].includes(knit.result.copy.brand_name));
+    assert.ok(['Léa', 'Penelope', 'Avéra', 'Luciel', 'Rosella', 'Odessa'].includes(knit.result.copy.brand_name));
 
     const rejected = await request(base, '/bot/v1/candidates', {
       method: 'POST',

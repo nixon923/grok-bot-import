@@ -52,6 +52,7 @@ import {
   queueSummary,
   retryIntake,
   revokePluginToken,
+  regenerateIntakeImage,
   runIntakeImages,
   setJobCompareTier,
   skipIntake,
@@ -253,6 +254,11 @@ export function createApp(db) {
   });
   app.get('/extension/fixture.html', (_req, res) => {
     res.type('html').send(`<!doctype html><html><head><title>Fixture coat</title></head><body data-moar-fixture='{"title":"Fixture coat","price":40,"currency":"CNY","images":["https://example.com/coat.jpg"],"variants":[{"name":"Black / M","sku":"BLK-M","stock":4,"price":40}]}'><h1>Fixture coat</h1><p class="price">40</p></body></html>`);
+  });
+  app.get('/extension-brandr.zip', (_req, res) => {
+    res.set('Content-Type', 'application/zip');
+    res.set('Content-Disposition', 'attachment; filename="extension-brandr.zip"');
+    res.send(zipDirectory(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../extension-brandr')));
   });
   app.get('/extension.zip', (_req, res) => {
     res.set('Content-Type', 'application/zip');
@@ -701,6 +707,11 @@ export function createApp(db) {
   api.post('/queue/approve', asyncRoute(async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
     res.json(await approveIntake(db, ids));
+  }));
+  api.post('/queue/:id/regenerate', asyncRoute(async (req, res) => {
+    const job = await regenerateIntakeImage(db, req.params.id, { index: req.body?.index, variant: req.body?.variant });
+    if (!job) return res.status(404).json({ error: 'Queue job not found.' });
+    res.json({ job });
   }));
   api.post('/queue/:id/compare-tier', (req, res) => {
     try {

@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Name Generator — Settings</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      background: #0f0f11;
+      color: #f0f0f0;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      padding: 32px 24px 60px;
+      max-width: 860px;
+      margin: 0 auto;
+    }
+
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 28px;
+    }
+
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo-icon {
+      width: 36px; height: 36px;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+    }
+
+    .logo h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.3px; }
+    .logo p { font-size: 11px; color: #666; margin-top: 1px; }
+
+    .card {
+      background: #18181f;
+      border: 1px solid #2a2a34;
+      border-radius: 14px;
+      padding: 22px;
+      margin-bottom: 16px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #e0e0f0;
+      margin-bottom: 4px;
+    }
+
+    .card-desc {
+      font-size: 12px;
+      color: #555;
+      margin-bottom: 14px;
+      line-height: 1.5;
+    }
+
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #555;
+      margin-bottom: 7px;
+    }
+
+    input[type="text"],
+    input[type="password"],
+    textarea {
+      width: 100%;
+      background: #0f0f13;
+      border: 1px solid #2a2a34;
+      border-radius: 8px;
+      color: #f0f0f0;
+      font-size: 13px;
+      padding: 10px 12px;
+      outline: none;
+      transition: border-color 0.2s;
+      font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+      resize: vertical;
+    }
+
+    input[type="text"]:focus,
+    input[type="password"]:focus,
+    textarea:focus {
+      border-color: #6366f1;
+    }
+
+    .api-row {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .api-row input { flex: 1; font-family: inherit; }
+
+    .btn-show {
+      background: #1e1e24;
+      border: 1px solid #2e2e38;
+      color: #999;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.2s;
+      height: 40px;
+    }
+
+    .btn-show:hover { background: #2a2a34; color: #fff; }
+
+    .btn-save {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: white;
+      border: none;
+      padding: 13px 28px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.2s;
+      width: 100%;
+      margin-top: 8px;
+    }
+
+    .btn-save:hover { opacity: 0.92; }
+
+    .btn-reset {
+      background: none;
+      border: 1px solid #2e2e38;
+      color: #666;
+      padding: 8px 16px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.2s;
+      margin-top: 8px;
+    }
+
+    .btn-reset:hover { border-color: #f87171; color: #f87171; }
+
+    .status-bar {
+      text-align: center;
+      font-size: 13px;
+      color: #666;
+      margin-top: 12px;
+      min-height: 20px;
+    }
+
+    .status-bar.success { color: #4ade80; }
+    .status-bar.error { color: #f87171; }
+
+    .section-controls {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 8px;
+    }
+
+    .note {
+      font-size: 11px;
+      color: #444;
+      margin-top: 6px;
+      line-height: 1.5;
+    }
+
+    .note code {
+      background: #1a1a22;
+      padding: 1px 5px;
+      border-radius: 3px;
+      color: #a78bfa;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="top-bar">
+    <div class="logo">
+      <div class="logo-icon">⚙</div>
+      <div>
+        <h1>Name Generator — Settings</h1>
+        <p>Edit your API key, prompts, and examples</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- API Key -->
+  <div class="card">
+    <div class="card-title">Gemini API Key</div>
+    <div class="card-desc">Required to generate names. Get a free key at <a href="https://aistudio.google.com/app/apikey" target="_blank" style="color:#6366f1">aistudio.google.com</a>.</div>
+    <label>API Key</label>
+    <div class="api-row">
+      <input type="password" id="api-key" placeholder="AIza…" autocomplete="off">
+      <button class="btn-show" id="btn-show-key">Show</button>
+    </div>
+    <label style="margin-top:14px">Model</label>
+    <input type="text" id="gemini-model" placeholder="gemini-1.5-flash" style="font-family:inherit">
+    <p class="note" style="margin-top:6px">Default: <code>gemini-1.5-flash</code>. Other options: <code>gemini-1.5-pro</code>, <code>gemini-2.0-flash-lite</code>. Check <a href="https://ai.google.dev/gemini-api/docs/models" target="_blank" style="color:#6366f1">Google's model list</a> for what's available on your key.</p>
+  </div>
+
+  <!-- System Prompt -->
+  <div class="card">
+    <div class="card-title">System Prompt</div>
+    <div class="card-desc">The core instruction that defines naming philosophy and style. This shapes every generation.</div>
+    <label>Prompt</label>
+    <textarea id="system-prompt" rows="14"></textarea>
+    <div class="section-controls">
+      <button class="btn-reset" data-field="systemPrompt">Reset to Default</button>
+    </div>
+  </div>
+
+  <!-- Brand List -->
+  <div class="card">
+    <div class="card-title">Brand Reference List</div>
+    <div class="card-desc">Your current brands organized by category. The AI uses these as the source of truth when assigning brand names — and invents new ones in the same style.</div>
+    <label>Brand List</label>
+    <textarea id="brand-list" rows="18"></textarea>
+    <div class="section-controls">
+      <button class="btn-reset" data-field="brandList">Reset to Default</button>
+    </div>
+  </div>
+
+  <!-- Examples -->
+  <div class="card">
+    <div class="card-title">Example Names</div>
+    <div class="card-desc">Gold-standard names the AI studies to match quality and pattern. Add new ones as you create great names.</div>
+    <label>Examples (comma-separated or one per line)</label>
+    <textarea id="examples" rows="8"></textarea>
+    <div class="section-controls">
+      <button class="btn-reset" data-field="examples">Reset to Default</button>
+    </div>
+  </div>
+
+  <button class="btn-save" id="btn-save">Save Settings</button>
+  <div class="status-bar" id="status-bar"></div>
+
+  <script src="name-config.js"></script>
+</body>
+</html>

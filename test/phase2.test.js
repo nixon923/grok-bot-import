@@ -212,7 +212,7 @@ test('mock pipeline crops a set, caches vision, and puts the generated image fir
       background_key: 'Cafe',
       supplier_images: Object.keys(files),
     },
-    store: { slug: 'adler-house', listing_image_cap: 7 },
+    store: { slug: 'adler-house', listing_image_cap: 7, photo_qa: true },
     brandName: 'LAca',
     dataDir: dir,
     client: createMockClient(),

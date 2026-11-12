@@ -27,6 +27,7 @@ function toForm(brand) {
 }
 
 export function BrandPage() {
+  // Names below are an optional pool. Intake invents a designer name unless brand mode is pool.
   const [stores, setStores] = useState([]);
   const [slug, setSlug] = useState('');
   const [store, setStore] = useState(null);

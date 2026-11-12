@@ -2,21 +2,20 @@ import { useEffect, useState } from 'react';
 import { api, setAdminPassword } from './api.js';
 import { BrandPage } from './BrandPage.jsx';
 import { CopyPage } from './CopyPage.jsx';
-import { PicksPage } from './ImportPage.jsx';
 import { PromptsPage } from './PromptsPage.jsx';
 import { FindsPage } from './FindsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
+import { MyFeeds } from './MyFeeds.jsx';
 import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
 
-const SECTIONS = ['queue', 'picks', 'spy', 'finds', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['queue', 'mine', 'spy', 'finds', 'prompts', 'copy', 'brand', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
   let section = parts[0] || 'queue';
-  if (section === 'import') section = 'picks';
-  if (section === 'mine') section = 'spy';
+  if (section === 'import' || section === 'picks') section = 'queue';
   if (!SECTIONS.includes(section)) section = 'queue';
   return { section, parts };
 }
@@ -37,15 +36,15 @@ export function App() {
 
   useEffect(() => {
     const titles = {
-      queue: 'Queue',
-      picks: 'Picks',
+      queue: 'Imports',
+      picks: 'Imports',
       spy: 'Spy',
       finds: 'Finds',
       mine: 'My Feeds',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
-      settings: 'Settings',
+      settings: 'Store Settings',
     };
     document.title = `${titles[section]} · MOAR Import`;
   }, [section]);
@@ -106,8 +105,8 @@ export function App() {
 
   return (
     <Shell section={section}>
-      {section === 'queue' && <QueuePage />}
-      {section === 'picks' && <PicksPage />}
+      {section === 'queue' && <QueuePage suggested={route.parts[1] === 'suggested'} />}
+      {section === 'mine' && <MyFeeds />}
       {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}
       {section === 'prompts' && <PromptsPage />}

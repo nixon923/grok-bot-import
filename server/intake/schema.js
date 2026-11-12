@@ -47,4 +47,5 @@ export function ensureIntakeSchema(db) {
   if (!storeCols.includes('background_key')) db.exec(`ALTER TABLE stores ADD COLUMN background_key TEXT NOT NULL DEFAULT ''`);
   if (!storeCols.includes('intake_copy_n')) db.exec('ALTER TABLE stores ADD COLUMN intake_copy_n INTEGER NOT NULL DEFAULT 1');
   if (!storeCols.includes('generated_image_count')) db.exec('ALTER TABLE stores ADD COLUMN generated_image_count INTEGER NOT NULL DEFAULT 2');
+  if (!storeCols.includes('photo_qa')) db.exec('ALTER TABLE stores ADD COLUMN photo_qa INTEGER NOT NULL DEFAULT 0');
 }

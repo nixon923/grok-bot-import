@@ -66,17 +66,63 @@ function normalizeScraped(raw) {
   };
 }
 
+function cleanLabel(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+export function adaptBrandrPayload(brandr = {}) {
+  const options = Array.isArray(brandr.shopifyOptions) ? brandr.shopifyOptions : [];
+  const combos = Array.isArray(brandr.variantCombinations) ? brandr.variantCombinations : [];
+  const variants = combos.map((combo) => {
+    const parts = Array.isArray(combo.optionValues) ? combo.optionValues.map(cleanLabel).filter(Boolean) : [];
+    const name = parts.join(' / ') || cleanLabel(combo.label);
+    const stock = combo.inventory ?? combo.stock;
+    return {
+      name,
+      sku: cleanLabel(combo.skuCode || combo.skuId),
+      stock: stock == null || stock === '' ? null : Number(stock),
+      price: combo.price == null || combo.price === '' ? null : Number(combo.price),
+    };
+  }).filter((row) => row.name);
+  if (!variants.length) {
+    const values = options.flatMap((option) => (option.values || []).map((value) => cleanLabel(value.value)).filter(Boolean));
+    for (const name of values) variants.push({ name, sku: '', stock: null, price: null });
+  }
+  const images = [...(brandr.images || []), ...(brandr.descriptionImages || [])]
+    .map((item) => String(item || '').trim())
+    .filter((item) => /^https?:\/\//i.test(item));
+  const warnings = [];
+  if (brandr.partial) warnings.push(brandr.partialReason || 'Partial page.');
+  if (brandr.isVerifiedSupplier === false) warnings.push('Supplier is not verified.');
+  return {
+    title: cleanLabel(brandr.chosenProductName || brandr.title).slice(0, 300),
+    price: brandr.unitPriceRMB == null ? null : Number(brandr.unitPriceRMB),
+    currency: 'CNY',
+    images: [...new Set(images)].slice(0, 24),
+    variants,
+    size_table: brandr.sizeChartHtmlDetected ? { source: 'html', rows: brandr.sizeChartRows || [] } : null,
+    size_chart_image_url: brandr.sizeChartSkipped ? '' : String(brandr.sizeChartImageUrl || '').trim(),
+    category_hint: Array.isArray(brandr.tags) ? brandr.tags.join(' > ') : '',
+    tags: Array.isArray(brandr.tags) ? brandr.tags.map(cleanLabel).filter(Boolean) : [],
+    keywords: Array.isArray(brandr.titleKeywords) ? brandr.titleKeywords.map(cleanLabel).filter(Boolean) : [],
+    warnings,
+    weight_g: brandr.unitWeight || null,
+    domestic_cny: brandr.isFreeShipping ? 0 : brandr.domesticShippingRMB,
+  };
+}
+
 // Accepts our intake body, or a generic plugin body that already scraped the page.
 export function adaptIntakeBody(body) {
   const sourceRaw = String(body?.source || body?.from || 'bot').toLowerCase();
   const source = SOURCES.has(sourceRaw) ? sourceRaw : 'bot';
-  const scrapedRaw = body?.scraped || body?.product || body?.data || null;
-  const url = body?.url || body?.offer_url || body?.productUrl || body?.supplier_url || body?.offerUrl || scrapedRaw?.url || '';
+  const brandr = body?.brandr && typeof body.brandr === 'object' ? body.brandr : null;
+  const scrapedRaw = brandr ? adaptBrandrPayload(brandr) : (body?.scraped || body?.product || body?.data || null);
+  const url = body?.url || brandr?.url || body?.offer_url || body?.productUrl || body?.supplier_url || body?.offerUrl || scrapedRaw?.url || '';
   if (!url) throw new Error('url is required.');
-  const scraped = scrapedRaw ? normalizeScraped(scrapedRaw) : (body?.title || body?.productTitle ? normalizeScraped(body) : null);
+  const scraped = brandr ? scrapedRaw : (scrapedRaw ? normalizeScraped(scrapedRaw) : (body?.title || body?.productTitle ? normalizeScraped(body) : null));
   return {
     url: String(url),
-    store_slug: String(body?.store_slug || body?.store || '').trim(),
+    store_slug: String(body?.store_slug || body?.store || brandr?.storeId || '').trim(),
     source,
     scraped,
   };

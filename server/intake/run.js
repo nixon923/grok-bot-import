@@ -4,7 +4,7 @@ import { generateIntakeCopy } from '../copy.js';
 import { pickBestCopy } from '../copyRank.js';
 import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork } from '../db.js';
 import { prepareListingImages } from '../imagePipeline.js';
-import { bytesForToken } from '../media.js';
+import { bytesForToken, cropToFile, downscaleForVision } from '../media.js';
 import { createKieClient } from '../kie.js';
 import { createModelClient } from '../modelClient.js';
 import { compareForTier, retierCompare, takeCompareTier } from '../compareTiers.js';
@@ -332,6 +332,9 @@ export async function runIntakeJob(db, id, options = {}) {
     times.copy = elapsedBoth;
     tokens += copyResult.tokens;
     payload.copy = copyResult.copy;
+    if (copyResult.copy?.category_path) {
+      payload.listing = { ...(payload.listing || {}), category_path: copyResult.copy.category_path, source: 'listing' };
+    }
     const perceived = Number(copyResult.copy?.perceived_value) || 5;
     if (payload.quote?.price) {
       const assigned = takeCompareTier(db, store.slug, perceived);
@@ -401,6 +404,42 @@ export async function runIntakeJob(db, id, options = {}) {
   }
 }
 
+async function intakeImage(scraped, fetchImpl = fetch) {
+  const url = scraped?.images?.[0];
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(12000) });
+    if (!response?.ok || !response.arrayBuffer) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const small = await downscaleForVision(bytes);
+    return { bytes: small.bytes, mime: small.mime || 'image/jpeg' };
+  } catch {
+    return null;
+  }
+}
+
+export async function regenerateIntakeImage(db, id, { index = 0, variant = '' } = {}, options = {}) {
+  const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+  if (!row) return null;
+  const kie = options.kie === undefined ? createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }) : options.kie;
+  if (!kie) throw new Error('KIE_API_KEY is not set. No image was regenerated.');
+  const payload = JSON.parse(row.payload_json || '{}');
+  const prompt = variant
+    ? `Alternate photograph of the ${variant} variant only. Same garment, no text.`
+    : (Number(index) === 0
+      ? 'Front on-model photograph of this garment. No text.'
+      : 'Tight close-up of the fabric, collar, and closure. Not a copy of the front. No text.');
+  const image = await kie.generateImage({ prompt, aspect: '4:5' });
+  const dir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(process.cwd(), 'data');
+  const stored = await cropToFile(dir, image.bytes, { aspect: '4:5', focus: null });
+  const urls = Array.isArray(payload.generated_images) ? payload.generated_images.slice() : [];
+  urls[Number(index) || 0] = `/m/${stored.token}`;
+  payload.generated_images = urls;
+  payload.regenerated = { index: Number(index) || 0, variant: variant || '', at: nowIso() };
+  mark(db, id, { image_url: urls[0] || row.image_url, payload_json: JSON.stringify(payload) });
+  return getIntakeJob(db, id);
+}
+
 async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
   const generate = options.generateCopy || generateIntakeCopy;
   const usedBrands = rows(db, 'SELECT payload_json FROM intake_jobs WHERE store_slug = ? ORDER BY created_at DESC LIMIT 80', store.slug)
@@ -432,6 +471,7 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       vertex: options.vertex ?? resolveVertex(db),
       model: options.model || resolveModel(db),
       usedBrands,
+      image: await intakeImage(scraped, options.fetchImpl),
       forceStub: options.forceStub === true,
       brandName: '',
       alternativeIndex: index,
@@ -466,6 +506,11 @@ async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) 
       source: chosen.source || '',
       brand_name: chosen.brand_name || '',
       perceived_value: Number(chosen.perceived_value) || 0,
+      category_path: chosen.category_path || '',
+      keywords: chosen.keywords || [],
+      variants: chosen.variants || [],
+      size_chart_cm: chosen.size_chart_cm || [],
+      confidence: Number(chosen.confidence) || 0,
       fallback_reason: failures.join(' | '),
     },
   };

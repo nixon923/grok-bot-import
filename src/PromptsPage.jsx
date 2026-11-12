@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
 
 export function PromptsPage() {
+  // One card per category. The text is the Nano Banana image prompt.
   const [categories, setCategories] = useState(null);
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');

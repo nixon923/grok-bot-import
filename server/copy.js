@@ -467,7 +467,7 @@ function readListing(text, options) {
   }
 }
 
-async function generateWithEndpoint({ url, apiKey, bearer, system, user, thinkingBudget }) {
+async function generateWithEndpoint({ url, apiKey, bearer, system, user, thinkingBudget, image }) {
   const headers = { 'Content-Type': 'application/json' };
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   else headers['x-goog-api-key'] = apiKey;
@@ -481,7 +481,9 @@ async function generateWithEndpoint({ url, apiKey, bearer, system, user, thinkin
     headers,
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
+      contents: [{ role: 'user', parts: image?.bytes
+        ? [{ text: user }, { inlineData: { mimeType: image.mime || 'image/jpeg', data: Buffer.from(image.bytes).toString('base64') } }]
+        : [{ text: user }] }],
       generationConfig,
     }),
     signal: AbortSignal.timeout(20000),
@@ -512,20 +514,20 @@ export function vertexUrl({ project, location, model }) {
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }
 
-async function callModel({ gemini, vertex, model, system, user, thinkingBudget }) {
+async function callModel({ gemini, vertex, model, system, user, thinkingBudget, image }) {
   const attempts = [];
   if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
     attempts.push(['Vertex', async () => {
       const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model });
       if (vertex.credentials) {
         const bearer = await mintServiceAccountToken(vertex.credentials);
-        return generateWithEndpoint({ url, bearer, system, user, thinkingBudget });
+        return generateWithEndpoint({ url, bearer, system, user, thinkingBudget, image });
       }
-      return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user, thinkingBudget });
+      return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user, thinkingBudget, image });
     }]);
   }
   if (gemini?.apiKey) {
-    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user, thinkingBudget })]);
+    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user, thinkingBudget, image })]);
   }
   const errors = [];
   for (const [label, run] of attempts) {
@@ -606,7 +608,7 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
   }
 }
 
-const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"brand_name":"","title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[],"perceived_value":7}.
+const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"brand_name":"","title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[],"perceived_value":7,"category_path":"WOMEN>CLOTHING","keywords":[],"variants":[{"color":"","size":""}],"size_chart_cm":[],"confidence":0.8}.
 
 BRAND
 - Invent one new designer name for this product. Two Title Case words. Men: Blake Holloway, Rhys Calder. Women: Léa Moreau, Élise Varenne. Home or unisex: a neutral house name. Do not reuse a name from Used brands.
@@ -637,6 +639,7 @@ tags is four short words. Match the example voice. Do not copy the example produ
 Pick one title angle only: signature style, key feature, material, occasion, or comfort. The storefront name should feel like a brand the shopper remembers. The hook sells the benefit in a calm voice. The bullets hold the specs.
 
 perceived_value is an integer 1-10: how likely a shopper is to want this and pay a compared-at price. 10 is the strongest.
+category_path is one taxonomy path such as WOMEN>CLOTHING, MEN>SHOES, or MISC>ALL. keywords are up to eight English search words. variants are cleaned English color and size names. size_chart_cm is the chart in centimetres. confidence is 0 to 1.
 
 Before you return, check the title is 3-8 Title Case words starting with brand_name, the SEO title is Title Case and 50-70 characters with no brand, color, or size, and there are 4 or 5 bullets covering fabric, fit, a feature, and care.`;
 
@@ -796,6 +799,11 @@ function intakeJsonToCopy(json, { category }) {
     category,
     brand_name: collapseCopyWhitespace(json?.brand_name || ''),
     perceived_value: Number(json?.perceived_value) || 0,
+    category_path: String(json?.category_path || '').slice(0, 80),
+    keywords: Array.isArray(json?.keywords) ? json.keywords.map((word) => String(word).slice(0, 40)).slice(0, 8) : [],
+    variants: Array.isArray(json?.variants) ? json.variants.slice(0, 40) : [],
+    size_chart_cm: Array.isArray(json?.size_chart_cm) ? json.size_chart_cm : [],
+    confidence: Number(json?.confidence) || 0,
   };
 }
 
@@ -830,7 +838,7 @@ export function buildIntakePrompt({ categoryPath, market, language, title, price
   };
 }
 
-export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model, usedBrands = [] }) {
+export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model, usedBrands = [], image }) {
   const brandMode = store?.brand_mode === 'pool' ? 'pool' : 'auto';
   const brandNames = brandMode === 'pool' ? poolForPath(brand, candidate?.category_path).names : [];
   const prompt = buildIntakePrompt({
@@ -859,6 +867,7 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
         system: prompt.system,
         user,
         thinkingBudget: 0,
+        image,
       });
     } catch (error) {
       error.stage = 'copy';

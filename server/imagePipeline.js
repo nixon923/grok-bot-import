@@ -267,6 +267,7 @@ export async function prepareListingImages({
             return image;
           },
           review: async (image) => {
+            if (!store?.photo_qa) return { pass: true, reasons: [] };
             usage.qa_calls += 1;
             const decisionQa = await client.reviewImage({
               output: image,

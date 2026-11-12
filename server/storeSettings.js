@@ -36,6 +36,7 @@ export function publicSettings(store) {
     access_token_set: Boolean(store.access_token),
     intake_copy_n: store.intake_copy_n ?? 1,
     generated_image_count: store.generated_image_count ?? 2,
+    photo_qa: Boolean(store.photo_qa),
   };
 }
 
@@ -99,6 +100,7 @@ export function validateStoreSettings(body = {}) {
   }
   if (body.intake_copy_n != null) patch.intake_copy_n = Math.round(num(body.intake_copy_n, 1, 5, 'Intake copy alternatives'));
   if (body.generated_image_count != null) patch.generated_image_count = Math.round(num(body.generated_image_count, 1, 4, 'Generated images'));
+  if (body.photo_qa != null) patch.photo_qa = Boolean(body.photo_qa);
   if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
   if (body.shopify_domain != null || body.shop_domain != null) {
     const raw = String(body.shop_domain ?? body.shopify_domain ?? '').trim();

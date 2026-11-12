@@ -1,0 +1,1792 @@
+/**
+ * BRANDR Import Dock — unified column: hero pill + options panel (same width).
+ */
+(function (global) {
+  'use strict';
+
+  const STORAGE_KEY = 'generateImages';
+  const GOOGLE_MODE_STORAGE_KEY = 'googleMode';
+  const MIN_DESC_IMAGES = 3;
+
+  function normalizeGoogleMode(value) {
+    return String(value || '').trim() === 'full' ? 'full' : 'simple';
+  }
+
+  function readGoogleModePreference() {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get([GOOGLE_MODE_STORAGE_KEY], (r) => {
+          resolve(normalizeGoogleMode(r?.[GOOGLE_MODE_STORAGE_KEY]));
+        });
+      } catch (_) {
+        resolve('simple');
+      }
+    });
+  }
+
+  function persistGoogleMode(value) {
+    try {
+      chrome.storage.local.set({ [GOOGLE_MODE_STORAGE_KEY]: normalizeGoogleMode(value) });
+    } catch (_) {}
+  }
+
+  function setThumbImageSrc(img, url) {
+    if (global.ExtensionImageSrc?.setExtensionImageSrc) {
+      global.ExtensionImageSrc.setExtensionImageSrc(img, url);
+    } else {
+      img.src = String(url || '').trim();
+    }
+  }
+
+  function readGenerateImagesPreference() {
+    return new Promise((resolve) => {
+      try {
+        chrome.storage.local.get([STORAGE_KEY], (r) => {
+          resolve(r?.[STORAGE_KEY] === true);
+        });
+      } catch (_) {
+        resolve(false);
+      }
+    });
+  }
+
+  function persistGenerateImages(value) {
+    try {
+      chrome.storage.local.set({ [STORAGE_KEY]: !!value });
+    } catch (_) {}
+  }
+
+  const LISTING_IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '4:5'];
+
+  function normalizeImageAspectRatio(value) {
+    const t = String(value || '').trim();
+    return LISTING_IMAGE_ASPECT_RATIOS.includes(t) ? t : '';
+  }
+
+  function isClothingTags(tags) {
+    if (global.ExtensionClassify?.isClothingTags) {
+      return global.ExtensionClassify.isClothingTags(tags);
+    }
+    const set = new Set([
+      'CLOTHING', 'TOPS', 'DRESSES', 'BOTTOMS', 'PANTS', 'JEANS', 'SHORTS',
+      'SKIRTS', 'SHIRTS', 'BLOUSES', 'TEES', 'KNITS', 'HOODS', 'SETS', 'OUTERWEAR', 'SWIMWEAR'
+    ]);
+    return (tags || []).some((t) => set.has(String(t).toUpperCase()));
+  }
+
+  function normalizeImageUrl(url) {
+    return String(url || '')
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/+$/, '')
+      .toLowerCase();
+  }
+
+  function isDataImageUrl(url) {
+    return typeof url === 'string' && url.startsWith('data:image/');
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    if (/^image\//i.test(file.type || '')) return true;
+    return /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name || '');
+  }
+
+  function imageFileFromDataTransfer(data) {
+    if (!data) return null;
+    const items = data.items ? Array.from(data.items) : [];
+    for (const item of items) {
+      if (item.kind === 'file' && /^image\//i.test(item.type || '')) {
+        const file = item.getAsFile?.();
+        if (file) return file;
+      }
+    }
+    const files = data.files ? Array.from(data.files) : [];
+    return files.find((file) => isImageFile(file)) || null;
+  }
+
+  function fileToSizeChartDataUrl(file) {
+    const maxEdge = 1600;
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(reader.error || new Error('Could not read image'));
+      reader.onload = () => {
+        const src = String(reader.result || '');
+        if (!isDataImageUrl(src)) {
+          reject(new Error('Not an image'));
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          const edge = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height) || 1;
+          const scale = Math.min(1, maxEdge / edge);
+          const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+          const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(src);
+            return;
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          try {
+            resolve(canvas.toDataURL('image/jpeg', 0.85));
+          } catch (_) {
+            resolve(src);
+          }
+        };
+        img.onerror = () => resolve(src);
+        img.src = src;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function inferTagsFromProduct(productData, existingTags) {
+    if (existingTags?.length) return existingTags;
+    const title = productData?.productName || productData?.title || '';
+    const desc = productData?.description || '';
+    const classify = global.ExtensionClassify?.classifyProduct;
+    if (!classify || !title) return existingTags || [];
+    const result = classify(title, desc);
+    return result?.tags?.length ? result.tags : [];
+  }
+
+  function mergedImages(productData) {
+    const images = (productData?.images || productData?.selectedImages || []).slice(0, 50);
+    const descImages = (productData?.descriptionImages || []).slice(0, 80);
+    const merged = [...images];
+    for (const u of descImages) {
+      if (u && !merged.includes(u)) merged.push(u);
+    }
+    return merged.slice(0, 130);
+  }
+
+  function optionsFromUrls(urls, productData) {
+    const images = productData?.images || productData?.selectedImages || [];
+    const galleryLen = images.length;
+    const merged = mergedImages(productData);
+    const seen = new Set();
+    const opts = [];
+    for (const url of urls) {
+      const u = String(url || '').trim();
+      if (!u) continue;
+      const key = normalizeImageUrl(u);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let idx = merged.findIndex((img) => normalizeImageUrl(img) === key);
+      if (idx < 0) idx = galleryLen + opts.length;
+      opts.push({ url: u, index: idx });
+    }
+    return opts;
+  }
+
+  function descriptionImageOptions(productData) {
+    const seen = new Set();
+    const urls = [];
+    for (const url of productData?.descriptionImages || []) {
+      const key = normalizeImageUrl(url);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      urls.push(url);
+    }
+    return optionsFromUrls(urls, productData);
+  }
+
+  function autoIndexFromUrl(options, url) {
+    if (!url) return null;
+    const match = options.find((o) => normalizeImageUrl(o.url) === normalizeImageUrl(url));
+    return match ? match.index : null;
+  }
+
+  function resolveSizeChartImageIndex(mergedImages, { sizeChartImageUrl, sizeChartCandidates, descriptionImages }) {
+    if (sizeChartImageUrl) {
+      const target = normalizeImageUrl(sizeChartImageUrl);
+      const idx = mergedImages.findIndex((u) => normalizeImageUrl(u) === target);
+      if (idx >= 0) return idx;
+    }
+    if (Array.isArray(sizeChartCandidates)) {
+      for (const cand of sizeChartCandidates) {
+        const target = normalizeImageUrl(cand);
+        const idx = mergedImages.findIndex((u) => normalizeImageUrl(u) === target);
+        if (idx >= 0) return idx;
+      }
+    }
+    let sizeChartImageIndex = null;
+    mergedImages.forEach((imgUrl, i) => {
+      if (sizeChartImageIndex != null) return;
+      if (/尺码|size.?chart|sizechart|规格表/i.test(String(imgUrl))) {
+        sizeChartImageIndex = i;
+      }
+    });
+    if (sizeChartImageIndex == null && descriptionImages?.length > 0) {
+      const galleryLen = mergedImages.length - descriptionImages.length;
+      if (galleryLen >= 0 && galleryLen < mergedImages.length) {
+        sizeChartImageIndex = galleryLen;
+      }
+    }
+    return sizeChartImageIndex;
+  }
+
+  function buildOptionsFromCandidates(candidates, productData) {
+    const options = optionsFromUrls(candidates, productData);
+    if (!options.length || !productData) return { options, autoIndex: null };
+    const merged = mergedImages(productData);
+    const descImages = productData.descriptionImages || [];
+    const autoIndex = resolveSizeChartImageIndex(merged, {
+      sizeChartImageUrl: productData.sizeChartImageUrl,
+      sizeChartCandidates: candidates,
+      descriptionImages: descImages
+    });
+    return { options, autoIndex };
+  }
+
+  async function resolveSizeChartState(productData, previewCtx) {
+    const ctx = previewCtx || {};
+
+    const scraped = productData?.sizeChartCandidates || [];
+    if (scraped.length) {
+      const { options, autoIndex } = buildOptionsFromCandidates(scraped, productData);
+      if (options.length) {
+        let resolvedAutoIndex = autoIndex;
+        if (resolvedAutoIndex == null) {
+          resolvedAutoIndex = autoIndexFromUrl(options, productData?.sizeChartImageUrl);
+        }
+        if (resolvedAutoIndex == null && options.length === 1) {
+          resolvedAutoIndex = options[0].index;
+        }
+        return { mode: 'detected', options, autoIndex: resolvedAutoIndex };
+      }
+    }
+
+    if (Array.isArray(ctx.sizeChartOptions) && ctx.sizeChartOptions.length) {
+      let autoIndex = ctx.sizeChartImageIndex ?? null;
+      if (autoIndex == null) {
+        autoIndex = autoIndexFromUrl(ctx.sizeChartOptions, productData?.sizeChartImageUrl);
+      }
+      if (autoIndex == null && ctx.sizeChartOptions.length === 1) {
+        autoIndex = ctx.sizeChartOptions[0].index;
+      }
+      return { mode: 'detected', options: ctx.sizeChartOptions, autoIndex };
+    }
+
+    const descImages = productData?.descriptionImages || [];
+    const detectUrls = global.Extract1688?.detectSizeChartFromUrls;
+    if (detectUrls && descImages.length) {
+      const result = detectUrls(descImages);
+      const candidates = result?.sizeChartCandidates || [];
+      if (candidates.length) {
+        const { options, autoIndex } = buildOptionsFromCandidates(candidates, productData);
+        if (options.length) {
+          let resolvedAutoIndex = autoIndex ?? autoIndexFromUrl(options, result.sizeChartImageUrl);
+          if (resolvedAutoIndex == null && options.length === 1) {
+            resolvedAutoIndex = options[0].index;
+          }
+          return { mode: 'detected', options, autoIndex: resolvedAutoIndex };
+        }
+      }
+    }
+
+    const detect = global.Extract1688?.detectSizeChartFromImages;
+    if (detect && descImages.length) {
+      const result = await detect(descImages);
+      const candidates = result?.sizeChartCandidates || [];
+      if (candidates.length) {
+        const { options, autoIndex } = buildOptionsFromCandidates(candidates, productData);
+        if (options.length) {
+          const resolvedAutoIndex = autoIndex ?? autoIndexFromUrl(options, result.sizeChartImageUrl);
+          return { mode: 'detected', options, autoIndex: resolvedAutoIndex };
+        }
+      }
+    }
+
+    return { mode: 'detected', options: [], autoIndex: null };
+  }
+
+  /**
+   * @param {object} options
+   * @param {() => void} options.onImport
+   * @param {(enabled: boolean) => void} [options.onToggleChange]
+   * @param {(tags: string[]) => void} [options.onTagsChange]
+   * @param {(index: number) => void} [options.onSizeChartPick]
+   * @param {() => string} [options.pillIconHtml]
+   */
+  function createImportDock(options) {
+    const opts = options || {};
+    let activeDockStoreId = '';
+    let readDockInstructions = () => dockState.instructions || '';
+    let writeDockInstructions = () => {};
+
+    const dockState = {
+      generateImages: false,
+      /** @type {'simple' | 'full'} */
+      googleMode: 'simple',
+      imageAspectRatio: '',
+      instructions: '',
+      tags: [],
+      tagsInitialized: false,
+      expanded: false,
+      minimized: false,
+      sizeChartImageIndex: null,
+      sizeChartOptions: [],
+      sizeChartMode: 'detected',
+      manualPickUrl: null,
+      pastedSizeChartDataUrl: null,
+      productData: null,
+      previewCtx: {},
+      descImagesPending: false,
+      extractReady: false,
+      knownImported: false
+    };
+
+    let tagEditor = null;
+    let flashTimeout = null;
+    let sizeChartResolveGen = 0;
+    let sizeChartPickerEl = null;
+    let sizeChartModalEl = null;
+    let idleLabelText = 'BRANDR IMPORT';
+
+    const dockRoot = document.createElement('div');
+    dockRoot.className = 'agent-import-dock';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-import-pill-wrap';
+
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.id = 'agent-import-pill';
+    pill.className = 'agent-import-pill';
+
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'pill-label';
+    labelSpan.textContent = 'BRANDR IMPORT';
+
+    wrap.appendChild(pill);
+    dockRoot.appendChild(wrap);
+
+    const warningsHost = document.createElement('div');
+    warningsHost.className = 'agent-import-warnings-host';
+    warningsHost.hidden = true;
+    warningsHost.setAttribute('role', 'status');
+    dockRoot.appendChild(warningsHost);
+
+    const optionsHost = document.createElement('div');
+    optionsHost.className = 'agent-import-options-host';
+
+    const optionsPanel = document.createElement('div');
+    optionsPanel.className = 'agent-import-options-panel';
+
+    const toggleRow = document.createElement('div');
+    toggleRow.className = 'agent-import-options-toggle-row';
+
+    const toggleLabel = document.createElement('span');
+    toggleLabel.className = 'agent-import-options-label';
+    toggleLabel.textContent = 'Generate images';
+
+    const switchLabel = document.createElement('label');
+    switchLabel.className = 'agent-import-switch';
+
+    const toggleInput = document.createElement('input');
+    toggleInput.type = 'checkbox';
+    toggleInput.setAttribute('aria-label', 'Generate images');
+
+    const slider = document.createElement('span');
+    slider.className = 'agent-import-switch-slider';
+
+    switchLabel.appendChild(toggleInput);
+    switchLabel.appendChild(slider);
+    toggleRow.appendChild(toggleLabel);
+    toggleRow.appendChild(switchLabel);
+    optionsPanel.appendChild(toggleRow);
+
+    const googleModeRow = document.createElement('div');
+    googleModeRow.className = 'agent-import-options-toggle-row';
+
+    const googleModeLabel = document.createElement('span');
+    googleModeLabel.className = 'agent-import-options-label';
+    googleModeLabel.textContent = 'Simple SEO title';
+    googleModeLabel.title =
+      'On: generate SEO title only (no color/size). Off: full Google Shopping optimization.';
+
+    const googleModeSwitchLabel = document.createElement('label');
+    googleModeSwitchLabel.className = 'agent-import-switch';
+
+    const googleModeToggleInput = document.createElement('input');
+    googleModeToggleInput.type = 'checkbox';
+    googleModeToggleInput.checked = true;
+    googleModeToggleInput.setAttribute('aria-label', 'Simple SEO title');
+
+    const googleModeSlider = document.createElement('span');
+    googleModeSlider.className = 'agent-import-switch-slider';
+
+    googleModeSwitchLabel.appendChild(googleModeToggleInput);
+    googleModeSwitchLabel.appendChild(googleModeSlider);
+    googleModeRow.appendChild(googleModeLabel);
+    googleModeRow.appendChild(googleModeSwitchLabel);
+    optionsPanel.appendChild(googleModeRow);
+
+    const aspectRow = document.createElement('div');
+    aspectRow.className = 'agent-import-aspect-row';
+    aspectRow.hidden = true;
+
+    const aspectLabel = document.createElement('span');
+    aspectLabel.className = 'agent-import-options-label';
+    aspectLabel.textContent = 'Aspect';
+
+    const aspectBtns = document.createElement('div');
+    aspectBtns.className = 'agent-import-aspect-btns';
+    aspectBtns.setAttribute('role', 'group');
+    aspectBtns.setAttribute('aria-label', 'Image aspect ratio');
+
+    function syncAspectButtons() {
+      aspectBtns.querySelectorAll('.agent-import-aspect-btn').forEach((btn) => {
+        const val = btn.dataset.aspect || '';
+        const active = val === dockState.imageAspectRatio;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    }
+
+    function setImageAspectRatio(value) {
+      // In-memory only for this product session — not written to chrome.storage.
+      dockState.imageAspectRatio = normalizeImageAspectRatio(value);
+      syncAspectButtons();
+    }
+
+    function resetImageAspectRatio() {
+      dockState.imageAspectRatio = '';
+      syncAspectButtons();
+    }
+
+    function syncAspectRowVisibility() {
+      aspectRow.hidden = !dockState.generateImages;
+    }
+
+    [
+      { value: '', label: 'Default', title: 'Use brand prompt frame size' },
+      { value: '1:1', label: '1:1', title: 'Generate at 1:1 square' },
+      { value: '2:3', label: '2:3', title: 'Generate at 2:3 portrait' },
+      { value: '4:5', label: '4:5', title: 'Generate at 4:5 feed' }
+    ].forEach(({ value, label, title }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agent-import-aspect-btn';
+      btn.dataset.aspect = value;
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setImageAspectRatio(value);
+      });
+      aspectBtns.appendChild(btn);
+    });
+
+    aspectRow.appendChild(aspectLabel);
+    aspectRow.appendChild(aspectBtns);
+    optionsPanel.appendChild(aspectRow);
+
+    // Store switcher — quick toggle without opening the popup
+    const storeRow = document.createElement('div');
+    storeRow.className = 'agent-import-store-row';
+
+    const storeLabel = document.createElement('span');
+    storeLabel.className = 'agent-import-options-label';
+    storeLabel.textContent = 'Store';
+
+    const storeSelect = document.createElement('select');
+    storeSelect.className = 'agent-import-store-select';
+    storeSelect.setAttribute('aria-label', 'Shopify store');
+    storeSelect.disabled = true;
+
+    const storeMarket = document.createElement('p');
+    storeMarket.className = 'agent-import-store-market';
+    storeMarket.hidden = true;
+
+    storeRow.appendChild(storeLabel);
+    storeRow.appendChild(storeSelect);
+    optionsPanel.appendChild(storeRow);
+    optionsPanel.appendChild(storeMarket);
+
+    const STORES_API = 'http://localhost:3002/api/stores';
+    const NOTES_KEY = 'storeInstructionNotes';
+
+    function refreshStoreMarket(storeId) {
+      if (!storeId) {
+        storeMarket.textContent = '';
+        storeMarket.hidden = true;
+        return;
+      }
+      fetch(`http://localhost:3002/api/pipeline/stores/${encodeURIComponent(storeId)}/publish-defaults`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (activeDockStoreId !== storeId) return;
+          const line = data && data.copySummary ? String(data.copySummary) : '';
+          storeMarket.textContent = line;
+          storeMarket.hidden = !line;
+        })
+        .catch(() => {
+          if (activeDockStoreId !== storeId) return;
+          storeMarket.textContent = '';
+          storeMarket.hidden = true;
+        });
+    }
+
+    function persistInstructions(storeId) {
+      if (!storeId) return;
+      const text = readDockInstructions();
+      try {
+        chrome.storage.local.get([NOTES_KEY], (r) => {
+          const notes = { ...(r?.[NOTES_KEY] || {}) };
+          notes[storeId] = text;
+          chrome.storage.local.set({ [NOTES_KEY]: notes });
+        });
+      } catch (_) {}
+    }
+
+    function restoreInstructions(storeId) {
+      try {
+        chrome.storage.local.get([NOTES_KEY], (r) => {
+          if (activeDockStoreId !== storeId) return;
+          const notes = r?.[NOTES_KEY] || {};
+          const text = typeof notes[storeId] === 'string' ? notes[storeId] : '';
+          writeDockInstructions(text);
+        });
+      } catch (_) {}
+    }
+
+    function switchDockStore(storeId, notify) {
+      const id = storeId ? String(storeId) : '';
+      if (!id || id === activeDockStoreId) {
+        if (id) refreshStoreMarket(id);
+        return;
+      }
+      if (activeDockStoreId) persistInstructions(activeDockStoreId);
+      activeDockStoreId = id;
+      restoreInstructions(id);
+      refreshStoreMarket(id);
+      if (notify && typeof opts.onStoreChange === 'function') opts.onStoreChange(id);
+    }
+
+    function pickStoreId(stores, preferred) {
+      const list = Array.isArray(stores) ? stores : [];
+      if (preferred && list.some((s) => String(s.id) === String(preferred))) {
+        return String(preferred);
+      }
+      return list[0] ? String(list[0].id) : '';
+    }
+
+    function fillStoreSelect(stores, selectedId) {
+      storeSelect.replaceChildren();
+      (stores || []).forEach((s) => {
+        const opt = document.createElement('option');
+        opt.value = String(s.id);
+        opt.textContent = s.name || s.id;
+        storeSelect.appendChild(opt);
+      });
+      const next = pickStoreId(stores, selectedId);
+      if (next) storeSelect.value = next;
+      storeSelect.disabled = !(stores && stores.length);
+    }
+
+    function loadDockStores() {
+      try {
+        chrome.storage.local.get(['storeId', 'storesCache'], (r) => {
+          const cached = Array.isArray(r?.storesCache) ? r.storesCache : [];
+          if (cached.length) fillStoreSelect(cached, r?.storeId);
+          fetch(STORES_API)
+            .then((res) => (res.ok ? res.json() : Promise.reject()))
+            .then((stores) => {
+              if (!Array.isArray(stores) || !stores.length) return;
+              try {
+                chrome.storage.local.set({ storesCache: stores });
+              } catch (_) {}
+              chrome.storage.local.get(['storeId'], (fresh) => {
+                const saved = fresh?.storeId ? String(fresh.storeId) : '';
+                const next = pickStoreId(stores, saved || r?.storeId);
+                fillStoreSelect(stores, next);
+                if (!next) return;
+                switchDockStore(next, false);
+                const savedIsListed = stores.some((s) => String(s.id) === saved);
+                if (!savedIsListed) {
+                  try {
+                    chrome.storage.local.set({ storeId: next });
+                  } catch (_) {}
+                }
+              });
+            })
+            .catch(() => {
+              if (!cached.length) {
+                storeSelect.disabled = true;
+              }
+            });
+        });
+      } catch (_) {
+        storeSelect.disabled = true;
+      }
+    }
+
+    storeSelect.addEventListener('change', () => {
+      const id = storeSelect.value;
+      if (!id) return;
+      switchDockStore(id, true);
+      try {
+        chrome.storage.local.set({ storeId: id });
+      } catch (_) {}
+    });
+
+    try {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+        if (changes.storeId || changes.storesCache) {
+          const stores =
+            changes.storesCache?.newValue ||
+            (storeSelect.options.length
+              ? [...storeSelect.options].map((o) => ({ id: o.value, name: o.textContent }))
+              : []);
+          const sid = changes.storeId?.newValue || storeSelect.value;
+          if (Array.isArray(changes.storesCache?.newValue) || changes.storeId) {
+            chrome.storage.local.get(['storeId', 'storesCache'], (r) => {
+              fillStoreSelect(
+                Array.isArray(r?.storesCache) ? r.storesCache : stores,
+                r?.storeId || sid
+              );
+              if (changes.storeId) switchDockStore(r?.storeId || sid, true);
+            });
+          }
+        }
+      });
+    } catch (_) {}
+
+    loadDockStores();
+
+    // Tags row: minimize on the left, 3-slot editor, expand on the right.
+    const tagsExpand = document.createElement('div');
+    tagsExpand.className = 'agent-import-tags-expand';
+
+    const minimizeBtn = document.createElement('button');
+    minimizeBtn.type = 'button';
+    minimizeBtn.className = 'agent-import-minimize-btn';
+    minimizeBtn.setAttribute('aria-label', 'Hide import dock');
+    minimizeBtn.title = 'Hide dock';
+    minimizeBtn.innerHTML =
+      '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    tagsExpand.appendChild(minimizeBtn);
+
+    const tagsSlotHost = document.createElement('div');
+    tagsSlotHost.className = 'agent-import-tags-host';
+    tagsExpand.appendChild(tagsSlotHost);
+
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'agent-import-expand-btn';
+    expandBtn.setAttribute('aria-label', 'More options');
+    expandBtn.setAttribute('aria-expanded', 'false');
+    expandBtn.innerHTML =
+      '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    tagsExpand.appendChild(expandBtn);
+    optionsPanel.appendChild(tagsExpand);
+
+    // Everything below tags lives in the expandable section (collapsed by default).
+    const expandedSection = document.createElement('div');
+    expandedSection.className = 'agent-import-expanded';
+    expandedSection.hidden = true;
+    optionsPanel.appendChild(expandedSection);
+
+    const restoreTab = document.createElement('button');
+    restoreTab.type = 'button';
+    restoreTab.className = 'agent-import-dock-tab';
+    restoreTab.hidden = true;
+    restoreTab.setAttribute('aria-label', 'Show import dock');
+    restoreTab.title = 'Show dock';
+    restoreTab.innerHTML =
+      '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M6.5 2 3.5 5 6.5 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+    function setExpanded(expanded) {
+      dockState.expanded = !!expanded;
+      expandedSection.hidden = !dockState.expanded;
+      expandBtn.setAttribute('aria-expanded', dockState.expanded ? 'true' : 'false');
+      expandBtn.classList.toggle('is-open', dockState.expanded);
+    }
+
+    function setMinimized(minimized) {
+      dockState.minimized = !!minimized;
+      dockRoot.classList.toggle('is-minimized', dockState.minimized);
+      restoreTab.hidden = !dockState.minimized;
+      minimizeBtn.setAttribute('aria-pressed', dockState.minimized ? 'true' : 'false');
+    }
+
+    expandBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setExpanded(!dockState.expanded);
+    });
+
+    minimizeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMinimized(true);
+    });
+
+    restoreTab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMinimized(false);
+    });
+
+    const keywordsSection = document.createElement('div');
+    keywordsSection.className = 'agent-import-keywords-section';
+
+    const keywordsHeader = document.createElement('div');
+    keywordsHeader.className = 'agent-import-keywords-header';
+    keywordsHeader.textContent = 'Keywords';
+
+    const keywordsInput = document.createElement('input');
+    keywordsInput.type = 'text';
+    keywordsInput.className = 'agent-import-keywords-input';
+    keywordsInput.placeholder = 'leather heels, chunky heel…';
+    keywordsInput.setAttribute('aria-label', 'Keywords (comma separated)');
+    keywordsInput.addEventListener('keydown', (e) => e.stopPropagation());
+    keywordsInput.addEventListener('click', (e) => e.stopPropagation());
+
+    keywordsSection.appendChild(keywordsHeader);
+    keywordsSection.appendChild(keywordsInput);
+    expandedSection.appendChild(keywordsSection);
+
+    function parseKeywords() {
+      return keywordsInput.value
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+    }
+
+    const variantsHost = document.createElement('div');
+    variantsHost.className = 'agent-import-variants-host';
+    expandedSection.appendChild(variantsHost);
+    const variantsSection = global.ImportDockVariants?.createVariantsSection?.(variantsHost) || null;
+
+    const sizeChartSection = document.createElement('div');
+    sizeChartSection.className = 'agent-import-size-chart-section';
+    sizeChartSection.hidden = true;
+    sizeChartSection.tabIndex = 0;
+    sizeChartSection.setAttribute('aria-label', 'Size chart. Click, then paste an image, or drop one here.');
+
+    const sizeChartHeaderRow = document.createElement('div');
+    sizeChartHeaderRow.className = 'agent-import-size-chart-header-row';
+
+    const sizeChartHeader = document.createElement('div');
+    sizeChartHeader.className = 'agent-import-size-chart-header';
+    sizeChartHeader.textContent = 'Size chart';
+
+    const sizeChartExpandBtn = document.createElement('button');
+    sizeChartExpandBtn.type = 'button';
+    sizeChartExpandBtn.className = 'agent-import-size-chart-expand';
+    sizeChartExpandBtn.setAttribute('aria-label', 'Expand size chart images');
+    sizeChartExpandBtn.textContent = '↗';
+
+    sizeChartHeaderRow.appendChild(sizeChartHeader);
+    sizeChartHeaderRow.appendChild(sizeChartExpandBtn);
+
+    const sizeChartEmpty = document.createElement('div');
+    sizeChartEmpty.className = 'agent-import-size-chart-empty';
+    sizeChartEmpty.textContent = 'No description images yet. Paste or drop a size chart.';
+    sizeChartEmpty.hidden = true;
+
+    const sizeChartThumbs = document.createElement('div');
+    sizeChartThumbs.className = 'agent-import-size-chart-thumbs';
+
+    const sizeChartLoading = document.createElement('div');
+    sizeChartLoading.className = 'agent-import-size-chart-loading';
+    sizeChartLoading.textContent = 'Loading description images…';
+    sizeChartLoading.hidden = true;
+
+    const sizeChartPasteHint = document.createElement('div');
+    sizeChartPasteHint.className = 'agent-import-size-chart-paste-hint';
+    sizeChartPasteHint.textContent = 'Click here, then Ctrl+V, or drop an image';
+
+    sizeChartSection.appendChild(sizeChartHeaderRow);
+    sizeChartSection.appendChild(sizeChartThumbs);
+    sizeChartSection.appendChild(sizeChartEmpty);
+    sizeChartSection.appendChild(sizeChartLoading);
+    sizeChartSection.appendChild(sizeChartPasteHint);
+    expandedSection.appendChild(sizeChartSection);
+
+    const instructionsRow = document.createElement('div');
+    instructionsRow.className = 'agent-import-instructions-row';
+
+    const instructionsInput = document.createElement('textarea');
+    instructionsInput.className = 'agent-import-instructions-input';
+    instructionsInput.rows = 1;
+    instructionsInput.placeholder = 'Note to your employee…';
+    instructionsInput.setAttribute('aria-label', 'Instructions for AI');
+    function resizeInstructions() {
+      instructionsInput.style.height = 'auto';
+      instructionsInput.style.height = `${Math.min(instructionsInput.scrollHeight, 96)}px`;
+    }
+
+    readDockInstructions = () => instructionsInput.value;
+    writeDockInstructions = (text) => {
+      const next = text || '';
+      dockState.instructions = next;
+      instructionsInput.value = next;
+      resizeInstructions();
+    };
+    if (activeDockStoreId) restoreInstructions(activeDockStoreId);
+
+    instructionsInput.addEventListener('input', () => {
+      dockState.instructions = instructionsInput.value;
+      resizeInstructions();
+      persistInstructions(activeDockStoreId || storeSelect.value);
+    });
+    // Keep page-level shortcut handlers from stealing keystrokes.
+    instructionsInput.addEventListener('keydown', (e) => e.stopPropagation());
+    instructionsRow.appendChild(instructionsInput);
+    expandedSection.appendChild(instructionsRow);
+
+    optionsHost.appendChild(optionsPanel);
+    dockRoot.appendChild(optionsHost);
+    document.body.appendChild(dockRoot);
+    document.body.appendChild(restoreTab);
+
+    const WARN_ICON_SVG =
+      '<svg class="agent-import-warnings-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+      '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M12 9v4M12 17h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>';
+
+    function syncWarningsVisibility() {
+      const hasContent = warningsHost.childElementCount > 0;
+      warningsHost.hidden = !hasContent || optionsHost.hidden;
+    }
+
+    function renderWarnings(productData) {
+      warningsHost.replaceChildren();
+      const items = global.ImportSupplierWarnings?.getWarningItems?.(productData) || [];
+      if (!items.length) {
+        syncWarningsVisibility();
+        return;
+      }
+
+      const strip = document.createElement('div');
+      strip.className = 'agent-import-warnings';
+
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'agent-import-warnings-icon-wrap';
+      iconWrap.innerHTML = WARN_ICON_SVG;
+      strip.appendChild(iconWrap);
+
+      const list = document.createElement('ul');
+      list.className = 'agent-import-warnings-list';
+      for (const item of items) {
+        const li = document.createElement('li');
+        li.dataset.warningId = item.id;
+        li.textContent = item.line;
+        list.appendChild(li);
+      }
+      strip.appendChild(list);
+      warningsHost.appendChild(strip);
+      syncWarningsVisibility();
+    }
+
+    function clearWarnings() {
+      warningsHost.replaceChildren();
+      warningsHost.hidden = true;
+    }
+
+    function insertPillIcon() {
+      const iconHtml = opts.pillIconHtml?.() || '';
+      if (iconHtml) pill.insertAdjacentHTML('afterbegin', iconHtml);
+    }
+
+    function insertPillCheck() {
+      const check = document.createElement('span');
+      check.className = 'pill-check';
+      check.setAttribute('aria-hidden', 'true');
+      check.textContent = '✓';
+      pill.insertAdjacentElement('afterbegin', check);
+    }
+
+    pillIdleHtml();
+
+    pill.addEventListener('click', () => opts.onImport?.());
+
+    wrap.addEventListener('mouseenter', () => {
+      if (pill.dataset.mode === 'known-imported') {
+        wrap.classList.add('is-hover-reimport');
+        labelSpan.textContent = 'Import Again?';
+        return;
+      }
+      if (
+        !dockState.extractReady ||
+        wrap.classList.contains('is-ready') ||
+        wrap.classList.contains('is-loading') ||
+        wrap.classList.contains('is-success') ||
+        pill.dataset.mode === 'review' ||
+        pill.dataset.mode === 'imported'
+      ) {
+        return;
+      }
+      wrap.classList.add('is-hover-ready');
+      labelSpan.textContent = 'READY';
+    });
+
+    wrap.addEventListener('mouseleave', () => {
+      if (wrap.classList.contains('is-hover-reimport')) {
+        wrap.classList.remove('is-hover-reimport');
+        if (pill.dataset.mode === 'known-imported') {
+          labelSpan.textContent = 'IMPORTED';
+        }
+        return;
+      }
+      if (!wrap.classList.contains('is-hover-ready')) return;
+      wrap.classList.remove('is-hover-ready');
+      if (pill.dataset.mode !== 'ready' && pill.dataset.mode !== 'imported') {
+        labelSpan.textContent = idleLabelText;
+      }
+    });
+
+    optionsHost.addEventListener('click', (e) => e.stopPropagation());
+    toggleRow.addEventListener('click', (e) => e.stopPropagation());
+
+    optionsPanel.classList.add('is-expanded');
+
+    function ensureTagEditor(taxonomy) {
+      if (tagEditor) {
+        tagEditor.setTaxonomy(taxonomy);
+        return tagEditor;
+      }
+      if (!global.ImportDockTags?.createTagSlotEditor) return null;
+      tagEditor = global.ImportDockTags.createTagSlotEditor(tagsSlotHost, {
+        taxonomy,
+        tags: dockState.tags,
+        onChange: (tags) => {
+          dockState.tags = tags;
+          dockState.tagsInitialized = true;
+          void updateSizeChartVisibility();
+          opts.onTagsChange?.(tags);
+        }
+      });
+      return tagEditor;
+    }
+
+    async function initTagEditor(classifierTags) {
+      const taxonomy = await global.ImportDockTags?.loadTaxonomy?.();
+      const editor = ensureTagEditor(taxonomy || []);
+      if (editor && classifierTags?.length && !dockState.tagsInitialized) {
+        editor.setTagsFromClassifier(classifierTags);
+        dockState.tags = editor.getTags();
+        dockState.tagsInitialized = true;
+      }
+    }
+
+    toggleInput.addEventListener('change', () => {
+      dockState.generateImages = toggleInput.checked;
+      persistGenerateImages(toggleInput.checked);
+      syncAspectRowVisibility();
+      opts.onToggleChange?.(toggleInput.checked);
+    });
+
+    googleModeToggleInput.addEventListener('change', () => {
+      dockState.googleMode = googleModeToggleInput.checked ? 'simple' : 'full';
+      persistGoogleMode(dockState.googleMode);
+    });
+
+    function setToggleChecked(checked) {
+      dockState.generateImages = !!checked;
+      toggleInput.checked = !!checked;
+      syncAspectRowVisibility();
+    }
+
+    function setGoogleMode(mode) {
+      dockState.googleMode = normalizeGoogleMode(mode);
+      googleModeToggleInput.checked = dockState.googleMode === 'simple';
+    }
+
+    function resolveEffectiveTags() {
+      const editorTags = tagEditor?.getTags?.();
+      const base = editorTags?.length ? editorTags : dockState.tags;
+      return inferTagsFromProduct(dockState.productData, base);
+    }
+
+    function getAllSizeChartPickOptions() {
+      const seen = new Set();
+      const out = [];
+      const add = (opt) => {
+        const key = normalizeImageUrl(opt.url);
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        out.push(opt);
+      };
+      dockState.sizeChartOptions.forEach(add);
+      descriptionImageOptions(dockState.productData).forEach(add);
+      return out;
+    }
+
+    function isPastedSizeChartActive() {
+      return dockState.sizeChartMode !== 'none' && isDataImageUrl(dockState.pastedSizeChartDataUrl);
+    }
+
+    function selectSizeChartOption(opt) {
+      dockState.pastedSizeChartDataUrl = null;
+      if (
+        dockState.sizeChartMode !== 'none' &&
+        dockState.sizeChartImageIndex === opt.index &&
+        normalizeImageUrl(dockState.manualPickUrl || '') === normalizeImageUrl(opt.url)
+      ) {
+        dockState.sizeChartImageIndex = null;
+        dockState.manualPickUrl = null;
+        dockState.sizeChartMode = 'detected';
+      } else {
+        dockState.sizeChartImageIndex = opt.index;
+        dockState.manualPickUrl = opt.url;
+        dockState.sizeChartMode = 'detected';
+        opts.onSizeChartPick?.(opt.index);
+      }
+      renderSizeChartThumbs();
+      if (sizeChartModalEl && !sizeChartModalEl.hidden) renderSizeChartModalGrid();
+    }
+
+    function setSizeChartSkipped(skipped) {
+      if (skipped) {
+        dockState.sizeChartMode = 'none';
+        dockState.sizeChartImageIndex = null;
+        dockState.manualPickUrl = null;
+      } else {
+        dockState.sizeChartMode = 'detected';
+      }
+      renderSizeChartThumbs();
+      if (sizeChartModalEl && !sizeChartModalEl.hidden) renderSizeChartModalGrid();
+    }
+
+    function hideSizeChartModal() {
+      if (!sizeChartModalEl) return;
+      sizeChartModalEl.hidden = true;
+    }
+
+    function renderSizeChartModalGrid() {
+      if (!sizeChartModalEl) return;
+      const gridHost = sizeChartModalEl.querySelector('.agent-import-size-chart-modal-grid');
+      const skipInput = sizeChartModalEl.querySelector('.agent-import-size-chart-modal-skip-input');
+      const titleEl = sizeChartModalEl.querySelector('.agent-import-size-chart-modal-title');
+      if (!gridHost) return;
+      gridHost.replaceChildren();
+      const imgOpts = getAllSizeChartPickOptions();
+      if (titleEl) {
+        const pasted = isDataImageUrl(dockState.pastedSizeChartDataUrl) ? 1 : 0;
+        const count = imgOpts.length + pasted;
+        titleEl.textContent = count
+          ? `Choose size chart image · ${count}`
+          : 'Choose size chart image';
+      }
+      if (isDataImageUrl(dockState.pastedSizeChartDataUrl)) {
+        const pastedBtn = document.createElement('button');
+        pastedBtn.type = 'button';
+        pastedBtn.className = 'agent-import-size-chart-modal-item is-pasted';
+        if (isPastedSizeChartActive()) pastedBtn.classList.add('is-selected');
+        const pastedImg = document.createElement('img');
+        pastedImg.alt = 'Pasted size chart';
+        pastedImg.src = dockState.pastedSizeChartDataUrl;
+        pastedBtn.appendChild(pastedImg);
+        pastedBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          dockState.sizeChartMode = 'detected';
+          dockState.sizeChartImageIndex = null;
+          dockState.manualPickUrl = null;
+          renderSizeChartThumbs();
+          renderSizeChartModalGrid();
+        });
+        gridHost.appendChild(pastedBtn);
+      }
+      imgOpts.forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'agent-import-size-chart-modal-item';
+        if (
+          dockState.sizeChartMode !== 'none' &&
+          dockState.sizeChartImageIndex === opt.index
+        ) {
+          btn.classList.add('is-selected');
+        }
+        const img = document.createElement('img');
+        img.alt = '';
+        setThumbImageSrc(img, opt.url);
+        btn.appendChild(img);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectSizeChartOption(opt);
+        });
+        gridHost.appendChild(btn);
+      });
+      if (skipInput) {
+        skipInput.checked = dockState.sizeChartMode === 'none';
+      }
+    }
+
+    function showSizeChartModal() {
+      if (!sizeChartModalEl) {
+        sizeChartModalEl = document.createElement('div');
+        sizeChartModalEl.className = 'agent-import-size-chart-modal';
+        sizeChartModalEl.hidden = true;
+        sizeChartModalEl.innerHTML = `
+          <div class="agent-import-size-chart-modal-backdrop" data-close="1"></div>
+          <div class="agent-import-size-chart-modal-panel" role="dialog" aria-label="Size chart images">
+            <div class="agent-import-size-chart-modal-title">Choose size chart image</div>
+            <div class="agent-import-size-chart-modal-grid"></div>
+            <label class="agent-import-size-chart-modal-skip">
+              <input type="checkbox" class="agent-import-size-chart-modal-skip-input" />
+              <span>No size chart for this product</span>
+            </label>
+          </div>`;
+        document.body.appendChild(sizeChartModalEl);
+        sizeChartModalEl.querySelector('[data-close]')?.addEventListener('click', hideSizeChartModal);
+        const skipInput = sizeChartModalEl.querySelector('.agent-import-size-chart-modal-skip-input');
+        skipInput?.addEventListener('change', () => {
+          setSizeChartSkipped(!!skipInput.checked);
+        });
+        document.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && sizeChartModalEl && !sizeChartModalEl.hidden) hideSizeChartModal();
+        });
+      }
+      renderSizeChartModalGrid();
+      sizeChartModalEl.hidden = false;
+    }
+
+    sizeChartExpandBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      showSizeChartModal();
+    });
+
+    function applyPastedSizeChart(dataUrl) {
+      if (!isDataImageUrl(dataUrl)) return;
+      dockState.pastedSizeChartDataUrl = dataUrl;
+      dockState.manualPickUrl = null;
+      dockState.sizeChartImageIndex = null;
+      dockState.sizeChartMode = 'detected';
+      if (dockState.minimized) setMinimized(false);
+      setExpanded(true);
+      sizeChartEmpty.hidden = true;
+      renderSizeChartThumbs();
+      if (sizeChartModalEl && !sizeChartModalEl.hidden) renderSizeChartModalGrid();
+    }
+
+    async function acceptSizeChartFile(file) {
+      if (!isImageFile(file)) return;
+      try {
+        const dataUrl = await fileToSizeChartDataUrl(file);
+        applyPastedSizeChart(dataUrl);
+      } catch (_) {}
+    }
+
+    function pasteEventTargetsText(e) {
+      const target = e.target instanceof Element ? e.target : e.target?.parentElement;
+      return !!target?.closest?.('input, textarea, [contenteditable="true"]');
+    }
+
+    function pasteShouldSetSizeChart(e) {
+      if (sizeChartSection.hidden) return false;
+      if (pasteEventTargetsText(e)) return false;
+      if (sizeChartSection.contains(e.target)) return true;
+      if (sizeChartModalEl && !sizeChartModalEl.hidden && sizeChartModalEl.contains(e.target)) return true;
+      if (sizeChartSection.matches(':hover')) return true;
+      const active = document.activeElement;
+      if (active && (sizeChartSection.contains(active) || active === sizeChartSection)) return true;
+      return dockRoot.contains(e.target);
+    }
+
+    sizeChartSection.addEventListener('dragover', (e) => {
+      if (sizeChartSection.hidden) return;
+      const types = e.dataTransfer?.types ? Array.from(e.dataTransfer.types) : [];
+      if (!types.includes('Files') && !imageFileFromDataTransfer(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      sizeChartSection.classList.add('is-dragover');
+    });
+    sizeChartSection.addEventListener('dragleave', () => {
+      sizeChartSection.classList.remove('is-dragover');
+    });
+    sizeChartSection.addEventListener('drop', (e) => {
+      sizeChartSection.classList.remove('is-dragover');
+      if (sizeChartSection.hidden) return;
+      const file = imageFileFromDataTransfer(e.dataTransfer);
+      if (!file) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void acceptSizeChartFile(file);
+    });
+    document.addEventListener('paste', (e) => {
+      const file = imageFileFromDataTransfer(e.clipboardData);
+      if (!file || !pasteShouldSetSizeChart(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void acceptSizeChartFile(file);
+    }, true);
+
+    function hideSizeChartPicker() {
+      if (sizeChartPickerEl) {
+        sizeChartPickerEl.hidden = true;
+        sizeChartPickerEl.replaceChildren();
+      }
+    }
+
+    function ensureSizeChartPicker() {
+      if (sizeChartPickerEl) return sizeChartPickerEl;
+      sizeChartPickerEl = document.createElement('div');
+      sizeChartPickerEl.className = 'agent-import-size-chart-picker';
+      sizeChartPickerEl.hidden = true;
+      document.body.appendChild(sizeChartPickerEl);
+      document.addEventListener('mousedown', (e) => {
+        if (
+          sizeChartPickerEl &&
+          !sizeChartPickerEl.hidden &&
+          !sizeChartPickerEl.contains(e.target) &&
+          !e.target.closest('.agent-import-size-chart-add')
+        ) {
+          hideSizeChartPicker();
+        }
+      });
+      return sizeChartPickerEl;
+    }
+
+    function isDescImagesLoading() {
+      const pd = dockState.productData;
+      const descCount = pd?.descriptionImages?.length || 0;
+      return (
+        dockState.descImagesPending ||
+        (pd?.partialReason === 'incomplete' && descCount < MIN_DESC_IMAGES)
+      );
+    }
+
+    function showSizeChartPicker(anchorEl) {
+      const picker = ensureSizeChartPicker();
+      const imgOpts = descriptionImageOptions(dockState.productData);
+      picker.replaceChildren();
+      const rect = anchorEl.getBoundingClientRect();
+      picker.style.top = `${rect.bottom + 6}px`;
+      picker.style.left = `${Math.max(8, rect.right - 220)}px`;
+      if (!imgOpts.length) {
+        const msg = document.createElement('div');
+        msg.className = 'agent-import-size-chart-picker-empty';
+        msg.textContent = isDescImagesLoading()
+          ? 'Loading description images…'
+          : 'No description images yet. Open the product 详情 tab.';
+        picker.appendChild(msg);
+        picker.hidden = false;
+        return;
+      }
+      imgOpts.forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'agent-import-size-chart-picker-item';
+        if (dockState.sizeChartImageIndex === opt.index) {
+          btn.classList.add('is-selected');
+        }
+        const img = document.createElement('img');
+        img.alt = '';
+        setThumbImageSrc(img, opt.url);
+        btn.appendChild(img);
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          selectSizeChartOption(opt);
+          hideSizeChartPicker();
+        });
+        picker.appendChild(btn);
+      });
+      picker.hidden = false;
+    }
+
+    async function refreshSizeChartOptions() {
+      if (!dockState.productData) {
+        dockState.sizeChartOptions = [];
+        dockState.sizeChartMode = 'detected';
+        return;
+      }
+
+      const gen = ++sizeChartResolveGen;
+      const loading = isDescImagesLoading();
+      sizeChartLoading.hidden = !loading;
+      sizeChartEmpty.hidden = true;
+      sizeChartThumbs.replaceChildren();
+
+      const state = await resolveSizeChartState(dockState.productData, dockState.previewCtx);
+      if (gen !== sizeChartResolveGen) return;
+
+      dockState.sizeChartOptions = state.options;
+      if (dockState.sizeChartMode !== 'none') {
+        dockState.sizeChartMode = state.mode;
+      }
+
+      const stillLoading = isDescImagesLoading();
+      const descCount = dockState.productData?.descriptionImages?.length || 0;
+      const exhausted = !stillLoading && descCount === 0 && state.options.length === 0;
+
+      sizeChartLoading.hidden = !stillLoading;
+      sizeChartEmpty.hidden = !exhausted || isDataImageUrl(dockState.pastedSizeChartDataUrl);
+      if (exhausted) {
+        sizeChartEmpty.textContent = 'No description images yet. Paste or drop a size chart.';
+      }
+
+      if (isPastedSizeChartActive()) {
+        dockState.sizeChartImageIndex = null;
+        dockState.manualPickUrl = null;
+      } else if (dockState.sizeChartMode !== 'none' && dockState.manualPickUrl) {
+        const match = getAllSizeChartPickOptions().find(
+          (o) => normalizeImageUrl(o.url) === normalizeImageUrl(dockState.manualPickUrl)
+        );
+        if (match) dockState.sizeChartImageIndex = match.index;
+      } else if (
+        state.autoIndex != null &&
+        dockState.sizeChartImageIndex == null &&
+        dockState.sizeChartMode !== 'none'
+      ) {
+        dockState.sizeChartImageIndex = state.autoIndex;
+        const match = state.options.find((o) => o.index === state.autoIndex);
+        if (match) dockState.manualPickUrl = match.url;
+      }
+    }
+
+    function renderSizeChartThumbs() {
+      sizeChartThumbs.replaceChildren();
+      const optsList = dockState.sizeChartOptions.slice(0, 5);
+      const descCount = dockState.productData?.descriptionImages?.length || 0;
+
+      const renderThumb = (opt) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'agent-import-size-chart-thumb';
+        if (dockState.sizeChartImageIndex === opt.index) {
+          btn.classList.add('is-selected');
+        }
+        const img = document.createElement('img');
+        img.alt = '';
+        setThumbImageSrc(img, opt.url);
+        btn.appendChild(img);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectSizeChartOption(opt);
+        });
+        sizeChartThumbs.appendChild(btn);
+      };
+
+      if (isDataImageUrl(dockState.pastedSizeChartDataUrl)) {
+        const pastedBtn = document.createElement('button');
+        pastedBtn.type = 'button';
+        pastedBtn.className = 'agent-import-size-chart-thumb is-pasted';
+        pastedBtn.title = isPastedSizeChartActive()
+          ? 'Pasted size chart. Click to remove.'
+          : 'Use pasted size chart';
+        if (isPastedSizeChartActive()) pastedBtn.classList.add('is-selected');
+        const pastedImg = document.createElement('img');
+        pastedImg.alt = 'Pasted size chart';
+        pastedImg.src = dockState.pastedSizeChartDataUrl;
+        pastedBtn.appendChild(pastedImg);
+        pastedBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (isPastedSizeChartActive()) {
+            dockState.pastedSizeChartDataUrl = null;
+          } else {
+            dockState.sizeChartMode = 'detected';
+            dockState.sizeChartImageIndex = null;
+            dockState.manualPickUrl = null;
+          }
+          renderSizeChartThumbs();
+          if (sizeChartModalEl && !sizeChartModalEl.hidden) renderSizeChartModalGrid();
+        });
+        sizeChartThumbs.appendChild(pastedBtn);
+      }
+
+      optsList.forEach(renderThumb);
+
+      const manualUrl = dockState.manualPickUrl;
+      const inList = manualUrl && optsList.some(
+        (o) => normalizeImageUrl(o.url) === normalizeImageUrl(manualUrl)
+      );
+      if (manualUrl && !inList && dockState.sizeChartImageIndex != null) {
+        renderThumb({ url: manualUrl, index: dockState.sizeChartImageIndex });
+      }
+
+      const loading = isDescImagesLoading();
+      const exhausted = !loading && descCount === 0;
+
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'agent-import-size-chart-thumb agent-import-size-chart-add';
+      addBtn.setAttribute('aria-label', 'Choose from description images');
+      addBtn.textContent = '+';
+      if (exhausted) {
+        addBtn.classList.add('is-disabled');
+        addBtn.disabled = true;
+        addBtn.title = 'Open the 详情 tab or wait for images to load';
+      } else {
+        addBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          showSizeChartPicker(addBtn);
+        });
+      }
+      sizeChartThumbs.appendChild(addBtn);
+    }
+
+    async function updateSizeChartVisibility() {
+      const effectiveTags = resolveEffectiveTags();
+      if (!dockState.tags.length && effectiveTags.length) {
+        dockState.tags = effectiveTags;
+      }
+
+      const clothing = isClothingTags(effectiveTags);
+      if (!clothing) {
+        sizeChartSection.hidden = true;
+        hideSizeChartPicker();
+        return;
+      }
+
+      sizeChartSection.hidden = false;
+      await refreshSizeChartOptions();
+      renderSizeChartThumbs();
+    }
+
+    function flashSizeChartSection() {
+      setExpanded(true);
+      sizeChartSection.classList.add('is-flash');
+      clearTimeout(flashTimeout);
+      flashTimeout = setTimeout(() => {
+        sizeChartSection.classList.remove('is-flash');
+      }, 1800);
+    }
+
+    function validateImportReady() {
+      if (dockState.sizeChartMode === 'none') return { ok: true };
+      if (isPastedSizeChartActive()) return { ok: true };
+      const clothing = isClothingTags(resolveEffectiveTags());
+      const descCount = dockState.productData?.descriptionImages?.length || 0;
+      const canPick = dockState.sizeChartOptions.length >= 1 || descCount >= 1;
+      if (clothing && canPick && dockState.sizeChartImageIndex == null) {
+        return { ok: false, flashSizeChart: true };
+      }
+      return { ok: true };
+    }
+
+    function setPillLabel(text) {
+      labelSpan.textContent = text;
+    }
+
+    function pillIdleHtml() {
+      pill.replaceChildren();
+      insertPillIcon();
+      pill.appendChild(labelSpan);
+      idleLabelText = 'BRANDR IMPORT';
+      labelSpan.textContent = idleLabelText;
+    }
+
+    function pillReviewHtml() {
+      pill.replaceChildren();
+      insertPillIcon();
+      pill.appendChild(labelSpan);
+      labelSpan.textContent = 'REVIEW';
+    }
+
+    function setPillState(mode) {
+      wrap.classList.remove('is-loading', 'is-success', 'is-error', 'is-ready', 'is-hover-ready');
+      if (mode === 'loading') {
+        wrap.classList.add('is-loading');
+        pill.disabled = true;
+      } else if (mode === 'success') {
+        wrap.classList.add('is-success');
+        pill.disabled = true;
+      } else if (mode === 'error') {
+        wrap.classList.add('is-error');
+        pill.disabled = false;
+      } else {
+        pill.disabled = false;
+      }
+    }
+
+    function restoreActionablePill() {
+      dockState.knownImported = false;
+      wrap.classList.remove(
+        'is-known-imported',
+        'is-hover-reimport',
+        'is-success',
+        'is-loading',
+        'is-imported-pop'
+      );
+      pill.disabled = false;
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      if (dockState.extractReady) setPillReadyMode();
+      else setPillIdleMode();
+    }
+
+    function setPillReadyMode() {
+      if (dockState.knownImported) return;
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      wrap.classList.remove('is-loading', 'is-success', 'is-error', 'is-hover-ready');
+      wrap.classList.add('is-ready');
+      pill.classList.remove('is-review');
+      pill.disabled = false;
+      pill.dataset.mode = 'ready';
+      pill.replaceChildren();
+      insertPillIcon();
+      pill.appendChild(labelSpan);
+      labelSpan.textContent = 'READY';
+    }
+
+    function setPillReviewMode() {
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      wrap.classList.remove('is-loading', 'is-success', 'is-error', 'is-ready');
+      pill.classList.add('is-review');
+      pill.disabled = false;
+      pill.dataset.mode = 'review';
+      pillReviewHtml();
+    }
+
+    function setPillIdleMode() {
+      if (dockState.knownImported) {
+        setPillKnownImportedMode();
+        return;
+      }
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      wrap.classList.remove('is-loading', 'is-success', 'is-error', 'is-ready', 'is-hover-ready');
+      pill.classList.remove('is-review');
+      pill.disabled = false;
+      pill.dataset.mode = '';
+      pillIdleHtml();
+    }
+
+    function setPillImportedMode() {
+      optionsHost.hidden = true;
+      syncWarningsVisibility();
+      wrap.classList.remove('is-loading', 'is-error', 'is-ready', 'is-hover-ready', 'is-known-imported', 'is-hover-reimport');
+      wrap.classList.add('is-success');
+      pill.classList.remove('is-review');
+      pill.disabled = true;
+      pill.dataset.mode = 'imported';
+      pill.replaceChildren();
+      insertPillCheck();
+      pill.appendChild(labelSpan);
+      labelSpan.textContent = 'IMPORTED';
+      wrap.classList.add('is-imported-pop');
+      setTimeout(() => wrap.classList.remove('is-imported-pop'), 600);
+    }
+
+    function setPillKnownImportedMode() {
+      dockState.knownImported = true;
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      wrap.classList.remove('is-loading', 'is-error', 'is-ready', 'is-hover-ready', 'is-success', 'is-hover-reimport');
+      wrap.classList.add('is-known-imported');
+      pill.classList.remove('is-review');
+      pill.disabled = false;
+      pill.dataset.mode = 'known-imported';
+      pill.replaceChildren();
+      insertPillCheck();
+      pill.appendChild(labelSpan);
+      labelSpan.textContent = 'IMPORTED';
+    }
+
+    function clearKnownImportedMode() {
+      const mode = pill.dataset.mode;
+      dockState.knownImported = false;
+      wrap.classList.remove('is-known-imported', 'is-hover-reimport');
+      if (mode === 'known-imported' || mode === 'imported') {
+        restoreActionablePill();
+      }
+    }
+
+    function setExtractReady(ready) {
+      dockState.extractReady = !!ready;
+      wrap.classList.toggle('is-extract-ready', dockState.extractReady);
+      if (!ready) wrap.classList.remove('is-hover-ready');
+      if (ready && dockState.productData) renderWarnings(dockState.productData);
+    }
+
+    function setLoadingLabel(text) {
+      optionsHost.hidden = false;
+      syncWarningsVisibility();
+      pill.replaceChildren();
+      insertPillIcon();
+      pill.appendChild(labelSpan);
+      labelSpan.textContent = text;
+    }
+
+    function notifyDescriptionImagesUpdated(productData) {
+      if (!productData) return;
+      if (dockState.productData) {
+        dockState.productData = {
+          ...dockState.productData,
+          descriptionImages:
+            productData.descriptionImages || dockState.productData.descriptionImages,
+          images: productData.images || dockState.productData.images
+        };
+      } else {
+        dockState.productData = productData;
+      }
+      void updateSizeChartVisibility();
+    }
+
+    function notifyProductReady(productData) {
+      if (!productData) return;
+      resetImageAspectRatio();
+      dockState.productData = productData;
+      const inferred = inferTagsFromProduct(productData, dockState.tags);
+      if (!dockState.tagsInitialized && inferred.length) {
+        dockState.tags = inferred;
+      }
+      void initTagEditor(dockState.tags);
+      if (variantsSection && productData.shopifyOptions?.length) {
+        variantsSection.setProductData(productData);
+      }
+      renderWarnings(productData);
+      void updateSizeChartVisibility();
+    }
+
+    async function updateContext(ctx) {
+      const c = ctx || {};
+      if (c.imagePool) dockState.previewCtx.imagePool = c.imagePool;
+      if (Array.isArray(c.sizeChartOptions)) {
+        dockState.previewCtx.sizeChartOptions = c.sizeChartOptions;
+      }
+      if (c.sizeChartImageIndex != null) {
+        dockState.previewCtx.sizeChartImageIndex = c.sizeChartImageIndex;
+      }
+      if (Array.isArray(c.tags)) {
+        dockState.tags = c.tags;
+        if (!dockState.tagsInitialized) {
+          await initTagEditor(c.tags);
+        }
+      }
+      if (c.sizeChartImageIndex != null && dockState.sizeChartImageIndex == null) {
+        dockState.sizeChartImageIndex = c.sizeChartImageIndex;
+        const match = (c.sizeChartOptions || dockState.sizeChartOptions || []).find(
+          (o) => o.index === c.sizeChartImageIndex
+        );
+        if (match?.url) dockState.manualPickUrl = match.url;
+      }
+      if (Array.isArray(c.titleKeywords) && c.titleKeywords.length && !keywordsInput.value.trim()) {
+        keywordsInput.value = c.titleKeywords.join(', ');
+      }
+      await updateSizeChartVisibility();
+    }
+
+    function setDescImagesPending(pending) {
+      dockState.descImagesPending = !!pending;
+      void updateSizeChartVisibility();
+    }
+
+    function clearContext() {
+      sizeChartResolveGen += 1;
+      dockState.tags = [];
+      dockState.tagsInitialized = false;
+      keywordsInput.value = '';
+      setExpanded(false);
+      variantsSection?.clear();
+      clearWarnings();
+      dockState.sizeChartOptions = [];
+      dockState.sizeChartImageIndex = null;
+      dockState.sizeChartMode = 'detected';
+      dockState.manualPickUrl = null;
+      dockState.pastedSizeChartDataUrl = null;
+      dockState.productData = null;
+      dockState.previewCtx = {};
+      dockState.descImagesPending = false;
+      dockState.extractReady = false;
+      dockState.knownImported = false;
+      resetImageAspectRatio();
+      wrap.classList.remove('is-extract-ready', 'is-hover-ready', 'is-known-imported', 'is-hover-reimport');
+      sizeChartSection.hidden = true;
+      sizeChartThumbs.replaceChildren();
+      sizeChartLoading.hidden = true;
+      sizeChartEmpty.hidden = true;
+      hideSizeChartPicker();
+      hideSizeChartModal();
+      if (tagEditor) {
+        tagEditor.setTagsFromClassifier([]);
+      }
+    }
+
+    readGenerateImagesPreference().then((val) => {
+      setToggleChecked(val);
+      void global.ImportDockTags?.loadTaxonomy?.();
+    });
+    readGoogleModePreference().then((val) => {
+      setGoogleMode(val);
+    });
+    syncAspectButtons();
+
+    optionsHost.addEventListener('mouseenter', () => {
+      void global.ImportDockTags?.loadTaxonomy?.();
+    }, { once: true });
+
+    return {
+      host: dockRoot,
+      optionsHost,
+      wrap,
+      pill,
+      getGenerateImages: () => dockState.generateImages,
+      getGoogleMode: () => dockState.googleMode,
+      getImageAspectRatio: () => dockState.imageAspectRatio,
+      getInstructions: () => dockState.instructions.trim(),
+      getTags: () => tagEditor?.getTags?.() || dockState.tags,
+      getTitleKeywords: () => parseKeywords(),
+      getVariantEdits: () =>
+        variantsSection?.getVariantEdits?.() || { excludedValueIds: [], renames: {}, imageOverrides: {} },
+      getSizeShiftDown2: () => !!variantsSection?.getSizeShiftDown2?.(),
+      getSizeShiftDown1: () => !!variantsSection?.getSizeShiftDown1?.(),
+      getSizeChartImageIndex: () => {
+        if (dockState.sizeChartMode === 'none') return null;
+        if (isPastedSizeChartActive()) return null;
+        if (dockState.manualPickUrl) {
+          const match = getAllSizeChartPickOptions().find(
+            (o) => normalizeImageUrl(o.url) === normalizeImageUrl(dockState.manualPickUrl)
+          );
+          if (match) return match.index;
+        }
+        return dockState.sizeChartImageIndex;
+      },
+      getSizeChartImageUrl: () => {
+        if (dockState.sizeChartMode === 'none') return null;
+        if (isPastedSizeChartActive()) return dockState.pastedSizeChartDataUrl;
+        if (dockState.manualPickUrl) return dockState.manualPickUrl;
+        const idx = dockState.sizeChartImageIndex;
+        if (idx == null) return null;
+        const match = getAllSizeChartPickOptions().find((o) => o.index === idx);
+        return match?.url || null;
+      },
+      getSizeChartSkipped: () => dockState.sizeChartMode === 'none',
+      getStoreId: () => activeDockStoreId,
+      resetPillForStoreSwitch: restoreActionablePill,
+      setExtractReady,
+      setToggleChecked,
+      setGoogleMode,
+      setPillState,
+      setPillReadyMode,
+      setPillReviewMode,
+      setPillIdleMode,
+      setPillImportedMode,
+      setPillKnownImportedMode,
+      clearKnownImportedMode,
+      setLoadingLabel,
+      setPillLabel,
+      updateContext,
+      clearContext,
+      notifyProductReady,
+      notifyDescriptionImagesUpdated,
+      setDescImagesPending,
+      validateImportReady,
+      flashSizeChartSection
+    };
+  }
+
+  global.ImportDock = {
+    createImportDock,
+    readGenerateImagesPreference,
+    persistGenerateImages,
+    readGoogleModePreference,
+    persistGoogleMode
+  };
+})(typeof window !== 'undefined' ? window : global);

@@ -1,21 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-const LINKS = [
-  ['queue', 'Queue', 'radar'],
-  ['picks', 'Picks', 'check'],
-  ['spy', 'Spy', 'home'],
-  ['finds', 'Finds', 'spark'],
+const PRODUCTS = [
+  ['queue', 'Imports', 'radar'],
+  ['mine', 'My Feeds', 'home'],
+  ['finds', '1688 Finds', 'spark'],
+  ['spy', 'Spy', 'mark'],
+];
+
+const SETTINGS = [
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
   ['brand', 'Brand', 'mark'],
-  ['settings', 'Settings', 'gear'],
+  ['settings', 'Store Settings', 'gear'],
 ];
 
+const LINKS = [...PRODUCTS, ...SETTINGS];
+
 const TABS = [
-  ['queue', 'Queue'],
-  ['picks', 'Picks'],
-  ['spy', 'Spy'],
+  ['queue', 'Imports'],
+  ['mine', 'Feeds'],
   ['finds', 'Finds'],
+  ['spy', 'Spy'],
 ];
 
 function storedNav() {
@@ -114,11 +119,19 @@ export function Shell({ section, children }) {
           <p className="word">Hub</p>
         </div>
         <nav aria-label="Sections">
-          {LINKS.map(([id, label, icon]) => (
+          <p className="nav-label">Products</p>
+          {PRODUCTS.map(([id, label, icon]) => (
             <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
               <Icon name={icon} />
               {label}
               {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
+            </a>
+          ))}
+          <p className="nav-label">Settings</p>
+          {SETTINGS.map(([id, label, icon]) => (
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+              <Icon name={icon} />
+              {label}
             </a>
           ))}
         </nav>
@@ -155,7 +168,8 @@ export function Shell({ section, children }) {
       </div>
       {more ? (
         <div className="more-sheet">
-          {[['prompts', 'Prompts'], ['copy', 'Copy'], ['brand', 'Brand'], ['settings', 'Settings']].map(([id, label]) => (
+          <p className="nav-label">Settings</p>
+          {SETTINGS.map(([id, label]) => (
             <a key={id} href={`#${id}`} className={section === id ? 'on' : ''} onClick={() => setMore(false)}>{label}</a>
           ))}
         </div>

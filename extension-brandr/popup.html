@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      width: 280px;
+      margin: 0;
+      padding: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #fafafa;
+      color: #1d1d1f;
+    }
+    .logo-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+      user-select: none;
+    }
+    .logo {
+      width: 40px;
+      height: 40px;
+      background: linear-gradient(135deg, #7c3aed, #5b21b6);
+      border-radius: 11px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+    }
+    .logo-row h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
+    .logo-row p { margin: 2px 0 0; font-size: 11px; color: #86868b; }
+    .field-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: #86868b;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 6px;
+    }
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+      margin-bottom: 10px;
+    }
+    select {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 9px;
+      border: 1px solid #e5e5ea;
+      font-size: 12px;
+      font-weight: 500;
+      color: #1d1d1f;
+      background: #fff;
+      cursor: pointer;
+      transition: border-color 160ms ease-out;
+    }
+    select:focus { outline: none; border-color: #7c3aed; }
+    select:disabled { cursor: default; color: #86868b; background: #fafafa; }
+    .status-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #86868b; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #d1d1d6; flex-shrink: 0; }
+    .dot.ok { background: #34c759; }
+    .dot.err { background: #ff3b30; }
+    .link-btn {
+      display: block;
+      text-align: center;
+      padding: 11px;
+      border-radius: 11px;
+      background: linear-gradient(145deg, #7c3aed, #5b21b6);
+      color: #fff;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      transition: opacity 160ms ease-out;
+    }
+    .link-btn:hover { opacity: 0.92; }
+    .hint {
+      font-size: 11px;
+      color: #86868b;
+      text-align: center;
+      margin: 12px 0 0;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="logo-row">
+    <div class="logo">B</div>
+    <div>
+      <h1>BRANDR</h1>
+      <p>Product Import</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="field-label">Destination</div>
+    <select id="destination">
+      <option value="local">Local app</option>
+      <option value="moar">moarbrands.com</option>
+    </select>
+  </div>
+
+  <div class="card">
+    <div class="field-label">Plugin token</div>
+    <input id="plugin-token" type="password" placeholder="Only for moarbrands.com" style="width:100%;padding:9px 10px;border-radius:9px;border:1px solid #e5e5ea;font-size:12px;" />
+  </div>
+
+  <div class="card">
+    <div class="field-label">Store</div>
+    <select id="store-select" disabled>
+      <option value="">Loading stores…</option>
+    </select>
+  </div>
+
+  <div class="card status-row">
+    <span class="dot" id="health-dot"></span>
+    <span id="status">Checking server…</span>
+  </div>
+
+  <a class="link-btn" href="http://localhost:5174/agent" target="_blank">Open Agent →</a>
+
+  <p class="hint">Use the purple Import pill on 1688 / AliExpress / Temu.</p>
+
+  <script src="popup.js"></script>
+</body>
+</html>

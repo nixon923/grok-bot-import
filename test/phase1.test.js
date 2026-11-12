@@ -199,16 +199,16 @@ test('out of stock variants are skipped and the rest are stocked at 300', () => 
 
 test('names come from the gender pool and do not repeat back to back', () => {
   const women = poolForPath(brand, 'WOMEN>CLOTHING');
-  assert.deepEqual(women.names, ['LAca', 'Penelope', 'AvAcra', 'Luciel', 'Rosella', 'Odessa']);
-  assert.equal(poolForPath(brand, 'WOMEN>SHOES').names.join(','), 'A%lise');
+  assert.deepEqual(women.names, ['Léa', 'Penelope', 'Avéra', 'Luciel', 'Rosella', 'Odessa']);
+  assert.equal(poolForPath(brand, 'WOMEN>SHOES').names.join(','), 'Élise');
   assert.equal(poolForPath(brand, 'MEN>BOTTOM').names.join(','), 'Blake Holloway');
   assert.equal(poolForPath(brand, 'MEN>SHOES').names.join(','), 'Blake Holloway');
 
   const sequence = [0, 0, 0.99];
   let i = 0;
   const random = () => sequence[i++];
-  assert.equal(pickRandomName(women.names, { lastName: 'LAca', random }), 'Penelope');
-  assert.equal(pickRandomName(women.names, { lastName: 'Odessa', random }), 'LAca');
+  assert.equal(pickRandomName(women.names, { lastName: 'Léa', random }), 'Penelope');
+  assert.equal(pickRandomName(women.names, { lastName: 'Odessa', random }), 'Léa');
   assert.equal(pickRandomName(['A%lise'], { lastName: 'A%lise', random }), 'A%lise');
 });
 
