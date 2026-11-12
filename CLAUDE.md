@@ -143,3 +143,5 @@ git push origin main
 Tell Tony after you push. He pulls from Origin. No files to email or zip.
 
 If `main` moved, rebase and push again. Do not `--force`.
+
+Feature builds from a spec in `docs/` (for example `docs/DASHBOARD_SPEC.md`) go on their own branch, as that spec says. Don't push those to `main`; Tony merges them.
