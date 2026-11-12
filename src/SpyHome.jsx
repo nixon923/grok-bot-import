@@ -75,7 +75,7 @@ export function SpyHome({ route = [] }) {
         ) : null}
       </div>
       <Banner>{error}</Banner>
-      {waiting && !current ? <p className="muted">{waiting} stores have not been crawled.</p> : null}
+      {waiting && !current ? <p className="spy-waiting">{waiting} not crawled yet</p> : null}
       {sections.map((section) => (
         <section key={section.key} className="folder-block">
           <header className="section-head">

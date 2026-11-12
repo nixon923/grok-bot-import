@@ -87,7 +87,10 @@ export function variantFacets(payload = {}) {
   const sizes = [];
   for (const item of Array.isArray(payload.colors) ? payload.colors : []) pushUnique(colors, item?.name || item);
   for (const item of Array.isArray(payload.sizes) ? payload.sizes : []) pushUnique(sizes, item);
-  const cleaned = Array.isArray(payload.copy?.variants) ? payload.copy.variants : [];
+  // Structured competitor options (Color/Size) are the truth; the model's
+  // cleaned names are only used when the source has no structure.
+  const structured = (payload.scraped?.variants || []).some((variant) => variant?.options?.Color || variant?.options?.Size);
+  const cleaned = !structured && Array.isArray(payload.copy?.variants) ? payload.copy.variants : [];
   for (const item of cleaned) {
     pushUnique(colors, item?.color);
     pushUnique(sizes, item?.size);
@@ -95,9 +98,9 @@ export function variantFacets(payload = {}) {
   const stock = new Map();
   for (const variant of payload.scraped?.variants || []) {
     const parts = String(variant?.name || '').split('/').map((part) => part.trim()).filter(Boolean);
-    let color = '';
-    let size = '';
-    if (parts.length >= 2) [color, size] = parts;
+    let color = variant?.options?.Color || '';
+    let size = variant?.options?.Size || '';
+    if (color || size) { /* structured */ } else if (parts.length >= 2) [color, size] = parts;
     else if (parts.length === 1) {
       if (looksLikeSize(parts[0])) size = parts[0];
       else color = parts[0];

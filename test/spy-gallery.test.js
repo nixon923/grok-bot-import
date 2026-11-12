@@ -56,6 +56,12 @@ test('per-variant generation uses that colour photo and the chosen background', 
   const id = jobs[0].id;
   assert.equal(jobs[0].source, 'spy');
   assert.equal(getIntakeJob(db, id).gallery.length, 4);
+  const withCopy = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(id);
+  const body = JSON.parse(withCopy.payload_json);
+  body.copy = { variants: [{ color: 'Navy', size: 'S' }] };
+  db.prepare('UPDATE intake_jobs SET payload_json = ? WHERE id = ?').run(JSON.stringify(body), id);
+  assert.deepEqual(getIntakeJob(db, id).colors, ['Black', 'Cream'], 'model-cleaned names never drop real colours');
+  assert.deepEqual(getIntakeJob(db, id).variant_colors, ['Black', 'Cream']);
   const calls = [];
   const kie = { model: 'mock', async generateImage(args) { calls.push(args); return { bytes: PNG, mime: 'image/png', cost: { credits: 4 } }; } };
   try {
