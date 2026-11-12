@@ -22,6 +22,9 @@ const child = spawn(process.execPath, ['server/index.js'], {
     NODE_ENV: 'production',
     SPY_CRON: '0',
     PICKS_CRON: '0',
+    SPY_PRODUCT_PAGES: '1',
+    SPY_BEST_PAGES: '1',
+    SPY_DELAY_MS: '0',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -104,9 +107,29 @@ try {
   if (scrapedJob.stage !== 'ready_for_review') throw new Error(`1688 job ${scrapedJob.stage} ${scrapedJob.error}`);
   fs.writeFileSync(path.join(artifacts, 'intake-e2e.json'), JSON.stringify(report, null, 2));
 
+  await api('/api/spy/stores', {
+    key: false,
+    method: 'POST',
+    body: JSON.stringify({ stores: [
+      { domain: 'allbirds.com', name: 'Allbirds', cohort: 'original', category: "Women's Fashion", market: 'US' },
+      { domain: 'parachutehome.com', name: 'Parachute', cohort: 'original', category: 'Home', market: 'US' },
+      { domain: 'kith.com', name: 'Kith', cohort: 'original', category: "Men's Fashion", market: 'US' },
+    ] }),
+  });
   const stores = await api('/api/spy/stores', { key: false });
-  const storeId = stores.stores?.[0]?.id;
-  await api('/api/spy/folders', { key: false, method: 'POST', body: JSON.stringify({ name: 'Women' }) });
+  const wanted = new Set(['ada-portland.com', 'leonboutique.co', 'allbirds.com', 'parachutehome.com', 'kith.com']);
+  const crawlIds = stores.stores.filter((store) => wanted.has(store.domain)).map((store) => store.id);
+  for (const id of crawlIds) {
+    await api(`/api/spy/stores/${id}/refresh`, { key: false, method: 'POST', body: '{}' });
+  }
+  const home = await api('/api/spy/home', { key: false });
+  const rich = [...home.stores].filter((store) => store.product_count > 0).sort((a, b) => b.product_count - a.product_count);
+  if (!rich.length) throw new Error('crawl produced no products');
+  const storeId = rich[0].id;
+  fs.writeFileSync(path.join(artifacts, 'spy-seed.json'), JSON.stringify({
+    crawled: rich.map((store) => ({ name: store.name, count: store.product_count, images: store.images?.length || 0, folder_id: store.folder_id })),
+    folders: home.folders.map((folder) => ({ id: folder.id, name: folder.name, parent_id: folder.parent_id, stores: folder.store_count })),
+  }, null, 2));
 
   const shots = [
     ['queue', '#queue', 'queue'],
@@ -119,9 +142,10 @@ try {
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
     for (const [, hash, name] of shots) {
-      await page.goto(`${base}/${hash}`, { waitUntil: 'networkidle' });
+      await page.goto(`${base}/${hash}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('h1', { timeout: 8000 });
-      await page.screenshot({ path: path.join(artifacts, `${name}-${width}.png`) });
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: path.join(artifacts, `${name}-${width}-layout.png`) });
     }
     await page.close();
   }

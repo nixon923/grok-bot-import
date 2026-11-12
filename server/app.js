@@ -39,6 +39,7 @@ import { patchStoreSettings, readStoreSettings } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
+import { acceptKieCallback } from './kie.js';
 import {
   actorFromBearer,
   approveIntake,
@@ -191,6 +192,9 @@ export function createApp(db) {
   });
   app.get('/bot/v1/queue', intakeAuth, (req, res) => {
     res.json(listIntake(db, { filter: String(req.query.filter || 'all'), actorId: req.actor.id }));
+  });
+  app.post('/api/kie/callback', (req, res) => {
+    res.json(acceptKieCallback(req.body || {}));
   });
   app.get('/extension/fixture.html', (_req, res) => {
     res.type('html').send(`<!doctype html><html><head><title>Fixture coat</title></head><body data-moar-fixture='{"title":"Fixture coat","price":40,"currency":"CNY","images":["https://example.com/coat.jpg"],"variants":[{"name":"Black / M","sku":"BLK-M","stock":4,"price":40}]}'><h1>Fixture coat</h1><p class="price">40</p></body></html>`);

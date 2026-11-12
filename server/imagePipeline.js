@@ -3,12 +3,15 @@ import { selectListingSet } from './curate.js';
 import { faceShouldBeHidden, runQaLoop } from './qaLoop.js';
 import { cropToFile, readImageSource, sha256 } from './media.js';
 import { resolveForCandidate } from './promptLibrary.js';
+import { createKieClient, createMockKie } from './kie.js';
 
 function emptyUsage() {
   return {
     vision_calls: 0,
     vision_cache_hits: 0,
     image_generations: 0,
+    image_credits: 0,
+    image_usd: 0,
     qa_calls: 0,
     input_tokens: 0,
     output_tokens: 0,
@@ -34,6 +37,7 @@ export async function prepareListingImages({
   brandName,
   dataDir,
   client,
+  kie,
   fetchImpl,
 }) {
   const usage = emptyUsage();
@@ -62,7 +66,7 @@ export async function prepareListingImages({
         reason: 'No Gemini or Vertex vision model is configured. Scores were not invented.',
       },
       generation: candidate.generate_images
-        ? { status: 'needs_review', reasons: ['Generate images is on, but no image model is configured.'] }
+        ? { status: 'needs_review', reasons: ['Generate images is on, but KIE_API_KEY is not set. No image was generated.'] }
         : { status: 'rip', reasons: ['Generate images is off.'] },
       files: [],
       usage,
@@ -126,6 +130,7 @@ export async function prepareListingImages({
       original_sha256: item.sha256,
       source_bytes: item.bytes,
       source_mime: item.mime,
+      source_url: item.url,
     };
     files.push(file);
     item.url = file.url;
@@ -158,12 +163,21 @@ export async function prepareListingImages({
         maxRetries: 2,
         faceShouldBeCropped: faceShouldBeHidden(resolved.prompt),
         generate: async (promptUsed) => {
+          const imageClient = kie || (client?.source === 'mock' ? createMockKie() : createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim() }));
+          if (!imageClient) throw new Error('KIE_API_KEY is not set. Image generation was not called.');
           usage.image_generations += 1;
-          const image = await client.generateImage({
+          const image = await imageClient.generateImage({
             prompt: promptUsed,
-            reference: { bytes: reference.source_bytes, mime: reference.source_mime },
+            reference: {
+              bytes: reference.source_bytes,
+              mime: reference.source_mime,
+              url: /^https:\/\//i.test(reference.source_url || '') ? reference.source_url : '',
+            },
+            aspect,
           });
           addUsage(usage, image.usage);
+          usage.image_credits += Number(image.cost?.credits) || 0;
+          usage.image_usd += Number(image.cost?.usd) || 0;
           return image;
         },
         review: async (image) => {

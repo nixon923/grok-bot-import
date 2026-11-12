@@ -40,6 +40,7 @@ export function ensureIntakeSchema(db) {
   `);
   const cols = db.prepare('PRAGMA table_info(spy_stores)').all().map((col) => col.name);
   if (!cols.includes('folder_id')) db.exec('ALTER TABLE spy_stores ADD COLUMN folder_id INTEGER');
+  if (!cols.includes('folder_manual')) db.exec('ALTER TABLE spy_stores ADD COLUMN folder_manual INTEGER NOT NULL DEFAULT 0');
   const storeCols = db.prepare('PRAGMA table_info(stores)').all().map((col) => col.name);
   if (!storeCols.includes('auto_approve')) db.exec('ALTER TABLE stores ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0');
   if (!storeCols.includes('generate_images')) db.exec('ALTER TABLE stores ADD COLUMN generate_images INTEGER NOT NULL DEFAULT 0');

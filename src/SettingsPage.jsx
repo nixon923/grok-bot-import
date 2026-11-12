@@ -201,7 +201,7 @@ export function SettingsPage() {
     setDefaults(storeData.market_defaults);
     setDrafts(Object.fromEntries(storeData.stores.map((store) => [store.slug, storeDraft(store)])));
     setModel(settingsData.settings.gemini_model);
-    setImageModel(settingsData.settings.gemini_image_model || 'gemini-2.5-flash-image');
+    setImageModel(settingsData.settings.kie_model || 'nano-banana-2-1');
     setProject(settingsData.settings.vertex_project);
     setLocation(settingsData.settings.vertex_location);
     setBaseUrl(settingsData.settings.public_base_url || '');
@@ -225,7 +225,7 @@ export function SettingsPage() {
     setNotice('');
     const body = {
       gemini_model: model,
-      gemini_image_model: imageModel,
+      kie_image_model: imageModel,
       vertex_project: project,
       vertex_location: location,
       public_base_url: baseUrl,
@@ -451,11 +451,11 @@ export function SettingsPage() {
 
           <form className="panel" onSubmit={saveKeys}>
             <h2>Model keys</h2>
-            <p className="muted">Listing and SEO text is edited on Copy. Order: Gemini, then Vertex, then a market template. A saved OpenAI key is kept with the other secrets and is not called.</p>
-            <Field label="Gemini model">
+            <p className="muted">Text uses Vertex, then Gemini if that key is set, then a market template. Images are Nano Banana on Kie ({settings.kie_model}). {settings.kie_configured ? 'KIE_API_KEY is set in the environment.' : 'Set KIE_API_KEY on the host. No image is generated until it is set.'}</p>
+            <Field label="Gemini model" hint="Text and vision QA only.">
               <input value={model} onChange={(event) => setModel(event.target.value)} />
             </Field>
-            <Field label="Gemini image model" hint="Default gemini-2.5-flash-image. Used only when a card has Generate images on.">
+            <Field label="Kie image model" hint="Default nano-banana-2-1. The only image path.">
               <input value={imageModel} onChange={(event) => setImageModel(event.target.value)} />
             </Field>
             <Field

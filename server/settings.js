@@ -27,8 +27,13 @@ export function resolveModel(db) {
   return (process.env.GEMINI_MODEL || getSetting(db, 'gemini_model') || 'gemini-2.5-flash').trim();
 }
 
-export function resolveImageModel(db) {
-  return (process.env.GEMINI_IMAGE_MODEL || getSetting(db, 'gemini_image_model') || 'gemini-2.5-flash-image').trim();
+export function resolveKieModel(db) {
+  return (process.env.KIE_IMAGE_MODEL || getSetting(db, 'kie_image_model') || 'nano-banana-2-1').trim();
+}
+
+export function resolveKieKey() {
+  const value = (process.env.KIE_API_KEY || '').trim();
+  return { value, source: value ? 'env' : 'none' };
 }
 
 export function resolveVertexProject(db) {
@@ -50,7 +55,7 @@ export function resolveVertexLocation(db) {
 }
 
 export function resolveServiceAccount(db) {
-  const fromEnv = (process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim();
+  const fromEnv = (process.env.VERTEX_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim();
   if (fromEnv) {
     try {
       return { credentials: parseServiceAccount(fromEnv), source: 'env' };
@@ -96,8 +101,8 @@ export function resolveVertex(db) {
 }
 
 export function copyMode(db) {
-  if (resolveGemini(db)) return 'gemini';
   if (resolveVertex(db)) return 'vertex';
+  if (resolveGemini(db)) return 'gemini';
   return 'stub templates';
 }
 
@@ -118,7 +123,9 @@ export function presentSettings(db, req) {
     gemini_api_key_hint: gemini.source === 'settings' ? secretHint(gemini.value) : '',
     gemini_api_key_source: gemini.source,
     gemini_model: resolveModel(db),
-    gemini_image_model: resolveImageModel(db),
+    kie_configured: Boolean(resolveKieKey().value),
+    kie_model: resolveKieModel(db),
+    kie_source: resolveKieKey().source,
     vertex_connected: Boolean(vertex),
     vertex_mode: vertex?.mode || 'none',
     vertex_api_key_set: Boolean(vertexKey.value),
@@ -137,7 +144,7 @@ export function presentSettings(db, req) {
     openai_api_key_source: openai.source,
     public_base_url: getSetting(db, 'public_base_url'),
     suggested_base_url: req ? `${req.protocol}://${req.get('host')}` : '',
-    copy_order: ['gemini', 'vertex', 'stub'],
+    copy_order: ['vertex', 'gemini', 'stub'],
     admin_password: Boolean((process.env.ADMIN_PASSWORD || '').trim()),
   };
 }
@@ -169,8 +176,8 @@ export function applySettings(db, body) {
   } else if (body.vertex_service_account_json) {
     const parsed = parseServiceAccount(body.vertex_service_account_json);
     setSetting(db, 'vertex_service_account_json', JSON.stringify(parsed));
-    if ((process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim()) {
-      warnings.push('GOOGLE_APPLICATION_CREDENTIALS_JSON is set, so the saved service account is unused.');
+    if ((process.env.VERTEX_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || '').trim()) {
+      warnings.push('A Vertex service account is set in the environment, so the saved service account is unused.');
     }
   }
 
@@ -179,10 +186,10 @@ export function applySettings(db, body) {
     if (!/^[\w.-]+$/.test(model)) throw new Error('Model name has unsupported characters.');
     setSetting(db, 'gemini_model', model);
   }
-  if (body.gemini_image_model != null && String(body.gemini_image_model).trim()) {
-    const model = String(body.gemini_image_model).trim();
+  if (body.kie_image_model != null && String(body.kie_image_model).trim()) {
+    const model = String(body.kie_image_model).trim();
     if (!/^[\w.-]+$/.test(model)) throw new Error('Image model name has unsupported characters.');
-    setSetting(db, 'gemini_image_model', model);
+    setSetting(db, 'kie_image_model', model);
   }
   if (body.vertex_project !== undefined) {
     const project = String(body.vertex_project || '').trim();

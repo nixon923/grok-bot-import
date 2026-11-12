@@ -1,14 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Banner, Button, Chip } from './ui.jsx';
 
 const FILTERS = [['all', 'All'], ['mine', 'Mine'], ['failed', 'Failed']];
+const STEPS = ['reading', 'cleaning', 'pricing', 'images', 'ready_for_review', 'publishing'];
 
 export function QueuePage() {
   const [data, setData] = useState(null);
   const [filter, setFilter] = useState('all');
   const [error, setError] = useState('');
   const [picked, setPicked] = useState([]);
+  const [selecting, setSelecting] = useState(false);
 
   async function load(next = filter) {
     const body = await api(`/api/queue?filter=${next}`);
@@ -26,6 +28,11 @@ export function QueuePage() {
     setPicked((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
   }
 
+  function enterSelect(id) {
+    setSelecting(true);
+    if (id) setPicked((current) => current.includes(id) ? current : [...current, id]);
+  }
+
   const groups = data?.grouped || { in_progress: [], needs_you: [], done_today: [] };
   const visible = filter === 'all' ? null : (data?.jobs || []);
 
@@ -39,46 +46,85 @@ export function QueuePage() {
               <Chip key={id} pressed={filter === id} onClick={() => setFilter(id)}>{label}</Chip>
             ))}
           </div>
-          <Button kind="ghost" onClick={() => api('/api/queue/retry', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Retry</Button>
-          <Button kind="ghost" onClick={() => api('/api/queue/approve', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Approve</Button>
+          <Button kind="ghost" onClick={() => { setSelecting((on) => !on); setPicked([]); }}>{selecting ? 'Done' : 'Select'}</Button>
+          {picked.length ? (
+            <>
+              <Button kind="ghost" onClick={() => api('/api/queue/retry', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Retry</Button>
+              <Button kind="ghost" onClick={() => api('/api/queue/approve', { method: 'POST', body: { ids: picked } }).then(() => load()).catch((err) => setError(err.message))}>Approve</Button>
+            </>
+          ) : null}
         </div>
       </div>
       <Banner>{error}</Banner>
       {filter === 'all' ? (
         <>
-          <Group title="In progress" jobs={groups.in_progress} picked={picked} onToggle={toggle} />
-          <Group title="Needs you" jobs={groups.needs_you} picked={picked} onToggle={toggle} />
-          <Group title="Done today" jobs={groups.done_today} picked={picked} onToggle={toggle} />
+          <Group title="In progress" jobs={groups.in_progress} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
+          <Group title="Needs you" jobs={groups.needs_you} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
+          <Group title="Done today" jobs={groups.done_today} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
         </>
       ) : (
-        <Group title={filter} jobs={visible} picked={picked} onToggle={toggle} />
+        <Group title={filter} jobs={visible} picked={picked} selecting={selecting} onToggle={toggle} onHold={enterSelect} />
       )}
     </div>
   );
 }
 
-function Group({ title, jobs, picked, onToggle }) {
+function Group({ title, jobs, picked, selecting, onToggle, onHold }) {
   return (
     <section className="queue-group">
       <h2>{title}</h2>
       {!jobs?.length ? <p className="empty">Nothing here.</p> : null}
       <ul className="queue-list">
         {(jobs || []).map((job) => (
-          <li key={job.id}>
-            <label>
-              <input type="checkbox" checked={picked.includes(job.id)} onChange={() => onToggle(job.id)} />
-              {job.image_url ? <img src={job.image_url} alt="" width="48" height="48" /> : <span className="ph" />}
-              <span>
-                <strong>{job.title || job.url}</strong>
-                <span className="queue-meta">{job.store} · {elapsed(job.created_at)} · {job.tokens_used} tok</span>
-              </span>
-              <Chip>{job.stage.replaceAll('_', ' ')}</Chip>
-            </label>
-            {job.error ? <p className="warn">{job.error}</p> : null}
-          </li>
+          <QueueRow key={job.id} job={job} selected={picked.includes(job.id)} selecting={selecting} onToggle={() => onToggle(job.id)} onHold={() => onHold(job.id)} />
         ))}
       </ul>
     </section>
+  );
+}
+
+function QueueRow({ job, selected, selecting, onToggle, onHold }) {
+  const timer = useRef(0);
+  return (
+    <li
+      className={`queue-row ${selecting ? 'selecting' : ''}`}
+      onPointerDown={() => { timer.current = window.setTimeout(onHold, 450); }}
+      onPointerUp={() => window.clearTimeout(timer.current)}
+      onPointerLeave={() => window.clearTimeout(timer.current)}
+      onClick={() => { if (selecting) onToggle(); }}
+    >
+      {selecting ? <input type="checkbox" checked={selected} onChange={onToggle} aria-label={`Select ${job.title || 'job'}`} /> : null}
+      <Thumb src={job.image_url} />
+      <span className="queue-copy">
+        <strong>{job.title || job.url}</strong>
+        <span className="queue-meta">
+          <span className="ui-chip">{job.store}</span>
+          <span>{elapsed(job.created_at)}</span>
+          <span>{job.tokens_used} tok</span>
+        </span>
+      </span>
+      <Stage stage={job.stage} />
+      {job.error ? <p className="warn">{job.error}</p> : null}
+    </li>
+  );
+}
+
+function Thumb({ src }) {
+  const [ok, setOk] = useState(Boolean(src));
+  return (
+    <span className="thumb">
+      {ok && src ? <img src={src} alt="" width="44" height="44" referrerPolicy="no-referrer" onError={() => setOk(false)} /> : <span className="ph" />}
+    </span>
+  );
+}
+
+function Stage({ stage }) {
+  const failed = stage === 'failed';
+  const n = stage === 'done' ? STEPS.length : Math.max(0, STEPS.indexOf(stage) + 1);
+  return (
+    <span className="stage-dots" aria-label={stage.replaceAll('_', ' ')} title={stage.replaceAll('_', ' ')}>
+      {STEPS.map((step, index) => <i key={step} className={failed ? 'bad' : index < n ? 'on' : ''} />)}
+    </span>
   );
 }
 

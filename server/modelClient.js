@@ -19,14 +19,6 @@ function textFrom(data) {
   return parts.map((part) => part.text || '').join('');
 }
 
-function imageFrom(data) {
-  const parts = data?.candidates?.[0]?.content?.parts || [];
-  const image = parts.find((part) => part.inlineData?.data || part.inline_data?.data);
-  const inline = image?.inlineData || image?.inline_data;
-  if (!inline?.data) return null;
-  return { bytes: Buffer.from(inline.data, 'base64'), mime: inline.mimeType || inline.mime_type || 'image/png' };
-}
-
 export function parseModelJson(text) {
   const cleaned = String(text || '').replace(/```json|```/gi, '').trim();
   const start = cleaned.indexOf('{');
@@ -53,7 +45,7 @@ async function postJson(url, { apiKey, bearer, body }) {
 export function createModelClient({ gemini, vertex, visionModel, imageModel }) {
   const ready = Boolean(gemini?.apiKey || (vertex?.project && (vertex.apiKey || vertex.credentials)));
   if (!ready) return null;
-  const source = gemini?.apiKey ? 'gemini' : 'vertex';
+  const source = vertex?.project && (vertex.apiKey || vertex.credentials) ? 'vertex' : 'gemini';
 
   async function endpoint(model, body) {
     if (source === 'gemini') {
@@ -85,24 +77,6 @@ export function createModelClient({ gemini, vertex, visionModel, imageModel }) {
       });
       const parsed = parseModelJson(textFrom(data));
       return { ...normalizeClass(parsed), usage: usageFrom(data) };
-    },
-    async generateImage({ prompt, reference }) {
-      const parts = [{ text: prompt }];
-      if (reference?.bytes) {
-        parts.push({
-          inlineData: {
-            mimeType: reference.mime || 'image/jpeg',
-            data: Buffer.from(reference.bytes).toString('base64'),
-          },
-        });
-      }
-      const data = await endpoint(imageModel, {
-        contents: [{ role: 'user', parts }],
-        generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
-      });
-      const image = imageFrom(data);
-      if (!image) throw new Error('Image model returned no image.');
-      return { ...image, usage: usageFrom(data) };
     },
     async reviewImage({ output, reference, prompt }) {
       const data = await endpoint(visionModel, {
@@ -196,13 +170,6 @@ export function createMockClient() {
     imageModel: 'mock',
     async classify({ name }) {
       return mockClassify(name);
-    },
-    async generateImage() {
-      const png = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-        'base64',
-      );
-      return { bytes: png, mime: 'image/png', usage: { input_tokens: 0, output_tokens: 0 } };
     },
     async reviewImage({ prompt }) {
       return {

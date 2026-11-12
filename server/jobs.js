@@ -19,7 +19,8 @@ import { prepareListingImages } from './imagePipeline.js';
 import { bytesForToken } from './media.js';
 import { publishPricing } from './pricing.js';
 import { createMockClient, createModelClient } from './modelClient.js';
-import { resolveGemini, resolveImageModel, resolveModel, resolveVertex } from './settings.js';
+import { resolveGemini, resolveKieModel, resolveModel, resolveVertex } from './settings.js';
+import { createKieClient, createMockKie } from './kie.js';
 import { ALL_OOS_MESSAGE, buildProductPayload, planVariants, pushDraftProduct } from './shopify.js';
 import path from 'node:path';
 
@@ -161,7 +162,7 @@ export async function runJob(db, jobId) {
       prompt: prepared.generation?.prompt || imagePrompts.map((p) => p.body).join('\n\n'),
     };
     if (prepared.usage) {
-      note(`Image cost: ${prepared.usage.vision_calls} vision calls, ${prepared.usage.vision_cache_hits} cache hits, ${prepared.usage.image_generations} generations, ${prepared.usage.qa_calls} QA passes, ${prepared.usage.input_tokens + prepared.usage.output_tokens} tokens.`);
+      note(`Image cost: ${prepared.usage.vision_calls} vision calls, ${prepared.usage.vision_cache_hits} cache hits, ${prepared.usage.image_generations} Kie generations (${prepared.usage.image_credits || 0} credits, $${Number(prepared.usage.image_usd || 0).toFixed(3)}), ${prepared.usage.qa_calls} QA passes, ${prepared.usage.input_tokens + prepared.usage.output_tokens} text tokens.`);
     }
     if (imagePrompts.length) note(`Image prompt loaded: ${imagePrompts.map((p) => p.name).join(', ')}`);
     if (copy.brand_context) note(`Brand context: ${copy.brand_context}`);
@@ -255,8 +256,13 @@ function modelClient(db) {
     gemini: resolveGemini(db),
     vertex: resolveVertex(db),
     visionModel: resolveModel(db),
-    imageModel: resolveImageModel(db),
+    imageModel: resolveKieModel(db),
   });
+}
+
+function kieForJob(db) {
+  if ((process.env.MOAR_MODEL_MOCK || '').trim() === '1') return createMockKie();
+  return createKieClient({ apiKey: (process.env.KIE_API_KEY || '').trim(), model: resolveKieModel(db) });
 }
 
 function tokenFrom(url) {
@@ -284,7 +290,7 @@ async function runImages(db, { candidate, store, brandName, note }) {
       curation: candidate.curation,
       generation: candidate.generation,
       files,
-      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
+      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, image_credits: 0, image_usd: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
     };
   }
   try {
@@ -299,6 +305,7 @@ async function runImages(db, { candidate, store, brandName, note }) {
       brandName,
       dataDir: dir,
       client: modelClient(db),
+      kie: kieForJob(db),
     });
     if (prepared.curation?.status === 'skipped' && prepared.curation.reason) note(prepared.curation.reason, 'warn');
     else if (prepared.curation?.kept) note(`Curated ${prepared.curation.kept.length} images. Dropped ${prepared.curation.dropped.length}.`);
@@ -320,7 +327,7 @@ async function runImages(db, { candidate, store, brandName, note }) {
       curation: candidate.curation,
       generation,
       files: [],
-      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
+      usage: { vision_calls: 0, vision_cache_hits: 0, image_generations: 0, image_credits: 0, image_usd: 0, qa_calls: 0, input_tokens: 0, output_tokens: 0 },
     };
   }
 }

@@ -168,7 +168,7 @@ export function SpyPage({ route = [] }) {
     }
   }
 
-  if (home) return <SpyHome />;
+  if (home) return <SpyHome route={route} />;
 
   return (
     <div className="hub-page">

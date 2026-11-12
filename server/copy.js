@@ -426,9 +426,6 @@ export function vertexUrl({ project, location, model }) {
 
 async function callModel({ gemini, vertex, model, system, user }) {
   const attempts = [];
-  if (gemini?.apiKey) {
-    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user })]);
-  }
   if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
     attempts.push(['Vertex', async () => {
       const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model });
@@ -438,6 +435,9 @@ async function callModel({ gemini, vertex, model, system, user }) {
       }
       return generateWithEndpoint({ url, apiKey: vertex.apiKey, system, user });
     }]);
+  }
+  if (gemini?.apiKey) {
+    attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user })]);
   }
   const errors = [];
   for (const [label, run] of attempts) {
