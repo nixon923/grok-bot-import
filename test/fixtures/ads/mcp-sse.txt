@@ -1,0 +1,5 @@
+: connected
+
+event: message
+data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"{\"successful\":true,\"data\":{\"results\":\"\",\"stdout\":\"[INFO] tool log\\nMOAR<{\\\"ok\\\":1}>MOAR\\n\",\"stderr\":\"\",\"error\":\"\"}}"}]}}
+

@@ -1,7 +1,7 @@
 // Read-only setup check (spec §5.1 + §5.2): GAQL reads through Composio plus the
 // Shopify scope check. Returns a checklist; never writes to Google Ads.
 import { getStore } from '../db.js';
-import { searchGaql, mapPermissionError } from './composio.js';
+import { searchGaql, mapPermissionError, composioTransport } from './composio.js';
 import { adsMockEnabled, mockFetch } from './mock.js';
 import { missingAdsScopes } from './shopify.js';
 import { getAccount } from './sync.js';
@@ -19,7 +19,7 @@ export async function runSetupCheck(db, slug, { fetchImpl } = {}) {
 
   const keySet = Boolean((process.env.COMPOSIO_API_KEY || '').trim());
   checks.push(item('composio_key', 'Composio key on server', keySet || mock ? 'ok' : 'fail',
-    mock ? 'mock mode' : keySet ? 'set' : 'COMPOSIO_API_KEY is not set on the server.'));
+    mock ? 'mock mode' : keySet ? `set · ${composioTransport() === 'mcp' ? 'Connect MCP' : 'REST'}` : 'COMPOSIO_API_KEY is not set on the server.'));
 
   if (!account || !account.customer_id) {
     checks.push(item('customer', 'Google Ads account', 'fail', 'Enter the customer ID in Ads settings first.'));

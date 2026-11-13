@@ -1,7 +1,8 @@
 // Daily sync: FX -> Google (one GAQL per day) -> Shopify products -> Shopify orders.
 // One sync per store at a time (in-memory lock). Re-pulled days replace that day's rows.
 import { getStore } from '../db.js';
-import { gaqlDaily, searchGaql, parseGaqlRow, parseItemId, mapPermissionError } from './composio.js';
+import { gaqlDaily, searchGaql, parseGaqlRow, parseItemId, mapPermissionError, composioTransport } from './composio.js';
+import { mcpShoppingDays } from './composioMcp.js';
 import { ensureFx } from './fx.js';
 import { adsMockEnabled, mockFetch } from './mock.js';
 import { makeGraphql, fetchShop, fetchProducts, fetchOrders, dayInZone } from './shopify.js';
@@ -60,12 +61,12 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
   try {
     const store = getStore(db, slug) || { slug };
     const graphql = makeGraphql(db, store, { fetchImpl: doFetch, mock });
-    let composioCalls = 0;
+    const stats = { mcp_calls: 0, rest_calls: 0, tool_calls: 0 };
+    const transport = composioTransport();
 
     // Account currency/time zone, once, when missing.
     if (!account.ads_currency || !account.ads_time_zone) {
-      const rows = await searchGaql('SELECT customer.currency_code, customer.time_zone, customer.descriptive_name FROM customer', account, doFetch);
-      composioCalls += 1;
+      const rows = await searchGaql('SELECT customer.currency_code, customer.time_zone, customer.descriptive_name FROM customer', account, doFetch, { transport, stats });
       const customer = rows[0]?.customer || {};
       account.ads_currency = customer.currencyCode || customer.currency_code || account.ads_currency || '';
       account.ads_time_zone = customer.timeZone || customer.time_zone || account.ads_time_zone || '';
@@ -82,11 +83,13 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
     // 1. FX for the span (one range call; same currency makes it a no-op).
     await ensureFx(db, { from, to: end, base: account.ads_currency, quote: storeCurrency, fetchImpl: doFetch });
 
-    // 2. Google, one GAQL call per day. A re-pulled day replaces that day's rows.
+    // 2. Google. MCP: one verified range pull for every day (see composioMcp.js).
+    //    REST: one GAQL call per day. A re-pulled day replaces that day's rows.
     let rowsAds = 0;
+    let mcpDays = null;
+    if (transport === 'mcp') mcpDays = (await mcpShoppingDays(account, dates, { fetchImpl: doFetch, stats })).byDate;
     for (const date of dates) {
-      const results = await searchGaql(gaqlDaily(date), account, doFetch);
-      composioCalls += 1;
+      const results = mcpDays ? mcpDays.get(date) : (await searchGaql(gaqlDaily(date), account, doFetch, { transport, stats })).map(parseGaqlRow);
       const fetchedAt = new Date().toISOString();
       const insertRow = db.prepare(
         `INSERT INTO ads_daily (store_slug, channel, date, item_id, product_id, variant_id, title, impressions, clicks, cost_micros, conversions, conversions_value, currency, fetched_at)
@@ -96,8 +99,8 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
       try {
         db.prepare(`DELETE FROM ads_daily WHERE store_slug = ? AND channel = 'google' AND date = ?`).run(slug, date);
         const seen = new Map(); // item_id -> accumulated row (GAQL may split rows by other segments)
-        for (const raw of results) {
-          const row = parseGaqlRow(raw);
+        for (const parsedRow of results) {
+          const row = { ...parsedRow };
           if (!row.item_id) continue;
           const prior = seen.get(row.item_id);
           if (prior) {
@@ -178,8 +181,8 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
     }
 
     const finished = new Date().toISOString();
-    db.prepare(`UPDATE ads_sync_runs SET finished_at = ?, status = 'ok', days = ?, rows_ads = ?, rows_shop = ?, composio_calls = ? WHERE id = ?`)
-      .run(finished, `${from}..${end}`, rowsAds, rowsShop, composioCalls, runId);
+    db.prepare(`UPDATE ads_sync_runs SET finished_at = ?, status = 'ok', days = ?, rows_ads = ?, rows_shop = ?, composio_calls = ?, detail = ? WHERE id = ?`)
+      .run(finished, `${from}..${end}`, rowsAds, rowsShop, stats.mcp_calls + stats.rest_calls, `${transport}: ${stats.mcp_calls + stats.rest_calls} Composio calls, ${stats.tool_calls} GAQL runs`, runId);
     db.prepare(`UPDATE ads_accounts SET last_synced_at = ?, last_synced_through = ?, last_error = '', updated_at = ? WHERE store_slug = ? AND channel = 'google'`)
       .run(finished, end, finished, slug);
     return { run: db.prepare('SELECT * FROM ads_sync_runs WHERE id = ?').get(runId) };

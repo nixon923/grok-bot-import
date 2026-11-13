@@ -1,4 +1,8 @@
-// Composio REST client for Google Ads GAQL reads. No Google Ads writes anywhere.
+// Composio client for Google Ads GAQL reads. No Google Ads writes anywhere.
+// Two transports: the Connect MCP (consumer `ck_` key, the default) and the
+// Platform REST API (an `ak_` project key). COMPOSIO_TRANSPORT=mcp|rest overrides.
+import { mcpSearch } from './composioMcp.js';
+import { adsMockEnabled } from './mock.js';
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
 export function adsError(message, code = '') {
@@ -40,7 +44,16 @@ export function gaqlDaily(date) {
   );
 }
 
-export async function searchGaql(query, account, fetchImpl = fetch) {
+export function composioTransport() {
+  if (adsMockEnabled()) return 'rest'; // the mock answers REST-shaped calls
+  const forced = (process.env.COMPOSIO_TRANSPORT || '').trim().toLowerCase();
+  if (forced === 'mcp' || forced === 'rest') return forced;
+  return (process.env.COMPOSIO_API_KEY || '').trim().startsWith('ak_') ? 'rest' : 'mcp';
+}
+
+export async function searchGaql(query, account, fetchImpl = fetch, { transport = composioTransport(), stats } = {}) {
+  if (transport === 'mcp') return mcpSearch(query, account, { fetchImpl, stats });
+  if (stats) { stats.rest_calls = (stats.rest_calls || 0) + 1; stats.tool_calls = (stats.tool_calls || 0) + 1; }
   const data = await execute(
     'GOOGLEADS_SEARCH_STREAM_GAQL',
     { query, customer_id: String(account.customer_id || '') },
