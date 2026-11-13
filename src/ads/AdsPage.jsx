@@ -182,7 +182,7 @@ export function AdsPage() {
     try {
       const body = await api('/api/ads/products/exclude', {
         method: 'POST',
-        body: { store, ids: exclude.ids, excluded: exclude.excluded, dry_run: false },
+        body: { store, ids: exclude.ids, excluded: exclude.excluded, dry_run: false, confirm: true },
       });
       const ok = body.results.filter((row) => row.ok).length;
       const failed = body.results.length - ok;

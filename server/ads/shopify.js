@@ -16,7 +16,7 @@ export function makeGraphql(db, store, { fetchImpl = fetch, mock = false } = {})
     ? `${store?.slug || 'mock-shop'}.mock.myshopify.com`
     : String(store?.shopify_domain || store?.shop_domain || '').trim();
   const url = `https://${domain}/admin/api/${ADS_API_VERSION}/graphql.json`;
-  return async function graphql(query, variables = {}) {
+  return async function graphql(query, variables = {}, attempt = 0) {
     const init = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -29,9 +29,9 @@ export function makeGraphql(db, store, { fetchImpl = fetch, mock = false } = {})
     if (!response.ok) throw new Error(`Shopify GraphQL ${response.status}`);
     if (json.errors?.length) {
       const throttled = json.errors.some((e) => e?.extensions?.code === 'THROTTLED');
-      if (throttled) {
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-        return graphql(query, variables);
+      if (throttled && attempt < 5) {
+        await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+        return graphql(query, variables, attempt + 1);
       }
       throw new Error(json.errors[0]?.message || 'Shopify GraphQL error');
     }

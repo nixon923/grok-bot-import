@@ -134,6 +134,8 @@ test('draft route rejects any body that carries a status, and requires confirm',
     assert.equal(dry.body.dry_run, true);
     assert.equal(dry.body.rows[0].product_id, '1007');
     assert.equal((await post('/api/ads/products/exclude', { store: 'adler-house', ids: [] })).status, 400);
+    // A live exclude without confirm is refused.
+    assert.equal((await post('/api/ads/products/exclude', { store: 'adler-house', ids: ['1007'] })).status, 400);
   } finally {
     server.close();
   }

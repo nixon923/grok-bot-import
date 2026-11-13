@@ -155,10 +155,13 @@ export function mountAds(api, db) {
     const body = req.body || {};
     const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ error: 'Pick at least one product.' });
+    const dryRun = body.dry_run === true;
+    // A live write needs an explicit confirm, same as Set to Draft. Preview first.
+    if (!dryRun && body.confirm !== true) return res.status(400).json({ error: 'Preview, then confirm.' });
     try {
       const result = await setExcluded(db, String(body.store || 'adler-house'), ids, {
         excluded: body.excluded !== false,
-        dryRun: body.dry_run === true,
+        dryRun,
       });
       res.json(result);
     } catch (error) {
