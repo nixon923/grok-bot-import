@@ -1541,3 +1541,4 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 @media (max-width: 500px) {
   .ads-setup-grid { grid-template-columns: 1fr; }
 }
+.ads-fx-warn { background: var(--no); color: var(--oxblood); }

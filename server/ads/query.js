@@ -19,6 +19,7 @@ function adsAgg(db, slug, from, to, adsCur, storeCur) {
             SUM(a.cost_micros) / 1000000.0 AS cost_ads,
             SUM(a.cost_micros / 1000000.0 * ${same ? '1' : 'COALESCE(fx.rate, 0)'}) AS cost_store,
             SUM(a.conversions) AS conv,
+            ${same ? '0' : 'SUM(CASE WHEN fx.rate IS NULL THEN 1 ELSE 0 END)'} AS fx_missing,
             SUM(a.conversions_value) AS google_cv_ads,
             MAX(a.title) AS title
      FROM ads_daily a
@@ -40,6 +41,7 @@ function shopAgg(db, slug, from, to, adsCur, storeCur) {
             SUM(s.revenue) AS cv_store,
             SUM(s.revenue * ${same ? '1' : 'COALESCE(fx.rate, 0)'}) AS cv_ads,
             SUM(s.refunds) AS refunds_store,
+            ${same ? '0' : 'SUM(CASE WHEN fx.rate IS NULL THEN 1 ELSE 0 END)'} AS fx_missing,
             SUM(s.refunds * ${same ? '1' : 'COALESCE(fx.rate, 0)'}) AS refunds_ads
      FROM ads_shop_daily s
      ${same ? '' : 'LEFT JOIN fx_daily fx ON fx.date = s.date AND fx.base = ? AND fx.quote = ?'}
@@ -59,10 +61,14 @@ export function deriveMetrics(ads, shop) {
   const impressions = Number(ads?.impressions || 0);
   const clicks = Number(ads?.clicks || 0);
   const costAds = Number(ads?.cost_ads || 0);
-  const costStore = Number(ads?.cost_store || 0);
+  // A day with no stored FX rate can't be converted. Show "—" and flag it rather
+  // than counting that day's spend as zero.
+  const adsFxMissing = Number(ads?.fx_missing || 0) > 0;
+  const shopFxMissing = Number(shop?.fx_missing || 0) > 0;
+  const costStore = adsFxMissing ? null : Number(ads?.cost_store || 0);
   const qty = Number(shop?.qty || 0);
   const cvStore = Number(shop?.cv_store || 0);
-  const cvAds = Number(shop?.cv_ads || 0);
+  const cvAds = shopFxMissing ? null : Number(shop?.cv_ads || 0);
   return {
     cost_ads: costAds,
     cost_store: costStore,
@@ -71,17 +77,18 @@ export function deriveMetrics(ads, shop) {
     cv_store: cvStore,
     cv_ads: cvAds,
     refunds_store: Number(shop?.refunds_store || 0),
-    refunds_ads: Number(shop?.refunds_ads || 0),
+    refunds_ads: shopFxMissing ? null : Number(shop?.refunds_ads || 0),
     clicks,
     impressions,
     ctr: impressions > 0 ? (clicks / impressions) * 100 : null,
     cpc_ads: clicks > 0 ? costAds / clicks : null,
-    cpc_store: clicks > 0 ? costStore / clicks : null,
+    cpc_store: clicks > 0 && costStore != null ? costStore / clicks : null,
     cpa_ads: qty > 0 ? costAds / qty : null,
-    cpa_store: qty > 0 ? costStore / qty : null,
+    cpa_store: qty > 0 && costStore != null ? costStore / qty : null,
     // ROAS in store currency from the unrounded sums; null means "—" (no spend).
     roas: costStore > 0 ? round2(cvStore / costStore) : null,
     google_cv_ads: Number(ads?.google_cv_ads || 0),
+    fx_missing: adsFxMissing || shopFxMissing,
   };
 }
 
@@ -96,6 +103,7 @@ function windowBlock(metrics) {
     clicks: metrics.clicks,
     ctr: metrics.ctr,
     refunds_store: metrics.refunds_store, // the CSV's Offline Refunds (14d/7d) [S]
+    fx_missing: metrics.fx_missing,
   };
 }
 
@@ -170,8 +178,8 @@ const SORTS = {
   status: (row) => row.status,
   price: (row) => row.price_min ?? -1,
   published: (row) => row.published_at || '',
-  cost: (row) => row.range.cost_store,
-  spend: (row) => row.range.cost_store,
+  cost: (row) => row.range.cost_store ?? -1,
+  spend: (row) => row.range.cost_store ?? -1,
   conv: (row) => row.range.conv,
   qty: (row) => row.range.qty,
   cv: (row) => row.range.cv_store,
@@ -185,9 +193,9 @@ const SORTS = {
   roas_d7: (row) => row.d7.roas ?? -1,
   roas_d14: (row) => row.d14.roas ?? -1,
   roas_d30: (row) => row.d30.roas ?? -1,
-  cost_d7: (row) => row.d7.cost_store,
-  cost_d14: (row) => row.d14.cost_store,
-  cost_d30: (row) => row.d30.cost_store,
+  cost_d7: (row) => row.d7.cost_store ?? -1,
+  cost_d14: (row) => row.d14.cost_store ?? -1,
+  cost_d30: (row) => row.d30.cost_store ?? -1,
   cv_d7: (row) => row.d7.cv_store,
   cv_d14: (row) => row.d14.cv_store,
   cv_d30: (row) => row.d30.cv_store,
@@ -241,7 +249,7 @@ export function queryProducts(db, params = {}) {
     }
     rows.push({
       product_id: id,
-      title: snap?.title || cleanTitle(agg.range.ads.get(id)?.title || agg.d30.ads.get(id)?.title || ''),
+      title: snap?.title || cleanTitle(agg.range.ads.get(id)?.title || agg.d30.ads.get(id)?.title || '') || `Product ${id}`,
       image_url: snap?.image_url || '',
       handle: snap?.handle || '',
       variant_count: snap?.variant_count || 0,
@@ -293,7 +301,9 @@ export function queryProducts(db, params = {}) {
     unmapped_cost_ads: Number(unmappedAds?.cost_ads || 0),
     unmapped_cost_store: Number(unmappedAds?.cost_store || 0),
   };
+  let fxGap = false;
   for (const row of matched) {
+    if (row.range.fx_missing) fxGap = true;
     totals.cost_ads += row.range.cost_ads;
     totals.cost_store += row.range.cost_store;
     totals.cv_store += row.range.cv_store;
@@ -305,6 +315,13 @@ export function queryProducts(db, params = {}) {
   }
   totals.cost_ads += totals.unmapped_cost_ads;
   totals.cost_store += totals.unmapped_cost_store;
+  if (unmappedAds?.fx_missing) fxGap = true;
+  const fxMissingDates = missingFxDates(db, slug, from, to, adsCur, storeCur);
+  if (fxGap || fxMissingDates.length) {
+    totals.cost_store = null;
+    totals.cv_ads = null;
+    totals.unmapped_cost_store = null;
+  }
   totals.roas = totals.cost_store > 0 ? round2(totals.cv_store / totals.cost_store) : null;
 
   const offset = Math.max(0, Number(params.offset) || 0);
@@ -322,8 +339,22 @@ export function queryProducts(db, params = {}) {
     windows: { d7: windows.d7, d14: windows.d14, d30: windows.d30 },
     thresholds: { red_below: account.roas_red_below ?? 1.5, green_from: account.roas_green_from ?? 3 },
     last_synced_at: account.last_synced_at || '',
+    fx_missing_dates: fxMissingDates,
     bounds,
   };
+}
+
+// Days in [from, to] that hold ads or sales rows but no stored FX rate.
+export function missingFxDates(db, slug, from, to, adsCur, storeCur) {
+  if (!adsCur || !storeCur || adsCur === storeCur) return [];
+  return db.prepare(
+    `SELECT DISTINCT d.date FROM (
+       SELECT date FROM ads_daily WHERE store_slug = ? AND date >= ? AND date <= ?
+       UNION SELECT date FROM ads_shop_daily WHERE store_slug = ? AND date >= ? AND date <= ?
+     ) d
+     LEFT JOIN fx_daily fx ON fx.date = d.date AND fx.base = ? AND fx.quote = ?
+     WHERE fx.rate IS NULL ORDER BY d.date`,
+  ).all(slug, from, to, slug, from, to, adsCur, storeCur).map((row) => row.date);
 }
 
 function parseMaybe(value) {

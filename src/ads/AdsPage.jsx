@@ -304,6 +304,11 @@ export function AdsPage() {
             {totals.unmapped_cost_ads > 0 ? <span>Unmapped <b>{fmtMoney(totals.unmapped_cost_ads, currencies.ads)}</b></span> : null}
             <span className="ads-legend">Ads {currencies.ads} · Store {currencies.store}</span>
             {data.mock ? <span className="ads-sample">Sample data</span> : null}
+            {data.fx_missing_dates?.length ? (
+              <span className="ads-sample ads-fx-warn" title={data.fx_missing_dates.join(', ')}>
+                FX missing · {data.fx_missing_dates.length} {data.fx_missing_dates.length === 1 ? 'day' : 'days'} · {currencies.store} hidden
+              </span>
+            ) : null}
           </div>
         </div>
       ) : null}

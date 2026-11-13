@@ -26,6 +26,11 @@ function money(value) {
   return (Number(value) || 0).toFixed(2);
 }
 
+// Converted cells for a window with a missing FX day stay blank, never 0.00.
+function fxMoney(block, value) {
+  return block.fx_missing && value == null ? '' : money(value);
+}
+
 function pct4(value) {
   return (Number(value) || 0).toFixed(4);
 }
@@ -42,10 +47,10 @@ function quote(value) {
 
 function windowCells(block) {
   return [
-    money(block.cost_ads), money(block.cost_store),
+    money(block.cost_ads), fxMoney(block, block.cost_store),
     int(block.impressions), int(block.clicks), pct4(block.ctr),
-    money(block.cv_store), money(block.cv_ads),
-    money(block.cv_store), money(block.refunds_store), money(block.roas),
+    money(block.cv_store), fxMoney(block, block.cv_ads),
+    money(block.cv_store), money(block.refunds_store), fxMoney(block, block.roas),
   ];
 }
 
@@ -54,12 +59,12 @@ export function csvRow(row, currencies) {
   const cells = [
     row.title, row.product_id, row.status, int(row.variant_count),
     (row.tags || []).join(', '), (row.published_at || '').slice(0, 10),
-    money(r.cost_ads), money(r.cost_store),
+    money(r.cost_ads), fxMoney(r, r.cost_store),
     int(r.impressions), int(r.clicks), pct4(r.ctr),
-    money(r.cpc_ads), money(r.cpc_store), money(r.cpa_ads), money(r.cpa_store),
-    money(r.conv), money(r.cv_store), money(r.cv_ads),
-    int(r.qty), money(r.cv_store), money(r.cv_ads),
-    money(r.refunds_store), money(r.roas),
+    money(r.cpc_ads), fxMoney(r, r.cpc_store), money(r.cpa_ads), fxMoney(r, r.cpa_store),
+    money(r.conv), money(r.cv_store), fxMoney(r, r.cv_ads),
+    int(r.qty), money(r.cv_store), fxMoney(r, r.cv_ads),
+    money(r.refunds_store), fxMoney(r, r.roas),
     ...windowCells(row.d14),
     ...windowCells(row.d7),
     currencies.ads, currencies.store,
