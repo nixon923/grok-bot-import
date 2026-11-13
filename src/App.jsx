@@ -10,8 +10,10 @@ import { MyFeeds } from './MyFeeds.jsx';
 import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
 import { AdsPage } from './ads/AdsPage.jsx';
+import { SupportPage } from './cs/SupportPage.jsx';
+import { SupportSettings } from './cs/SupportSettings.jsx';
 
-const SECTIONS = ['queue', 'mine', 'spy', 'finds', 'ads', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['queue', 'mine', 'spy', 'finds', 'ads', 'support', 'support-settings', 'prompts', 'copy', 'brand', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -43,6 +45,8 @@ export function App() {
       finds: 'Finds',
       mine: 'My Feeds',
       ads: 'Performance',
+      support: 'Support',
+      'support-settings': 'Support Settings',
       prompts: 'Prompts',
       copy: 'Copy',
       brand: 'Brand',
@@ -112,6 +116,8 @@ export function App() {
       {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}
       {section === 'ads' && <AdsPage route={route.parts} />}
+      {section === 'support' && <SupportPage />}
+      {section === 'support-settings' && <SupportSettings />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'brand' && <BrandPage />}

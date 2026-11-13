@@ -9,13 +9,13 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 - [x] **M2** — prompts (`prompts.js`, v1 templates), draft (`draft.js`, Vertex `gemini-2.5-flash` + template fallback), factual QA (`qa.js`), tests `test/cs-draft.test.js`.
 - [x] **M3** — Gmail adapter (`gmail.js`, OAuth + readonly pull + in-thread send), Shopify order lookup (`shopify.js`), fixture mocks (`mock.js`), run pipeline (`run.js`: locks, run log, reopen ≤14d, idempotent by Gmail message id), tests `test/cs-run.test.js`.
 - [x] **M4** — routes (`routes.js`, spec §6 endpoints, Gmail callback on the open app with signed state), daily scheduler (`schedule.js`, 07:00 America/Vancouver, `SUPPORT_CRON=0` off), wired into `server/app.js` + `server/index.js`, `.env.example` names appended, never-send-unless-approved tests `test/cs-routes.test.js`.
-- [ ] **M5** — UI: Shell group, Queue, detail, filters, Settings, keyboard, CSS.
+- [x] **M5** — UI: Support group in the sidebar with a live badge, Queue page (`src/cs/SupportPage.jsx`: HUD, presets, filters, table + mobile cards, detail pane with draft editor, J/K/A/E/S/Esc), Settings page (`src/cs/SupportSettings.jsx`), CSS appended to `src/styles.css`. Build + tests green.
 - [ ] **M6** — screenshots in `docs/screenshots/support/`, inspected.
 - [ ] **M7** — final test + build green, pushed.
 
 ## Current state
 
-M4 done. Next: M5 (UI: Shell group, Queue, detail, filters, Settings, keyboard, CSS).
+M5 done. Next: M6 (screenshots in `docs/screenshots/support/`).
 
 ## Decisions for Tony
 

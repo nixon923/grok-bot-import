@@ -10,6 +10,11 @@ const PRODUCTS = [
 
 const ADS = [['ads', 'Performance', 'chart']];
 
+const SUPPORT = [
+  ['support', 'Queue', 'lines'],
+  ['support-settings', 'Settings', 'gear'],
+];
+
 const SETTINGS = [
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
@@ -17,7 +22,7 @@ const SETTINGS = [
   ['settings', 'Store Settings', 'gear'],
 ];
 
-const LINKS = [...PRODUCTS, ...ADS, ...SETTINGS];
+const LINKS = [...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
 
 const MOBILE = '(max-width: 860px)';
 
@@ -41,6 +46,7 @@ export function Shell({ section, children }) {
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
   const [needsYou, setNeedsYou] = useState(0);
+  const [supportOpen, setSupportOpen] = useState(0);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -96,11 +102,18 @@ export function Shell({ section, children }) {
     }
     window.addEventListener('keydown', onKey);
     const tick = () => api('/api/queue/summary').then((body) => setNeedsYou(body.needs_you || 0)).catch(() => {});
+    const tickSupport = () => api('/api/cs/summary').then((body) => {
+      const all = body.counts?._all || {};
+      setSupportOpen(['drafted', 'needs_info', 'approved', 'qa_hold', 'escalated'].reduce((sum, key) => sum + (all[key] || 0), 0));
+    }).catch(() => {});
+    tickSupport();
+    const supportTimer = setInterval(tickSupport, 30000);
     tick();
     const timer = setInterval(tick, 5000);
     return () => {
       window.removeEventListener('keydown', onKey);
       clearInterval(timer);
+      clearInterval(supportTimer);
     };
   }, [open]);
 
@@ -133,6 +146,14 @@ export function Shell({ section, children }) {
             <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
               <Icon name={icon} />
               {label}
+            </a>
+          ))}
+          <p className="nav-label">Support</p>
+          {SUPPORT.map(([id, label, icon]) => (
+            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
+              <Icon name={icon} />
+              {label}
+              {id === 'support' && supportOpen ? <em className="badge">{supportOpen}</em> : null}
             </a>
           ))}
           <p className="nav-label">Settings</p>
@@ -173,7 +194,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' || section === 'ads' ? 'wide' : ''}>{children}</main>
+        <main className={section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' || section === 'ads' || section === 'support' ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
