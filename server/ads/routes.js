@@ -1,4 +1,5 @@
 import { setDraft, setExcluded } from './actions.js';
+import { toCsv } from './csv.js';
 import { adsMockEnabled } from './mock.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
@@ -100,6 +101,25 @@ export function mountAds(api, db) {
     });
     result.mock = adsMockEnabled();
     res.json(result);
+  });
+
+  // Pythago-exact CSV of all matched rows (no paging; Unmapped never becomes a row).
+  api.get('/ads/export.csv', (req, res) => {
+    const store = String(req.query.store || 'adler-house');
+    const result = queryProducts(db, {
+      store,
+      from: str(req.query.from),
+      to: str(req.query.to),
+      q: str(req.query.q),
+      preset: str(req.query.preset),
+      filters: str(req.query.filters),
+      sort: str(req.query.sort),
+      dir: str(req.query.dir),
+      all: true,
+    });
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="performance-${store}-${result.range.from}_${result.range.to}.csv"`);
+    res.send(toCsv(result));
   });
 
   // Set to Draft. The server only ever writes 'draft'; any body that tries to

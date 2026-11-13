@@ -197,6 +197,35 @@ export function AdsPage() {
     }
   }
 
+  async function exportCsv() {
+    setMenuOpen(false);
+    const params = new URLSearchParams({ store, sort, dir });
+    if (range.from) params.set('from', range.from);
+    if (range.to) params.set('to', range.to);
+    if (q) params.set('q', q);
+    if (filters) params.set('filters', JSON.stringify(filters));
+    try {
+      const headers = {};
+      try {
+        const pw = sessionStorage.getItem('moar.admin');
+        if (pw) headers['X-Admin-Password'] = pw;
+      } catch { /* blocked storage: the API may still allow it */ }
+      const response = await fetch(`/api/ads/export.csv?${params}`, { headers });
+      if (!response.ok) throw new Error(`Export failed (${response.status})`);
+      const name = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1]
+        || `performance-${store}.csv`;
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.click();
+      URL.revokeObjectURL(url);
+      flash('CSV exported');
+    } catch (err) {
+      flash(err.message || 'Export failed');
+    }
+  }
+
   function onApplyFilters(model) {
     setFiltersOpen(false);
     setChipId('');
@@ -403,6 +432,7 @@ export function AdsPage() {
       <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Performance">
         <div className="ads-menu">
           <button type="button" disabled={!configured || syncing} onClick={syncNow}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <button type="button" disabled={!hasData} onClick={exportCsv}>Export CSV</button>
         </div>
       </Sheet>
 

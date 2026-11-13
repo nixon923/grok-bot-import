@@ -95,6 +95,7 @@ function windowBlock(metrics) {
     impressions: metrics.impressions,
     clicks: metrics.clicks,
     ctr: metrics.ctr,
+    refunds_store: metrics.refunds_store, // the CSV's Offline Refunds (14d/7d) [S]
   };
 }
 
