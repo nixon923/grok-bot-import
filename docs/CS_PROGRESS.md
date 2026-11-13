@@ -7,7 +7,7 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 - [x] **M0** — schema (`server/cs/schema.js`), seed stores, name picker (`server/cs/names.js`), hooked into `server/db.js` migrate, tests `test/cs-schema.test.js`.
 - [x] **M1** — spam rules (`spam.js`), identify (`identify.js`), policy engine (`policy.js`), fixtures (`test/fixtures/cs/threads.json`), tests `test/cs-policy.test.js`.
 - [x] **M2** — prompts (`prompts.js`, v1 templates), draft (`draft.js`, Vertex `gemini-2.5-flash` + template fallback), factual QA (`qa.js`), tests `test/cs-draft.test.js`.
-- [ ] **M3** — Gmail + Shopify adapters (mock fetch), runStore, run log, idempotent ingest tests.
+- [x] **M3** — Gmail adapter (`gmail.js`, OAuth + readonly pull + in-thread send), Shopify order lookup (`shopify.js`), fixture mocks (`mock.js`), run pipeline (`run.js`: locks, run log, reopen ≤14d, idempotent by Gmail message id), tests `test/cs-run.test.js`.
 - [ ] **M4** — routes, scheduler, never-send-unless-approved tests.
 - [ ] **M5** — UI: Shell group, Queue, detail, filters, Settings, keyboard, CSS.
 - [ ] **M6** — screenshots in `docs/screenshots/support/`, inspected.
@@ -15,7 +15,7 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 
 ## Current state
 
-M2 done. Next: M3 (Gmail/Shopify adapters + runStore).
+M3 done. Next: M4 (routes + scheduler + never-send-unless-approved tests).
 
 ## Decisions for Tony
 

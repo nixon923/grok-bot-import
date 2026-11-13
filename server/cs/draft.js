@@ -6,10 +6,9 @@ import { mintServiceAccountToken } from '../vertexAuth.js';
 import { withVertexGate } from '../vertexGate.js';
 import { DRAFT_MODEL, PROMPT_VERSION, buildSystemPrompt, buildUserPrompt, renderFallback } from './prompts.js';
 import { qaDraft } from './qa.js';
+import { supportMockEnabled } from './mock.js';
 
-export function supportMockEnabled() {
-  return process.env.SUPPORT_MOCK === '1' || process.env.NODE_ENV === 'test';
-}
+export { supportMockEnabled };
 
 async function callText({ url, apiKey, bearer, system, user }) {
   const headers = { 'Content-Type': 'application/json' };
