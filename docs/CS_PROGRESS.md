@@ -5,7 +5,7 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 ## Milestones
 
 - [x] **M0** — schema (`server/cs/schema.js`), seed stores, name picker (`server/cs/names.js`), hooked into `server/db.js` migrate, tests `test/cs-schema.test.js`.
-- [ ] **M1** — spam rules, identify, policy engine, fixtures, tests.
+- [x] **M1** — spam rules (`spam.js`), identify (`identify.js`), policy engine (`policy.js`), fixtures (`test/fixtures/cs/threads.json`), tests `test/cs-policy.test.js`.
 - [ ] **M2** — prompts, draft, QA, mock Vertex, tests.
 - [ ] **M3** — Gmail + Shopify adapters (mock fetch), runStore, run log, idempotent ingest tests.
 - [ ] **M4** — routes, scheduler, never-send-unless-approved tests.
@@ -15,7 +15,7 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 
 ## Current state
 
-M0 done. Next: M1 (spam/identify/policy + fixtures).
+M1 done. Next: M2 (prompts/draft/QA + mock Vertex).
 
 ## Decisions for Tony
 
