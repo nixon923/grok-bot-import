@@ -3,6 +3,7 @@ import { toCsv } from './csv.js';
 import { adsMockEnabled } from './mock.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
+import { runSetupCheck } from './setup.js';
 import { syncStore, runningRun, getAccount } from './sync.js';
 
 export function mountAds(api, db) {
@@ -57,6 +58,15 @@ export function mountAds(api, db) {
       );
     }
     res.json({ account: publicAccount(getAccount(db, slug)) });
+  });
+
+  // Read-only setup checklist (§5.1 GAQL reads + the Shopify scope check).
+  api.post('/ads/setup-check/:store', async (req, res) => {
+    try {
+      res.json(await runSetupCheck(db, req.params.store));
+    } catch (error) {
+      res.status(502).json({ error: error?.message || 'Setup check failed.' });
+    }
   });
 
   api.post('/ads/sync/:store', (req, res) => {

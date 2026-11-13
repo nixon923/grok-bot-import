@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { AdsCards } from './AdsCards.jsx';
+import { AdsSetup } from './AdsSetup.jsx';
 import { AdsTable } from './AdsTable.jsx';
 import { FilterSheet, hasActiveFilters } from './FilterSheet.jsx';
 import { fmtMoney, fmtRange, fmtRoas, roasTone, timeAgo } from './format.js';
@@ -28,6 +29,7 @@ export function AdsPage() {
   const [picked, setPicked] = useState(new Set());
   const [selecting, setSelecting] = useState(false);
   const [draftOpen, setDraftOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [exclude, setExclude] = useState(null); // { ids, excluded, preview } while the sheet is open
   const [acting, setActing] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -103,12 +105,13 @@ export function AdsPage() {
     });
   }
 
-  async function syncNow() {
+  async function syncNow(body = {}) {
     setMenuOpen(false);
+    setSetupOpen(false);
     setSyncing(true);
-    setToast('Syncing…');
+    setToast(body.backfill ? 'Backfilling…' : 'Syncing…');
     try {
-      await api(`/api/ads/sync/${store}`, { method: 'POST', body: {} });
+      await api(`/api/ads/sync/${store}`, { method: 'POST', body });
       for (let i = 0; i < 240; i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         const poll = await api(`/api/ads/sync/${store}`);
@@ -287,7 +290,7 @@ export function AdsPage() {
       {info && configured && !synced && !hasData ? (
         <div className="ads-empty-sync">
           <p className="spy2-empty">No data yet</p>
-          <button type="button" className="spy2-primary" disabled={syncing} onClick={syncNow}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <button type="button" className="spy2-primary" disabled={syncing} onClick={() => syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</button>
         </div>
       ) : null}
 
@@ -431,9 +434,22 @@ export function AdsPage() {
 
       <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Performance">
         <div className="ads-menu">
-          <button type="button" disabled={!configured || syncing} onClick={syncNow}>{syncing ? 'Syncing…' : 'Sync now'}</button>
+          <button type="button" disabled={!configured || syncing} onClick={() => syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</button>
           <button type="button" disabled={!hasData} onClick={exportCsv}>Export CSV</button>
+          <button type="button" onClick={() => { setMenuOpen(false); setSetupOpen(true); }}>Ads settings</button>
         </div>
+      </Sheet>
+
+      <Sheet open={setupOpen} onClose={() => setSetupOpen(false)} title="Ads settings">
+        <AdsSetup
+          key={`${store}-${setupOpen}`}
+          store={store}
+          info={info}
+          account={info?.accounts?.find((row) => row.store_slug === store) || null}
+          syncing={syncing}
+          onSync={(body) => syncNow(body)}
+          onSaved={() => api('/api/ads/accounts').then(setInfo).catch(() => {})}
+        />
       </Sheet>
 
       {toast ? <div className="spy2-toast">{toast}</div> : null}
