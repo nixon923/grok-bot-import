@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { openDatabase } from '../server/db.js';
 import { mockFetch } from '../server/ads/mock.js';
 import { syncStore } from '../server/ads/sync.js';
@@ -10,6 +10,10 @@ import { queryProducts, normalizeFilters } from '../server/ads/query.js';
 import { BUILTIN_PRESETS } from '../server/ads/presets.js';
 
 process.env.ADS_MOCK = '1';
+
+// Pin the clock: the mock generator is seeded per (product:date), so the synced
+// 30-day window must end on the same "yesterday" no matter when the test runs.
+mock.timers.enable({ apis: ['Date'], now: new Date('2026-11-12T12:00:00-05:00').getTime() });
 
 // One synced mock db shared by the query tests (fixtures are deterministic).
 const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-ads-filters-')) });

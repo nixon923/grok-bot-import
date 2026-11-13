@@ -1472,3 +1472,42 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 @media (max-width: 500px) {
   .ads-filter-grid { grid-template-columns: 1fr; }
 }
+
+/* Ads mobile cards (M4) */
+.ads-cards { display: none; }
+.ads-select-btn { display: none; padding: 0 12px; font-size: 13px; }
+.ads-card { background: var(--card); border-radius: 10px; padding: 10px 12px; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: pan-y; }
+.ads-card.picked { outline: 2px solid rgba(255,255,255,0.35); outline-offset: -2px; }
+.ads-card-top { display: flex; align-items: center; gap: 10px; }
+.ads-card-top img, .ads-card-blank { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: rgba(255,255,255,0.06); flex: none; }
+.ads-card-name { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.ads-card-name strong { font-size: 13.5px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ads-card-name span { font-size: 11px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.ads-card-metrics { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 10px; }
+.ads-card-metric { display: grid; gap: 1px; font-variant-numeric: tabular-nums; }
+.ads-card-metric small { font-size: 10px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--soft); }
+.ads-card-metric b { font-size: 13.5px; font-weight: 560; }
+.ads-card-metric i { font-style: normal; font-size: 11px; color: var(--soft); min-height: 13px; }
+.ads-card-metric .ads-roas { justify-self: start; }
+.ads-card-sub { margin: 8px 0 0; font-size: 11.5px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.ads-card-detail { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 10px; }
+.ads-card-windows { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.ads-card-window { display: grid; gap: 4px; font-size: 11.5px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.ads-card-window small { font-size: 10px; letter-spacing: 0.04em; color: var(--ink); font-weight: 600; }
+.ads-card-window .ads-money { display: inline-grid; }
+.ads-card-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 0; font-size: 12px; }
+.ads-card-facts div { display: flex; justify-content: space-between; gap: 8px; }
+.ads-card-facts dt { color: var(--soft); }
+.ads-card-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ads-card-google { margin: 0; font-size: 11.5px; color: var(--soft); font-variant-numeric: tabular-nums; }
+@media (max-width: 767px) {
+  .ads-table { display: none; }
+  .ads-cards { display: grid; gap: 2px; }
+  .ads-select-btn { display: inline-block; }
+}
+@media (max-width: 767px) {
+  /* "Performance" plus four header controls cannot share one 390px row. */
+  .ads .spy2-head { flex-wrap: wrap; row-gap: 6px; }
+  .ads .spy2-title { flex-basis: 100%; }
+  .ads .spy2-title p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

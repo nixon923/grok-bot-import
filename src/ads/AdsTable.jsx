@@ -17,7 +17,7 @@ function Roas({ value, thresholds }) {
   return <span className={`ads-roas ${tone}`}>{fmtRoas(value)}</span>;
 }
 
-function StatusPill({ status }) {
+export function StatusPill({ status }) {
   const text = status === 'ACTIVE' ? 'Active'
     : status === 'DRAFT' ? 'Draft'
     : status === 'ARCHIVED' ? 'Archived'
@@ -26,7 +26,7 @@ function StatusPill({ status }) {
   return <span className={`ads-status ${tone}`}>{text}</span>;
 }
 
-function ExclToggle({ row, onToggle }) {
+export function ExclToggle({ row, onToggle }) {
   return (
     <button
       type="button"

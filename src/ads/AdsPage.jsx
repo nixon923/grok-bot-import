@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
+import { AdsCards } from './AdsCards.jsx';
 import { AdsTable } from './AdsTable.jsx';
 import { FilterSheet, hasActiveFilters } from './FilterSheet.jsx';
 import { fmtMoney, fmtRange, fmtRoas, roasTone, timeAgo } from './format.js';
@@ -25,6 +26,7 @@ export function AdsPage() {
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState(new Set());
+  const [selecting, setSelecting] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
   const seq = useRef(0);
@@ -164,6 +166,13 @@ export function AdsPage() {
             {fmtRange(data?.range?.from, data?.range?.to)}
           </button>
         ) : null}
+        {hasData ? (
+          <button
+            type="button"
+            className="spy2-text ads-select-btn"
+            onClick={() => { setSelecting((on) => { if (on) setPicked(new Set()); return !on; }); }}
+          >{selecting ? 'Done' : 'Select'}</button>
+        ) : null}
         {hasData || hasActiveFilters(filters) || q ? (
           <button type="button" className={`spy2-icon ${hasActiveFilters(filters) ? 'dot' : ''}`} aria-label="Filters" onClick={() => setFiltersOpen(true)}>
             <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" /></svg>
@@ -246,14 +255,27 @@ export function AdsPage() {
         />
       ) : null}
 
+      {hasData && rows.length > 0 ? (
+        <AdsCards
+          rows={rows}
+          currencies={currencies}
+          thresholds={data?.thresholds}
+          picked={picked}
+          selecting={selecting}
+          onPick={onPick}
+          onStartSelect={(id) => { setSelecting(true); setPicked((old) => new Set(old).add(id)); }}
+        />
+      ) : null}
+
       {hasData && rows.length < data.matched ? (
         <div className="spy2-more"><button type="button" onClick={() => load(rows.length)}>Show more</button></div>
       ) : null}
 
-      {picked.size ? (
+      {picked.size || selecting ? (
         <div className="spy2-bar">
           <span>{picked.size} selected</span>
-          <button type="button" className="ghost" onClick={() => setPicked(new Set())}>Clear</button>
+          <button type="button" className="ghost" onClick={() => setPicked(new Set(rows.map((row) => row.product_id)))}>All</button>
+          <button type="button" className="ghost" onClick={() => { setPicked(new Set()); setSelecting(false); }}>Clear</button>
         </div>
       ) : null}
 
