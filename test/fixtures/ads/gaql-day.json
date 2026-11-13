@@ -1,0 +1,9 @@
+{ "successful": true, "error": null, "log_id": "log_mock",
+  "data": { "results": [
+    { "segments": { "productItemId": "shopify_us_1001_2001", "productTitle": "Sample Quilted Vest - Black / M" },
+      "metrics": { "costMicros": "3540000", "clicks": "6", "impressions": "185", "conversions": 0.5, "conversionsValue": 49.99 } },
+    { "segments": { "product_item_id": "SHOPIFY_US_1002_2010", "product_title": "Sample Snow Boot - 9" },
+      "metrics": { "cost_micros": "1168000", "clicks": "1", "impressions": "14", "conversions": 0, "conversions_value": 0 } },
+    { "segments": { "productItemId": "custom_feed_123", "productTitle": "Unmapped thing" },
+      "metrics": { "costMicros": "120000", "clicks": "0", "impressions": "3", "conversions": 0, "conversionsValue": 0 } }
+  ] } }

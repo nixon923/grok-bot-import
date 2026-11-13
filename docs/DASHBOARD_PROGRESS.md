@@ -5,7 +5,7 @@ Branch: `dashboard`. Spec: `docs/DASHBOARD_SPEC.md`. Resume from the first unfin
 ## Milestones
 
 - [x] **M0: Skeleton** — branch, `ensureAdsSchema` + adler-house seed, Ads → Performance sidebar group (desktop + drawer), `#ads` empty state, scheduler stub wired into `index.js`, `mountAds` wired into `app.js`, `test/ads-schema.test.js`, screenshots `m0-empty-1440.png` / `m0-drawer-390.png`.
-- [ ] **M1: Data layer in mock mode** — fixtures, mock fetch, fx.js, composio.js, shopify.js readers, sync.js, query.js, tests (parse, fx, metrics, sync).
+- [x] **M1: Data layer in mock mode** — fixtures (`test/fixtures/ads/products.json`, `gaql-day.json`), `mock.js` (deterministic Composio / Shopify GraphQL / Frankfurter answers), `composio.js` (GAQL + parse), `fx.js` (per-day rates, weekend fill, carry), `shopify.js` readers, `sync.js` (lock, per-day replace, run log), `query.js` (windows, filters, totals), `presets.js`, routes (accounts, sync, products); tests `ads-parse` / `ads-fx` / `ads-metrics` / `ads-sync` (19 tests).
 - [ ] **M2: Desktop table**
 - [ ] **M3: Filters and presets**
 - [ ] **M4: Mobile cards**
@@ -15,11 +15,11 @@ Branch: `dashboard`. Spec: `docs/DASHBOARD_SPEC.md`. Resume from the first unfin
 
 ## State of the tests
 
-`npm test`: **110 pass, 1 pre-existing failure** — `test/identity.test.js` fails on a clean checkout of `origin/main` too, because `CLAUDE.md` contains the legacy app name that the test bans. Not caused by this build; `CLAUDE.md` is not in the spec's allowed-edit list and existing tests must not be changed, so it is left for Tony. Every other test, including all new `ads-*` tests, passes.
+`npm test`: **129 pass, 1 pre-existing failure** — `test/identity.test.js` fails on a clean checkout of `origin/main` too, because `CLAUDE.md` contains the legacy app name that the test bans. Not caused by this build; `CLAUDE.md` is not in the spec's allowed-edit list and existing tests must not be changed, so it is left for Tony. Every other test, including all new `ads-*` tests, passes.
 
 ## Decisions for Tony
 
-1. **`test/identity.test.js` was already red on `origin/main`** (CLAUDE.md line "Do not modify the separate legacy app Product-Import-Employee-v2" matches the banned pattern). Fix is a one-word rephrase in CLAUDE.md or a test tweak — your call; both files are off-limits to this build.
+1. **`test/identity.test.js` was already red on `origin/main`** — the CLAUDE.md line about not touching the separate legacy v2 app spells out that app's hyphenated name, which the test bans anywhere in the repo. Fix is a one-word rephrase in CLAUDE.md or a test tweak — your call; both files are off-limits to this build.
 2. **Scheduler stub in M0:** `server/ads/schedule.js` is wired into `server/index.js` now (one allowed edit, done once) and lazily imports `sync.js`; until M7 it quietly does nothing. Keeps later milestones from touching `index.js` again.
 
 ## Notes

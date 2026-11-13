@@ -1,0 +1,19 @@
+{
+  "shop": { "ianaTimezone": "America/New_York", "currencyCode": "USD" },
+  "adsCurrency": "CAD",
+  "adsTimeZone": "America/Toronto",
+  "products": [
+    { "id": "1001", "title": "Sample Quilted Vest", "handle": "sample-quilted-vest", "status": "ACTIVE", "type": "Vests", "tags": ["fw", "women"], "published_at": "2026-09-14", "price": 54.99, "compare": 90, "variants": ["2001", "2002", "2003", "2004"], "profile": "winner" },
+    { "id": "1002", "title": "Sample Snow Boot", "handle": "sample-snow-boot", "status": "ACTIVE", "type": "Boots", "tags": ["fw"], "published_at": "2026-10-02", "price": 89.99, "compare": 130, "variants": ["2010", "2011", "2012", "2013", "2014"], "profile": "loser" },
+    { "id": "1003", "title": "Sample Wool Coat", "handle": "sample-wool-coat", "status": "ACTIVE", "type": "Coats", "tags": ["fw", "women"], "published_at": "2026-09-28", "price": 119.99, "price_max": 129.99, "compare": 240, "variants": ["2020", "2021", "2022", "2023", "2024", "2025"], "profile": "mid" },
+    { "id": "1004", "title": "Sample Fleece Pullover", "handle": "sample-fleece-pullover", "status": "DRAFT", "type": "Knitwear", "tags": [], "published_at": "", "price": 44.99, "compare": 0, "variants": ["2030", "2031", "2032"], "profile": "zero" },
+    { "id": "1005", "title": "Sample Rain Shell", "handle": "sample-rain-shell", "status": "ACTIVE", "type": "Jackets", "tags": ["fw"], "published_at": "2026-10-10", "price": 64.99, "compare": 0, "variants": ["2040", "2041", "2042"], "profile": "mid", "excluded": true },
+    { "id": "1006", "title": "Sample Cord Trouser", "handle": "sample-cord-trouser", "status": "ACTIVE", "type": "Trousers", "tags": ["men"], "published_at": "2026-10-18", "price": 49.99, "compare": 70, "variants": ["2050", "2051", "2052", "2053"], "profile": "mid" },
+    { "id": "1007", "title": "Sample Knit Beanie", "handle": "sample-knit-beanie", "status": "ACTIVE", "type": "Accessories", "tags": ["fw"], "published_at": "2026-09-20", "price": 19.99, "compare": 0, "variants": ["2060", "2061"], "profile": "winner" },
+    { "id": "1008", "title": "Sample Puffer Jacket", "handle": "sample-puffer-jacket", "status": "ACTIVE", "type": "Jackets", "tags": ["fw", "men"], "published_at": "2026-10-05", "price": 99.99, "compare": 180, "variants": ["2070", "2071", "2072", "2073", "2074"], "profile": "loser" },
+    { "id": "1009", "title": "Sample Linen Shirt", "handle": "sample-linen-shirt", "status": "ACTIVE", "type": "Shirts", "tags": ["men"], "published_at": "2026-08-30", "price": 39.99, "compare": 0, "variants": ["2080", "2081", "2082"], "profile": "organic" },
+    { "id": "1010", "title": "Sample Chelsea Boot", "handle": "sample-chelsea-boot", "status": "ACTIVE", "type": "Boots", "tags": ["women"], "published_at": "2026-10-22", "price": 79.99, "compare": 120, "variants": ["2090", "2091"], "profile": "mid" },
+    { "id": "1011", "title": "Sample Down Gilet", "handle": "sample-down-gilet", "status": "ARCHIVED", "type": "Vests", "tags": [], "published_at": "2026-07-15", "price": 59.99, "compare": 0, "variants": ["2100", "2101"], "profile": "zero" },
+    { "id": "1012", "title": "Sample Scarf, Plaid \"Classic\"", "handle": "sample-scarf-plaid", "status": "ACTIVE", "type": "Accessories", "tags": ["gift"], "published_at": "2026-10-30", "price": 24.99, "compare": 0, "variants": ["2110"], "profile": "winner" }
+  ]
+}
