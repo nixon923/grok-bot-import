@@ -21,6 +21,7 @@ import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/sch
 import { ensurePicksSchema } from './picks/schema.js';
 import { ensureIntakeSchema } from './intake/schema.js';
 import { ensureAdsSchema } from './ads/schema.js';
+import { ensureCsSchema } from './cs/schema.js';
 
 const SEED_STORES = [
   {
@@ -322,6 +323,7 @@ function migrate(db) {
   ensurePicksSchema(db);
   ensureIntakeSchema(db);
   ensureAdsSchema(db);
+  ensureCsSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {

@@ -1,0 +1,34 @@
+# Support build progress
+
+Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPORT_MOCK=1`); no real keys needed.
+
+## Milestones
+
+- [x] **M0** — schema (`server/cs/schema.js`), seed stores, name picker (`server/cs/names.js`), hooked into `server/db.js` migrate, tests `test/cs-schema.test.js`.
+- [ ] **M1** — spam rules, identify, policy engine, fixtures, tests.
+- [ ] **M2** — prompts, draft, QA, mock Vertex, tests.
+- [ ] **M3** — Gmail + Shopify adapters (mock fetch), runStore, run log, idempotent ingest tests.
+- [ ] **M4** — routes, scheduler, never-send-unless-approved tests.
+- [ ] **M5** — UI: Shell group, Queue, detail, filters, Settings, keyboard, CSS.
+- [ ] **M6** — screenshots in `docs/screenshots/support/`, inspected.
+- [ ] **M7** — final test + build green, pushed.
+
+## Current state
+
+M0 done. Next: M1 (spam/identify/policy + fixtures).
+
+## Decisions for Tony
+
+- Pre-existing, unrelated: 3 tests in `test/ads-mcp.test.js` fail on this Windows machine even on a clean checkout (they expect Unix `/tmp` fixture paths). All CS tests and every other existing test pass. Nothing in the support build touches ads.
+
+- Agent names are picked uniformly at random from the spec's 46-name list when the cs_stores row is first created; re-running migrations never changes a saved name.
+- `cs_stores` seeds Adler House (US/USD) and Adler Bay (UK/GBP) with the §1.1 addresses and policy URLs. Existing rows are never overwritten on migrate.
+
+## Gmail OAuth setup (Tony, later — see spec §8)
+
+1. In Google Cloud (same project as Vertex is fine), enable the **Gmail API**.
+2. OAuth consent screen: keep the app in **Testing** for the pilot and add the support Gmail as a test user. Tokens may expire every 7 days until verified or moved to a Workspace Internal app — expected for the pilot.
+3. Create an OAuth **Web application** client with redirect URIs `https://moarbrands.com/api/cs/gmail/callback` and `http://127.0.0.1:4317/api/cs/gmail/callback`.
+4. Set `GMAIL_OAUTH_CLIENT_ID` and `GMAIL_OAUTH_CLIENT_SECRET` in Railway and local `.env`. Never commit them.
+5. In Support Settings, click **Connect Gmail** for Adler House and approve.
+6. Run now on mock first, then a real pull. Nothing sends until a human approves.
