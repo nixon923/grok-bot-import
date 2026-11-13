@@ -27,6 +27,9 @@ export function AdsPage() {
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState(new Set());
   const [selecting, setSelecting] = useState(false);
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [exclude, setExclude] = useState(null); // { ids, excluded, preview } while the sheet is open
+  const [acting, setActing] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
   const seq = useRef(0);
@@ -135,6 +138,63 @@ export function AdsPage() {
     if (!chip) { setFilters(null); return; }
     setFilters(chip.filters || {});
     if (chip.builtin) { setSort(chip.sort || 'spend'); setDir(chip.dir || 'desc'); }
+  }
+
+  function flash(message) {
+    setToast(message);
+    setTimeout(() => setToast(''), 3500);
+  }
+
+  async function doDraft() {
+    setActing(true);
+    try {
+      const body = await api('/api/ads/products/draft', { method: 'POST', body: { store, ids: [...picked], confirm: true } });
+      const ok = body.results.filter((row) => row.ok).length;
+      const failed = body.results.length - ok;
+      flash(failed ? `${ok} set to Draft · ${failed} failed` : `${ok} set to Draft`);
+      setDraftOpen(false);
+      setPicked(new Set());
+      setSelecting(false);
+      await load(0);
+      await loadChips();
+    } catch (err) {
+      flash(err.message || 'Draft failed');
+    } finally {
+      setActing(false);
+    }
+  }
+
+  // Dry run first: the sheet shows what would change before anything is written.
+  async function openExclude(ids, excluded) {
+    try {
+      const preview = await api('/api/ads/products/exclude', { method: 'POST', body: { store, ids, excluded, dry_run: true } });
+      setExclude({ ids, excluded, preview });
+    } catch (err) {
+      flash(err.message || 'Preview failed');
+    }
+  }
+
+  async function confirmExclude() {
+    setActing(true);
+    try {
+      const body = await api('/api/ads/products/exclude', {
+        method: 'POST',
+        body: { store, ids: exclude.ids, excluded: exclude.excluded, dry_run: false },
+      });
+      const ok = body.results.filter((row) => row.ok).length;
+      const failed = body.results.length - ok;
+      const verb = exclude.excluded ? 'excluded' : 'included';
+      flash(failed ? `${ok} ${verb} · ${failed} failed` : `${ok} ${verb}`);
+      setExclude(null);
+      setPicked(new Set());
+      setSelecting(false);
+      await load(0);
+      await loadChips();
+    } catch (err) {
+      flash(err.message || 'Exclude failed');
+    } finally {
+      setActing(false);
+    }
   }
 
   function onApplyFilters(model) {
@@ -252,6 +312,7 @@ export function AdsPage() {
           picked={picked}
           onPick={onPick}
           onPickAll={onPickAll}
+          onToggleExcluded={(row) => openExclude([row.product_id], !row.excluded)}
         />
       ) : null}
 
@@ -264,6 +325,7 @@ export function AdsPage() {
           selecting={selecting}
           onPick={onPick}
           onStartSelect={(id) => { setSelecting(true); setPicked((old) => new Set(old).add(id)); }}
+          onToggleExcluded={(row) => openExclude([row.product_id], !row.excluded)}
         />
       ) : null}
 
@@ -276,6 +338,8 @@ export function AdsPage() {
           <span>{picked.size} selected</span>
           <button type="button" className="ghost" onClick={() => setPicked(new Set(rows.map((row) => row.product_id)))}>All</button>
           <button type="button" className="ghost" onClick={() => { setPicked(new Set()); setSelecting(false); }}>Clear</button>
+          <button type="button" className="ghost" disabled={!picked.size} onClick={() => openExclude([...picked], true)}>Exclude</button>
+          <button type="button" className="primary" disabled={!picked.size} onClick={() => setDraftOpen(true)}>Set to Draft</button>
         </div>
       ) : null}
 
@@ -300,6 +364,40 @@ export function AdsPage() {
           onApply={onApplyFilters}
           onSaved={() => loadChips()}
         />
+      </Sheet>
+
+      <Sheet open={draftOpen} onClose={() => { if (!acting) setDraftOpen(false); }} title="Set to Draft">
+        <div className="ads-confirm">
+          <p>Set {picked.size} product{picked.size === 1 ? '' : 's'} to Draft? They leave your store and Google Shopping.</p>
+          <div className="sheet2-actions">
+            <button type="button" className="ghost" disabled={acting} onClick={() => setDraftOpen(false)}>Cancel</button>
+            <button type="button" className="spy2-primary" disabled={acting} onClick={doDraft}>{acting ? 'Working…' : 'Set to Draft'}</button>
+          </div>
+        </div>
+      </Sheet>
+
+      <Sheet open={Boolean(exclude)} onClose={() => { if (!acting) setExclude(null); }} title={exclude?.excluded ? 'Exclude from Google' : 'Include in Google'}>
+        {exclude ? (
+          <div className="ads-confirm">
+            <p className="sheet2-note">Sets {exclude.preview.namespace || 'mm-google-shopping'}.{exclude.preview.key} to “{exclude.preview.value}”.</p>
+            <ul className="ads-preview">
+              {exclude.preview.rows.map((row) => (
+                <li key={row.product_id}>
+                  {row.image_url ? <img src={row.image_url} alt="" loading="lazy" /> : <span className="ads-preview-thumb" />}
+                  <span className="ads-preview-name">{row.title}</span>
+                  <span className="ads-preview-change">{row.current} → {row.next}</span>
+                </li>
+              ))}
+            </ul>
+            {exclude.preview.note ? <p className="sheet2-note">{exclude.preview.note}</p> : null}
+            <div className="sheet2-actions">
+              <button type="button" className="ghost" disabled={acting} onClick={() => setExclude(null)}>Cancel</button>
+              <button type="button" className="spy2-primary" disabled={acting} onClick={confirmExclude}>
+                {acting ? 'Working…' : `${exclude.excluded ? 'Exclude' : 'Include'} ${exclude.ids.length}`}
+              </button>
+            </div>
+          </div>
+        ) : null}
       </Sheet>
 
       <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Performance">

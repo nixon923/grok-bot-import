@@ -1,3 +1,4 @@
+import { setDraft, setExcluded } from './actions.js';
 import { adsMockEnabled } from './mock.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
@@ -101,6 +102,40 @@ export function mountAds(api, db) {
     res.json(result);
   });
 
+  // Set to Draft. The server only ever writes 'draft'; any body that tries to
+  // carry a status of its own is rejected outright.
+  api.post('/ads/products/draft', async (req, res) => {
+    const body = req.body || {};
+    if (hasStatusField(body)) {
+      return res.status(400).json({ error: 'This endpoint only sets Draft. Do not send a status.' });
+    }
+    if (body.confirm !== true) return res.status(400).json({ error: 'Confirm first.' });
+    const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Pick at least one product.' });
+    try {
+      const results = await setDraft(db, String(body.store || 'adler-house'), ids);
+      res.json({ results });
+    } catch (error) {
+      res.status(502).json({ error: error?.message || 'Draft failed.' });
+    }
+  });
+
+  // Exclude / include from Google campaigns via the shopping label metafield.
+  api.post('/ads/products/exclude', async (req, res) => {
+    const body = req.body || {};
+    const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Pick at least one product.' });
+    try {
+      const result = await setExcluded(db, String(body.store || 'adler-house'), ids, {
+        excluded: body.excluded !== false,
+        dryRun: body.dry_run === true,
+      });
+      res.json(result);
+    } catch (error) {
+      res.status(502).json({ error: error?.message || 'Exclude failed.' });
+    }
+  });
+
   // Filter chips: built-in presets (read-only) followed by user-saved filters, each with a match count.
   api.get('/ads/filters', (req, res) => {
     const store = String(req.query.store || 'adler-house');
@@ -175,6 +210,13 @@ function savedFilter(db, id, res) {
     return null;
   }
   return row;
+}
+
+// True when a request body smuggles a status anywhere (top level or nested).
+function hasStatusField(value) {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasStatusField);
+  return Object.entries(value).some(([key, inner]) => key === 'status' || hasStatusField(inner));
 }
 
 function parseJson(value) {

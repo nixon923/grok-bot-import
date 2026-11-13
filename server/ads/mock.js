@@ -187,6 +187,17 @@ function frankfurterAnswer(url) {
 function graphqlAnswer(body) {
   const cat = mockCatalog();
   const query = String(body?.query || '');
+  if (/metafieldsSet/.test(query)) {
+    const metafields = body?.variables?.metafields || [];
+    return {
+      data: {
+        metafieldsSet: {
+          metafields: metafields.map((field) => ({ key: field.key, value: field.value })),
+          userErrors: [],
+        },
+      },
+    };
+  }
   if (/shop\s*\{/.test(query) && /ianaTimezone/.test(query)) {
     return { data: { shop: cat.shop } };
   }
@@ -271,6 +282,11 @@ export function mockFetch(input, init = {}) {
   }
   if (url.pathname.includes('/graphql.json')) {
     return Promise.resolve(jsonResponse(graphqlAnswer(body)));
+  }
+  // REST product update (Set to Draft). Echo the product back like Shopify does.
+  const productPut = /\/admin\/api\/[^/]+\/products\/(\d+)\.json$/.exec(url.pathname);
+  if (productPut && String(init.method || 'GET').toUpperCase() === 'PUT') {
+    return Promise.resolve(jsonResponse({ product: { id: Number(productPut[1]), status: body?.product?.status || '' } }));
   }
   return Promise.resolve(jsonResponse({ error: `mock has no handler for ${url.href}` }, 404));
 }
