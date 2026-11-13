@@ -7,7 +7,7 @@ A person (or the BRANDR / Send-to-AI plugin) sends a supplier or competitor prod
 Live site: https://moarbrands.com
 Origin repo: https://origin.cursor.com/moar-brands-ai/grok-bot-import.git
 
-Do not modify the separate legacy app Product-Import-Employee-v2.
+Do not modify the separate legacy v2 import app (its own repo).
 
 ## Stack
 
