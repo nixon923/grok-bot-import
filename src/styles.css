@@ -1451,7 +1451,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .ads-presets { margin: 2px 0 10px; max-width: 100%; display: flex; }
 .ads-presets .seg2 { max-width: 100%; }
 .ads-search { display: block; flex: 0 0 auto; width: 100%; max-width: 340px; margin: 0 0 10px; padding: 7px 10px; border: 0; }
-.ads-clear { border: 0; background: transparent; color: var(--ink); text-decoration: underline; font-size: inherit; padding: 0; cursor: pointer; }
+.ads-clear { border: 0; background: transparent; color: var(--ink); text-decoration: none; font-weight: 600; font-size: inherit; padding: 0; cursor: pointer; }
 .ads-filter-sheet { display: grid; gap: 10px; }
 .ads-filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .ads-filter-pair { display: grid; grid-template-columns: 52px 1fr 1fr; gap: 6px; align-items: center; }
