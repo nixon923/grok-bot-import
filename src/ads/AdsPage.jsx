@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { AdsTable } from './AdsTable.jsx';
+import { FilterSheet, hasActiveFilters } from './FilterSheet.jsx';
 import { fmtMoney, fmtRange, fmtRoas, roasTone, timeAgo } from './format.js';
 
 const PAGE = 100;
@@ -17,6 +18,12 @@ export function AdsPage() {
   const [range, setRange] = useState({ from: '', to: '' });
   const [rangeOpen, setRangeOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState(null); // §7 model, or null when nothing is applied
+  const [chipId, setChipId] = useState(''); // '' = All, builtin id, or saved numeric id as string
+  const [chips, setChips] = useState([]);
+  const [search, setSearch] = useState('');
+  const [q, setQ] = useState('');
   const [picked, setPicked] = useState(new Set());
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
@@ -37,18 +44,35 @@ export function AdsPage() {
     return () => { stop = true; };
   }, []);
 
+  // Debounce the search box into the query param.
+  useEffect(() => {
+    const timer = setTimeout(() => setQ(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  const loadChips = useCallback(() => {
+    const params = new URLSearchParams({ store });
+    if (range.from) params.set('from', range.from);
+    if (range.to) params.set('to', range.to);
+    return api(`/api/ads/filters?${params}`).then((body) => setChips(body.filters || [])).catch(() => {});
+  }, [store, range.from, range.to]);
+
+  useEffect(() => { loadChips(); }, [loadChips]);
+
   const load = useCallback((offset = 0) => {
     const id = ++seq.current;
     const params = new URLSearchParams({ store, sort, dir, offset: String(offset), limit: String(PAGE) });
     if (range.from) params.set('from', range.from);
     if (range.to) params.set('to', range.to);
+    if (q) params.set('q', q);
+    if (filters) params.set('filters', JSON.stringify(filters));
     return api(`/api/ads/products?${params}`).then((body) => {
       if (id !== seq.current) return;
       setData(body);
       setRows((old) => (offset ? [...old, ...body.rows] : body.rows));
       setError('');
     }).catch((err) => { if (id === seq.current) setError(err.message || 'Could not load products.'); });
-  }, [store, sort, dir, range.from, range.to]);
+  }, [store, sort, dir, range.from, range.to, q, filters]);
 
   useEffect(() => { load(0); }, [load]);
 
@@ -90,6 +114,7 @@ export function AdsPage() {
         }
       }
       await load(0);
+      await loadChips();
       const accounts = await api('/api/ads/accounts');
       setInfo(accounts);
     } catch (err) {
@@ -98,6 +123,22 @@ export function AdsPage() {
       setSyncing(false);
       setTimeout(() => setToast(''), 3500);
     }
+  }
+
+  function onChip(id) {
+    setChipId(id);
+    setPicked(new Set());
+    if (!id) { setFilters(null); return; }
+    const chip = chips.find((row) => String(row.id) === id);
+    if (!chip) { setFilters(null); return; }
+    setFilters(chip.filters || {});
+    if (chip.builtin) { setSort(chip.sort || 'spend'); setDir(chip.dir || 'desc'); }
+  }
+
+  function onApplyFilters(model) {
+    setFiltersOpen(false);
+    setChipId('');
+    setFilters(hasActiveFilters(model) ? model : null);
   }
 
   const accounts = info?.accounts?.filter((row) => row.enabled && row.customer_id) || [];
@@ -121,6 +162,11 @@ export function AdsPage() {
         {hasData ? (
           <button type="button" className="spy2-text" onClick={() => setRangeOpen(true)}>
             {fmtRange(data?.range?.from, data?.range?.to)}
+          </button>
+        ) : null}
+        {hasData || hasActiveFilters(filters) || q ? (
+          <button type="button" className={`spy2-icon ${hasActiveFilters(filters) ? 'dot' : ''}`} aria-label="Filters" onClick={() => setFiltersOpen(true)}>
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" /></svg>
           </button>
         ) : null}
         <button type="button" className="spy2-icon" aria-label="More" onClick={() => setMenuOpen(true)}>
@@ -162,6 +208,31 @@ export function AdsPage() {
       ) : null}
 
       {hasData ? (
+        <div className="ads-presets">
+          <Seg
+            label="Preset"
+            value={chipId}
+            options={[['', 'All', data.total], ...chips.map((chip) => [String(chip.id), chip.name, chip.count])]}
+            onChange={onChip}
+          />
+        </div>
+      ) : null}
+
+      {hasData ? (
+        <input
+          className="spy-search ads-search"
+          type="search"
+          placeholder="Search name, product ID or variant ID"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
+      ) : null}
+
+      {hasData && rows.length === 0 ? (
+        <p className="spy2-empty">Nothing matches · <button type="button" className="ads-clear" onClick={() => { setSearch(''); setChipId(''); setFilters(null); }}>Clear</button></p>
+      ) : null}
+
+      {hasData && rows.length > 0 ? (
         <AdsTable
           rows={rows}
           currencies={currencies}
@@ -192,6 +263,20 @@ export function AdsPage() {
           range={data?.range}
           bounds={data?.bounds}
           onApply={(next) => { setRange(next); setRangeOpen(false); }}
+        />
+      </Sheet>
+
+      <Sheet open={filtersOpen} onClose={() => setFiltersOpen(false)} title="Filters">
+        <FilterSheet
+          key={`${chipId}-${filtersOpen}`}
+          store={store}
+          range={data?.range}
+          q={q}
+          filters={filters}
+          facets={data?.facets}
+          saved={chips.filter((chip) => !chip.builtin)}
+          onApply={onApplyFilters}
+          onSaved={() => loadChips()}
         />
       </Sheet>
 

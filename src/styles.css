@@ -1446,3 +1446,29 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 @media (max-width: 767px) {
   .ads-table { max-height: none; }
 }
+
+/* Ads filters (M3) */
+.ads-presets { margin: 2px 0 10px; max-width: 100%; display: flex; }
+.ads-presets .seg2 { max-width: 100%; }
+.ads-search { display: block; flex: 0 0 auto; width: 100%; max-width: 340px; margin: 0 0 10px; padding: 7px 10px; border: 0; }
+.ads-clear { border: 0; background: transparent; color: var(--ink); text-decoration: underline; font-size: inherit; padding: 0; cursor: pointer; }
+.ads-filter-sheet { display: grid; gap: 10px; }
+.ads-filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.ads-filter-pair { display: grid; grid-template-columns: 52px 1fr 1fr; gap: 6px; align-items: center; }
+.ads-filter-pair span { font-size: 12px; color: var(--soft); }
+.ads-filter-pair input { min-width: 0; background: rgba(255,255,255,0.06); border: 0; border-radius: 8px; padding: 6px 8px; font-size: 13px; color: var(--ink); outline: none; color-scheme: dark; font-variant-numeric: tabular-nums; }
+.ads-filter-pair input:focus { background: rgba(255,255,255,0.1); }
+.ads-type-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ads-type-chips button { border: 0; background: rgba(255,255,255,0.06); color: var(--soft); border-radius: 999px; padding: 5px 12px; font-size: 12px; }
+.ads-type-chips button.on { background: rgba(255,255,255,0.16); color: var(--ink); }
+.ads-saved { display: grid; gap: 6px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px; }
+.ads-saved-row { display: flex; gap: 6px; }
+.ads-saved-row input { flex: 1; min-width: 0; background: rgba(255,255,255,0.06); border: 0; border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--ink); outline: none; }
+.ads-saved-row button { border: 0; background: rgba(255,255,255,0.06); color: var(--soft); border-radius: 8px; width: 32px; }
+.ads-save-row { display: flex; gap: 8px; }
+.ads-save-row .spy-search { max-width: none; }
+.ads-save-row button { border: 0; background: rgba(255,255,255,0.1); color: var(--ink); border-radius: 8px; padding: 6px 14px; font-size: 13px; }
+.ads-filter-sheet .sheet2-actions .ghost { border: 0; background: rgba(255,255,255,0.06); color: var(--soft); border-radius: 9px; padding: 9px 12px; font-size: 13px; }
+@media (max-width: 500px) {
+  .ads-filter-grid { grid-template-columns: 1fr; }
+}

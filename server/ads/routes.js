@@ -1,4 +1,5 @@
 import { adsMockEnabled } from './mock.js';
+import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
 import { syncStore, runningRun, getAccount } from './sync.js';
 
@@ -99,6 +100,85 @@ export function mountAds(api, db) {
     result.mock = adsMockEnabled();
     res.json(result);
   });
+
+  // Filter chips: built-in presets (read-only) followed by user-saved filters, each with a match count.
+  api.get('/ads/filters', (req, res) => {
+    const store = String(req.query.store || 'adler-house');
+    const range = { from: str(req.query.from), to: str(req.query.to) };
+    const count = (params) => queryProducts(db, { store, ...range, limit: 1, ...params }).matched;
+    const builtins = BUILTIN_PRESETS.map((preset) => ({
+      id: preset.id,
+      name: preset.label,
+      builtin: true,
+      filters: preset.filters,
+      sort: preset.sort,
+      dir: preset.dir,
+      count: count({ preset: preset.id }),
+    }));
+    const saved = db
+      .prepare(`SELECT * FROM ads_saved_filters WHERE store_slug IN ('', ?) ORDER BY id`)
+      .all(store)
+      .map((row) => ({
+        id: row.id,
+        name: row.name,
+        builtin: false,
+        filters: parseJson(row.filters_json),
+        count: count({ filters: row.filters_json }),
+      }));
+    res.json({ filters: [...builtins, ...saved] });
+  });
+
+  api.post('/ads/filters', (req, res) => {
+    const body = req.body || {};
+    const name = String(body.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Name the filter first.' });
+    if (BUILTIN_PRESETS.some((preset) => preset.label === name)) {
+      return res.status(400).json({ error: 'That name belongs to a built-in preset.' });
+    }
+    const now = new Date().toISOString();
+    const info = db.prepare(
+      `INSERT INTO ads_saved_filters (store_slug, name, filters_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+    ).run(String(body.store || ''), name, JSON.stringify(body.filters || {}), now, now);
+    const row = db.prepare('SELECT * FROM ads_saved_filters WHERE id = ?').get(info.lastInsertRowid);
+    res.json({ filter: { id: row.id, name: row.name, builtin: false, filters: parseJson(row.filters_json) } });
+  });
+
+  api.patch('/ads/filters/:id', (req, res) => {
+    const row = savedFilter(db, req.params.id, res);
+    if (!row) return;
+    const body = req.body || {};
+    const name = body.name != null ? String(body.name).trim() : row.name;
+    if (!name) return res.status(400).json({ error: 'Name the filter first.' });
+    const filtersJson = body.filters != null ? JSON.stringify(body.filters) : row.filters_json;
+    db.prepare('UPDATE ads_saved_filters SET name = ?, filters_json = ?, updated_at = ? WHERE id = ?')
+      .run(name, filtersJson, new Date().toISOString(), row.id);
+    res.json({ filter: { id: row.id, name, builtin: false, filters: parseJson(filtersJson) } });
+  });
+
+  api.delete('/ads/filters/:id', (req, res) => {
+    const row = savedFilter(db, req.params.id, res);
+    if (!row) return;
+    db.prepare('DELETE FROM ads_saved_filters WHERE id = ?').run(row.id);
+    res.json({ ok: true });
+  });
+}
+
+// Built-ins live in code and have string ids; only numeric ids are saved rows.
+function savedFilter(db, id, res) {
+  if (BUILTIN_PRESETS.some((preset) => preset.id === id)) {
+    res.status(400).json({ error: "Built-in presets can't be changed." });
+    return null;
+  }
+  const row = /^\d+$/.test(String(id)) ? db.prepare('SELECT * FROM ads_saved_filters WHERE id = ?').get(Number(id)) : null;
+  if (!row) {
+    res.status(404).json({ error: 'No such saved filter.' });
+    return null;
+  }
+  return row;
+}
+
+function parseJson(value) {
+  try { return JSON.parse(value || '{}'); } catch { return {}; }
 }
 
 function str(value) {

@@ -102,7 +102,8 @@ export function normalizeFilters(input = {}) {
   const f = typeof input === 'string' ? JSON.parse(input || '{}') : (input || {});
   return {
     q: String(f.q || ''),
-    status: f.status || 'all',
+    // The UI says "Unlisted"; rows without a Shopify snapshot carry status UNKNOWN.
+    status: f.status === 'UNLISTED' ? 'UNKNOWN' : f.status || 'all',
     excluded: f.excluded || 'any',
     window: f.window || 'range',
     roas: f.roas || {},
