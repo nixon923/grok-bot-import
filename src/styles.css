@@ -1544,8 +1544,10 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .ads-fx-warn { background: var(--no); color: var(--oxblood); }
 
 /* Support queue */
-.cs { display: grid; gap: 12px; }
+.cs { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.cs > * { min-width: 0; }
 .cs .spy2-head { align-items: center; }
+.cs .spy2-primary { width: auto; height: 30px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
 .cs-mock { margin-left: 6px; }
 .cs-send { white-space: nowrap; }
 .cs-filters { display: flex; gap: 8px; align-items: center; }
@@ -1609,6 +1611,9 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .cs-field input, .cs-field textarea { background: rgba(255,255,255,0.05); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-size: 13px; min-width: 0; }
 .cs-field-wide { grid-column: 1 / -1; }
 @media (max-width: 860px) {
+  .cs .spy2-head { flex-wrap: wrap; row-gap: 6px; }
+  .cs .spy2-title { flex-basis: 100%; }
+  .cs .spy2-title p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cs-table { display: none; }
   .cs-cards { display: grid; }
   .cs-preview-col { display: none; }

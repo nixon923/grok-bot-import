@@ -10,12 +10,12 @@ Spec: `docs/CS_SPEC.md`. Branch: `support`. Everything runs in mock mode (`SUPPO
 - [x] **M3** — Gmail adapter (`gmail.js`, OAuth + readonly pull + in-thread send), Shopify order lookup (`shopify.js`), fixture mocks (`mock.js`), run pipeline (`run.js`: locks, run log, reopen ≤14d, idempotent by Gmail message id), tests `test/cs-run.test.js`.
 - [x] **M4** — routes (`routes.js`, spec §6 endpoints, Gmail callback on the open app with signed state), daily scheduler (`schedule.js`, 07:00 America/Vancouver, `SUPPORT_CRON=0` off), wired into `server/app.js` + `server/index.js`, `.env.example` names appended, never-send-unless-approved tests `test/cs-routes.test.js`.
 - [x] **M5** — UI: Support group in the sidebar with a live badge, Queue page (`src/cs/SupportPage.jsx`: HUD, presets, filters, table + mobile cards, detail pane with draft editor, J/K/A/E/S/Esc), Settings page (`src/cs/SupportSettings.jsx`), CSS appended to `src/styles.css`. Build + tests green.
-- [ ] **M6** — screenshots in `docs/screenshots/support/`, inspected.
+- [x] **M6** — `scripts/cs-screenshots.mjs` (mock data, temp DB, Playwright), 7 shots in `docs/screenshots/support/`, inspected. Fixes found by looking: queue grid clamped with `minmax(0, 1fr)` (235px mobile overflow gone), compact header Send button, draft preview skips the greeting line, WISMO shot uses the shipped order with tracking.
 - [ ] **M7** — final test + build green, pushed.
 
 ## Current state
 
-M5 done. Next: M6 (screenshots in `docs/screenshots/support/`).
+M6 done. Next: M7 (final test + build green, push).
 
 ## Decisions for Tony
 

@@ -113,7 +113,10 @@ export function mountCs(api, db, { random = Math.random } = {}) {
     res.json({
       tickets: rows.map((row) => {
         const { draft_body: draftBody, order_facts_json: _facts, ...ticket } = row;
-        return { ...ticket, draft_preview: String(draftBody || '').split('\n').find((line) => line.trim()) || '' };
+        const lines = String(draftBody || '').split('\n').map((line) => line.trim()).filter(Boolean);
+        // Skip a bare greeting line so the preview shows the actual answer.
+        const preview = lines.find((line) => !(/^(hi|hello|hey)\b/i.test(line) && line.length < 40)) || lines[0] || '';
+        return { ...ticket, draft_preview: preview };
       }),
     });
   });
