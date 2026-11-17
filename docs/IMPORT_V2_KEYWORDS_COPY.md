@@ -3,13 +3,13 @@
 **For:** Claude Code, on the `import-v2` branch. Additive to `docs/IMPORT_V2_SPEC.md` — where they differ, this file wins (including §5.1 dock controls).
 **Do not** change Product-Import-Employee-v2. Legacy job/intake copy paths may stay for old jobs.
 
-The owner lands on a 1688 listing, picks variants, glances at the auto-detected category (and changes it only if needed), optionally turns on image generation, optionally pastes a size chart or a short note, and hits **Send**. Everything else is automatic. The frontend stays simple; the backend does the work. Teaching is a chat box, not a form.
+The owner lands on a 1688 listing, picks variants, glances at the auto-detected tag chips like `[MEN][SHOES]` (and changes them only if needed), optionally turns on image generation, optionally pastes a size chart or a short note, and hits **Send**. Everything else is automatic. The frontend stays simple; the backend does the work. Teaching is a chat box, not a form.
 
 ---
 
 ## 0. Why a prescreen exists
 
-Suppliers rarely use Western feature words such as "Quilted". The Chrome dock's title-tag classifier (`extension-brandr/1688-product-classifier.js`) is often wrong, and those tags currently pick the image-generation prompt via `candidate.category_path` → `resolveForCandidate` (`server/promptLibrary.js`). The owner should not have to set `[MEN][SHOES]` on every listing, but **category and gender stay visible and editable** in the dock. The existing auto-detect (`1688-product-classifier.js`) is the default. A manual pick always wins. Stage 1 looks at photos and works out gender, category, features, keyword phrase, variant names, and the size chart. If Stage 1 disagrees with an untouched auto-detect, the review UI shows an amber chip (§8).
+Suppliers rarely use Western feature words such as "Quilted". The Chrome dock's title-tag classifier (`extension-brandr/1688-product-classifier.js`) is often wrong, and those tags currently pick the image-generation prompt via `candidate.category_path` → `resolveForCandidate` (`server/promptLibrary.js`). The owner should not have to set `[MEN][SHOES]` on every listing, but the **existing tag chips stay visible and editable** in the dock, exactly as they work today — never hidden under an Override. Auto-detect (`1688-product-classifier.js`) pre-fills them when it can; they stay optional. If the owner sets or changes them, that pick always wins and drives the image-prompt path and our internal category. If they are left empty, Stage 1 decides. If they were only auto-filled and Stage 1 disagrees, the review UI shows an amber chip (§8). These dock tags are **internal only** and are never sent to Shopify as product tags. Stage 1 also works out features, the keyword phrase, variant names, and the size chart.
 
 ---
 
@@ -22,7 +22,7 @@ Send → Read → Image select/crop/order (SPEC §4) → Understand (Flash, 1 ca
      → productUpdate category + seo.title → read back → reorder/verify images
 ```
 
-Image *selection* (SPEC §4) runs first so Understand gets a real hero and a real detail shot. Optional Kie generation moves to **after** Understand, because the prompt path must come from Stage 1's category, not from dock tags. This amends the SPEC picture only when Generate is on.
+Image *selection* (SPEC §4) runs first so Understand gets a real hero and a real detail shot. Optional Kie generation moves to **after** Understand, because the prompt path comes from the owner's manual dock tags when set, otherwise from Stage 1's category. This amends the SPEC picture only when Generate is on.
 
 ---
 
@@ -37,7 +37,7 @@ Image *selection* (SPEC §4) runs first so Understand gets a real hero and a rea
 
 **Output (one JSON object)**
 
-- `gender` (`women|men|kids|unisex`), `department`, `category` — `category` must be one value from our fixed list (~40, below). This list drives the image-prompt path and the Shopify taxonomy lookup. A **manual** dock pick always wins over Stage 1. An untouched auto-detect may be corrected by Stage 1, with an amber chip in review (§8).
+- `gender` (`women|men|kids|unisex`), `department`, `category` — `category` must be one value from our fixed list (~40, below). This list drives the image-prompt path and the Shopify taxonomy lookup, unless the owner **manually set dock tags** (e.g. `[MEN][SHOES]`): those always win and map to our category / prompt path. Auto-filled tags that Stage 1 disagrees with get an amber chip in review (§8). Empty tags: Stage 1 decides.
 - `features[]`: `{ name, evidence: "image"|"text"|"inferred", confidence }`. Inferred features (e.g. Quilted) are allowed only when visually clear in the attached photos, and must be flagged `inferred`. If confidence on an inferred feature is < 0.6, drop it from copy or send the field to Doubts.
 - `keyword_phrase` in the owner's style, e.g. `Women's Elegant Winter Fleeced Line Water-Resistant Hooded Quilted Puffer Jacket`.
 - `variants[]`: cleaned English colour and size names (normalize "army green" → a house-rule colour, sizes into the store's system). Code then applies `server/importv2/locale.js`.
@@ -122,7 +122,7 @@ Amend SPEC §5.1. Compact dark Apple style, same as the desk. Works on 1688 **de
 **Always visible, in order**
 
 1. **Stores** — multi-select chips. Remember the last store(s). Also remember image-gen on/off, aspect, and last stores **per category** (so shoes reopen with the last shoe settings).
-2. **Category and gender** — always visible and editable. Auto-detect from the existing classifier fills them as the default. The owner changes them only when the guess is wrong. A manual change sets `category_manual` / `gender_manual` on the payload and **always wins** (image prompts and Shopify use that pick; Stage 1 cannot override).
+2. **Tags** — the current chip UI (e.g. `[MEN][SHOES]`), always visible like today, never under an Override. Auto-detect pre-fills them when possible; they stay optional (the owner can clear them). If the owner sets or edits them, set `tags_manual` on the payload: they **always win** over Stage 1 and drive the image-prompt path and our internal category. If left empty, Stage 1 decides. These tags are internal only — never sent to Shopify as product tags.
 3. **Variants** — multi-select with **Select all** and **Invert**, plus a compact thumbnail grid for colour variants.
 4. **Image generation** toggle. Aspect chips and per-variant reference thumbs only when it is on. Toggle and aspect are remembered (globally and per category, above).
 5. **Send**, plus **Send & next tab** (queues this listing, then jumps to the next open 1688 detail tab if there is one).
@@ -131,13 +131,13 @@ Amend SPEC §5.1. Compact dark Apple style, same as the desk. Works on 1688 **de
 
 **After Send (queued).** Send returns instantly; processing is server-side (`POST /api/v2/import` returns a group id). A small badge on the dock icon (and in the dock header) shows the in-flight count. Failures show a clear error toast with **Retry**. Status is also visible in the desk Imports lanes.
 
-**Amber chip (disagreement).** If the owner left auto-detect untouched and Stage 1 disagrees on category or gender, the Imports review (product panel) shows a small amber chip, e.g. `AI thinks: Men > Shoes` (subtitle: the plugin's guess). Tap accepts the AI value (already used provisionally for prompts and taxonomy so Send is not blocked). A smaller `Keep Women > Dresses` reverts to the plugin value and re-resolves the image-prompt path if Generate was on. Until the owner acts, the item is at least in the Check lane. No chip when the owner picked manually.
+**Amber chip (disagreement).** Only when the tags were **auto-filled** (not manually set, not empty) and Stage 1 disagrees. The Imports review (product panel) shows a small amber chip, e.g. `AI thinks: Men > Shoes` (subtitle: the plugin's auto tags). Tap accepts the AI value (already used provisionally for prompts and taxonomy so Send is not blocked). A smaller `Keep [MEN][DRESSES]` reverts to the auto tags and re-resolves the image-prompt path if Generate was on. Until the owner acts, the item is at least in the Check lane. No chip when the owner set tags manually, and no chip when tags were left empty (Stage 1 simply decides).
 
 **Shortcuts** (when the dock is focused, not while typing in the note box): `Enter` = Send, `S` = toggle the store chip row, `G` = toggle image generation.
 
-**Payload:** existing scrape + `note`, `size_chart_paste`, `category`, `gender`, `category_manual`, `gender_manual`. Extract HTML size-chart **text/rows** when `sizeChartHtmlDetected` is true — today `normalize.js` reads `brandr.sizeChartRows`, but the extension often sends the flag without rows.
+**Payload:** existing scrape (including `tags`) + `note`, `size_chart_paste`, `tags_manual`. Extract HTML size-chart **text/rows** when `sizeChartHtmlDetected` is true — today `normalize.js` reads `brandr.sizeChartRows`, but the extension often sends the flag without rows.
 
-Finds / Spy / bulk add use the same pipeline with agent defaults (auto category, no dock).
+Finds / Spy / bulk add use the same pipeline with agent defaults (no dock tags; Stage 1 decides).
 
 ---
 
@@ -163,8 +163,9 @@ Teach chat and the weekly rule proposal are Lite pennies, not per product. 100 p
 ## 10. Acceptance tests
 
 - Understand fixture with a clearly quilted hero and thin supplier text: `Quilted` appears with `evidence: "inferred"` and is allowed in the keyword phrase. Same product, smooth non-quilted photo: `Quilted` is absent; if a stubbed model adds it, code strips it or lanes Doubts.
-- Wrong title-classifier tags (e.g. `[MEN][SHOES]` on a women's dress) and no Override: Stage 1 category is a women's dress id; the Kie prompt path is that category (or its parent), not `MEN>SHOES`.
-- Override `[MEN][SHOES]` wins over Stage 1.
+- Auto-filled tags `[MEN][SHOES]` on a women's dress, not manual: Stage 1 may choose a women's dress id; amber chip appears; Kie uses Stage 1 provisionally until the owner taps Keep or Accept.
+- Manual tags `[MEN][SHOES]` (`tags_manual`): they win over Stage 1, drive the image-prompt path and internal category, and produce no amber chip. Empty tags: Stage 1 decides, no chip.
+- Dock tags never appear in the Shopify `tags` field (internal only).
 - Confidence 0.4, or an inferred feature at 0.4, or `size_chart_missing` on apparel → Doubts, at most two questions, one-tap answers.
 - Write returns one title, one description, one `seo_title`, no `seo_description`, no tag list, no options arrays.
 - One `de` store: English master + German in the Write call. Two stores `en` + `de`: unique German keyword phrase, unique titles.
@@ -172,5 +173,5 @@ Teach chat and the weekly rule proposal are Lite pennies, not per product. 100 p
 - v2 push: GraphQL includes `seo.title` and a taxonomy GID; **no** `tags`, **no** `global.title_tag`. Read-back fixture with a wrong category triggers one retry then a red flag. Media returned in the wrong order triggers `productReorderMedia` and a second read-back; still wrong → red flag. Status is `draft`.
 - Examples import stores title + seo title from a Shopify fixture; Understand prompt includes 3 same-category examples.
 - Teach: "men's fake leather = Man-made Leather" → confirm chip → Accept writes a house rule used on the next Write call. A phrase edit writes `edit_events` before/after.
-- Dock payload: Send with auto-detected category (not manual) and generate toggle works; `note` / `size_chart_paste` appear when the box was used. A manual category on the payload is what Write/Kie/Shopify use, even if Stage 1 disagrees (no amber chip). An auto-detect vs Stage 1 disagreement sets an amber chip and Check lane; accepting keeps the AI category; "Keep plugin's" reverts.
+- Dock payload: Send with auto-filled tags (not `tags_manual`) and generate toggle works; `note` / `size_chart_paste` appear when the box was used. Manual tags on the payload are what Kie and our category use, even if Stage 1 disagrees (no amber chip). Auto-filled vs Stage 1 disagreement sets an amber chip and Check lane; accepting keeps the AI category; "Keep plugin's" reverts. Empty tags: Stage 1 decides, no chip.
 - Queued Send: the import HTTP handler returns a group id without waiting for Understand/Write; a later job updates lanes. Image list after §4 is ≤ 15 and still has a hero plus one thumb per variant.

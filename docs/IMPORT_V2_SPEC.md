@@ -97,18 +97,18 @@ Upgrade path (do **not** build now; note in progress doc): if live QA shows >10%
 ## 5. Routes into the pipeline
 
 ### 5.1 Plugin (BRANDR dock), route #1
-The BRANDR extension becomes the one extension (MOAR Send stays as is, no new work). Full dock layout, category/gender rules, queued Send, shortcuts, and QoL are in `docs/IMPORT_V2_KEYWORDS_COPY.md` §8 — that file wins if this section disagrees.
+The BRANDR extension becomes the one extension (MOAR Send stays as is, no new work). Full dock layout, tag-chip rules, queued Send, shortcuts, and QoL are in `docs/IMPORT_V2_KEYWORDS_COPY.md` §8 — that file wins if this section disagrees.
 
-Visible by default: store multi-select chips; **category and gender** (auto-detect from the existing classifier, always editable; a manual pick always wins); variant multi-select (select all / invert + colour thumbnail grid); image-gen toggle and aspect chips; **Send** and **Send & next tab**. Note / size chart is collapsed. Send is queued (returns a group id immediately; badge shows in-flight count; error toast with Retry). Remember last stores, image-gen, and aspect, including **per category**. Shortcuts: Enter = Send, S = stores, G = image gen. Must work on 1688 detail pages without a reload.
+Visible by default: store multi-select chips; **tag chips** exactly like today (e.g. `[MEN][SHOES]` — always visible, never under an Override; auto-detect pre-fills when possible; optional; a manual set always wins and drives the image-prompt path and our internal category; empty tags let Stage 1 decide; amber chip only when auto-filled tags disagree with Stage 1; never sent to Shopify as product tags); variant multi-select (select all / invert + colour thumbnail grid); image-gen toggle and aspect chips; **Send** and **Send & next tab**. Note / size chart is collapsed. Send is queued (returns a group id immediately; badge shows in-flight count; error toast with Retry). Remember last stores, image-gen, and aspect, including **per category**. Shortcuts: Enter = Send, S = stores, G = image gen. Must work on 1688 detail pages without a reload.
 
-It posts to `POST /api/v2/import` (desk) or `POST /bot/v1/import` (bot). Scraped payload includes offer ID, all gallery + description image URLs, variants with supplier SKU ids, stock, cost, size table if present, plus `category`, `gender`, `category_manual`, `gender_manual`, `note`, `size_chart_paste`.
+It posts to `POST /api/v2/import` (desk) or `POST /bot/v1/import` (bot). Scraped payload includes offer ID, all gallery + description image URLs, variants with supplier SKU ids, stock, cost, size table if present, plus `tags`, `tags_manual`, `note`, `size_chart_paste`.
 
 ### 5.2 1688 Finds and AI Picks, route #2
 - **Supplier catalog scan (zero AI tokens).** New extension action "Scan suppliers": opens each vetted (approved) supplier's `offer_list_url` in a background tab one at a time (the owner's own logged-in 1688 session), reads the offer grid from the DOM (offer ID, title, thumb, price, sold count), paginates up to `SCAN_MAX_PAGES` (default 3), waits 4–8 s between pages, stops on any captcha/slider and reports it. Posts batches to `POST /api/v2/catalog`. Also a "Scan this page" button on any 1688 shop/list page.
 - New table `supplier_offers` (offer_id PK, supplier_url, title, title_en, image_url, price_cny, sold, season, department, first_seen, last_seen, status `new|queued|imported|skipped`). Already-imported offer IDs (via SKU/metafield or `intake_jobs`) are marked `imported` in code.
 - **Triage (cheap).** New offers are batched 50 titles per call to Flash-Lite: English title, department, season, `fit_score` 0–1 for each store's niche. Code then distributes the top `picks_per_week` per store into AI Picks (existing `pick_items`, `source='catalog'`), in-season first (`picks/engine.js` `seasonWindow`).
 - **T'Challa** keeps dropping JSONL into Finds (unchanged) and, weekly, may add new suppliers to the CSV. The Grok browser is a **fallback only** when a scan is blocked.
-- **Bulk add:** in Finds/AI Picks, select products → choose stores → **Import**. Agent defaults apply (supplier photos, store aspect, auto keywords, auto tags from category). Same pipeline as 5.1.
+- **Bulk add:** in Finds/AI Picks, select products → choose stores → **Import**. Agent defaults apply (supplier photos, store aspect, auto keywords; no dock tags, Stage 1 decides category). Same pipeline as 5.1.
 
 ### 5.3 Spy, route #3
 - **Rip:** take the competitor's images (through the same select/crop pipeline), variants and price (exact competitor price, existing rule), and regenerate title, description and size chart in our format and store language. Optional "Regenerate images" toggle. SKU per §3.
@@ -267,4 +267,4 @@ Every item below is specified. The section is the one to follow.
 - ✅ Lanes Ready / Check / Doubts / Failed / Done; bulk approve as Shopify drafts — §1, §7, §9
 - ✅ Never set products Active — §0 rule 4
 - ✅ Image-prompt library expanded with parent fallback; Shoes and Bags prompts pending from the owner — Auto Importer §3
-- ✅ Plugin category/gender stay visible; auto-detect default; manual wins; amber chip on AI disagreement; dock speed QoL — Auto Importer §8, §5.1
+- ✅ Plugin **tag chips** stay visible like today (e.g. `[MEN][SHOES]`); auto-detect pre-fills; optional; manual set always wins (image prompts + internal category); empty → Stage 1 decides; amber chip only on auto-filled disagreement; never sent as Shopify product tags; dock speed QoL — Auto Importer §8, §5.1
