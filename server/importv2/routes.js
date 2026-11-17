@@ -4,6 +4,7 @@
  */
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
+import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 
 export function createImportV2Router(db) {
   const router = Router();
@@ -116,6 +117,73 @@ export function createImportV2Router(db) {
     }
 
     res.json({ approved });
+  });
+
+  // ---- Doubts ----
+
+  router.get('/v2/doubts', (req, res) => {
+    const doubts = listOpenDoubts(db, {
+      store: req.query.store || undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 20,
+    });
+    res.json({ doubts: doubts.map((d) => ({ ...d })) });
+  });
+
+  router.post('/v2/doubts/:id/answer', (req, res) => {
+    try {
+      const { answer, remember = true, answered_by = 'owner' } = req.body || {};
+      const doubt = answerDoubt(db, req.params.id, { answer, remember, answered_by });
+      res.json({ doubt: { ...doubt } });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Learn rules ----
+
+  router.get('/v2/learn-rules/:store', (req, res) => {
+    const rules = listLearnRules(db, req.params.store);
+    res.json({ rules: rules.map((r) => ({ ...r })) });
+  });
+
+  router.patch('/v2/learn-rules/:id', (req, res) => {
+    try {
+      const { active } = req.body || {};
+      const rule = toggleLearnRule(db, req.params.id, active);
+      if (!rule) return res.status(404).json({ error: 'Rule not found' });
+      res.json({ rule: { ...rule } });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/v2/learn-rules/:id', (req, res) => {
+    deleteLearnRule(db, req.params.id);
+    res.json({ ok: true });
+  });
+
+  // ---- Edit events ----
+
+  router.post('/v2/edit-event', (req, res) => {
+    try {
+      const { intake_job_id, store_slug, field, before, after, edited_by } = req.body || {};
+      const id = recordEditEvent(db, { intake_job_id, store_slug, field, before, after, edited_by });
+      res.json({ id });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Variant alias learning ----
+
+  router.post('/v2/learn-alias', (req, res) => {
+    try {
+      const { store_slug, before, after } = req.body || {};
+      const id = learnVariantAlias(db, store_slug, before, after);
+      res.json({ id });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   return router;

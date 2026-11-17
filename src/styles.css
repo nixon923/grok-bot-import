@@ -1683,6 +1683,28 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-flag.hard { color: var(--lane-failed); }
 .iv2-flag.soft { color: var(--lane-check); }
 
+/* Doubts stack */
+.iv2-doubt-stack { flex: 1; display: flex; align-items: start; justify-content: center; padding: 32px 16px; }
+.iv2-doubt-card { background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 12px; padding: 24px; max-width: 440px; width: 100%; }
+.iv2-doubt-store { font-size: 11px; color: var(--soft); margin-bottom: 4px; }
+.iv2-doubt-q { font-size: 16px; font-weight: 600; margin: 0 0 16px; }
+.iv2-doubt-options { display: flex; gap: 8px; flex-wrap: wrap; }
+.iv2-doubt-btn { padding: 10px 20px; border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.06); color: var(--ink); font-size: 14px; cursor: pointer; transition: background 0.15s; }
+.iv2-doubt-btn:hover { background: rgba(255,255,255,0.12); }
+.iv2-doubt-btn:disabled { opacity: 0.5; }
+.iv2-doubt-remember { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 12px; color: var(--soft); cursor: pointer; }
+.iv2-doubt-remain { font-size: 11px; color: var(--soft); margin-top: 8px; }
+.iv2-doubts-empty { flex: 1; display: flex; align-items: start; justify-content: center; padding: 32px; }
+
+/* Learned rules */
+.iv2-rules-list { display: flex; flex-direction: column; gap: 4px; }
+.iv2-rule-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }
+.iv2-rule-toggle input { accent-color: var(--lane-ready); }
+.iv2-rule-text { flex: 1; }
+.iv2-rule-meta { color: var(--soft); font-size: 11px; white-space: nowrap; }
+.iv2-rule-del { background: none; border: none; color: var(--soft); cursor: pointer; font-size: 14px; padding: 2px 4px; }
+.iv2-rule-del:hover { color: var(--lane-failed); }
+
 @media (max-width: 860px) {
   .iv2-body.panel-open .iv2-grid { display: none; }
   .iv2-panel { width: 100%; border-left: 0; }

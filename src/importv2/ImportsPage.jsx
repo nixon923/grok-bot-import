@@ -204,8 +204,16 @@ export function ImportsPage() {
       <Banner kind="ok">{notice}</Banner>
 
       <div className={`iv2-body ${openJob ? 'panel-open' : ''}`}>
-        {/* Card grid */}
-        <div className="iv2-grid" ref={listRef}>
+        {/* Doubts lane: one-at-a-time stack */}
+        {lane === 'doubt' ? (
+          <DoubtStack store={store} onAnswered={() => {
+            const cp = store ? `?store=${store}` : '';
+            api(`/api/v2/imports/counts${cp}`).then((b) => setCounts(b.counts || {})).catch(() => {});
+          }} />
+        ) : null}
+
+        {/* Card grid (non-doubt lanes) */}
+        <div className="iv2-grid" ref={listRef} style={lane === 'doubt' ? { display: 'none' } : undefined}>
           {!jobs.length ? <p className="empty subtle">No imports in this lane.</p> : null}
           {jobs.map((job, i) => {
             const { title, price, image } = jobDisplay(job);
@@ -354,5 +362,58 @@ function V2Panel({ job, display, onClose, onPrev, onNext, index, total }) {
         </div>
       </div>
     </aside>
+  );
+}
+
+/**
+ * Doubts stack — one question at a time with big tap answers.
+ */
+function DoubtStack({ store, onAnswered }) {
+  const [doubts, setDoubts] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [remember, setRemember] = useState(true);
+
+  useEffect(() => {
+    const params = store ? `?store=${store}` : '';
+    api(`/api/v2/doubts${params}`).then((b) => setDoubts(b.doubts || [])).catch(() => {});
+  }, [store]);
+
+  const current = doubts[0];
+  if (!current) return <div className="iv2-doubts-empty"><p className="empty subtle">No open doubts.</p></div>;
+
+  const options = (() => { try { return JSON.parse(current.options_json || '[]'); } catch { return []; } })();
+
+  async function answer(text) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/doubts/${current.id}/answer`, {
+        method: 'POST',
+        body: { answer: text, remember },
+      });
+      setDoubts((d) => d.slice(1));
+      onAnswered?.();
+    } catch {}
+    setBusy(false);
+  }
+
+  return (
+    <div className="iv2-doubt-stack">
+      <div className="iv2-doubt-card">
+        <p className="iv2-doubt-store">{current.store_slug}</p>
+        <h3 className="iv2-doubt-q">{current.question}</h3>
+        <div className="iv2-doubt-options">
+          {options.map((opt) => (
+            <button key={opt} type="button" className="iv2-doubt-btn" disabled={busy} onClick={() => answer(opt)}>
+              {opt}
+            </button>
+          ))}
+        </div>
+        <label className="iv2-doubt-remember">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+          Remember this answer
+        </label>
+        <p className="iv2-doubt-remain">{doubts.length} remaining</p>
+      </div>
+    </div>
   );
 }

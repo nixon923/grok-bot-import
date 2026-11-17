@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M4 (complete)
+## Current milestone: M5 (complete)
 
 ## Milestones
 
@@ -11,7 +11,7 @@
 | M2 | Image pipeline v2 | done |
 | M3 | Unified pipeline, multi-store fan-out, copy, lanes | done |
 | M4 | Imports UI | done |
-| M5 | Doubts + learning loop | not started |
+| M5 | Doubts + learning loop | done |
 | M6 | Bot API + OpenAPI | not started |
 | M7 | BRANDR dock + catalog + triage + AI Picks | not started |
 | M8 | AI Picks, Finds, Spy, My Feeds UI | not started |
@@ -53,3 +53,9 @@
 - `POST /api/v2/review/approve`: Marks intake_jobs as done (lane=done, stage=done). Drafts only — no Shopify push yet.
 - Sidebar: "Imports" → v2 page, "Legacy Queue" → old queue. App.jsx default section changed to `imports`.
 - CSS: `/* Import v2 */` block appended to styles.css with lane colours, card grid, panel layout, mobile responsive.
+
+### M5
+- `server/importv2/learn.js`: answerDoubt (saves learn_rule when remember=true), learnVariantAlias (alias rules from renames), recordEditEvent (title/desc/seo edits), listLearnRules (store + global), toggleLearnRule, deleteLearnRule, listOpenDoubts.
+- Routes: GET /api/v2/doubts, POST /api/v2/doubts/:id/answer, GET /api/v2/learn-rules/:store, PATCH/DELETE /api/v2/learn-rules/:id, POST /api/v2/edit-event, POST /api/v2/learn-alias.
+- UI: DoubtStack component in ImportsPage (one-at-a-time, big tap answers, "Remember" checkbox). LearnedRulesSection in SettingsPage (toggle on/off, delete, shows kind/scope/hits).
+- 13 tests for doubt answering, variant aliases, edit events, learn rule CRUD, open doubt listing.
