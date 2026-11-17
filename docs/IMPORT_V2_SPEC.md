@@ -15,7 +15,7 @@
 2. **Never force-push.** No history rewrites of pushed commits.
 3. **Additive migrations.** New tables go in `server/importv2/schema.js` through `ensureImportV2Schema(db)`, called once at the end of `migrate()` in `server/db.js`. Don't drop or rename anything. `ALTER TABLE … ADD COLUMN` with a default is allowed only on `intake_jobs`, guarded by `PRAGMA table_info`, and must be idempotent.
 4. **Drafts only.** Shopify products are always created with `status: "draft"`. Never set a product Active, never publish to a channel. Add a test that fails if any new code path sends `status` other than `draft`.
-5. **Pricing stays code.** Reuse `server/pricing.js`, `server/charmPricing.js`, `server/compareTiers.js` as they are. No model ever outputs a price.
+5. **Pricing stays code.** Reuse `server/pricing.js`, `server/charmPricing.js`, `server/compareTiers.js` as they are (round-up charm sale prices ending in 4.99 or 9.99, and compare-at tiers). No model ever outputs a price.
 6. **One text call per product per store.** Copy returns **one** result (not options). Image selection is **one** vision call per product (all thumbnails in one request), cached by image hash in `vision_cache`.
 7. **No Grok Bot calls from the app.** Grok bots call *us* (Bot API, §8). The app never calls Grok.
 8. **Mock mode.** `MOAR_MODEL_MOCK=1` (existing) plus new `IMPORT_V2_MOCK=1` make every model, Kie, Shopify and 1688 call use fixtures under `test/fixtures/importv2/`. Label mock output as mock. You need no API keys. Don't ask for any.
@@ -76,7 +76,7 @@ Deterministic helpers in `server/importv2/locale.js`:
 - **Name:** first word of the title is a random gender-appropriate brand-style name, generated inside the copy call, checked in code for uniqueness against all stores' existing titles (existing `names.js` logic). Duplicate → regenerate the name only (local list fallback, no extra model call).
 - **SEO keywords drive copy.** The keyword string (e.g. `Women's Business Casual Elegant Long Sleeves Velvety Festive Dress Winter`) is filled by, in order: the user's dock input, the BRANDR keyword extractor (`1688-title-keywords.js`), or the copy call itself. Title, SEO title and description must cover its head terms; `copyRank.scoreCopy` checks overlap and lowers confidence if weak.
 - **One result.** The copy prompt asks the model to reason briefly and return one best title, one hook-first description, one SEO title. Keep `thinkingBudget` ≤ 512. Remove the multi-option path from the v2 flow (legacy endpoints may stay).
-- **SKU = 1688 offer ID.** Variant SKU = `<offerId>-<supplierSkuId>` when the supplier SKU id is known, else `<offerId>-<n>` (n = 1-based variant index). Product metafields: `moar.offer_id`, `moar.supplier_url` (`https://detail.1688.com/offer/<offerId>.html`). Spy rips with no 1688 source: `SPY-<shortDomain>-<handleHash6>`, and later get the real offer ID when a supplier is matched. Changes `sku` in `server/shopify.js` only for v2 jobs; old jobs unchanged.
+- **SKU = 1688 offer ID** (the BuckyDrop offer code). Variant SKU = `<offerId>-<supplierSkuId>` when the supplier SKU id is known, else `<offerId>-<n>` (n = 1-based variant index). Product metafields: `moar.offer_id`, `moar.supplier_url` (`https://detail.1688.com/offer/<offerId>.html`). Spy rips with no 1688 source: `SPY-<shortDomain>-<handleHash6>`, and later get the real offer ID when a supplier is matched. Changes `sku` in `server/shopify.js` only for v2 jobs; old jobs unchanged.
 - **Images by category:**
   - Clothing: selected supplier photos + (if "Generate" on) 1 Kie image per chosen variant using the chosen reference thumbnail. Optional toggle "+ detail shot": one extra Kie call that takes the first generated variant image and asks for an up-close fabric/detail shot.
   - Home/general: selected supplier photos + (if on) lifestyle shots via existing Kie prompts. GPT-image text-benefit images are **out of scope** (Phase 4, stub a disabled setting only).
@@ -88,7 +88,7 @@ Input: every image the extension or reader found — main gallery **and** descri
 1. **Fetch + dedupe** (code). Download once, store under `DATA_DIR/media`. Dedupe with a 64-bit dHash from `sharp` (resize 9×8 greyscale); Hamming ≤ 6 = duplicate, keep the larger one.
 2. **Select + classify** (one vision call per product). Send all unique images as 384px thumbnails in one Vertex request to `IMPORT_VISION_MODEL` (default `gemini-2.5-flash-lite`, fallback the existing text model). Return per image: `keep`, `drop_reason`, `type` (`model|flatlay|detail|lifestyle|packshot|size_chart|banner|collage|other`), `variant` (colour or empty), `product_box` (fractions), `text` (`none|latin|chinese`), `quality` 0–1. Plus `order` (array of image ids) and `hero_per_variant`. Cache by sha256 of the sorted image hashes. The existing per-image `modelClient` call stays for v1 jobs.
 3. **Crop** (code, `sharp`). `trim()` uniform borders first (kills white bars), then crop to the store/user aspect around `product_box` with 6% margin using the existing `server/crop.js` math. If the box can't fit the aspect without cutting the product: if the background is plain, `extend()` with the sampled edge colour (never white bars unless the background is white); otherwise mark the image `needs_extend` and drop it unless "AI extend" is on (Kie, off by default).
-4. **Order + thumbnails** (code). Hero = best front `model` or `packshot` of the first variant; then model shots, details, lifestyle, back. Every variant gets the best image of its colour as its variant image. Drops: size charts (the size chart is rebuilt as text/table), banners, collages, any Chinese text.
+4. **Order + thumbnails** (code). Hero = best front `model` or `packshot` of the first variant; then model shots, details, lifestyle, back. Every variant gets the best image of its colour as its variant image. Drops: size charts (the size chart is rebuilt as text/table), banners, collages, any Chinese text. After that, **cap the gallery at 15 images** (target 10–15; most listings need fewer than 10). Always keep the hero and each variant thumbnail first; drop the lowest-quality extras.
 5. **Generate** (Kie, optional per the dock): unchanged `kie.js`/`imagePipeline.js`, plus the detail-shot toggle.
 6. **Checks** (code) → flags: fewer than 3 kept images (hard), variant without an image (soft), all images low quality (soft), Chinese text survived (hard).
 
@@ -97,15 +97,14 @@ Upgrade path (do **not** build now; note in progress doc): if live QA shows >10%
 ## 5. Routes into the pipeline
 
 ### 5.1 Plugin (BRANDR dock), route #1
-The BRANDR extension becomes the one extension (MOAR Send stays as is, no new work). The dock gets exactly four controls, in this order:
-1. **Stores** (multi-select chips; remembers last choice).
-2. **Images:** `Use supplier photos` (default) / `Generate` + aspect chips (`1:1`, `3:4`, `4:5`; default = store's). When Generate is on: pick variants (existing variant dock) and tap the reference thumbnail per variant.
-3. **Tags** (existing tag dock).
-4. **Import** (primary). Optional collapsed "Keywords" field; empty = auto.
-It posts to `POST /api/v2/import` (desk) or `POST /bot/v1/import` (bot). Scraped payload includes offer ID, all gallery + description image URLs, variants with supplier SKU ids, stock, cost, size table if present.
+The BRANDR extension becomes the one extension (MOAR Send stays as is, no new work). Full dock layout, category/gender rules, queued Send, shortcuts, and QoL are in `docs/IMPORT_V2_KEYWORDS_COPY.md` §8 — that file wins if this section disagrees.
+
+Visible by default: store multi-select chips; **category and gender** (auto-detect from the existing classifier, always editable; a manual pick always wins); variant multi-select (select all / invert + colour thumbnail grid); image-gen toggle and aspect chips; **Send** and **Send & next tab**. Note / size chart is collapsed. Send is queued (returns a group id immediately; badge shows in-flight count; error toast with Retry). Remember last stores, image-gen, and aspect, including **per category**. Shortcuts: Enter = Send, S = stores, G = image gen. Must work on 1688 detail pages without a reload.
+
+It posts to `POST /api/v2/import` (desk) or `POST /bot/v1/import` (bot). Scraped payload includes offer ID, all gallery + description image URLs, variants with supplier SKU ids, stock, cost, size table if present, plus `category`, `gender`, `category_manual`, `gender_manual`, `note`, `size_chart_paste`.
 
 ### 5.2 1688 Finds and AI Picks, route #2
-- **Supplier catalog scan (zero AI tokens).** New extension action "Scan suppliers": opens each approved supplier's `offer_list_url` in a background tab one at a time (the owner's own logged-in 1688 session), reads the offer grid from the DOM (offer ID, title, thumb, price, sold count), paginates up to `SCAN_MAX_PAGES` (default 3), waits 4–8 s between pages, stops on any captcha/slider and reports it. Posts batches to `POST /api/v2/catalog`. Also a "Scan this page" button on any 1688 shop/list page.
+- **Supplier catalog scan (zero AI tokens).** New extension action "Scan suppliers": opens each vetted (approved) supplier's `offer_list_url` in a background tab one at a time (the owner's own logged-in 1688 session), reads the offer grid from the DOM (offer ID, title, thumb, price, sold count), paginates up to `SCAN_MAX_PAGES` (default 3), waits 4–8 s between pages, stops on any captcha/slider and reports it. Posts batches to `POST /api/v2/catalog`. Also a "Scan this page" button on any 1688 shop/list page.
 - New table `supplier_offers` (offer_id PK, supplier_url, title, title_en, image_url, price_cny, sold, season, department, first_seen, last_seen, status `new|queued|imported|skipped`). Already-imported offer IDs (via SKU/metafield or `intake_jobs`) are marked `imported` in code.
 - **Triage (cheap).** New offers are batched 50 titles per call to Flash-Lite: English title, department, season, `fit_score` 0–1 for each store's niche. Code then distributes the top `picks_per_week` per store into AI Picks (existing `pick_items`, `source='catalog'`), in-season first (`picks/engine.js` `seasonWindow`).
 - **T'Challa** keeps dropping JSONL into Finds (unchanged) and, weekly, may add new suppliers to the CSV. The Grok browser is a **fallback only** when a scan is blocked.
@@ -239,3 +238,33 @@ Save to `docs/screenshots/import-v2/`. Take **each at 390×844 and 1440×900**. 
 # IMPORT_LEARN_CRON=0 turns the weekly rule distiller off
 # SCAN_MAX_PAGES=3
 ```
+
+## 15. Requirements checklist
+
+Every item below is specified. The section is the one to follow.
+
+- ✅ Three intake routes (Chrome plugin, 1688 Finds, Spy) into one pipeline — Goal, §1, §5
+- ✅ Per-store language and shoe size system (store's country first; option label `SIZE (UK)`) — §2
+- ✅ SKU = 1688 offer code (for BuckyDrop) — §3
+- ✅ Multi-store adds share images, unique copy per store — §1, Auto Importer §4
+- ✅ Clothing: 1 generated image per variant + optional close-up; home: lifestyle shots — §3
+- ✅ Image select/crop, consistent aspect, no white borders, sort, per-variant thumbs, cap 10–15, description images allowed — §4 (gallery and description images in; cap in step 4)
+- ✅ Keyword phrase in the owner's style, house rules, past examples — Auto Importer §§2–5
+- ✅ Copy is only title, description, and SEO title — Auto Importer §4
+- ✅ No Shopify product tags — Auto Importer §6
+- ✅ Shopify taxonomy category set and verified by read-back — Auto Importer §6
+- ✅ Image order pushed and verified by read-back — Auto Importer §6
+- ✅ Teach-by-chat plus learning from edits — Auto Importer §7, §7 here
+- ✅ Bots ask only on clear doubts (daily digest; not per product) — §7, §8, Auto Importer §7
+- ✅ AI Picks (Romanoff) as their own per-store tab, purple ✦, weekly count setting — §2 `picks_per_week`, §9
+- ✅ Spy sortable by country; 3 cards per row on mobile — §9
+- ✅ My Feeds sorted newest first by default — §9
+- ✅ Imports grouped by store (store segmented control) — §9
+- ✅ Full-screen preview fixed (two-pane / pushed page, not a trapping modal) — §9
+- ✅ Same sidebar drawer on mobile, no bottom tab bar — §9
+- ✅ Pricing deterministic: round-up charm (4.99 / 9.99) and compare-at tiers — §0 rule 5
+- ✅ Finds = in-season, unimported products from vetted suppliers; bulk add to one or more stores — §5.2
+- ✅ Lanes Ready / Check / Doubts / Failed / Done; bulk approve as Shopify drafts — §1, §7, §9
+- ✅ Never set products Active — §0 rule 4
+- ✅ Image-prompt library expanded with parent fallback; Shoes and Bags prompts pending from the owner — Auto Importer §3
+- ✅ Plugin category/gender stay visible; auto-detect default; manual wins; amber chip on AI disagreement; dock speed QoL — Auto Importer §8, §5.1
