@@ -165,6 +165,7 @@ No endpoint approves into Shopify. Approval stays a human click (desk `POST /api
 - **Batch review:** grid of up to 50 cards (hero image, title, price / compare-at, store flag, small flag dot). Ready cards are pre-checked. One primary button: **Approve 50 → Shopify drafts**. Keyboard: `J/K` move, `X` toggle, `Enter` open, `A` approve selected.
 - **Product view (fixes the full-screen popup):** desktop = two-pane: list left, sticky panel right, `Esc` or × closes, `←/→` prev/next. Mobile = pushed page with a sticky top bar: `‹ Back`, `3 / 50`, Approve. Never a modal that traps the user. Images strip with drag-to-reorder, tap to drop, star = variant thumbnail.
 - **Doubts lane:** one card at a time, big tap answers, "Remember" on by default.
+- **Regenerate and brand in review:** see Auto Importer §§11–13. No extra review step before Send; Approve still creates drafts only.
 
 **AI Picks:** per-store tabs; cards with purple ✦ badge and one-line reason; bulk select → stores → Import. Settings gear (top right) = picks per week per store.
 
@@ -268,3 +269,8 @@ Every item below is specified. The section is the one to follow.
 - ✅ Never set products Active — §0 rule 4
 - ✅ Image-prompt library expanded with parent fallback; Shoes and Bags prompts pending from the owner — Auto Importer §3
 - ✅ Plugin **tag chips** stay visible like today (e.g. `[MEN][SHOES]`); auto-detect pre-fills; optional; manual set always wins (image prompts + internal category); empty → Stage 1 decides; amber chip only on auto-filled disagreement; never sent as Shopify product tags; dock speed QoL — Auto Importer §8, §5.1
+- ✅ Regenerate in review (per-field + all copy, 3–5 SQLite versions, optional hint; image regen = one Kie call) — Auto Importer §11
+- ✅ Images on the Railway volume (no Cloudinary/R2); 1600px cap; delete 3 days after a successful Shopify push — Auto Importer §12
+- ✅ No extra review step; lanes already are the review; Approve = Shopify drafts — Auto Importer §11, §9
+- ✅ Easier brand: per-store name list + one-tap picker in review (no invented name when a pool exists) — Auto Importer §13
+
