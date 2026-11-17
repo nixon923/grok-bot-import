@@ -80,7 +80,7 @@ Deterministic helpers in `server/importv2/locale.js`:
 - **SKU = 1688 offer ID** (the BuckyDrop offer code). Variant SKU = `<offerId>-<supplierSkuId>` when the supplier SKU id is known, else `<offerId>-<n>` (n = 1-based variant index). Product metafields: `moar.offer_id`, `moar.supplier_url` (`https://detail.1688.com/offer/<offerId>.html`). Spy rips with no 1688 source: `SPY-<shortDomain>-<handleHash6>`, and later get the real offer ID when a supplier is matched. Changes `sku` in `server/shopify.js` only for v2 jobs; old jobs unchanged.
 - **Images by category:**
   - Clothing: selected supplier photos + (if "Generate" on) 1 Kie image per chosen variant using the chosen reference thumbnail. Optional toggle "+ detail shot": one extra Kie call that takes the first generated variant image and asks for an up-close fabric/detail shot.
-  - Home/generic (lighting, garden lights, toys, kitchen, decor, pets, etc.): selected supplier photos + (if Generate is on) lifestyle scene shots (product in context, not on-model). Default 3 lifestyle + kept supplier details. See `docs/IMPORT_V2_PROMPTS_PLUGIN.md` §2.
+  - Home/generic (lighting, garden lights, toys, kitchen, decor, pets, etc.): selected supplier photos + (if Generate is on) lifestyle scene shots (product in context, not on-model). Default **1** lifestyle shot (configurable `lifestyle_count`) + kept supplier details. See `docs/IMPORT_V2_PROMPTS_PLUGIN.md` §2.
 
 ## 4. Image pipeline v2 (`server/importv2/images.js`)
 
@@ -249,7 +249,7 @@ Every item below is specified. The section is the one to follow.
 - ✅ Per-store language and shoe size system (store's country first; option label `SIZE (UK)`) — §2
 - ✅ SKU = 1688 offer code (for BuckyDrop) — §3
 - ✅ Multi-store adds share images, unique copy per store — §1, Auto Importer §4
-- ✅ Clothing: 1 generated image per variant + optional close-up; home: lifestyle shots — §3
+- ✅ Clothing: 1 generated image per variant + optional close-up; home/generic: 1 lifestyle shot by default (configurable) + supplier details — §3
 - ✅ Image select/crop, consistent aspect, no white borders, sort, per-variant thumbs, cap 10–15, description images allowed — §4 (gallery and description images in; cap in step 4)
 - ✅ Keyword phrase in the owner's style, house rules, past examples — Auto Importer §§2–5
 - ✅ Copy is only title, description, and SEO title — Auto Importer §4
@@ -276,6 +276,9 @@ Every item below is specified. The section is the one to follow.
 - ✅ Brand names: built-in unique random names, no curated lists; Brand page merged into Prompts; Shuffle in review — Prompts/plugin §1, Auto Importer §13
 - ✅ Description tones (Witty, Luxury, Persuasive, Emotional, Craftsmanship, Style, Comfort): one best full description + 3 hooks; tap/force expands in one Lite call; learn picks per category — Auto Importer §14
 - ✅ Prompts page: tag tree with parent fallback, per-store overrides, scene presets, preview, version history — Prompts/plugin §2
-- ✅ Home/generic lifestyle generation (Stage 1 decides when tags are empty; 3 lifestyle + supplier details) — Prompts/plugin §2, §3 of the SPEC
+- ✅ Home/generic lifestyle generation (Stage 1 decides when tags are empty; default 1 lifestyle + supplier details, count configurable) — Prompts/plugin §2, §3 of the SPEC
 - ✅ Compact 360 px plugin dock (tags → scene thumbs → variants → stores, unique copy, shared images default, optional unique images) — Prompts/plugin §3, §5.1
 - ✅ Scale plan for 500+/week (worker/Kie/sharp caps, Shopify points + 50k-variant/day-1000 rule, idempotent SKU, auto-retry, digest, Spy price flag) — Prompts/plugin §4–5
+- ✅ Multiple Gemini and Kie API keys: secret pool, round-robin, per-key tracking, 429/quota failover + cooldown; Kie concurrency `3 ×` keys; never log keys — Prompts/plugin §4
+- ✅ Shopify uploads: one sequential queue per store (stores in parallel), cost-aware throttle/backoff, idempotent retry — Prompts/plugin §4
+- ✅ Prompts seed only the existing 5 paths plus parent fallback; the owner adds the rest later in the Prompts page — Prompts/plugin §2

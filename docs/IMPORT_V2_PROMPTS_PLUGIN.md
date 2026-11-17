@@ -18,7 +18,7 @@ A built-in bank in `server/names.js` (women / men / unisex / home, westernized, 
 
 **New Prompts page** (one screen, compact dark, replaces Brand + Prompts nav with **Prompts** only):
 
-- **Left: a tree of tags** — Gender or department → category, using the same ~40 ids as Auto Importer §3, plus a **Home / Generic** branch: lighting, garden lights, toys, kitchen, decor, pets, and a catch-all. Click a node to edit its prompt. Unseeded children inherit the parent (`WOMEN>SHOES>HEELS` → `WOMEN>SHOES` → `WOMEN>CLOTHING`). `resolveForCandidate` must implement that fallback and never throw.
+- **Left: a tree of tags** — Gender or department → category, using the same ~40 ids as Auto Importer §3, plus a **Home / Generic** branch: lighting, garden lights, toys, kitchen, decor, pets, and a catch-all. Click a node to edit its prompt. **Seed only the existing five paths** (`WOMEN>CLOTHING`, `WOMEN>BOTTOM`, `MEN>CLOTHING`, `MEN>BOTTOM`, `MISC>ALL`) plus the parent-fallback behaviour. The owner will add Shoes, Bags, Home/generic, and other prompts later in this page. Unseeded children inherit the parent (`WOMEN>SHOES>HEELS` → `WOMEN>SHOES` → `WOMEN>CLOTHING`). `resolveForCandidate` must implement that fallback and never throw.
 - **Center: the prompt** — edit the base text (`[SIZE]`, `[BACKGROUND]`, `[PRODUCT]` slots). Buttons: Save, Duplicate (to a sibling tag), Preview (one optional Kie call with a stored test image or a pasted URL). Version history: last 10 saves in SQLite (`prompt_versions`), one-tap restore.
 - **Background / scene presets** for the selected tag, as a row of small thumbnails (or a labelled swatch if no thumb yet) plus the scene text. Seed studio grey, street, cozy interior, garden at dusk, and keep existing ones. The owner can add, edit, duplicate. The Chrome dock shows these as the post-tag preset picker.
 - **Per-store overrides:** a store chip row at the top of the editor. "Default" is the shared library; picking a store shows/edits that store's override (existing `brand_prompt_overrides`, including a different background set). Empty override = inherit default.
@@ -26,7 +26,7 @@ A built-in bank in `server/names.js` (women / men / unisex / home, westernized, 
 **Apparel vs generic (Stage 1 decides when dock tags are empty).**
 
 - **Apparel / shoes / bags:** as already specified — selected supplier photos, and if Generate is on, 1 Kie image per chosen variant (plus optional detail shot) using the tag's prompt + the backgrounds picked in the dock.
-- **Home / generic** (lighting, garden lights, toys, kitchen, decor, pets, etc.): do not generate on-model or per-variant fashion shots. Generate **lifestyle scenes**: the product, unchanged, placed in a real-use setting from the tag's presets (e.g. a lamp on a bedside table at dusk). Default count: **3 lifestyle shots + kept supplier detail / packshot images**. Store setting `lifestyle_count` (default 3). Supplier images still go through select/crop/sort.
+- **Home / generic** (lighting, garden lights, toys, kitchen, decor, pets, etc.): do not generate on-model or per-variant fashion shots. Generate **lifestyle scenes**: the product, unchanged, placed in a real-use setting from the tag's presets (e.g. a lamp on a bedside table at dusk). Default count: **1 lifestyle shot + kept supplier detail / packshot images**. Store setting `lifestyle_count` (default **1**, configurable). Supplier images still go through select/crop/sort.
 
 ---
 
@@ -76,11 +76,13 @@ All three routes already share one pipeline. **500 products/week is achievable**
 | Knob | Default | Notes |
 | --- | --- | --- |
 | `INTAKE_CONCURRENCY` | 6 (cap 8) | Whole-job parallelism |
-| `KIE_CONCURRENCY` | 3 | Global semaphore around `kie.generateImage` |
+| `KIE_CONCURRENCY` | `3 ×` number of healthy Kie keys (cap configurable, default cap 12) | Global semaphore around `kie.generateImage` |
 | `SHARP_CONCURRENCY` | 2 | Resize/crop only; long edge 1600 |
-| Shopify media | 4 uploads in flight, batch ≤ 8 files | Retry 429 / cost-throttle; respect `extensions.cost.throttleStatus` |
-| Gemini | existing keys; backoff on 429 | Paid Flash/Lite RPM is thousands; not the limiter at this volume |
+| Shopify media | **1 in flight per store**; stores may run in parallel | Sequential upload queue per store; cost-aware throttle + backoff; retries are idempotent |
+| Gemini / Kie keys | pool, see below | Round-robin, failover, cooldown |
 | Auto-retry | 3 attempts, 15s × 2^n backoff | Failed lane; digest lists leftovers |
+
+**API key pools.** Settings (and env) accept **several Gemini keys and several Kie keys**. Store them as secrets / encrypted settings; never print or log the values (mask in the UI, show only last 4). A key pool does **round-robin** across healthy keys, tracks per-key rate and errors, **fails over** automatically on a 429 or quota error, and puts that key on a **cooldown** before retrying it. Kie concurrency scales as `3 ×` healthy Kie keys (configurable cap). Gemini calls use the same pool pattern. Never log keys.
 
 **Idempotency:** before create, look up `moar.offer_id` (SKU = 1688 offer code) **on that store**. Same offer may exist on another store (unique copy). Spy rips use the Spy SKU rule. Re-Send of the same offer+store updates or no-ops, never a second draft.
 
@@ -90,7 +92,7 @@ All three routes already share one pipeline. **500 products/week is achievable**
 
 **Railway:** one replica in `iad`, usage-priced (no fixed CPU/RAM cap in the service config). Sharp + 2 concurrent crops is safe; do not raise `SHARP_CONCURRENCY` without watching RSS. Live-resize the volume to 5 GB if used space >70% ($0.15/GB used).
 
-**What breaks first:** **Kie throughput** once Generate is on. At ~20s/image and `KIE_CONCURRENCY=3`, about **540 images/hour**. 500 apparel products/week with 4 variants + optional detail ≈ 2,000–2,500 images → **4–5 hours of generate time**, which fits a week but not a same-day burst of 500 with Generate. Without Generate (supplier photos only), the limiter is Shopify media upload on Approve, then humans in Check/Doubts. The 500 MB volume is next if cleanup is skipped. **SQLite is later:** fine at 500 and at 2,000/week on one process; move to **Postgres** only if you need a second replica, or if WAL lock errors show up under a higher worker count.
+**What breaks first:** **Kie throughput** once Generate is on. At ~20s/image and `KIE_CONCURRENCY=3` (one key), about **540 images/hour**; more keys raise that roughly linearly (`3 ×` keys). 500 apparel products/week with 4 variants + optional detail ≈ 2,000–2,500 images → **4–5 hours of generate time with one key**, which fits a week but not a same-day burst of 500 with Generate. Without Generate (supplier photos only), the limiter is Shopify media upload on Approve (one queue per store), then humans in Check/Doubts. The 500 MB volume is next if cleanup is skipped. **SQLite is later:** fine at 500 and at 2,000/week on one process; move to **Postgres** only if you need a second replica, or if WAL lock errors show up under a higher worker count.
 
 **Per-week cost, 500 products, one store (estimate, Nov 2026):** Gemini Understand+Write+select ≈ $0.005–$0.008 each → **about $3–$4 / week** (two stores, unique copy, ~$4–$5). Railway Pro $20/month is about $5/week plus a little CPU for sharp — **about $8–$12 / week excluding Kie**. Kie is billed per credit (`$0.005/credit` in code) and **will dominate if Generate is on**; typical credits per image are not hardcoded, so treat Kie as unknown until live `cost.usd` is logged.
 
