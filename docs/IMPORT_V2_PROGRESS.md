@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M3 (complete)
+## Current milestone: M4 (complete)
 
 ## Milestones
 
@@ -10,7 +10,7 @@
 | M1 | Store rules, locale.js, v2 SKU/metafields | done |
 | M2 | Image pipeline v2 | done |
 | M3 | Unified pipeline, multi-store fan-out, copy, lanes | done |
-| M4 | Imports UI | not started |
+| M4 | Imports UI | done |
 | M5 | Doubts + learning loop | not started |
 | M6 | Bot API + OpenAPI | not started |
 | M7 | BRANDR dock + catalog + triage + AI Picks | not started |
@@ -47,3 +47,9 @@
 - `server/importv2/pipeline.js`: createImportGroup (one source → N stores, dedup by url_key+store). processV2Job (copy → confidence → lane → doubts → DB). listV2Jobs, laneCountsV2.
 - `server/importv2/routes.js`: POST /api/v2/import, GET /api/v2/imports, GET /api/v2/imports/counts.
 - 32 tests covering confidence, lanes, doubts, copy prompt/parse/stub, pipeline integration, multi-store fan-out, dedup.
+
+### M4
+- `src/importv2/ImportsPage.jsx`: Store segmented control (All + per-store), lane chips with counts (Ready/Check/Doubts/Failed/Done), 50-card batch grid with hero image + title + price + store. Two-pane product view on desktop (sticky panel right), pushed page on mobile with Back + position counter + ←/→ nav. Keyboard: J/K move, X toggle, Enter open, A approve, Esc close. Ready cards pre-checked.
+- `POST /api/v2/review/approve`: Marks intake_jobs as done (lane=done, stage=done). Drafts only — no Shopify push yet.
+- Sidebar: "Imports" → v2 page, "Legacy Queue" → old queue. App.jsx default section changed to `imports`.
+- CSS: `/* Import v2 */` block appended to styles.css with lane colours, card grid, panel layout, mobile responsive.

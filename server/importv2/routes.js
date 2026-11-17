@@ -96,5 +96,27 @@ export function createImportV2Router(db) {
     res.json({ counts });
   });
 
+  // ---- Review / Approve ----
+
+  router.post('/v2/review/approve', (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length) {
+      return res.status(400).json({ error: 'ids array required' });
+    }
+
+    const stamp = new Date().toISOString();
+    let approved = 0;
+    for (const id of ids) {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(id);
+      if (!job || job.stage === 'done') continue;
+      db.prepare(`
+        UPDATE intake_jobs SET lane = 'done', stage = 'done', updated_at = ? WHERE id = ?
+      `).run(stamp, id);
+      approved++;
+    }
+
+    res.json({ approved });
+  });
+
   return router;
 }
