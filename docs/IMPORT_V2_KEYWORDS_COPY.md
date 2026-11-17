@@ -1,129 +1,165 @@
-# Import v2: keywords and listing copy
+# Auto Importer: understand → write → push
 
-**For:** Claude Code, on the `import-v2` branch. Additive to `docs/IMPORT_V2_SPEC.md` — where they differ, this file wins.
-**Do not** change Product-Import-Employee-v2. Legacy `generateCopy` / listing+SEO prompts may stay for old jobs.
+**For:** Claude Code, on the `import-v2` branch. Additive to `docs/IMPORT_V2_SPEC.md` — where they differ, this file wins (including §5.1 dock controls).
+**Do not** change Product-Import-Employee-v2. Legacy job/intake copy paths may stay for old jobs.
 
----
-
-## 1. What the app does today (main, live)
-
-Two paths, both in `server/copy.js`:
-
-**A. Desk jobs (`generateCopy`, called from `server/jobs.js`).** Default model `gemini-2.5-flash` (`server/settings.js`). Prompts are `COPY_PROMPT_DEFAULTS` in `server/pipelinePrompts.js` (Listing + SEO title), filled by `buildCopyPrompt`. **No image is attached** (`callModel` is invoked without `image`), even though the prompts say images are attached. `MATERIAL` is always `''`; the model gets `candidate.keyword_title` (owner-written phrase) plus `variant_map`, not a 1688 attribute list. The listing call asks for **6** product titles, **6** labelled descriptions (Witty, Luxury, Persuasive, Emotional, Craftsmanship, Comfort), and **6** SEO titles plus `seo_best_index`. Code (`listingToCopy`) keeps the first title and that SEO pick; `seo_description` is a 155-character clip of the body, not a written meta. Then a **second** SEO call returns **3** candidates; `seoSimpleTitle` keeps `recommended_candidate_id`. `jobs.js` repeats this up to `store.copy_candidates` times (default **3**, max 5) and `pickBestCopy` (`server/copyRank.js`) scores them. The owner can pin a runner-up in `src/ImagePanel.jsx`. Language: prompt says `Write {{LANGUAGE}}`; stubs also run `applyMarketLanguage` (`server/markets.js` — US/UK vocab, a few DE strings).
-
-**B. Intake (`generateIntakeCopy`, `server/intake/run.js`).** **One** Flash call, **one** result, **one** image (first scraped photo, shrunk, via `intakeImage`). Returns title, hook, bullets, `seo_title`, invented `brand_name`, tags, `keywords[]`, internal `category_path`, `confidence`. Few-shot examples from `intakeExamples`. No keyword phrase, no written SEO meta, no house rules.
-
-**Shopify push today (`server/shopify.js`, REST Admin `2024-10`).** Title / body / `product_type` (plain `"Apparel"` or `"Home"`, not the standard taxonomy) go on `POST /products.json`. SEO title and meta are written as metafields `global.title_tag` and `global.description_tag`. A 422 retries **without metafields**, so SEO is often dropped. No `category` GID is set. Intake `category_path` is our path (`WOMEN>CLOTHING`), never Shopify's taxonomy. `moar.supplier_url` / `moar.candidate_id` metafields stay.
+The owner lands on a 1688 listing, picks variants, optionally turns on image generation, optionally pastes a size chart or a short note, and hits **Send**. Everything else is automatic. The frontend stays simple; the backend does the work. Teaching is a chat box, not a form.
 
 ---
 
-## 2. Decided v2 copy call (one Flash call, one image, one result)
+## 0. Why a prescreen exists
 
-One `gemini-2.5-flash` call per import group for the **English master**. `thinkingBudget` ≤ 512. No second "is it Quilted?" call — evidence is in this call.
+Suppliers rarely use Western feature words such as "Quilted". The Chrome dock's title-tag classifier (`extension-brandr/1688-product-classifier.js`) is often wrong, and those tags currently pick the image-generation prompt via `candidate.category_path` → `resolveForCandidate` (`server/promptLibrary.js`). The owner should not have to set `[MEN][SHOES]`. Stage 1 looks at photos and works out gender, category, features, keyword phrase, variant names, and the size chart. Manual tags become an optional Override only.
+
+---
+
+## 1. Pipeline (one hired importer)
+
+```
+Send → Read → Image select/crop/order (SPEC §4) → Understand (Flash, 1 call)
+     → Write (Lite, 1 call per group) → [optional Kie, using Understand's category]
+     → Price (code) → Lanes → Batch review → Shopify draft
+     → productUpdate category + seo.title → read back → reorder/verify images
+```
+
+Image *selection* (SPEC §4) runs first so Understand gets a real hero and a real detail shot. Optional Kie generation moves to **after** Understand, because the prompt path must come from Stage 1's category, not from dock tags. This amends the SPEC picture only when Generate is on.
+
+---
+
+## 2. Stage 1 — Understand (`gemini-2.5-flash`, one call)
 
 **Input**
 
-- **One** image only: the prepared hero / main image (shrunk, ~768px is enough). Do not send the gallery. (The separate image-select vision call in `IMPORT_V2_SPEC.md` §4 still sees all thumbnails; this copy call does not.)
-- Translated supplier title and attribute/feature list from the 1688 (or spy) payload (`materialAttrs` in `extension-brandr/agentPayload.js`, plus specs). Translate attributes in code before the call. If attributes are missing, say so explicitly.
-- Store market, language, gender/department, internal category, variant summary (and whether colour is a single variant or an option).
-- House rules + optional priority-words list for that store-group (§3).
-- Last 3 approved listings for this store + category, as examples (§5).
-- Dock keyword phrase only if the owner typed one; otherwise the model writes it.
+- Two shrunk images: the §4 hero, plus the best `detail` (if none, a second clear product shot). If there is no pasted or supplier-text size chart, and §4 marked a `size_chart` image, attach that as a third image in the **same** call.
+- Translated supplier title and attributes (`materialAttrs` in `extension-brandr/agentPayload.js`, plus specs). Translate in code first. If attributes are thin, say so — do not pretend they are complete.
+- Selected variant names, store size system, house rules, optional owner note / pasted size chart.
+- Three nearest examples from the examples bank for the same category (title, keyword phrase or SEO title, our category).
 
-**Output (JSON, one object — no options, no `seo_best_index`, no candidate lists)**
+**Output (one JSON object)**
 
-```
-keyword_phrase, title, description, seo_title, seo_description,
-verified_features[], confidence, brand_name
-```
-
-- `keyword_phrase` matches the owner's style, e.g. `Women's Elegant Winter Fleeced Line Water-Resistant Hooded Quilted Puffer Jacket`. This is the phrase; `title` is the branded storefront name (existing `names.js` uniqueness still applies).
-- `description` is hook-first, then short body + bullets, same shape as today's intake (convert to `description_html` in code).
-- `seo_title` / `seo_description` are written fields (meta is not a clip of the body). Keep current length instincts: SEO title roughly 70–110 characters, leave room if Simprosys will append colour/size; meta ≤ 155.
-- `verified_features` is the only allowed feature list. A feature may appear in the phrase, title, description, or SEO **only if** it is visible in the hero image **or** stated in the supplier attributes. Never add Quilted, Waterproof, fleece lining, leather type, etc. without that support. If the image and the attributes disagree on product type, follow the image and lower confidence.
-- `confidence` 0–1. Code may lower it further (weak phrase overlap, missing attributes, unverified tokens found in the copy). `< 0.6` or any unverified feature → **Doubts** lane.
-
-Map into existing job fields: `chosen_title`, `description_html`, `seo_title`, `seo_description`, `brand_name`, plus new `keyword_phrase`, `verified_features`, `confidence`. **Tags** stay code (`tagsFrom`). **Internal category** stays ours for the taxonomy lookup (§6) — Gemini does not output a Shopify category.
-
-**Removed from the v2 path only** (legacy endpoints may still return them): 6 title / 6 description / 6 SEO-title options, the second SEO call and its 3 candidates, `copy_candidates` alternative loops, `pickBestCopy` as the chooser, `brand_suggestions`, intake `category_path` as a model-written Shopify category, and `global.title_tag` / `global.description_tag` metafields as the SEO write.
+- `gender` (`women|men|kids|unisex`), `department`, `category` — `category` must be one value from our fixed list (~40, below). This list drives the image-prompt path and the Shopify taxonomy lookup. A dock Override, if present, wins.
+- `features[]`: `{ name, evidence: "image"|"text"|"inferred", confidence }`. Inferred features (e.g. Quilted) are allowed only when visually clear in the attached photos, and must be flagged `inferred`. If confidence on an inferred feature is < 0.6, drop it from copy or send the field to Doubts.
+- `keyword_phrase` in the owner's style, e.g. `Women's Elegant Winter Fleeced Line Water-Resistant Hooded Quilted Puffer Jacket`.
+- `variants[]`: cleaned English colour and size names (normalize "army green" → a house-rule colour, sizes into the store's system). Code then applies `server/importv2/locale.js`.
+- `size_chart`: rows from the pasted text, from supplier text/HTML table, or read from a size-chart image. `size_chart_missing: true` if none.
+- `confidence` 0–1, and at most **two** doubt questions (one-tap answers). Fields or overall confidence < 0.6 → Doubts lane.
 
 ---
 
-## 3. House rules (not the 1,000-row keyword sheet)
+## 3. Our category list and image prompts
 
-One editable text block **per store-group** in Settings (several stores can share a group, e.g. Adler). Optional "priority words" list (100–200 terms the owner actually wants to rank for). Both are sent on every copy call. The full Google Sheet stays a research tool and is not imported.
+Keep a single table in `server/importv2/categories.js` (~40 values). Seed from the extension taxonomy plus the gaps the stores actually sell (outerwear, skirts, home). Each row: `id`, `label`, `gender`, `department`, `image_prompt_path`, `shopify_taxonomy_gid`.
 
-Seed: `server/importv2/houseRules.seed.md` (create it with the text below; owner can edit in Settings after).
+Suggested ids (Claude may tidy names, not the count much):
 
-```
-Writing style: Women's/Men's (or Kids'/Unisex) first, then a style word (Elegant, Casual, …),
-then true features, then season/occasion when it fits, then the product type.
-Add a colour word only when the product has a single colour (no colour option).
-Materials: women's leather-look → "Vegan Leather"; men's leather-look → "Man-made Leather";
-real leather → "Cowhide Leather". Use only materials shoppers know.
-Never claim Quilted, Waterproof (vs Water-Resistant), fleece, hood, lining, or similar
-unless it is in verified_features. Prefer priority words when they are true for this product.
-If nothing on the priority list fits (unique product), describe what is visible / stated.
-No promo words, no luxury filler, no other brand's trademarks.
-```
+- Women: dresses, tops, outerwear, bottoms, skirts, swimwear, heels, sandals, flats, sneakers, boots, loafers, bags-shoulder, bags-tote, bags-crossbody, bags-backpack, bags-clutch, jewellery, belts, hats, scarves
+- Men: tops, bottoms, outerwear, sneakers, loafers, formal, boots, sandals, bags, belts, watches, wallets, hats
+- Kids: shoes, tops, bottoms
+- Home: cushions, throws, decor
+- Fallback: unisex-other
 
-Priority words start empty (or a short owner paste). Do not build a keyword-library UI now.
+**Image prompts today are a blocker.** `IMAGE_LIBRARY_SEED` (`server/imageLibrarySeed.js`) only has five paths: `WOMEN>CLOTHING`, `WOMEN>BOTTOM`, `MEN>CLOTHING`, `MEN>BOTTOM`, `MISC>ALL`. `resolveForCandidate` requires an exact path and has no parent fallback, so `WOMEN>SHOES` already fails. Expand the library so each of the ~40 ids maps to a path. If a specific prompt is not written yet, fall back to a parent path (e.g. `WOMEN>SHOES>HEELS` → `WOMEN>SHOES` → `WOMEN>CLOTHING`) and never block generation. New paths can start by inheriting the parent `base_prompt`.
+
+Look up real Shopify taxonomy GIDs (`gid://shopify/TaxonomyCategory/…`) from the official taxonomy when filling the table.
 
 ---
 
-## 4. Translation (English is the master)
+## 4. Stage 2 — Write (`gemini-2.5-flash-lite`, one result, no options)
 
-English copy is always produced first in the Flash+image call.
+**Use Flash-Lite by default.** Stage 1 already did the visual work and produced verified features, the keyword phrase, and the category. Writing a title, description, and SEO title from that brief is a text job. Lite is 3× cheaper on input and 6× cheaper on output than Flash, and examples plus a code validator are the quality gate. Retry once on Flash only if Lite fails validation (length, unverified feature word, missing SEO title).
 
-- **Single store, language is English:** that master is the listing. US vs UK vocabulary is applied in code (`server/markets.js`); if the group has both a US and a UK store, the extra English rewrite is unique per store (see below).
-- **Single store, language is not English:** write the English master **and** that language in the **same** Flash call (image sent once, no second round-trip).
-- **Multi-store add of the same product:** one English master (Flash+image). Then **one** `gemini-2.5-flash-lite` text-only call writes unique copy for every remaining store (translate + localize keyword phrase, title, description, SEO, priority-word equivalents — not a separate sheet, and not a word-for-word paste). UK/en-GB is a unique English rewrite with UK vocab, not a new language.
+**Output only:** `title` (branded storefront name; existing `names.js` uniqueness still applies), `description` (hook-first, then short body + bullets → `description_html` in code), `seo_title`. **No SEO meta description. No options. No category from this call.**
 
-**Why this is cheaper:** Flash is $0.30 / $2.50 per 1M tokens; Flash-Lite is $0.10 / $0.40 (Google AI Studio paid tier, Nov 2026). Re-running Flash+image per store would re-pay for the image and the expensive model. A batched Lite text pass is several times cheaper and still unique per store. A lone non-English store stays on one Flash call so we don't add latency for a few tenths of a tenth of a cent.
+English is the master, produced in the Lite call (or in the same call as the store language when the only target is non-English). Unique copy per store on multi-store adds: one Lite call writes all remaining stores (UK is a unique English rewrite with `server/markets.js` vocab, not a new language). Keyword-phrase language equivalents are produced here, not a separate sheet.
 
-This amends SPEC rule 6 ("one text call per product per store"): the master is one Flash call per group; extra stores share one Lite call.
+House rules (editable per store-group in Settings) plus optional priority words (100–200) ride along, same idea as before (Vegan Leather / Man-made Leather / Cowhide Leather, colour only for a single variant, season/occasion when true). Seed in `server/importv2/houseRules.seed.md`.
 
----
-
-## 5. Learning
-
-Save a before/after `edit_events` row on every owner (or bot) edit of `keyword_phrase`, `title`, `seo_title`, `seo_description`, or description. Weekly (Sunday), one Flash-Lite call per store-group reads the week's edits and proposes ≤ 8 short house-rule additions. Settings shows them for one-tap Accept / Reject (same idea as SPEC §7 `learn_rules`). Inject the last 3 approved listings for that store + category as few-shot examples on the next copy call.
+Map into existing fields: `chosen_title`, `description_html`, `seo_title`, `brand_name`, `keyword_phrase`, `verified_features`, `confidence`. **Do not** generate Shopify product tags. Drop `global.title_tag` / `global.description_tag`. Internal category is Stage 1's `category`, never a model-written Shopify GID.
 
 ---
 
-## 6. Shopify category and SEO (not Gemini, not metafields)
+## 5. Examples bank
 
-Gemini does **not** pick the standard product category. After the draft product exists, set it with Admin GraphQL (use API **2025-01 or later**, `ProductUpdateInput`, argument name `product` — today's code is still REST `2024-10`):
+One-time (and later on demand) import from each connected store: Admin GraphQL of existing products → `example_listings` (`store_slug`, `title`, `seo_title`, `keyword_phrase` if we have one, `category` mapped from Shopify's taxonomy or `productType`, `status`). Old listings often have no keyword phrase — use `seo.title` as the style example. Stage 1 receives the 3 nearest in the same category. After each approved v2 push, append the new listing.
+
+---
+
+## 6. Shopify push — category, SEO title, images, no tags
+
+Use Admin GraphQL **2025-01 or later** (`ProductUpdateInput`, argument `product`). Today's `server/shopify.js` is REST + GraphQL `2024-10`, always sets `tags`, writes SEO as metafields, and on HTTP 422 retries **without metafields** (SEO is often dropped). Category GID is never set. `productCreateMedia` does not set position and does not read media back.
+
+For v2 jobs, after the draft exists:
 
 ```
-mutation ($id: ID!, $category: ID, $seo: SEOInput) {
-  productUpdate(product: { id: $id, category: $category, seo: $seo }) {
-    product { id category { id name } seo { title description } }
-    userErrors { field message }
-  }
+productUpdate(product: { id, category, seo: { title } }) {
+  product { id category { id name } seo { title } media(first: 30) { nodes { id alt } } }
+  userErrors { field message }
 }
 ```
 
-`category` is a Taxonomy Category GID (`gid://shopify/TaxonomyCategory/…`). Map our internal department + category with a small table in `server/importv2/taxonomyMap.js` (jackets, dresses, bags, shoes, home, …). If there is no mapping, **omit** `category` and leave Shopify's auto-suggestion. Do not fail the push. `product_type` may stay a merchandising string (`Apparel`, `Home`).
+Then **read back** (a follow-up query is fine). Compare `category.id` to the mapped GID and `seo.title` to ours. On mismatch or error: retry once, then show a **red flag** on the item (Failed or Doubts) with the Shopify error. Never silent. Never leave Shopify's auto-suggestion as the success path. If the lookup table has no GID for this category, that is also a red flag, not a skip.
 
-`seo { title, description }` is the official field (`SEOInput`). **Do not** write `global.title_tag` / `global.description_tag` on v2 jobs. Keep `moar.*` metafields. Draft status only, as in the main spec.
+**Images:** attach in the SPEC §4 order (`productCreateMedia` in that order). Query `media` back. If order differs, call `productReorderMedia`, read back again, red-flag if still wrong.
 
-Verified: `ProductUpdateInput.category` is `ID` and `ProductUpdateInput.seo` is `SEOInput` (`title`, `description`) in current Admin GraphQL. `productSet` also accepts both; prefer `productUpdate` when the product id is already known.
-
----
-
-## 7. Cost (estimate, paid Gemini 2.5, Nov 2026)
-
-Figures are approximate. One English master (≈4k input tokens including one image, ≈800 output) on Flash: **about $0.003–$0.005 per product**. Extra stores on one Lite call: **about $0.0004–$0.001 each**. Weekly learn and a 50-title triage batch are Lite pennies. 100 products × 2 stores is still well under $1 of Gemini, paid to Google, not Railway.
+**Do not** send Shopify `tags` on v2 products (`tags` must be omitted or an empty array). Do not write `global.title_tag` / `global.description_tag`. Keep `moar.*` metafields. `product_type` may stay a merchandising string. Drafts only.
 
 ---
 
-## 8. Acceptance tests (`test/iv2-copy-keywords.test.js` and a Shopify fixture)
+## 7. Teaching by chat, not by forms
 
-- Prompt builder sends exactly one image part and includes translated attributes, house rules, and 0–3 examples; `MATERIAL` / attributes are not empty when the payload had them.
-- Fixture: attributes say "hooded, water-resistant", image caption has no quilted stitch → output must not contain Quilted; unverified tokens in a stubbed model response are stripped or the item is laned Doubts.
-- `confidence` 0.4 → Doubts; 0.9 with no flags → Ready (with the other SPEC checks).
-- JSON parse yields one title / one description / one SEO title / one meta / one phrase — no arrays of options.
-- One store `de`: English + German in the same Flash call (mock). Two stores `en` + `de`: one Flash master, one Lite unique-copy call; German keyword phrase is present and not the raw English string.
-- `buildProductPayload` / v2 push: GraphQL variables include `seo.title` and `seo.description`; no `global.title_tag`. Mapped jacket → a `gid://shopify/TaxonomyCategory/…`; unknown category omits `category` and still creates a draft. Status is `draft`.
-- Edit of a phrase writes `edit_events` before/after; weekly job posts proposed rules and Accept persists them into the store-group house rules.
+A small **Teach** panel on the product view (and a short shop-wide box in Settings). Backend: `gemini-2.5-flash-lite`. The owner types naturally ("men's fake leather = Man-made Leather", "this was a dress, not a skirt"). The model proposes a house rule, a category correction, or a variant alias; the UI shows a **confirm chip** (Accept / Edit / Dismiss). Accept writes `learn_rules` + `edit_events` and, if it is a correction on this product, reapplies Stage 2 or the category push.
+
+Also: every edit of phrase / title / SEO title / description / category / variants writes before/after `edit_events`. Weekly, one Lite call per store-group proposes ≤ 8 rule additions for Accept / Reject in Settings (SPEC §7). Last 3 approved listings for that store + category stay in the prompt.
+
+**Grok Bot is not called per product.** Once a day, a short digest of Failed + open Doubts goes to the Bot API for Tony/Quentin. No other Grok usage in this pipeline.
+
+---
+
+## 8. Extension dock (front-end simplicity)
+
+Amend SPEC §5.1. Visible controls, in order:
+
+1. Stores (multi-select, remember last).
+2. Variants (existing picker).
+3. Image generation toggle (existing), with aspect chips and per-variant reference thumbs only when it is on.
+4. Optional **Note / size chart** box (paste a table, a measurement note, or a short instruction). Empty = automatic.
+5. **Send**.
+
+Tags move under a collapsed **Override**. Empty override = Stage 1 decides category and image prompts. Payload additions: `note`, `size_chart_paste`. Also extract HTML size-chart **text/rows** when `sizeChartHtmlDetected` is true — today `normalize.js` reads `brandr.sizeChartRows`, but the extension often sends the flag without rows.
+
+Finds / Spy / bulk add use the same pipeline with agent defaults (no tag entry).
+
+---
+
+## 9. Cost per product (estimates, Nov 2026 paid tiers)
+
+Rates: Flash $0.30 in / $2.50 out per 1M tokens; Flash-Lite $0.10 / $0.40. Figures are approximate, not measured.
+
+| Step | Model | What is sent | Est. tokens (in / out) | Est. USD |
+| --- | --- | --- | --- | --- |
+| Image select/crop (SPEC §4) | Flash-Lite | All unique 384px thumbs, one call, cached by hash | 5–8k / 2–4k | $0.0015–$0.0025 |
+| Understand | Flash | 2 images (3 if a chart image), attributes, rules, 3 examples | 4–6k / 0.8–1.2k | $0.0035–$0.005 |
+| Write (1 store) | Flash-Lite | Text brief only | 2k / 0.5–0.8k | $0.0004–$0.0005 |
+| Write (each extra store) | Flash-Lite | Same batched call | +1k / +0.5k | +$0.0003–$0.0005 |
+| **Total, 1 store, no Kie** |  |  |  | **~$0.005–$0.008** |
+| **Total, 2 stores, no Kie** |  |  |  | **~$0.006–$0.009** |
+
+Teach chat and the weekly rule proposal are Lite pennies, not per product. 100 products × 2 stores ≈ $0.60–$0.90 of Gemini, paid to Google, not Railway.
+
+**Image generation is excluded from the totals above.** Existing path: Kie `nano-banana-2-1` (`server/kie.js`, overridable by `KIE_IMAGE_MODEL`). The app bills Kie at **$0.005 per credit** (`USD_PER_CREDIT`) using each task's `creditsConsumed`. Typical credits per image are not hardcoded, so USD per generated image is whatever Kie returns in `cost.usd` (logged). One image per chosen variant, plus an optional detail shot.
+
+---
+
+## 10. Acceptance tests
+
+- Understand fixture with a clearly quilted hero and thin supplier text: `Quilted` appears with `evidence: "inferred"` and is allowed in the keyword phrase. Same product, smooth non-quilted photo: `Quilted` is absent; if a stubbed model adds it, code strips it or lanes Doubts.
+- Wrong title-classifier tags (e.g. `[MEN][SHOES]` on a women's dress) and no Override: Stage 1 category is a women's dress id; the Kie prompt path is that category (or its parent), not `MEN>SHOES`.
+- Override `[MEN][SHOES]` wins over Stage 1.
+- Confidence 0.4, or an inferred feature at 0.4, or `size_chart_missing` on apparel → Doubts, at most two questions, one-tap answers.
+- Write returns one title, one description, one `seo_title`, no `seo_description`, no tag list, no options arrays.
+- One `de` store: English master + German in the Write call. Two stores `en` + `de`: unique German keyword phrase, unique titles.
+- `resolveForCandidate` on an unseeded child path falls back to a parent and does not throw.
+- v2 push: GraphQL includes `seo.title` and a taxonomy GID; **no** `tags`, **no** `global.title_tag`. Read-back fixture with a wrong category triggers one retry then a red flag. Media returned in the wrong order triggers `productReorderMedia` and a second read-back; still wrong → red flag. Status is `draft`.
+- Examples import stores title + seo title from a Shopify fixture; Understand prompt includes 3 same-category examples.
+- Teach: "men's fake leather = Man-made Leather" → confirm chip → Accept writes a house rule used on the next Write call. A phrase edit writes `edit_events` before/after.
+- Dock payload: Send with only variants + generate toggle works with empty tags; `note` / `size_chart_paste` appear on the intake payload.

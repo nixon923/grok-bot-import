@@ -3,7 +3,7 @@
 **For:** Claude Code, building on the `import-v2` branch.
 **Owner:** Tony (CTO). Tony reviews, runs it live, merges and deploys. You don't.
 **Read first:** `CLAUDE.md`. Everything there still applies. Where this spec is stricter, follow this spec.
-**Copy, keywords, and Shopify SEO/category:** follow `docs/IMPORT_V2_KEYWORDS_COPY.md`. Where that addendum differs from §3 or the Shopify push notes here, the addendum wins.
+**Auto Importer (understand → write → push):** follow `docs/IMPORT_V2_KEYWORDS_COPY.md`. Where that addendum differs from §3, §5.1 dock controls, or the Shopify push notes here, the addendum wins.
 
 **Goal:** 100+ quality products per store per week, across up to 20 stores, with the owner spending minutes, not hours. All three routes (plugin, 1688 Finds, Spy) feed **one** pipeline that ends in **one** batch review. Grok Bot is the exception-handler only: it answers doubts and fixes failures through a small Bot API. The app, the extension, Gemini (Vertex) and Kie do the bulk work.
 
