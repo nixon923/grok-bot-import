@@ -4,6 +4,7 @@
 **Owner:** Tony (CTO). Tony reviews, runs it live, merges and deploys. You don't.
 **Read first:** `CLAUDE.md`. Everything there still applies. Where this spec is stricter, follow this spec.
 **Auto Importer (understand → write → push):** follow `docs/IMPORT_V2_KEYWORDS_COPY.md`. Where that addendum differs from §3, §5.1 dock controls, or the Shopify push notes here, the addendum wins.
+**Prompts, plugin dock, brand names, and scale:** follow `docs/IMPORT_V2_PROMPTS_PLUGIN.md`. Where it differs on those topics, that file wins.
 
 **Goal:** 100+ quality products per store per week, across up to 20 stores, with the owner spending minutes, not hours. All three routes (plugin, 1688 Finds, Spy) feed **one** pipeline that ends in **one** batch review. Grok Bot is the exception-handler only: it answers doubts and fixes failures through a small Bot API. The app, the extension, Gemini (Vertex) and Kie do the bulk work.
 
@@ -73,13 +74,13 @@ Deterministic helpers in `server/importv2/locale.js`:
 
 ## 3. Product rules
 
-- **Name:** first word of the title is a random gender-appropriate brand-style name, generated inside the copy call, checked in code for uniqueness against all stores' existing titles (existing `names.js` logic). Duplicate → regenerate the name only (local list fallback, no extra model call).
+- **Name:** first word of the title is a random high-perceived-value name from the built-in `names.js` bank (no owner-curated lists; Brand page is merged into Prompts). Unique per store against existing titles. Duplicate → pick another from the bank (no model call). Details: `docs/IMPORT_V2_PROMPTS_PLUGIN.md` §1.
 - **SEO keywords drive copy.** The keyword string (e.g. `Women's Business Casual Elegant Long Sleeves Velvety Festive Dress Winter`) is filled by, in order: the user's dock input, the BRANDR keyword extractor (`1688-title-keywords.js`), or the copy call itself. Title, SEO title and description must cover its head terms; `copyRank.scoreCopy` checks overlap and lowers confidence if weak.
 - **One result.** The copy prompt asks the model to reason briefly and return one best title, one hook-first description, one SEO title. Keep `thinkingBudget` ≤ 512. Remove the multi-option path from the v2 flow (legacy endpoints may stay).
 - **SKU = 1688 offer ID** (the BuckyDrop offer code). Variant SKU = `<offerId>-<supplierSkuId>` when the supplier SKU id is known, else `<offerId>-<n>` (n = 1-based variant index). Product metafields: `moar.offer_id`, `moar.supplier_url` (`https://detail.1688.com/offer/<offerId>.html`). Spy rips with no 1688 source: `SPY-<shortDomain>-<handleHash6>`, and later get the real offer ID when a supplier is matched. Changes `sku` in `server/shopify.js` only for v2 jobs; old jobs unchanged.
 - **Images by category:**
   - Clothing: selected supplier photos + (if "Generate" on) 1 Kie image per chosen variant using the chosen reference thumbnail. Optional toggle "+ detail shot": one extra Kie call that takes the first generated variant image and asks for an up-close fabric/detail shot.
-  - Home/general: selected supplier photos + (if on) lifestyle shots via existing Kie prompts. GPT-image text-benefit images are **out of scope** (Phase 4, stub a disabled setting only).
+  - Home/generic (lighting, garden lights, toys, kitchen, decor, pets, etc.): selected supplier photos + (if Generate is on) lifestyle scene shots (product in context, not on-model). Default 3 lifestyle + kept supplier details. See `docs/IMPORT_V2_PROMPTS_PLUGIN.md` §2.
 
 ## 4. Image pipeline v2 (`server/importv2/images.js`)
 
@@ -270,7 +271,11 @@ Every item below is specified. The section is the one to follow.
 - ✅ Image-prompt library expanded with parent fallback; Shoes and Bags prompts pending from the owner — Auto Importer §3
 - ✅ Plugin **tag chips** stay visible like today (e.g. `[MEN][SHOES]`); auto-detect pre-fills; optional; manual set always wins (image prompts + internal category); empty → Stage 1 decides; amber chip only on auto-filled disagreement; never sent as Shopify product tags; dock speed QoL — Auto Importer §8, §5.1
 - ✅ Regenerate in review (per-field + all copy, 3–5 SQLite versions, optional hint; image regen = one Kie call) — Auto Importer §11
-- ✅ Images on the Railway volume (no Cloudinary/R2); 1600px cap; delete 3 days after a successful Shopify push — Auto Importer §12
+- ✅ Images on the Railway volume (no Cloudinary/R2); 1600px cap; delete immediately after a verified Shopify push — Auto Importer §12
 - ✅ No extra review step; lanes already are the review; Approve = Shopify drafts — Auto Importer §11, §9
-- ✅ Easier brand: per-store name list + one-tap picker in review (no invented name when a pool exists) — Auto Importer §13
+- ✅ Brand names: built-in unique random names, no curated lists; Brand page merged into Prompts; Shuffle in review — Prompts/plugin §1, Auto Importer §13
 - ✅ Description tones (Witty, Luxury, Persuasive, Emotional, Craftsmanship, Style, Comfort): one best full description + 3 hooks; tap/force expands in one Lite call; learn picks per category — Auto Importer §14
+- ✅ Prompts page: tag tree with parent fallback, per-store overrides, scene presets, preview, version history — Prompts/plugin §2
+- ✅ Home/generic lifestyle generation (Stage 1 decides when tags are empty; 3 lifestyle + supplier details) — Prompts/plugin §2, §3 of the SPEC
+- ✅ Compact 360 px plugin dock (tags → scene thumbs → variants → stores, unique copy, shared images default, optional unique images) — Prompts/plugin §3, §5.1
+- ✅ Scale plan for 500+/week (worker/Kie/sharp caps, Shopify points + 50k-variant/day-1000 rule, idempotent SKU, auto-retry, digest, Spy price flag) — Prompts/plugin §4–5

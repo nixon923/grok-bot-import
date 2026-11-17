@@ -175,21 +175,17 @@ There is **no extra review step before Send**. The plugin queues the import and 
 
 **Estimate for 150 products in review, ~12 images each:** 1,800 files. At current q86 with no resize, typical 150–300 KB (use 200 KB) → **~360 MB**. With a 1600px long-edge cap (add this) → ~100–180 KB (use 150 KB) → **~270 MB**. Text versions are negligible. Without cleanup, 200 products/week would fill a 500 MB volume in about a week.
 
-**Decision: stay on the Railway volume. Do not add Cloudinary or R2.** It is the cheapest robust path: the files already live there, the app already serves them, and Railway bills volume at **$0.15/GB used** (not allocated). Pro volumes can live-resize up to 50 GB with no downtime. 150 products at ~270 MB fit the current 500 MB only if we also clean up; do both:
+**Decision: stay on the Railway volume. Do not add Cloudinary or R2.** It is the cheapest robust path: the files already live there, the app already serves them, and Railway bills volume at **$0.15/GB used** (not allocated). Pro volumes can live-resize up to 50 GB with no downtime. 150 products at ~270 MB fit the current 500 MB if we clean up immediately after push; do both:
 
 1. When saving, resize long edge to 1600 px, JPEG 86 (quality stays good enough for Shopify upload).
-2. After a **successful** Shopify push and image-order read-back, keep files **3 days** then delete unused tokens (including unchosen regenerate versions). Unpushed review items are never deleted. Failed pushes keep their files.
+2. After a **successful** Shopify push and image-order read-back, **delete media immediately** (including unchosen regenerate versions). Unpushed review items are never deleted. Failed pushes keep their files.
 3. If used space exceeds ~70% of the volume, live-resize `moar-data` to 5 GB (likely << $1/month at $0.15/GB used). Revisit R2 only if the queue regularly exceeds several GB; skip Cloudinary (egress fees, extra account).
 
-## 13. Brand, simpler
+## 13. Brand names (no lists)
 
-**Today:** each shop has a Brand page (`src/BrandPage.jsx`) with category contexts (e.g. `women:tops:All:All`), a name pool per context, and title/description examples. On generate, `takeProductName` (`server/db.js`, `server/names.js`) randomly picks from the matching pool and skips that shop's `last_brand_name`. The title is prefixed with that name. Intake can also invent a name. "BRANDR" is only the Chrome extension's name, not a separate brand system.
+The owner will not curate brand-name lists. Remove the Brand page from the sidebar; merge per-store **image-prompt** overrides into the Prompts page (`docs/IMPORT_V2_PROMPTS_PLUGIN.md` §1–2).
 
-**Change (keep the pools, hide the ceremony):**
-
-- Settings stay per store. Default UI is a simple list of names, optionally split into Women's / Men's / Unisex. Category-specific pools remain under an Advanced disclosure, so existing Adler lists still work.
-- Write still auto-picks from the matching pool (skip last used; still unique against existing titles via `names.js`). Do not invent a new name when the store has a pool.
-- In review, a **one-tap brand picker**: chips of the matching pool, plus Shuffle. Tapping a chip swaps the first word of the title in code (no model call) and writes a copy version. That is the main improvement over today's Brand page, which you cannot use during review.
+A built-in name bank in `server/names.js` (women / men / unisex / home, high perceived value, no trademarks) is the only source. Write picks a random name that is unique on that store. Review has **Shuffle name** only (another bank pick, no model call, no prompt from the owner). Do not invent names in Gemini.
 
 ## 14. Description tones (hooks, not six full drafts)
 
@@ -217,6 +213,6 @@ The Write call returns **one** full description in the tone it judges best for t
 - Dock payload: Send with auto-filled tags (not `tags_manual`) and generate toggle works; `note` / `size_chart_paste` appear when the box was used. Manual tags on the payload are what Kie and our category use, even if Stage 1 disagrees (no amber chip). Auto-filled vs Stage 1 disagreement sets an amber chip and Check lane; accepting keeps the AI category; "Keep plugin's" reverts. Empty tags: Stage 1 decides, no chip.
 - Queued Send: the import HTTP handler returns a group id without waiting for Understand/Write; a later job updates lanes. Image list after §4 is ≤ 15 and still has a hero plus one thumb per variant.
 - Regenerate title in review appends a `copy_versions` row and keeps ≤ 5 versions; choosing one updates the live title. "Regenerate all copy" writes three fields. Hint is stored on the row.
-- Approve from Ready pushes a Shopify draft with no extra review step. Image tokens for a pushed item are eligible for deletion after 3 days; an unpushed item's files remain.
-- Brand chip in review changes only the title prefix with no model call; a store with a name pool never gets an invented brand on Write.
+- Approve from Ready pushes a Shopify draft with no extra review step. Image tokens for a pushed, read-back-verified item are deleted immediately; an unpushed item's files remain.
+- Shuffle name in review changes only the title prefix from the built-in bank, with no model call and no owner-curated list.
 - Tapping a Style hook (when the default was Comfort) creates a new description version in Style from one Lite call. Forcing the Witty chip when it was not in the hooks does the same. Approving a Craftsmanship description increments `tone_stats` for that store+category; the next Write prompt for that category mentions the preference.
