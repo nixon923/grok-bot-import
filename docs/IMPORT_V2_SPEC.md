@@ -273,4 +273,4 @@ Every item below is specified. The section is the one to follow.
 - ✅ Images on the Railway volume (no Cloudinary/R2); 1600px cap; delete 3 days after a successful Shopify push — Auto Importer §12
 - ✅ No extra review step; lanes already are the review; Approve = Shopify drafts — Auto Importer §11, §9
 - ✅ Easier brand: per-store name list + one-tap picker in review (no invented name when a pool exists) — Auto Importer §13
-
+- ✅ Description tones (Witty, Luxury, Persuasive, Emotional, Craftsmanship, Style, Comfort): one best full description + 3 hooks; tap/force expands in one Lite call; learn picks per category — Auto Importer §14

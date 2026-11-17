@@ -68,7 +68,7 @@ Look up real Shopify taxonomy GIDs (`gid://shopify/TaxonomyCategory/…`) from t
 
 **Use Flash-Lite by default.** Stage 1 already did the visual work and produced verified features, the keyword phrase, and the category. Writing a title, description, and SEO title from that brief is a text job. Lite is 3× cheaper on input and 6× cheaper on output than Flash, and examples plus a code validator are the quality gate. Retry once on Flash only if Lite fails validation (length, unverified feature word, missing SEO title).
 
-**Output only:** `title` (branded storefront name; existing `names.js` uniqueness still applies), `description` (hook-first, then short body + bullets → `description_html` in code), `seo_title`. **No SEO meta description. No options. No category from this call.**
+**Output only:** `title` (branded storefront name; existing `names.js` uniqueness still applies), `description` (one full hook-first body + bullets → `description_html` in code), `description_tone`, `hooks` (exactly 3 one-line openings in other tones — not full descriptions), `seo_title`. **No SEO meta description. No six-description option lists. No category from this call.** Tones and hooks are specified in §14.
 
 English is the master, produced in the Lite call (or in the same call as the store language when the only target is non-English). Unique copy per store on multi-store adds: one Lite call writes all remaining stores (UK is a unique English rewrite with `server/markets.js` vocab, not a new language). Keyword-phrase language equivalents are produced here, not a separate sheet.
 
@@ -191,6 +191,16 @@ There is **no extra review step before Send**. The plugin queues the import and 
 - Write still auto-picks from the matching pool (skip last used; still unique against existing titles via `names.js`). Do not invent a new name when the store has a pool.
 - In review, a **one-tap brand picker**: chips of the matching pool, plus Shuffle. Tapping a chip swaps the first word of the title in code (no model call) and writes a copy version. That is the main improvement over today's Brand page, which you cannot use during review.
 
+## 14. Description tones (hooks, not six full drafts)
+
+Tones, fixed labels: **Witty, Luxury, Persuasive, Emotional, Craftsmanship, Style, Comfort**. (Luxury is the premium-craft voice — still no banned words like Luxury/Luxe in the copy itself, as in the existing listing prompt.)
+
+The Write call returns **one** full description in the tone it judges best for the product, plus **3 one-line opening hooks** in 3 other fitting tones (`hooks: [{ tone, hook }]`). This replaces today's 6 full descriptions per product. Cost stays inside the same Lite Write call.
+
+**In review:** the chosen description is shown first, with its tone chip highlighted. The 3 hooks sit under it. Tapping a hook runs **one Flash-Lite call** that expands that hook into a full description in that tone (same brief + hint box if used) and saves it as a `copy_versions` row (`field=description`, store the tone). Tone chips let the owner **force any** of the seven tones (including ones that were not in the hooks); that is also one Lite call and a new version. Swipe/tap versions as in §11. The chosen version is what Approve uses.
+
+**Learning:** each time a description is chosen (tap, force-tone, or Approve of the default), increment a per-store + category + tone counter (`tone_stats`). The next Write prompt for that category includes a short preference line, e.g. "In this category the owner has preferred Craftsmanship (12) and Witty (5)." Stats only; no extra model call.
+
 ## 10. Acceptance tests
 
 - Understand fixture with a clearly quilted hero and thin supplier text: `Quilted` appears with `evidence: "inferred"` and is allowed in the keyword phrase. Same product, smooth non-quilted photo: `Quilted` is absent; if a stubbed model adds it, code strips it or lanes Doubts.
@@ -198,7 +208,7 @@ There is **no extra review step before Send**. The plugin queues the import and 
 - Manual tags `[MEN][SHOES]` (`tags_manual`): they win over Stage 1, drive the image-prompt path and internal category, and produce no amber chip. Empty tags: Stage 1 decides, no chip.
 - Dock tags never appear in the Shopify `tags` field (internal only).
 - Confidence 0.4, or an inferred feature at 0.4, or `size_chart_missing` on apparel → Doubts, at most two questions, one-tap answers.
-- Write returns one title, one description, one `seo_title`, no `seo_description`, no tag list, no options arrays.
+- Write returns one title, one full description with a `description_tone`, exactly 3 hook one-liners in other tones, one `seo_title`, no `seo_description`, no tag list, and no array of 6 full descriptions.
 - One `de` store: English master + German in the Write call. Two stores `en` + `de`: unique German keyword phrase, unique titles.
 - `resolveForCandidate` on an unseeded child path falls back to a parent and does not throw.
 - v2 push: GraphQL includes `seo.title` and a taxonomy GID; **no** `tags`, **no** `global.title_tag`. Read-back fixture with a wrong category triggers one retry then a red flag. Media returned in the wrong order triggers `productReorderMedia` and a second read-back; still wrong → red flag. Status is `draft`.
@@ -209,3 +219,4 @@ There is **no extra review step before Send**. The plugin queues the import and 
 - Regenerate title in review appends a `copy_versions` row and keeps ≤ 5 versions; choosing one updates the live title. "Regenerate all copy" writes three fields. Hint is stored on the row.
 - Approve from Ready pushes a Shopify draft with no extra review step. Image tokens for a pushed item are eligible for deletion after 3 days; an unpushed item's files remain.
 - Brand chip in review changes only the title prefix with no model call; a store with a name pool never gets an invented brand on Write.
+- Tapping a Style hook (when the default was Comfort) creates a new description version in Style from one Lite call. Forcing the Witty chip when it was not in the hooks does the same. Approving a Craftsmanship description increments `tone_stats` for that store+category; the next Write prompt for that category mentions the preference.
