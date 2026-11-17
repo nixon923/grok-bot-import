@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M2 (complete)
+## Current milestone: M3 (complete)
 
 ## Milestones
 
@@ -9,7 +9,7 @@
 | M0 | Branch, progress doc, schema, seeds, fixtures | done |
 | M1 | Store rules, locale.js, v2 SKU/metafields | done |
 | M2 | Image pipeline v2 | done |
-| M3 | Unified pipeline, multi-store fan-out, copy, lanes | not started |
+| M3 | Unified pipeline, multi-store fan-out, copy, lanes | done |
 | M4 | Imports UI | not started |
 | M5 | Doubts + learning loop | not started |
 | M6 | Bot API + OpenAPI | not started |
@@ -40,3 +40,10 @@
 ### M2
 - `server/importv2/images.js`: Full pipeline — dHash dedup (9×8 greyscale, Hamming ≤ 6), vision result processing (drop size_chart/banner/collage/chinese_text), planCrop with product_box focus using existing crop.js, trim + crop + 1600px cap (sharp, JPEG q86), gallery ordering (type priority then quality), variant thumbnails, 15-image cap, quality flags.
 - 21 tests with sharp-generated fixture images.
+
+### M3
+- `server/importv2/confidence.js`: computeConfidence (model × code penalties: missing_cost −0.2, no_size_chart_apparel −0.15, weak_keyword_overlap −0.1, variant_image_mismatch −0.1, price_outside_band −0.1). assignLane (ready/check/doubt). generateDoubts (templated questions from hard flags, capped at 2).
+- `server/importv2/copyV2.js`: buildV2CopyPrompt (system+user for Flash-Lite, includes tone stats, learn rules, examples, house rules, vocab guide). parseV2CopyResult (JSON extraction + sanitize). stubV2Copy (mock mode).
+- `server/importv2/pipeline.js`: createImportGroup (one source → N stores, dedup by url_key+store). processV2Job (copy → confidence → lane → doubts → DB). listV2Jobs, laneCountsV2.
+- `server/importv2/routes.js`: POST /api/v2/import, GET /api/v2/imports, GET /api/v2/imports/counts.
+- 32 tests covering confidence, lanes, doubts, copy prompt/parse/stub, pipeline integration, multi-store fan-out, dedup.

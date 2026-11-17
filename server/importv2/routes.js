@@ -3,6 +3,7 @@
  * Mounted on the api and bot routers in server/app.js.
  */
 import { Router } from 'express';
+import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 
 export function createImportV2Router(db) {
   const router = Router();
@@ -49,6 +50,50 @@ export function createImportV2Router(db) {
     db.prepare(`UPDATE store_rules SET ${sets.join(', ')} WHERE store_slug = ?`).run(...params);
     const updated = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(slug);
     res.json({ rules: { ...updated } });
+  });
+
+  // ---- Import v2 pipeline ----
+
+  router.post('/v2/import', (req, res) => {
+    try {
+      const { url, offer_id, source, stores, settings, scraped } = req.body || {};
+      const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped });
+
+      // Process each non-deduped job (mock mode if IMPORT_V2_MOCK=1)
+      const processed = [];
+      for (const job of result.jobs) {
+        if (job.deduped) {
+          processed.push({ ...job, skipped: true });
+          continue;
+        }
+        try {
+          const out = processV2Job(db, job.id, { mock: process.env.IMPORT_V2_MOCK === '1' });
+          processed.push(out);
+        } catch (err) {
+          processed.push({ id: job.id, store_slug: job.store_slug, error: err.message });
+        }
+      }
+
+      res.json({ group_id: result.group_id, jobs: processed });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/imports', (req, res) => {
+    const { store, lane, limit, offset } = req.query;
+    const jobs = listV2Jobs(db, {
+      store: store || undefined,
+      lane: lane || undefined,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json({ jobs });
+  });
+
+  router.get('/v2/imports/counts', (req, res) => {
+    const counts = laneCountsV2(db, req.query.store || undefined);
+    res.json({ counts });
   });
 
   return router;
