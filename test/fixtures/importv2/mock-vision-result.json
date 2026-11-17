@@ -1,0 +1,19 @@
+{
+  "images": [
+    { "id": "img_hero", "keep": true, "type": "model", "variant": "Black", "product_box": { "x": 0.1, "y": 0.05, "w": 0.8, "h": 0.9 }, "text": "none", "quality": 0.92 },
+    { "id": "img_detail1", "keep": true, "type": "detail", "variant": "", "product_box": { "x": 0.15, "y": 0.1, "w": 0.7, "h": 0.8 }, "text": "none", "quality": 0.85 },
+    { "id": "img_detail2", "keep": true, "type": "flatlay", "variant": "", "product_box": { "x": 0.05, "y": 0.05, "w": 0.9, "h": 0.9 }, "text": "none", "quality": 0.80 },
+    { "id": "img_model_black", "keep": true, "type": "model", "variant": "Black", "product_box": { "x": 0.2, "y": 0.0, "w": 0.6, "h": 1.0 }, "text": "none", "quality": 0.90 },
+    { "id": "img_model_green", "keep": true, "type": "model", "variant": "Green", "product_box": { "x": 0.2, "y": 0.0, "w": 0.6, "h": 1.0 }, "text": "none", "quality": 0.88 },
+    { "id": "img_sizechart", "keep": false, "drop_reason": "size_chart", "type": "size_chart", "variant": "", "product_box": null, "text": "chinese", "quality": 0.3 },
+    { "id": "img_banner", "keep": false, "drop_reason": "banner", "type": "banner", "variant": "", "product_box": null, "text": "chinese", "quality": 0.2 },
+    { "id": "img_lifestyle", "keep": true, "type": "lifestyle", "variant": "", "product_box": { "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8 }, "text": "none", "quality": 0.75 },
+    { "id": "img_detail3", "keep": true, "type": "detail", "variant": "", "product_box": { "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8 }, "text": "none", "quality": 0.70 },
+    { "id": "img_dup_hero", "keep": false, "drop_reason": "duplicate", "type": "model", "variant": "Black", "product_box": null, "text": "none", "quality": 0.91 }
+  ],
+  "order": ["img_hero", "img_model_black", "img_model_green", "img_detail1", "img_detail2", "img_lifestyle", "img_detail3"],
+  "hero_per_variant": {
+    "Black": "img_hero",
+    "Green": "img_model_green"
+  }
+}

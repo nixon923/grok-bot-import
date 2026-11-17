@@ -22,6 +22,7 @@ import { ensurePicksSchema } from './picks/schema.js';
 import { ensureIntakeSchema } from './intake/schema.js';
 import { ensureAdsSchema } from './ads/schema.js';
 import { ensureCsSchema } from './cs/schema.js';
+import { ensureImportV2Schema, seedStoreRules } from './importv2/schema.js';
 
 const SEED_STORES = [
   {
@@ -324,6 +325,7 @@ function migrate(db) {
   ensureIntakeSchema(db);
   ensureAdsSchema(db);
   ensureCsSchema(db);
+  ensureImportV2Schema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -439,6 +441,7 @@ function seed(db) {
   backfillSpyClasses(db);
   clearStaleCogsTarget(db);
   seedFeedDomains(db);
+  seedStoreRules(db);
 }
 
 // Public storefront for My Feeds when a shop has no Admin connection yet.

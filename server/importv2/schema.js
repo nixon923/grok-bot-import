@@ -1,0 +1,179 @@
+/**
+ * Import v2 schema — new tables and additive columns.
+ * Called once at the end of migrate() in server/db.js.
+ * All operations are idempotent (CREATE IF NOT EXISTS, PRAGMA-guarded ALTER).
+ */
+
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (cols.includes(column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}
+
+export function ensureImportV2Schema(db) {
+  // --- New tables ---
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS store_rules (
+      store_slug TEXT PRIMARY KEY,
+      language TEXT NOT NULL DEFAULT 'en',
+      size_system TEXT NOT NULL DEFAULT 'US',
+      size_option_label TEXT NOT NULL DEFAULT 'Size',
+      color_option_label TEXT NOT NULL DEFAULT 'Color',
+      default_aspect TEXT NOT NULL DEFAULT '3:4',
+      ready_threshold REAL NOT NULL DEFAULT 0.85,
+      picks_per_week INTEGER NOT NULL DEFAULT 25,
+      lifestyle_count INTEGER NOT NULL DEFAULT 1,
+      return_note TEXT NOT NULL DEFAULT '',
+      extra_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS import_groups (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'plugin',
+      source_url TEXT NOT NULL DEFAULT '',
+      offer_id TEXT NOT NULL DEFAULT '',
+      settings_json TEXT NOT NULL DEFAULT '{}',
+      images_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS import_doubts (
+      id TEXT PRIMARY KEY,
+      intake_job_id TEXT NOT NULL,
+      store_slug TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT '',
+      question TEXT NOT NULL DEFAULT '',
+      options_json TEXT NOT NULL DEFAULT '[]',
+      answer TEXT NOT NULL DEFAULT '',
+      remember INTEGER NOT NULL DEFAULT 1,
+      answered_by TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL,
+      answered_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS edit_events (
+      id TEXT PRIMARY KEY,
+      intake_job_id TEXT NOT NULL DEFAULT '',
+      store_slug TEXT NOT NULL DEFAULT '',
+      field TEXT NOT NULL DEFAULT '',
+      before TEXT NOT NULL DEFAULT '',
+      after TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS learn_rules (
+      id TEXT PRIMARY KEY,
+      store_slug TEXT NOT NULL DEFAULT '*',
+      scope TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'rule',
+      text TEXT NOT NULL DEFAULT '',
+      before TEXT NOT NULL DEFAULT '',
+      after TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'edit',
+      hits INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS supplier_offers (
+      offer_id TEXT PRIMARY KEY,
+      supplier_url TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      title_en TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      price_cny REAL,
+      sold INTEGER NOT NULL DEFAULT 0,
+      season TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      first_seen TEXT NOT NULL,
+      last_seen TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'new'
+    );
+
+    CREATE TABLE IF NOT EXISTS copy_versions (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL DEFAULT '',
+      field TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL DEFAULT '',
+      tone TEXT NOT NULL DEFAULT '',
+      hint TEXT NOT NULL DEFAULT '',
+      chosen INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tone_stats (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      tone TEXT NOT NULL DEFAULT '',
+      count INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(store_slug, category, tone)
+    );
+
+    CREATE TABLE IF NOT EXISTS prompt_versions (
+      id TEXT PRIMARY KEY,
+      category_path TEXT NOT NULL DEFAULT '',
+      store_slug TEXT,
+      body TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS example_listings (
+      id TEXT PRIMARY KEY,
+      store_slug TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      seo_title TEXT NOT NULL DEFAULT '',
+      keyword_phrase TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_import_doubts_job ON import_doubts(intake_job_id);
+    CREATE INDEX IF NOT EXISTS idx_edit_events_job ON edit_events(intake_job_id);
+    CREATE INDEX IF NOT EXISTS idx_learn_rules_store ON learn_rules(store_slug, scope, active);
+    CREATE INDEX IF NOT EXISTS idx_supplier_offers_status ON supplier_offers(status);
+    CREATE INDEX IF NOT EXISTS idx_copy_versions_job ON copy_versions(job_id, field);
+    CREATE INDEX IF NOT EXISTS idx_example_listings_store ON example_listings(store_slug, category);
+  `);
+
+  // --- Additive columns on intake_jobs (guarded by PRAGMA table_info) ---
+  ensureColumn(db, 'intake_jobs', 'group_id', "TEXT DEFAULT ''");
+  ensureColumn(db, 'intake_jobs', 'lane', "TEXT DEFAULT ''");
+  ensureColumn(db, 'intake_jobs', 'confidence', 'REAL DEFAULT 0');
+  ensureColumn(db, 'intake_jobs', 'flags_json', "TEXT DEFAULT '[]'");
+}
+
+/**
+ * Seed store_rules for the two Adler stores.
+ * Called from seed() — idempotent INSERT OR IGNORE.
+ */
+export function seedStoreRules(db) {
+  const stamp = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    const insert = db.prepare(`
+      INSERT OR IGNORE INTO store_rules
+        (store_slug, language, size_system, size_option_label, color_option_label,
+         default_aspect, ready_threshold, picks_per_week, lifestyle_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    insert.run(
+      'adler-house', 'en', 'US', 'Size', 'Color',
+      '3:4', 0.85, 25, 1, stamp,
+    );
+    insert.run(
+      'adler-bay', 'en-GB', 'UK', 'SIZE (UK)', 'Colour',
+      '3:4', 0.85, 25, 1, stamp,
+    );
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "offer_id": "738291456",
+  "url": "https://detail.1688.com/offer/738291456.html",
+  "title": "秋冬女装加绒加厚保暖外套",
+  "title_en": "Autumn Winter Women Fleece Lined Warm Coat",
+  "price_cny": 68,
+  "variants": [
+    { "name": "Black / S", "sku_id": "sk001", "stock": 200, "cost_cny": 68 },
+    { "name": "Black / M", "sku_id": "sk002", "stock": 150, "cost_cny": 68 },
+    { "name": "Black / L", "sku_id": "sk003", "stock": 100, "cost_cny": 68 },
+    { "name": "Green / S", "sku_id": "sk004", "stock": 180, "cost_cny": 68 },
+    { "name": "Green / M", "sku_id": "sk005", "stock": 120, "cost_cny": 68 },
+    { "name": "Green / L", "sku_id": "sk006", "stock": 90, "cost_cny": 68 }
+  ],
+  "images": [
+    { "url": "https://cbu01.alicdn.com/img/738291456_hero.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_detail1.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_detail2.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_model_black.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_model_green.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_sizechart.jpg", "type": "description" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_banner.jpg", "type": "description" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_lifestyle.jpg", "type": "description" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_detail3.jpg", "type": "description" },
+    { "url": "https://cbu01.alicdn.com/img/738291456_dup_hero.jpg", "type": "description" }
+  ],
+  "size_chart": {
+    "headers": ["Size", "Bust", "Length", "Shoulder"],
+    "rows": [
+      ["S", "96", "62", "38"],
+      ["M", "100", "64", "39"],
+      ["L", "104", "66", "40"]
+    ]
+  },
+  "tags": ["WOMEN", "CLOTHING"],
+  "note": ""
+}

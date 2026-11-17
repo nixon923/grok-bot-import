@@ -1,0 +1,18 @@
+{
+  "source": "spy",
+  "competitor_url": "https://competitor-store.com/products/cozy-fleece-jacket",
+  "competitor_domain": "competitor-store.com",
+  "competitor_price": 59.99,
+  "title": "Cozy Fleece Jacket",
+  "images": [
+    { "url": "https://cdn.competitor-store.com/jacket_1.jpg", "type": "gallery" },
+    { "url": "https://cdn.competitor-store.com/jacket_2.jpg", "type": "gallery" },
+    { "url": "https://cdn.competitor-store.com/jacket_3.jpg", "type": "gallery" }
+  ],
+  "variants": [
+    { "name": "Black / S", "stock": 50 },
+    { "name": "Black / M", "stock": 40 },
+    { "name": "Navy / S", "stock": 30 },
+    { "name": "Navy / M", "stock": 25 }
+  ]
+}
