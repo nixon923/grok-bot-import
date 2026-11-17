@@ -399,5 +399,120 @@ export const openapi = {
         responses: { 200: { description: 'Job' }, 404: { description: 'Missing' } },
       },
     },
+    '/bot/v1/v2/import': {
+      post: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Import one or many items via the v2 pipeline',
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: {
+            type: 'object',
+            required: ['items'],
+            properties: {
+              items: { type: 'array', items: { type: 'object', properties: {
+                url: { type: 'string' },
+                payload: { type: 'object' },
+                stores: { type: 'array', items: { type: 'string' } },
+                images: { type: 'object', properties: { mode: { type: 'string' }, aspect: { type: 'string' } } },
+                tags: { type: 'array', items: { type: 'string' } },
+                keywords: { type: 'string' },
+              } } },
+            },
+          } } },
+        },
+        responses: { 200: { description: '{ imports: [{ group_id, jobs }] }' } },
+      },
+    },
+    '/bot/v1/v2/digest': {
+      get: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Daily digest: lane counts, open doubts, failed, learned rules',
+        parameters: [{ name: 'since', in: 'query', schema: { type: 'string' } }],
+        responses: { 200: { description: '{ lanes, doubts, failed, learned_rules } ≤ 4 KB' } },
+      },
+    },
+    '/bot/v1/v2/doubts': {
+      get: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Open doubts (compact)',
+        parameters: [
+          { name: 'store', in: 'query', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer' } },
+        ],
+        responses: { 200: { description: '{ doubts }' } },
+      },
+    },
+    '/bot/v1/v2/doubts/{id}/answer': {
+      post: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Answer a doubt',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { answer: { type: 'string' }, remember: { type: 'boolean' } } } } } },
+        responses: { 200: { description: '{ ok, id }' } },
+      },
+    },
+    '/bot/v1/v2/doubts/{id}/escalate': {
+      post: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Escalate a doubt to the owner',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string' } } } } } },
+        responses: { 200: { description: '{ ok }' } },
+      },
+    },
+    '/bot/v1/v2/items/{id}': {
+      patch: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Edit fields on an import job (records edit_events)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: {
+          title: { type: 'string' },
+          description: { type: 'string' },
+          seo_title: { type: 'string' },
+          variants: { type: 'array' },
+          tags: { type: 'array', items: { type: 'string' } },
+          keywords: { type: 'string' },
+        } } } } },
+        responses: { 200: { description: '{ ok, edits }' } },
+      },
+    },
+    '/bot/v1/v2/items/batch': {
+      post: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Batch action: retry, skip, regenerate_copy',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', required: ['ids', 'action'], properties: {
+          ids: { type: 'array', items: { type: 'string' } },
+          action: { type: 'string', enum: ['retry', 'skip', 'regenerate_copy'] },
+        } } } } },
+        responses: { 200: { description: '{ ok, updated }' } },
+      },
+    },
+    '/bot/v1/v2/rules': {
+      get: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'List learn rules',
+        parameters: [{ name: 'store', in: 'query', schema: { type: 'string' } }],
+        responses: { 200: { description: '{ rules }' } },
+      },
+      post: {
+        tags: ['bot-v2'],
+        security: [{ bearer: [] }],
+        summary: 'Add a learn rule',
+        requestBody: { content: { 'application/json': { schema: { type: 'object', required: ['text'], properties: {
+          store: { type: 'string', default: '*' },
+          scope: { type: 'string' },
+          text: { type: 'string' },
+        } } } } },
+        responses: { 200: { description: '{ id }' } },
+      },
+    },
   },
 };

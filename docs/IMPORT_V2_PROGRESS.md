@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M5 (complete)
+## Current milestone: M6 (complete)
 
 ## Milestones
 
@@ -12,7 +12,7 @@
 | M3 | Unified pipeline, multi-store fan-out, copy, lanes | done |
 | M4 | Imports UI | done |
 | M5 | Doubts + learning loop | done |
-| M6 | Bot API + OpenAPI | not started |
+| M6 | Bot API + OpenAPI | done |
 | M7 | BRANDR dock + catalog + triage + AI Picks | not started |
 | M8 | AI Picks, Finds, Spy, My Feeds UI | not started |
 | M9 | Final screenshots, cleanup | not started |
@@ -59,3 +59,8 @@
 - Routes: GET /api/v2/doubts, POST /api/v2/doubts/:id/answer, GET /api/v2/learn-rules/:store, PATCH/DELETE /api/v2/learn-rules/:id, POST /api/v2/edit-event, POST /api/v2/learn-alias.
 - UI: DoubtStack component in ImportsPage (one-at-a-time, big tap answers, "Remember" checkbox). LearnedRulesSection in SettingsPage (toggle on/off, delete, shows kind/scope/hits).
 - 13 tests for doubt answering, variant aliases, edit events, learn rule CRUD, open doubt listing.
+
+### M6
+- `server/importv2/botRoutes.js`: Bot v2 router mounted on /bot/v1 with existing bearer auth. POST /v2/import (multi-item), GET /v2/digest (≤4KB compact summary), GET/POST /v2/doubts, POST /v2/doubts/:id/answer|escalate, PATCH /v2/items/:id (edit with event recording), POST /v2/items/batch (retry/skip/regenerate), GET/POST /v2/rules.
+- `server/openapi.js`: All v2 bot endpoints documented under `bot-v2` tag.
+- 6 tests including 4 KB digest size assertion.

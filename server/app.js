@@ -124,6 +124,7 @@ import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
 import { createImportV2Router } from './importv2/routes.js';
+import { createBotV2Router } from './importv2/botRoutes.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -401,6 +402,7 @@ export function createApp(db) {
     }
   }));
   bot.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  bot.use(createBotV2Router(db));
   app.use('/bot/v1', bot);
 
   const api = express.Router();
