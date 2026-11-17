@@ -107,6 +107,7 @@ import { enqueueJob, prepareCandidate } from './jobs.js';
 import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
+import { csGmailCallback, mountCs } from './cs/routes.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -999,6 +1000,9 @@ export function createApp(db) {
     res.json(await testShopConnection(store, { db }));
   }));
   mountAds(api, db);
+  mountCs(api, db);
+  // Google redirects a plain browser here; the signed state is the auth.
+  app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);
 
   if (process.env.NODE_ENV === 'production') {

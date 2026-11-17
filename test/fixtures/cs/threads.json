@@ -1,0 +1,393 @@
+{
+  "comment": "Synthetic support mail + order facts for SUPPORT_MOCK=1. Dates assume a pinned clock of 2026-11-13T12:00:00Z in tests.",
+  "scenarios": [
+    {
+      "key": "wismo-tracking",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-wismo-1",
+        "messages": [
+          {
+            "id": "msg-wismo-1",
+            "from": "Maria Lopez <maria.lopez@example.com>",
+            "subject": "Where is my order #1042?",
+            "date": "2026-11-12T18:03:00Z",
+            "headers": {},
+            "body": "Hi, I ordered a coat two weeks ago (order #1042) and I still don't have it. Can you send me the tracking? Thanks, Maria"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1042",
+        "order_id": "gid://shopify/Order/5801042",
+        "created_at": "2026-10-30T15:20:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 64.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Vancouver Wool Coat", "qty": 1, "price": 64.99 }],
+        "tracking": { "number": "YT2026112233445566", "url": "", "shipped_at": "2026-11-02T09:00:00Z" },
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "wismo-processing",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-processing-1",
+        "messages": [
+          {
+            "id": "msg-processing-1",
+            "from": "Dan Reyes <dan.reyes@example.com>",
+            "subject": "Order status",
+            "date": "2026-11-13T02:11:00Z",
+            "headers": {},
+            "body": "Hello, I placed order #1077 two days ago and haven't gotten a shipping email yet. When will it ship?"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1077",
+        "order_id": "gid://shopify/Order/5801077",
+        "created_at": "2026-11-11T04:30:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "unfulfilled",
+        "paid_total": 39.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Harbor Knit Sweater", "qty": 1, "price": 39.99 }],
+        "tracking": null,
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "return-eligible",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-return-1",
+        "messages": [
+          {
+            "id": "msg-return-1",
+            "from": "Priya Shah <priya.shah@example.com>",
+            "subject": "Return request for order #1031",
+            "date": "2026-11-12T21:40:00Z",
+            "headers": {},
+            "body": "Hi, I'd like to return my order #1031. It's lovely but I changed my mind. How do I get a refund?"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1031",
+        "order_id": "gid://shopify/Order/5801031",
+        "created_at": "2026-10-20T10:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 89.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Aurora Satin Dress", "qty": 1, "price": 89.99 }],
+        "tracking": { "number": "LP123456789CN", "url": "", "shipped_at": "2026-10-22T09:00:00Z" },
+        "delivered_at": "2026-11-03T16:00:00Z",
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "label-request",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-label-1",
+        "messages": [
+          {
+            "id": "msg-label-1",
+            "from": "Kate Miller <kate.miller@example.com>",
+            "subject": "Re: Return request #1033",
+            "date": "2026-11-13T01:05:00Z",
+            "headers": {},
+            "body": "I don't want to keep it. Please send me a prepaid return label so I can send order #1033 back for a refund."
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1033",
+        "order_id": "gid://shopify/Order/5801033",
+        "created_at": "2026-10-21T10:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 54.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Willow Linen Set", "qty": 1, "price": 54.99 }],
+        "tracking": { "number": "LP223456789CN", "url": "", "shipped_at": "2026-10-23T09:00:00Z" },
+        "delivered_at": "2026-11-05T13:00:00Z",
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "cancel-inside",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-cancel-1",
+        "messages": [
+          {
+            "id": "msg-cancel-1",
+            "from": "Tom Alvarez <tom.alvarez@example.com>",
+            "subject": "Please cancel order #1099",
+            "date": "2026-11-13T11:30:00Z",
+            "headers": {},
+            "body": "I just placed order #1099 an hour ago by mistake. Please cancel the order and refund me."
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1099",
+        "order_id": "gid://shopify/Order/5801099",
+        "created_at": "2026-11-13T11:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "unfulfilled",
+        "paid_total": 44.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Stella Cardigan", "qty": 1, "price": 44.99 }],
+        "tracking": null,
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "cancel-shipped",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-cancel-2",
+        "messages": [
+          {
+            "id": "msg-cancel-2",
+            "from": "Lena Fischer <lena.fischer@example.com>",
+            "subject": "Cancel my order #1055",
+            "date": "2026-11-13T03:00:00Z",
+            "headers": {},
+            "body": "I want to cancel order #1055, I found it cheaper elsewhere."
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1055",
+        "order_id": "gid://shopify/Order/5801055",
+        "created_at": "2026-11-08T09:10:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 59.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Hazel Trench", "qty": 1, "price": 59.99 }],
+        "tracking": { "number": "YT2026119988776655", "url": "", "shipped_at": "2026-11-10T08:00:00Z" },
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "chargeback",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-dispute-1",
+        "messages": [
+          {
+            "id": "msg-dispute-1",
+            "from": "Victor Hale <victor.hale@example.com>",
+            "subject": "Chargeback filed — order #1020",
+            "date": "2026-11-12T19:45:00Z",
+            "headers": {},
+            "body": "I've opened a chargeback with my bank for order #1020 because it never arrived. Resolve this."
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1020",
+        "order_id": "gid://shopify/Order/5801020",
+        "created_at": "2026-10-10T08:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 74.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Nora Puffer", "qty": 1, "price": 74.99 }],
+        "tracking": { "number": "LP323456789CN", "url": "", "shipped_at": "2026-10-12T09:00:00Z" },
+        "delivered_at": null,
+        "has_open_dispute": true,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "currency-faq",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-currency-1",
+        "messages": [
+          {
+            "id": "msg-currency-1",
+            "from": "Aiko Tanaka <aiko.tanaka@example.com>",
+            "subject": "Charged more than the price shown",
+            "date": "2026-11-13T05:20:00Z",
+            "headers": {},
+            "body": "My card statement shows a higher amount than the $49.99 at checkout for order #1060. Why was I charged more?"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1060",
+        "order_id": "gid://shopify/Order/5801060",
+        "created_at": "2026-11-09T12:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 49.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Ivy Pleated Skirt", "qty": 1, "price": 49.99 }],
+        "tracking": { "number": "YT2026117711223344", "url": "", "shipped_at": "2026-11-11T08:00:00Z" },
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "size-label",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-sizelabel-1",
+        "messages": [
+          {
+            "id": "msg-sizelabel-1",
+            "from": "Grace Osei <grace.osei@example.com>",
+            "subject": "The tag says M but I ordered XS — order #1047",
+            "date": "2026-11-12T23:10:00Z",
+            "headers": {},
+            "body": "Just got my dress (order #1047) and the label says M, but I ordered an XS. Did you send the wrong size?"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1047",
+        "order_id": "gid://shopify/Order/5801047",
+        "created_at": "2026-10-28T12:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 42.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Luna Wrap Dress XS", "qty": 1, "price": 42.99 }],
+        "tracking": { "number": "LP423456789CN", "url": "", "shipped_at": "2026-10-30T09:00:00Z" },
+        "delivered_at": "2026-11-11T15:00:00Z",
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "spam-bounce",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-bounce-1",
+        "messages": [
+          {
+            "id": "msg-bounce-1",
+            "from": "mailer-daemon@googlemail.com",
+            "subject": "Delivery Status Notification (Failure)",
+            "date": "2026-11-13T06:00:00Z",
+            "headers": { "Auto-Submitted": "auto-replied", "Content-Type": "multipart/report; report-type=delivery-status" },
+            "body": "The following message to customer@example.com was undeliverable."
+          }
+        ]
+      },
+      "order": null
+    },
+    {
+      "key": "vendor-pitch",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-pitch-1",
+        "messages": [
+          {
+            "id": "msg-pitch-1",
+            "from": "Blake Growth <blake@agencygrowthlab.example>",
+            "subject": "I can get you more sales in 30 days",
+            "date": "2026-11-13T07:12:00Z",
+            "headers": {},
+            "body": "Hey team, I run a marketing agency specialising in SEO and link building for Shopify stores. Want a free audit? We guarantee more sales."
+          }
+        ]
+      },
+      "order": null
+    },
+    {
+      "key": "thanks-only",
+      "store_slug": "adler-house",
+      "thread": {
+        "id": "thr-thanks-1",
+        "messages": [
+          {
+            "id": "msg-thanks-1",
+            "from": "Maria Lopez <maria.lopez@example.com>",
+            "subject": "Re: Your order has shipped",
+            "date": "2026-11-13T08:30:00Z",
+            "headers": {},
+            "body": "Thank you so much!"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#1042",
+        "order_id": "gid://shopify/Order/5801042",
+        "created_at": "2026-10-30T15:20:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 64.99,
+        "currency": "USD",
+        "line_items": [{ "title": "Vancouver Wool Coat", "qty": 1, "price": 64.99 }],
+        "tracking": { "number": "YT2026112233445566", "url": "", "shipped_at": "2026-11-02T09:00:00Z" },
+        "delivered_at": null,
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    },
+    {
+      "key": "uk-return",
+      "store_slug": "adler-bay",
+      "thread": {
+        "id": "thr-ukreturn-1",
+        "messages": [
+          {
+            "id": "msg-ukreturn-1",
+            "from": "Sophie Clarke <sophie.clarke@example.co.uk>",
+            "subject": "Returning order #2088",
+            "date": "2026-11-12T20:00:00Z",
+            "headers": {},
+            "body": "Hello, I'd like to return order #2088 please. It arrived last week but it isn't for me. Could you tell me how to send it back for a refund?"
+          }
+        ]
+      },
+      "order": {
+        "found": true,
+        "order_number": "#2088",
+        "order_id": "gid://shopify/Order/6802088",
+        "created_at": "2026-10-25T14:00:00Z",
+        "financial_status": "paid",
+        "fulfillment_status": "fulfilled",
+        "paid_total": 59.99,
+        "currency": "GBP",
+        "line_items": [{ "title": "Camden Wool Scarf Set", "qty": 1, "price": 59.99 }],
+        "tracking": { "number": "LP523456789CN", "url": "", "shipped_at": "2026-10-27T09:00:00Z" },
+        "delivered_at": "2026-11-06T11:00:00Z",
+        "has_open_dispute": false,
+        "photo_provided": false
+      }
+    }
+  ]
+}

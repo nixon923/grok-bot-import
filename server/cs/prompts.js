@@ -1,0 +1,147 @@
+// Support prompts and reply templates, versioned. The model writes words only;
+// amounts, offers and actions arrive pre-decided in the fact bundle.
+export const PROMPT_VERSION = 'v1';
+
+export const DRAFT_MODEL = 'gemini-2.5-flash';
+export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
+
+// Wording guides. Placeholders in {{braces}} come from facts/store settings only.
+export const TEMPLATES = {
+  'track.no_order': 'Thanks so much for reaching out! I\'d love to help — could you reply with your order number (it starts with #, from your confirmation email)? I\'ll take a look right away.',
+  'track.in_transit': 'Thanks for checking in! Your order {{order_number}} is on its way. Tracking number: {{tracking_number}} — you can follow it here: {{tracking_url}}. If anything looks off, just reply and I\'ll dig in.',
+  'track.processing': 'Thanks for your patience! Your order {{order_number}} is being prepared — orders typically take 1–5 business days to process before they ship. You\'ll get a tracking email the moment it\'s on its way.',
+  'track.delivered': 'Our records show your order {{order_number}} was delivered on {{delivered_at}} ({{tracking_url}}). If you can\'t find it, it\'s worth checking with neighbours or your local carrier — and do write back if it still doesn\'t turn up.',
+  'track.extreme_delay': 'I\'m really sorry your order {{order_number}} is taking longer than usual. Here\'s the latest tracking: {{tracking_number}} — {{tracking_url}}. As a thank-you for your patience, you can use code {{delay_code}} for {{delay_code_pct}}% off a next order.',
+  'mod.cancel': 'If allowed: we\'ve flagged order {{order_number}} to stop before it ships — may I ask why, for our records? If not allowed: I\'m sorry, your order has already shipped so we can\'t cancel it, but you can return it once it arrives — see {{refund_policy_url}}.',
+  'mod.address': 'We can fix that. If no new address was given: please send the full corrected address and a phone number. If given: confirm the new address from the facts and note our team will apply it before shipping.',
+  'return.standard': 'I\'m sorry it didn\'t meet expectations. You have three options: keep it with a {{offer_pct}}% refund ({{offer_amount}}); exchange by returning it to {{return_address}} and placing a new order; or return it to that address for a full refund once we receive it (original shipping isn\'t refunded). Details: {{refund_policy_url}}.',
+  'return.label_request': 'We don\'t provide prepaid return labels — return shipping is paid by the customer. If you\'d rather skip the trip to the post office, I can offer a {{offer_pct}}% refund ({{offer_amount}}) and you keep the item. Policy: {{refund_policy_url}}.',
+  'exchange.wrong_size': 'Sorry the fit isn\'t right! Options: keep it with a {{offer_pct}}% refund ({{offer_amount}}); or the fastest exchange — return it to {{return_address}} and place a new order in your size; or a full return to that address. Policy: {{refund_policy_url}}.',
+  'general.currency': 'Our prices are charged in {{currency}} at checkout. Your bank or wallet converts that to your local currency at its own rate, which is why the statement amount can differ slightly.',
+  'general.size_label': 'The sewn-in label can show an international size — the size you ordered is the store-chart size, so a label reading M can be the XS you bought. If it still doesn\'t fit, I\'m happy to sort out an exchange or refund.',
+  'general.ships_from': '{{ships_from_statement}}',
+  'chargeback.open': 'Thanks for letting us know. Because there\'s an open payment dispute on this order, we\'re unable to start a return or refund until it\'s resolved with your payment provider. Once it\'s cleared, we\'re here to help.',
+  'unique.customs_hold': 'Your order {{order_number}} is currently held at customs ({{tracking_number}} — {{tracking_url}}). Customs processing is outside our control, so the fastest route is to contact your local customs office. Import duties may be due on delivery.',
+  'unique.failed_delivery': 'The carrier couldn\'t complete delivery, so your parcel is waiting at the local depot. Please contact the carrier with tracking {{tracking_number}} ({{tracking_url}}) and collect it soon so it isn\'t returned to sender.',
+};
+
+const STYLE_RULES = `Style rules:
+- Warm, professional, human. Short sentences. Minimal filler.
+- No bullet lists unless the customer listed options.
+- Never promise dates you do not have. Never invent tracking, amounts, addresses or codes.
+- Never say a refund or cancellation already happened unless the facts say so.
+- Every number, date, code, address and tracking number must come from FACTS or STORE below.
+- Do not change the offer. Do not mention internal policy reasoning.
+- Sign off with exactly the store signature line, nothing else after it.
+- Reply in the customer's language if it is not English.
+- Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", "THANKS15", Pinecone, Telegram, GPT-4.`;
+
+export function buildSystemPrompt(store) {
+  const lines = [
+    `You are ${store.agent_name}, a customer support agent for ${storeName(store)}.`,
+    `Signature: ${store.signature}`,
+    `Tone: ${store.tone_profile}`,
+    `Store currency: ${store.currency}. Jurisdiction: ${store.jurisdiction}.`,
+    store.return_address ? `Return address: ${store.return_address}` : '',
+    store.refund_policy_url ? `Policy URL: ${store.refund_policy_url}` : '',
+    store.ships_from_statement ? `Ships-from statement: ${store.ships_from_statement}` : '',
+    `Delay code: ${store.delay_code} (${store.delay_code_pct}% off a next order) — only when the decision says to offer it.`,
+    disclosureRule(store),
+    '',
+    STYLE_RULES,
+    '',
+    'Write one plain-text email reply. No subject line, no markdown.',
+  ];
+  return lines.filter(Boolean).join('\n');
+}
+
+function disclosureRule(store) {
+  if (store.ai_disclosure_mode === 'footer') {
+    return `End with one extra line before the signature: "I'm part of the ${storeName(store)} support team, writing with the help of our support tools."`;
+  }
+  if (store.ai_disclosure_mode === 'on_ask') {
+    return 'If the customer asked whether they are talking to a bot, answer honestly that the team uses support tools to write faster, with humans reviewing every reply.';
+  }
+  return '';
+}
+
+function storeName(store) {
+  const sig = String(store.signature || '');
+  const match = sig.match(/\|\s*(.+?)\s+Customer Support/);
+  if (match) return match[1];
+  return store.store_slug === 'adler-bay' ? 'Adler Bay' : 'Adler House';
+}
+
+export function buildUserPrompt({ decision, facts, store, thread }) {
+  const template = TEMPLATES[decision.template_key] || '';
+  const vars = templateVars({ decision, facts, store });
+  const parts = [
+    'DECISION (do not change it):',
+    JSON.stringify({
+      intent: decision.intent,
+      action: decision.action,
+      template_key: decision.template_key,
+      reason: decision.reason,
+      allowed: decision.allowed,
+      include_full_return: decision.include_full_return,
+    }),
+    '',
+    'FACTS (the only numbers, dates, codes and addresses you may use):',
+    JSON.stringify(vars),
+    '',
+    template ? `WORDING GUIDE (adapt it to the facts, do not paste blindly):\n${fillTemplate(template, vars)}` : '',
+    '',
+    'CUSTOMER THREAD (latest last):',
+    String(thread || '').slice(-8000),
+    '',
+    'Write the reply now.',
+  ];
+  return parts.filter((part) => part !== '').join('\n');
+}
+
+export function templateVars({ decision, facts, store }) {
+  const tracking = facts?.tracking || {};
+  const trackingUrl = tracking.url || (tracking.number ? `https://t.17track.net/en#nums=${tracking.number}` : '');
+  const amount = decision?.action?.amount;
+  return {
+    order_number: facts?.order_number || '',
+    tracking_number: tracking.number || '',
+    tracking_url: trackingUrl,
+    delivered_at: facts?.delivered_at ? String(facts.delivered_at).slice(0, 10) : '',
+    currency: facts?.currency || store?.currency || '',
+    offer_pct: decision?.action?.pct ?? '',
+    offer_amount: amount != null ? `${currencySymbol(facts?.currency || store?.currency)}${Number(amount).toFixed(2)}` : '',
+    return_address: store?.return_address || '',
+    refund_policy_url: store?.refund_policy_url || '',
+    ships_from_statement: store?.ships_from_statement || '',
+    delay_code: store?.delay_code || '',
+    delay_code_pct: store?.delay_code_pct ?? '',
+    signature: store?.signature || '',
+  };
+}
+
+export function currencySymbol(code) {
+  return { USD: '$', GBP: '£', EUR: '€', CAD: '$', AUD: '$' }[String(code || '').toUpperCase()] || '';
+}
+
+export function fillTemplate(template, vars) {
+  return String(template).replace(/\{\{(\w+)\}\}/g, (_, key) => String(vars[key] ?? ''));
+}
+
+// Template-only fallback when Vertex is unavailable: still a reviewable draft.
+export function renderFallback({ decision, facts, store }) {
+  const vars = templateVars({ decision, facts, store });
+  const key = decision.template_key || 'track.no_order';
+  let body = fillTemplate(TEMPLATES[key] || TEMPLATES['track.no_order'], vars);
+  if (key === 'mod.cancel') {
+    body = decision.allowed
+      ? fillTemplate('We\'ve flagged order {{order_number}} to stop before it ships. May I ask why you\'d like to cancel, just for our records?', vars)
+      : fillTemplate('I\'m sorry — your order {{order_number}} has already shipped, so we can\'t cancel it. Once it arrives you\'re welcome to return it: {{refund_policy_url}}.', vars);
+  } else if (key === 'mod.address') {
+    body = decision.action?.needs_address
+      ? 'We can fix that before it ships — please reply with the full corrected address and a phone number.'
+      : 'We can fix that before it ships — our team will apply the corrected address you sent.';
+  }
+  const greeting = facts?.customer_first_name ? `Hi ${facts.customer_first_name},` : 'Hi,';
+  return `${greeting}\n\n${body}\n\nWarm regards,\n${store.signature}`;
+}
