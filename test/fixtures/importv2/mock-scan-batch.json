@@ -1,0 +1,9 @@
+{
+  "offers": [
+    { "offer_id": "scan_001", "supplier_url": "https://shop.1688.com/supplier1", "title": "夏季连衣裙女", "title_en": "Summer Floral Dress Women", "image_url": "https://cbu01.alicdn.com/img/scan_001.jpg", "price_cny": 68, "sold": 500 },
+    { "offer_id": "scan_002", "supplier_url": "https://shop.1688.com/supplier1", "title": "真皮手提包", "title_en": "Genuine Leather Tote Bag", "image_url": "https://cbu01.alicdn.com/img/scan_002.jpg", "price_cny": 120, "sold": 200 },
+    { "offer_id": "scan_003", "supplier_url": "https://shop.1688.com/supplier2", "title": "冬季男士夹克", "title_en": "Winter Jacket Men Warm", "image_url": "https://cbu01.alicdn.com/img/scan_003.jpg", "price_cny": 150, "sold": 80 },
+    { "offer_id": "scan_004", "supplier_url": "https://shop.1688.com/supplier2", "title": "跑步运动鞋", "title_en": "Running Sneakers Athletic Shoes", "image_url": "https://cbu01.alicdn.com/img/scan_004.jpg", "price_cny": 95, "sold": 1200 },
+    { "offer_id": "scan_005", "supplier_url": "https://shop.1688.com/supplier3", "title": "纯银项链吊坠", "title_en": "Silver Necklace Pendant Chain", "image_url": "https://cbu01.alicdn.com/img/scan_005.jpg", "price_cny": 25, "sold": 50 }
+  ]
+}

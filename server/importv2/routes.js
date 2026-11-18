@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
+import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 
 export function createImportV2Router(db) {
   const router = Router();
@@ -183,6 +184,58 @@ export function createImportV2Router(db) {
       res.json({ id });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Catalog (supplier offers) ----
+
+  router.post('/v2/catalog', (req, res) => {
+    try {
+      const { offers } = req.body || {};
+      if (!Array.isArray(offers) || !offers.length) {
+        return res.status(400).json({ error: 'offers array required' });
+      }
+      const result = upsertOffers(db, offers);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/catalog', (req, res) => {
+    const { status, limit, offset } = req.query;
+    const offers = listSupplierOffers(db, {
+      status: status || undefined,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json({ offers });
+  });
+
+  router.get('/v2/catalog/counts', (_req, res) => {
+    res.json({ counts: offerCounts(db) });
+  });
+
+  router.post('/v2/catalog/triage', (req, res) => {
+    try {
+      // Get new offers to triage
+      const newOffers = db.prepare("SELECT * FROM supplier_offers WHERE status = 'new' LIMIT 50").all();
+      if (!newOffers.length) return res.json({ triaged: 0, distributed: {} });
+
+      // Get stores with their rules
+      const storeRows = db.prepare('SELECT * FROM store_rules').all();
+      const stores = storeRows.map((r) => ({ slug: r.store_slug, name: r.store_slug }));
+      const storeRules = Object.fromEntries(storeRows.map((r) => [r.store_slug, r]));
+
+      // Triage
+      const triaged = triageOffers(newOffers, stores);
+
+      // Distribute picks
+      const { distributed } = distributePicksFromTriage(db, triaged, storeRules);
+
+      res.json({ triaged: triaged.length, distributed });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
     }
   });
 

@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M6 (complete)
+## Current milestone: M7 (complete)
 
 ## Milestones
 
@@ -13,7 +13,7 @@
 | M4 | Imports UI | done |
 | M5 | Doubts + learning loop | done |
 | M6 | Bot API + OpenAPI | done |
-| M7 | BRANDR dock + catalog + triage + AI Picks | not started |
+| M7 | BRANDR dock + catalog + triage + AI Picks | done |
 | M8 | AI Picks, Finds, Spy, My Feeds UI | not started |
 | M9 | Final screenshots, cleanup | not started |
 
@@ -64,3 +64,10 @@
 - `server/importv2/botRoutes.js`: Bot v2 router mounted on /bot/v1 with existing bearer auth. POST /v2/import (multi-item), GET /v2/digest (≤4KB compact summary), GET/POST /v2/doubts, POST /v2/doubts/:id/answer|escalate, PATCH /v2/items/:id (edit with event recording), POST /v2/items/batch (retry/skip/regenerate), GET/POST /v2/rules.
 - `server/openapi.js`: All v2 bot endpoints documented under `bot-v2` tag.
 - 6 tests including 4 KB digest size assertion.
+
+### M7
+- `server/importv2/catalog.js`: upsertOffers (scan batch → supplier_offers, marks already-imported), triageOffers (mock department/season/fit_score classification), distributePicksFromTriage (top picks_per_week per store, in-season first), listSupplierOffers, offerCounts.
+- Routes: POST /api/v2/catalog (scan batch), GET /api/v2/catalog, GET /api/v2/catalog/counts, POST /api/v2/catalog/triage. Bot: POST /bot/v1/v2/catalog.
+- Mock scan fixture: `test/fixtures/importv2/mock-scan-batch.json` (5 offers from 3 suppliers).
+- 10 tests for upsert, dedup detection, triage classification, pick distribution, listing, counts.
+- Note: BRANDR dock extension changes deferred to Tony (extension code is a zip served at /extension-brandr.zip, dock UI is in extension-brandr/ — the four controls and "Scan suppliers" action are designed to call POST /api/v2/import and POST /api/v2/catalog from the extension context).

@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, listOpenDoubts, listLearnRules, recordEditEvent } from './learn.js';
+import { upsertOffers } from './catalog.js';
 
 export function createBotV2Router(db) {
   const router = Router();
@@ -233,6 +234,21 @@ export function createBotV2Router(db) {
       VALUES (?, ?, ?, 'rule', ?, 'bot', ?)
     `).run(id, store, scope, text, stamp);
     res.json({ id });
+  });
+
+  // ---- Catalog ----
+
+  router.post('/v2/catalog', (req, res) => {
+    try {
+      const { offers } = req.body || {};
+      if (!Array.isArray(offers) || !offers.length) {
+        return res.status(400).json({ error: 'offers array required' });
+      }
+      const result = upsertOffers(db, offers);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   return router;
