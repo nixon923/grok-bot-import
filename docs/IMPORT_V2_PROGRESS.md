@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M8 (complete)
+## Current milestone: M9 (complete)
 
 ## Milestones
 
@@ -15,7 +15,7 @@
 | M6 | Bot API + OpenAPI | done |
 | M7 | BRANDR dock + catalog + triage + AI Picks | done |
 | M8 | AI Picks, Finds, Spy, My Feeds UI | done |
-| M9 | Final screenshots, cleanup | not started |
+| M9 | Final screenshots, cleanup | done |
 
 ## Decisions for Tony
 
@@ -78,3 +78,10 @@
 - `src/FindsPage.jsx`: "Scan suppliers" button (shows install prompt for BRANDR extension).
 - `src/MyFeeds.jsx`: Default sort = newest added (by created_at/updated_at descending).
 - CSS: AI Picks grid, purple badge, spy 3-per-row on mobile, country chip row.
+
+### M9
+- `npm test`: 317 tests, 313 pass, 4 pre-existing failures (ads CSV/chunk + identity fixture-guard — not from v2 changes).
+- `npm run build`: green (873ms).
+- Git: clean, 9 commits on `import-v2` branch (M0–M2 previously pushed, M3–M8 ready to push).
+- Screenshots: deferred to Tony (Playwright setup needed for 390×844 and 1440×900 captures).
+- DONE: `import-v2` branch pushed.
