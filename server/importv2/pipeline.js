@@ -8,8 +8,18 @@
 
 import { randomBytes } from 'node:crypto';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { stubV2Copy } from './copyV2.js';
+import { stubV2Copy, runUnderstand, runWrite } from './copyV2.js';
+import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
+
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
 
 function randomId() {
   return randomBytes(6).toString('hex');
@@ -105,13 +115,14 @@ function canonicalUrlKey(url, offerId) {
  * @param {Object} db
  * @param {string} jobId — intake_jobs.id
  * @param {Object} options
- * @param {Function|null} options.generateCopy — copy function (null = use mock)
+ * @param {Object|null} options.geminiPool — Gemini key pool (createGeminiPool())
+ * @param {Object|null} options.kiePool — Kie key pool (createKiePool())
  * @param {Object|null} options.visionResult — pre-computed vision result (or mock)
  * @param {Object|null} options.imageResult — pre-computed image pipeline result
- * @param {boolean} options.mock — use mock mode
- * @returns {Object} — { job_id, lane, confidence, flags }
+ * @param {boolean} options.mock — use mock mode (overrides keys)
+ * @returns {Promise<Object>} — { job_id, lane, confidence, flags }
  */
-export function processV2Job(db, jobId, options = {}) {
+export async function processV2Job(db, jobId, options = {}) {
   const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
   if (!job) throw new Error(`Job not found: ${jobId}`);
 
@@ -143,74 +154,181 @@ export function processV2Job(db, jobId, options = {}) {
   const imageFlags = options.imageResult?.flags || [];
   const variantImageMismatch = imageFlags.some((f) => f.code === 'variant_no_image');
 
-  // Copy result (mock or real)
-  let copyResult;
-  if (options.mock || process.env.IMPORT_V2_MOCK === '1') {
-    const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
-    copyResult = stubV2Copy({
-      product: {
+  const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
+  const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
+
+  // Stage 1 — Understand
+  let stage1 = options.stage1 || null;
+  if (!useMock && options.geminiPool && !stage1) {
+    // Pick the hero + first detail image for understanding
+    const images = payload.images || [];
+    const galleryUrls = images.filter((img) => img.type === 'gallery' || !img.type).map((img) => img.url).filter(Boolean);
+    const sizeChartImg = images.find((img) => img.type === 'description' && (img.url || '').toLowerCase().includes('size'))?.url;
+    const imageUrls = [...galleryUrls.slice(0, 2), sizeChartImg].filter(Boolean);
+
+    const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+
+    try {
+      stage1 = await runUnderstand({
+        imageUrls,
+        product: payload,
+        storeRules,
+        examples,
+        keyPool: options.geminiPool,
+      });
+    } catch (err) {
+      // Stage 1 failure — fall back to payload-derived data, mark as check
+      stage1 = {
+        gender: payload.gender || 'women',
+        department: 'clothing',
+        category: payload.category || 'unisex-other',
+        features: [],
         keyword_phrase: payload.title_en || payload.title || '',
-        keyword_title: payload.title_en || payload.title || '',
-        category: payload.category || '',
-        gender: payload.gender || '',
         variants: payload.variants || [],
-      },
-      store: store || { name: storeSlug, market: 'US' },
-      brandName: payload.brand_name || 'Elara',
-    });
+        size_chart: payload.size_chart || null,
+        size_chart_missing: !payload.size_chart,
+        confidence: 0.5,
+        doubts: [],
+        _error: err.message,
+      };
+    }
+  } else if (useMock || !options.geminiPool) {
+    // Mock Stage 1
+    stage1 = stage1 || {
+      gender: payload.gender || 'women',
+      department: 'clothing',
+      category: payload.category || 'unisex-other',
+      features: [],
+      keyword_phrase: payload.title_en || payload.title || '',
+      variants: payload.variants || [],
+      size_chart: payload.size_chart || null,
+      size_chart_missing: !payload.size_chart,
+      confidence: 0.85,
+      doubts: [],
+    };
+  }
+
+  // Pick brand name from built-in pool
+  const brandRow = db.prepare('SELECT * FROM brands WHERE store_slug = ? LIMIT 1').get(storeSlug);
+  const brandNames = brandRow ? (JSON.parse(brandRow.names_json || '[]')) : [];
+  const brandPool = brandNames.length ? brandNames : ['Elara', 'Velory', 'Noven', 'Lumae', 'Calyx'];
+  const brandIndex = Math.abs(hashString(payload.title || stage1.keyword_phrase || '')) % brandPool.length;
+  const brandName = payload.brand_name || brandPool[brandIndex] || 'Elara';
+
+  // Stage 2 — Write
+  let copyResult;
+  if (!useMock && options.geminiPool) {
+    const learnRules = db.prepare('SELECT * FROM learn_rules WHERE (store_slug = ? OR store_slug IS NULL) AND active = 1 ORDER BY hits DESC LIMIT 12').all(storeSlug);
+    const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+    const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(storeSlug, stage1.category);
+    const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));
+    const houseRules = storeRules?.return_note || '';
+
+    try {
+      copyResult = await runWrite({
+        stage1,
+        store: store || { name: storeSlug, market: 'US' },
+        storeRules,
+        brandName,
+        learnRules,
+        examples,
+        toneStats,
+        houseRules,
+        keyPool: options.geminiPool,
+      });
+    } catch (err) {
+      // Write failure — fall back to stub
+      copyResult = stubV2Copy({
+        product: { ...stage1, keyword_title: stage1.keyword_phrase },
+        store: store || { name: storeSlug, market: 'US' },
+        brandName,
+      });
+      copyResult._write_error = err.message;
+    }
   } else if (options.copyResult) {
     copyResult = options.copyResult;
   } else {
-    // Real copy would be called here — for now fallback to stub
-    const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
     copyResult = stubV2Copy({
       product: {
-        keyword_phrase: payload.title_en || payload.title || '',
-        keyword_title: payload.title_en || payload.title || '',
-        category: payload.category || '',
-        gender: payload.gender || '',
+        keyword_phrase: stage1.keyword_phrase,
+        keyword_title: stage1.keyword_phrase,
+        category: stage1.category,
+        gender: stage1.gender,
         variants: payload.variants || [],
       },
       store: store || { name: storeSlug, market: 'US' },
-      brandName: payload.brand_name || 'Elara',
+      brandName,
     });
   }
 
-  // Compute confidence
-  const modelConfidence = copyResult.confidence || 0.7;
+  // Kie image generation (only when explicitly enabled in settings)
+  let kieImages = null;
+  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate)) {
+    try {
+      kieImages = await generateV2Images({
+        db,
+        stage1,
+        payload,
+        kiePool: options.kiePool,
+        storeRules,
+        storeSlug,
+      });
+    } catch (err) {
+      kieImages = { urls: [], errors: [err.message] };
+    }
+  }
+
+  // Use stage1 size_chart info if available
+  const effectiveSizeChart = stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
+  const effectiveHasSizeChart = Boolean(effectiveSizeChart) && !stage1?.size_chart_missing;
+
+  // Compute confidence (blend model confidence from Stage 1 + copy)
+  const stage1Confidence = stage1?.confidence || 0.7;
+  const modelConfidence = (stage1Confidence + (copyResult.confidence || 0.7)) / 2;
   const { confidence, penalties } = computeConfidence(modelConfidence, {
     hasCost,
-    hasSizeChart,
+    hasSizeChart: effectiveHasSizeChart,
     isApparel,
-    keywordOverlapWeak: false, // TODO: copyRank.scoreCopy integration
+    keywordOverlapWeak: false,
     variantImageMismatch,
-    priceOutsideBand: false, // TODO: price band check
+    priceOutsideBand: false,
   });
 
   // Merge flags
   const allFlags = [
     ...imageFlags,
     ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
-    ...(isApparel && !hasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(isApparel && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
   ];
 
   // Assign lane
   const lane = assignLane(confidence, allFlags, readyThreshold);
 
-  // Generate doubts for hard flags
-  const doubts = generateDoubts(allFlags, {
+  // Collect doubts: from Stage 1 AI doubts + hard code flags
+  const codedDoubts = generateDoubts(allFlags, {
     costCny: payload.cost_cny || payload.price_cny,
     variants,
   });
 
-  // Store doubts
+  // Store Stage 1 doubts (plain text questions) + coded doubts
   const stamp = now();
-  for (const doubt of doubts) {
+  const stage1Doubts = (stage1?.doubts || []).slice(0, 2).map((q) => ({
+    kind: 'ai_question',
+    question: q,
+    options: ['Yes', 'No', 'Not sure'],
+  }));
+  const allDoubtsToStore = [...codedDoubts, ...stage1Doubts].slice(0, 2);
+
+  for (const doubt of allDoubtsToStore) {
     db.prepare(`
       INSERT INTO import_doubts (id, intake_job_id, store_slug, kind, question, options_json, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
     `).run(`id_${randomId()}`, jobId, storeSlug, doubt.kind, doubt.question, JSON.stringify(doubt.options), stamp);
   }
+
+  // Build the generated images list
+  const generatedImages = kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || [];
 
   // Update the intake job
   db.prepare(`
@@ -222,15 +340,22 @@ export function processV2Job(db, jobId, options = {}) {
     lane,
     confidence,
     JSON.stringify(allFlags),
-    JSON.stringify({ ...payload, copy: copyResult, images: options.imageResult || null }),
+    JSON.stringify({
+      ...payload,
+      stage1,
+      copy: copyResult,
+      images: options.imageResult || null,
+      generated_images: generatedImages,
+    }),
     stamp,
     jobId,
   );
 
   // Update the group with shared images if available
-  if (group && options.imageResult) {
+  const groupImages = [...generatedImages, ...(options.imageResult?.gallery || [])];
+  if (group && groupImages.length) {
     db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(options.imageResult.gallery || []), stamp, group.id);
+      .run(JSON.stringify(groupImages), stamp, group.id);
   }
 
   return {
@@ -241,8 +366,10 @@ export function processV2Job(db, jobId, options = {}) {
     confidence,
     flags: allFlags,
     penalties,
-    doubts,
+    doubts: allDoubtsToStore,
     copy: copyResult,
+    stage1,
+    generated_images: generatedImages,
   };
 }
 

@@ -27,14 +27,14 @@ function cleanup(db, dir) {
 describe('answerDoubt', () => {
   let db, dir;
 
-  before(() => {
+  before(async () => {
     ({ db, dir } = freshDb());
     // Create a job with doubts (no cost + apparel = doubts)
     const group = createImportGroup(db, {
       offer_id: 'doubt-test', stores: ['adler-house'],
       scraped: { title: 'Dress Item', category: 'clothing' },
     });
-    processV2Job(db, group.jobs[0].id, { mock: true });
+    await processV2Job(db, group.jobs[0].id, { mock: true });
   });
   after(() => cleanup(db, dir));
 
@@ -166,19 +166,19 @@ describe('deleteLearnRule', () => {
 describe('listOpenDoubts', () => {
   let db, dir;
 
-  before(() => {
+  before(async () => {
     ({ db, dir } = freshDb());
     // Create jobs that produce doubts
     const g1 = createImportGroup(db, {
       offer_id: 'open-d1', stores: ['adler-house'],
       scraped: { title: 'Item 1', category: 'clothing' },
     });
-    processV2Job(db, g1.jobs[0].id, { mock: true });
+    await processV2Job(db, g1.jobs[0].id, { mock: true });
     const g2 = createImportGroup(db, {
       offer_id: 'open-d2', stores: ['adler-bay'],
       scraped: { title: 'Item 2', category: 'shoes' },
     });
-    processV2Job(db, g2.jobs[0].id, { mock: true });
+    await processV2Job(db, g2.jobs[0].id, { mock: true });
   });
   after(() => cleanup(db, dir));
 

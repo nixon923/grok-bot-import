@@ -8,10 +8,217 @@
  * This is a new exported function in a new file; existing copy.js functions unchanged.
  */
 
-import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace } from '../copy.js';
+import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, geminiUrl } from '../copy.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 
 const TONES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Style', 'Comfort'];
+
+const UNDERSTAND_MODEL = 'gemini-2.5-flash';
+const WRITE_MODEL = 'gemini-2.5-flash-lite';
+
+const CATEGORY_IDS = [
+  'women-dresses', 'women-tops', 'women-outerwear', 'women-bottoms', 'women-skirts', 'women-swimwear',
+  'women-heels', 'women-sandals', 'women-flats', 'women-sneakers', 'women-boots', 'women-loafers',
+  'women-bags-shoulder', 'women-bags-tote', 'women-bags-crossbody', 'women-bags-backpack', 'women-bags-clutch',
+  'women-jewellery', 'women-belts', 'women-hats', 'women-scarves',
+  'men-tops', 'men-bottoms', 'men-outerwear', 'men-sneakers', 'men-loafers', 'men-formal', 'men-boots',
+  'men-sandals', 'men-bags', 'men-belts', 'men-watches', 'men-wallets', 'men-hats',
+  'kids-shoes', 'kids-tops', 'kids-bottoms',
+  'home-cushions', 'home-throws', 'home-decor',
+  'unisex-other',
+];
+
+const UNDERSTAND_SYSTEM = `You analyze a supplier product listing and extract structured data for a Shopify import pipeline.
+Reply with ONLY valid JSON. No markdown. No extra text.
+
+CATEGORY IDS (use exactly one):
+${CATEGORY_IDS.join(', ')}
+
+OUTPUT JSON:
+{
+  "gender": "women|men|kids|unisex",
+  "department": "clothing|shoes|bags|jewellery|accessories|home|other",
+  "category": "<one id from the list above>",
+  "features": [{"name": "string", "evidence": "image|text|inferred", "confidence": 0.0}],
+  "keyword_phrase": "Title Case keyword phrase, e.g. Women's Quilted Puffer Jacket",
+  "variants": [{"color": "English color name", "size": "size in target system"}],
+  "size_chart": {"headers": ["Size","Bust"], "rows": [["S","96"]]},
+  "size_chart_missing": false,
+  "confidence": 0.0,
+  "doubts": []
+}
+
+RULES:
+- Translate all names to English.
+- Inferred features (not stated in text, deduced from images) must have evidence "inferred" and confidence <= 0.85.
+- If size_chart data is unavailable, set size_chart_missing: true and omit size_chart.
+- doubts: at most 2 short one-tap question strings. Only when genuinely unclear.
+- keyword_phrase: Western style, e.g. "Women's Fleece-Lined Quilted Hooded Puffer Jacket".`;
+
+async function geminiCall(keyPool, model, body) {
+  if (!keyPool) throw new Error('No Gemini keys configured.');
+  return keyPool.call(async (apiKey) => {
+    const url = geminiUrl(model);
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(90_000),
+    });
+    const raw = await response.text();
+    if (!response.ok) {
+      const err = new Error(`Gemini ${response.status}: ${raw.slice(0, 180)}`);
+      err.status = response.status;
+      throw err;
+    }
+    return JSON.parse(raw);
+  });
+}
+
+function textFrom(data) {
+  return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+}
+
+async function fetchImageBase64(url) {
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(15_000),
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    if (!response.ok) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const type = response.headers.get('content-type') || 'image/jpeg';
+    const mime = type.split(';')[0].trim() || 'image/jpeg';
+    return { data: bytes.toString('base64'), mimeType: mime };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stage 1: Understand — Flash, one call.
+ * @param {Object} params
+ * @param {string[]} params.imageUrls — up to 3 image URLs (hero, detail, [size_chart])
+ * @param {Object} params.product — scraped product payload
+ * @param {Object} params.storeRules — store_rules row
+ * @param {Object[]} params.examples — 3 nearest example_listings for same category
+ * @param {Object} params.keyPool — Gemini key pool
+ * @returns {Promise<Object>} — Stage 1 JSON (category, features, keyword_phrase, variants, etc.)
+ */
+export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], keyPool }) {
+  const sizeSystem = storeRules?.size_system || 'US';
+  const imageParts = [];
+
+  // Fetch up to 3 images
+  for (const url of imageUrls.slice(0, 3)) {
+    if (!url) continue;
+    const img = await fetchImageBase64(url);
+    if (img) imageParts.push({ inlineData: img });
+    if (imageParts.length >= 3) break;
+  }
+
+  const examplesText = examples.slice(0, 3)
+    .map((ex) => `Title: ${ex.title}${ex.keyword_phrase ? `\nKeywords: ${ex.keyword_phrase}` : ''}`)
+    .join('\n---\n');
+
+  const supplierText = [
+    `Translated title: ${product.title_en || product.title || ''}`,
+    product.attributes ? `Attributes: ${JSON.stringify(product.attributes)}` : '',
+    product.material ? `Material: ${product.material}` : '',
+    product.note ? `Seller note: ${product.note}` : '',
+    product.size_chart_paste ? `Pasted size chart: ${product.size_chart_paste}` : '',
+    product.size_chart ? `Size chart data: ${JSON.stringify(product.size_chart)}` : '',
+    `Variants: ${JSON.stringify((product.variants || []).map((v) => v.name || v.sku_id))}`,
+    `Size system: ${sizeSystem}`,
+    examplesText ? `\nExamples (style reference):\n${examplesText}` : '',
+  ].filter(Boolean).join('\n');
+
+  const userParts = [
+    { text: supplierText },
+    ...imageParts,
+  ];
+
+  const data = await geminiCall(keyPool, UNDERSTAND_MODEL, {
+    system_instruction: { parts: [{ text: UNDERSTAND_SYSTEM }] },
+    contents: [{ role: 'user', parts: userParts }],
+    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+  });
+
+  const raw = JSON.parse(textFrom(data) || '{}');
+
+  // Normalize
+  const category = CATEGORY_IDS.includes(raw.category) ? raw.category : 'unisex-other';
+  const features = (raw.features || []).map((f) => ({
+    name: String(f.name || '').trim(),
+    evidence: ['image', 'text', 'inferred'].includes(f.evidence) ? f.evidence : 'text',
+    confidence: Math.max(0, Math.min(1, Number(f.confidence) || 0.8)),
+  })).filter((f) => f.name && !(f.evidence === 'inferred' && f.confidence < 0.6));
+
+  const doubts = (raw.doubts || []).slice(0, 2).map(String).filter(Boolean);
+
+  return {
+    gender: ['women', 'men', 'kids', 'unisex'].includes(raw.gender) ? raw.gender : 'women',
+    department: String(raw.department || 'clothing'),
+    category,
+    features,
+    keyword_phrase: String(raw.keyword_phrase || product.title_en || product.title || ''),
+    variants: raw.variants || [],
+    size_chart: raw.size_chart || product.size_chart || null,
+    size_chart_missing: Boolean(raw.size_chart_missing),
+    confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0.7)),
+    doubts,
+    _images_sent: imageParts.length,
+  };
+}
+
+/**
+ * Stage 2: Write — Flash-Lite, one call.
+ * @param {Object} params
+ * @param {Object} params.stage1 — output from runUnderstand
+ * @param {Object} params.store — store record
+ * @param {Object} params.storeRules — store_rules row
+ * @param {string} params.brandName — pre-picked brand name
+ * @param {Object[]} params.learnRules — active learn_rules
+ * @param {Object[]} params.examples — 3 nearest example_listings
+ * @param {Object} params.toneStats — { tone: count }
+ * @param {string} params.houseRules — house rules text
+ * @param {Object} params.keyPool — Gemini key pool
+ * @returns {Promise<Object>} — copy result
+ */
+export async function runWrite({ stage1, store, storeRules, brandName, learnRules = [], examples = [], toneStats = {}, houseRules = '', keyPool }) {
+  const { system, user } = buildV2CopyPrompt({
+    product: stage1,
+    store,
+    storeRules,
+    brandName,
+    learnRules,
+    examples,
+    toneStats,
+    houseRules,
+  });
+
+  let data;
+  try {
+    data = await geminiCall(keyPool, WRITE_MODEL, {
+      system_instruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
+    });
+  } catch (liteErr) {
+    // Retry once on Flash if Lite fails
+    try {
+      data = await geminiCall(keyPool, UNDERSTAND_MODEL, {
+        system_instruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
+      });
+    } catch {
+      throw liteErr;
+    }
+  }
+
+  return parseV2CopyResult(textFrom(data), brandName);
+}
 
 /**
  * Build the v2 copy prompt for a single store.

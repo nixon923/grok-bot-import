@@ -275,7 +275,7 @@ describe('processV2Job', () => {
   });
   after(() => cleanup(db, dir));
 
-  it('processes a job in mock mode and assigns lane', () => {
+  it('processes a job in mock mode and assigns lane', async () => {
     const group = createImportGroup(db, {
       url: 'https://detail.1688.com/offer/789.html',
       offer_id: '789',
@@ -292,7 +292,7 @@ describe('processV2Job', () => {
     });
 
     const jobId = group.jobs[0].id;
-    const result = processV2Job(db, jobId, { mock: true });
+    const result = await processV2Job(db, jobId, { mock: true });
 
     assert.equal(result.job_id, jobId);
     assert.ok(['ready', 'check', 'doubt'].includes(result.lane));
@@ -306,7 +306,7 @@ describe('processV2Job', () => {
     assert.ok(row.lane);
   });
 
-  it('assigns doubt lane when cost is missing', () => {
+  it('assigns doubt lane when cost is missing', async () => {
     const group = createImportGroup(db, {
       url: 'https://detail.1688.com/offer/nocost.html',
       offer_id: 'nocost',
@@ -314,14 +314,14 @@ describe('processV2Job', () => {
       scraped: { title: 'Mystery Item' },
     });
 
-    const result = processV2Job(db, group.jobs[0].id, { mock: true });
+    const result = await processV2Job(db, group.jobs[0].id, { mock: true });
     // missing_cost is a -0.2 penalty, and mock confidence is 0.85
     // 0.85 - 0.2 = 0.65, plus missing_cost is a hard flag → doubt
     assert.equal(result.lane, 'doubt');
     assert.ok(result.flags.some((f) => f.code === 'missing_cost'));
   });
 
-  it('creates doubts for hard flags', () => {
+  it('creates doubts for hard flags', async () => {
     const group = createImportGroup(db, {
       url: 'https://detail.1688.com/offer/doubts.html',
       offer_id: 'doubts',
@@ -329,7 +329,7 @@ describe('processV2Job', () => {
       scraped: { title: 'Apparel Item', category: 'clothing' },
     });
 
-    const result = processV2Job(db, group.jobs[0].id, { mock: true });
+    const result = await processV2Job(db, group.jobs[0].id, { mock: true });
     // No cost + apparel with no size chart → 2 hard flags
     assert.ok(result.doubts.length > 0);
     assert.ok(result.doubts.length <= 2, 'Capped at 2 doubts');
@@ -339,7 +339,7 @@ describe('processV2Job', () => {
     assert.equal(dbDoubts.length, result.doubts.length);
   });
 
-  it('one mock copy call per store (multi-store fan-out)', () => {
+  it('one mock copy call per store (multi-store fan-out)', async () => {
     const group = createImportGroup(db, {
       url: 'https://detail.1688.com/offer/multi.html',
       offer_id: 'multi',
@@ -347,9 +347,11 @@ describe('processV2Job', () => {
       scraped: { title: 'Multi-Store Product', cost_cny: 50 },
     });
 
-    const results = group.jobs
-      .filter((j) => !j.deduped)
-      .map((j) => processV2Job(db, j.id, { mock: true }));
+    const results = await Promise.all(
+      group.jobs
+        .filter((j) => !j.deduped)
+        .map((j) => processV2Job(db, j.id, { mock: true })),
+    );
 
     assert.equal(results.length, 2);
     // Each store gets its own copy result
@@ -359,8 +361,8 @@ describe('processV2Job', () => {
     assert.equal(results[0].group_id, results[1].group_id);
   });
 
-  it('throws for nonexistent job', () => {
-    assert.throws(() => processV2Job(db, 'nonexistent'), /Job not found/);
+  it('throws for nonexistent job', async () => {
+    await assert.rejects(() => processV2Job(db, 'nonexistent'), /Job not found/);
   });
 });
 

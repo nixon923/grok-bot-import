@@ -24,7 +24,7 @@ function cleanup(db, dir) {
 describe('Bot v2 digest', () => {
   let db, dir;
 
-  before(() => {
+  before(async () => {
     ({ db, dir } = freshDb());
     // Create some jobs across stores
     const g1 = createImportGroup(db, {
@@ -32,13 +32,13 @@ describe('Bot v2 digest', () => {
       scraped: { title: 'Bot Product 1', cost_cny: 40, category: 'accessories' },
     });
     for (const j of g1.jobs.filter((j) => !j.deduped)) {
-      processV2Job(db, j.id, { mock: true });
+      await processV2Job(db, j.id, { mock: true });
     }
     const g2 = createImportGroup(db, {
       offer_id: 'bot-2', stores: ['adler-house'],
       scraped: { title: 'Bot Product 2', category: 'clothing' },
     });
-    processV2Job(db, g2.jobs[0].id, { mock: true });
+    await processV2Job(db, g2.jobs[0].id, { mock: true });
   });
   after(() => cleanup(db, dir));
 
@@ -86,7 +86,7 @@ describe('Bot v2 import flow', () => {
   before(() => { ({ db, dir } = freshDb()); });
   after(() => cleanup(db, dir));
 
-  it('creates groups and processes jobs', () => {
+  it('creates groups and processes jobs', async () => {
     const g = createImportGroup(db, {
       url: 'https://example.com/product',
       source: 'bot',
@@ -95,7 +95,7 @@ describe('Bot v2 import flow', () => {
     });
 
     assert.ok(g.group_id);
-    const result = processV2Job(db, g.jobs[0].id, { mock: true });
+    const result = await processV2Job(db, g.jobs[0].id, { mock: true });
     assert.ok(['ready', 'check', 'doubt'].includes(result.lane));
   });
 });
@@ -103,13 +103,13 @@ describe('Bot v2 import flow', () => {
 describe('Bot v2 item edit', () => {
   let db, dir, jobId;
 
-  before(() => {
+  before(async () => {
     ({ db, dir } = freshDb());
     const g = createImportGroup(db, {
       offer_id: 'edit-test', stores: ['adler-house'],
       scraped: { title: 'Edit Product', cost_cny: 25 },
     });
-    processV2Job(db, g.jobs[0].id, { mock: true });
+    await processV2Job(db, g.jobs[0].id, { mock: true });
     jobId = g.jobs[0].id;
   });
   after(() => cleanup(db, dir));
@@ -140,7 +140,7 @@ describe('Bot v2 item edit', () => {
 describe('Bot v2 batch actions', () => {
   let db, dir, jobIds;
 
-  before(() => {
+  before(async () => {
     ({ db, dir } = freshDb());
     jobIds = [];
     for (let i = 0; i < 3; i++) {
@@ -148,7 +148,7 @@ describe('Bot v2 batch actions', () => {
         offer_id: `batch-${i}`, stores: ['adler-house'],
         scraped: { title: `Batch ${i}`, cost_cny: 20 + i * 10 },
       });
-      processV2Job(db, g.jobs[0].id, { mock: true });
+      await processV2Job(db, g.jobs[0].id, { mock: true });
       jobIds.push(g.jobs[0].id);
     }
   });

@@ -7,7 +7,7 @@ import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pip
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 
-export function createImportV2Router(db) {
+export function createImportV2Router(db, { geminiPool = null, kiePool = null } = {}) {
   const router = Router();
 
   // ---- Store Rules ----
@@ -60,23 +60,35 @@ export function createImportV2Router(db) {
     try {
       const { url, offer_id, source, stores, settings, scraped } = req.body || {};
       const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped });
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
 
-      // Process each non-deduped job (mock mode if IMPORT_V2_MOCK=1)
-      const processed = [];
-      for (const job of result.jobs) {
-        if (job.deduped) {
-          processed.push({ ...job, skipped: true });
-          continue;
-        }
-        try {
-          const out = processV2Job(db, job.id, { mock: process.env.IMPORT_V2_MOCK === '1' });
-          processed.push(out);
-        } catch (err) {
-          processed.push({ id: job.id, store_slug: job.store_slug, error: err.message });
-        }
-      }
+      // Return immediately with group_id; process jobs in background
+      const jobsOut = result.jobs.map((job) => ({
+        id: job.id,
+        store_slug: job.store_slug,
+        deduped: job.deduped || false,
+      }));
+      res.json({ group_id: result.group_id, jobs: jobsOut });
 
-      res.json({ group_id: result.group_id, jobs: processed });
+      // Fire-and-forget background processing
+      setImmediate(async () => {
+        for (const job of result.jobs) {
+          if (job.deduped) continue;
+          try {
+            await processV2Job(db, job.id, {
+              mock: isMock,
+              geminiPool: isMock ? null : geminiPool,
+              kiePool: isMock ? null : kiePool,
+            });
+          } catch (err) {
+            // Mark as failed
+            try {
+              db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+                .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), new Date().toISOString(), job.id);
+            } catch { /* ignore */ }
+          }
+        }
+      });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
