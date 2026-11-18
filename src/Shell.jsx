@@ -259,6 +259,7 @@ export function Icon({ name }) {
     chart: 'M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5',
     pin: 'M8 2a4 4 0 0 1 4 4c0 3-4 8-4 8S4 9 4 6a4 4 0 0 1 4-4zm0 3a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
     gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
+    tag: 'M2.5 2.5h5l6 6-5 5-6-6zM5.5 5.5h.01',
   };
   return (
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">

@@ -32,6 +32,8 @@ function guardSlug(slug) {
   }
 }
 
+const ALLOWED_BODY_KEYS = new Set(['offerId', 'contentLanguage', 'feedLabel', 'productAttributes']);
+
 function guardUpsertArgs(args, supplementalDsId, occupiedSlots = []) {
   if (!supplementalDsId) throw new Error('No supplemental data source ID stored. Create one first.');
 
@@ -47,7 +49,15 @@ function guardUpsertArgs(args, supplementalDsId, occupiedSlots = []) {
     throw new Error(`UPSERT must target our supplemental source (${supplementalDsId}), not '${ds}'.`);
   }
 
-  const attrs = args.body?.productAttributes ?? {};
+  // Check body keys
+  const body = args.body ?? {};
+  for (const key of Object.keys(body)) {
+    if (!ALLOWED_BODY_KEYS.has(key)) {
+      throw new Error(`Body key '${key}' is not allowed in a Labelizer upsert. Allowed: ${[...ALLOWED_BODY_KEYS].join(', ')}.`);
+    }
+  }
+
+  const attrs = body.productAttributes ?? {};
   for (const key of Object.keys(attrs)) {
     const m = /^customLabel(\d)$/.exec(key);
     if (!m) throw new Error(`productAttributes key '${key}' is not a customLabel field.`);

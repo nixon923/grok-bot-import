@@ -184,19 +184,25 @@ export function orderNetValue(order) {
   return { value: Math.max(0, value), currency };
 }
 
-// Restatement value: original net minus sum of all refunds so far (excl. tax + shipping).
+// Restatement value: original net minus sum of all refunds so far.
+// Back out only merchandise tax, not shipping tax.
 export function orderRestatementValue(order, originalValue) {
-  const refundNodes = order?.refunds?.nodes ?? [];
-  const totalRefunded = refundNodes.reduce((sum, refund) => {
+  // Order.refunds is a list (not a connection), so no .nodes wrapper
+  const refundList = Array.isArray(order?.refunds) ? order.refunds : (order?.refunds?.nodes ?? []);
+  const taxesIncl = Boolean(order?.taxesIncluded);
+
+  const totalRefunded = refundList.reduce((sum, refund) => {
+    // Merchandise line items: back out tax when taxesIncluded
     const lines = refund?.refundLineItems?.nodes ?? [];
     const lineSum = lines.reduce((s, line) => {
       const sub = parseFloat(line?.subtotalSet?.shopMoney?.amount || 0);
-      const tax = parseFloat(line?.totalTaxSet?.shopMoney?.amount  || 0);
-      const taxesIncl = Boolean(order?.taxesIncluded);
+      const tax = parseFloat(line?.totalTaxSet?.shopMoney?.amount || 0);
       return s + (taxesIncl ? sub - tax : sub);
     }, 0);
+    // Do NOT deduct shipping refunds — only merchandise matters for conversion value
     return sum + lineSum;
   }, 0);
+
   return Math.max(0, originalValue - totalRefunded);
 }
 

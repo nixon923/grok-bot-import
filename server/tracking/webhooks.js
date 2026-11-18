@@ -53,16 +53,19 @@ query OrderDetail($id: ID!) {
       defaultAddress { country zip }
     }
     refunds(first: 50) {
-      nodes {
-        id
-        createdAt
-        refundLineItems(first: 100) {
-          nodes {
-            subtotalSet          { shopMoney { amount } }
-            totalTaxSet          { shopMoney { amount } }
-          }
+      id
+      createdAt
+      refundLineItems(first: 100) {
+        nodes {
+          subtotalSet          { shopMoney { amount } }
+          totalTaxSet          { shopMoney { amount } }
         }
-        shipping { maximumRefundableSet { shopMoney { amount } } }
+      }
+      refundShippingLines(first: 10) {
+        nodes {
+          subtotalAmountSet    { shopMoney { amount } }
+          taxAmountSet         { shopMoney { amount } }
+        }
       }
     }
   }
@@ -194,10 +197,17 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
   const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
 
   // Fetch full order detail to compute accurate restatement value.
-  const order = await fetchOrderDetail(db, store, orderId, fetchImpl);
+  let order;
+  try {
+    order = await fetchOrderDetail(db, store, orderId, fetchImpl);
+  } catch {
+    order = null; // Shopify error — use fallback
+  }
 
   // Compute net value after all refunds so far.
   const originalValue = conversion.value;
+
+  // Fallback: original value minus SUM of all existing refund rows for this order
   let newValue;
   let eventType;
 
@@ -205,10 +215,14 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
     newValue = orderRestatementValue(order, originalValue);
     eventType = newValue <= 0 ? 'retraction' : 'restatement';
   } else {
-    // Fallback: use the refund line items from the webhook payload.
+    // Fallback: subtract all prior refunds from original value
+    const priorRefunds = db.prepare(
+      `SELECT COALESCE(SUM(CASE WHEN event_type = 'restatement' THEN ? - value ELSE ? END), 0) AS total
+       FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type IN ('restatement','retraction')`,
+    ).get(originalValue, originalValue, store.slug, orderId);
     const refundLines = refundData?.refund_line_items || [];
-    const refundAmount = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
-    newValue = Math.max(0, originalValue - refundAmount);
+    const thisRefund = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
+    newValue = Math.max(0, originalValue - (priorRefunds?.total || 0) - thisRefund);
     eventType = newValue <= 0 ? 'retraction' : 'restatement';
   }
 

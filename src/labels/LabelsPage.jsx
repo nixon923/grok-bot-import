@@ -326,13 +326,13 @@ export function LabelsPage() {
           {writesEnabled ? null : <span className="badge grey">Writes off</span>}
         </div>
         <div className="labels-header-right">
-          <nav className="seg" role="tablist">
+          <nav className="labels-tabs" role="tablist">
             {[['items', 'Items'], ['queue', 'Queue'], ['history', 'History'], ['scan', 'Scan'], ['settings', 'Settings']].map(([id, label]) => (
               <button
                 key={id}
                 role="tab"
                 aria-selected={view === id}
-                className={`seg-btn${view === id ? ' active' : ''}`}
+                className={`labels-tab${view === id ? ' active' : ''}`}
                 onClick={() => setView(id)}
               >
                 {label}
@@ -454,7 +454,13 @@ export function LabelsPage() {
                           </button>
                         </td>
                         <td className="col-id">
-                          <span className="product-id">{parent.product_id}</span>
+                          <span className="product-row-info">
+                            {parent.image_url ? <img className="product-thumb" src={parent.image_url} alt="" /> : <span className="product-thumb empty" />}
+                            <span>
+                              <span className="product-title">{parent.title || parent.product_id}</span>
+                              {parent.title && <span className="product-id-sub">{parent.product_id}</span>}
+                            </span>
+                          </span>
                           {hasPending && <span className="badge yellow">pending</span>}
                         </td>
                         <td>

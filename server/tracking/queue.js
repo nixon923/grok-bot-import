@@ -31,6 +31,10 @@ function adsAccountFor(db, slug) {
 // Check partial_failure_error in Composio response data.
 // Returns 'rejected' for permanent errors, 'retrying' for transient, or null if no error.
 function checkPartialFailure(data) {
+  // Parse string data if Composio returned it as a string
+  if (typeof data === 'string') {
+    try { data = JSON.parse(data); } catch { return null; }
+  }
   if (!data) return null;
   const pfe = data.partial_failure_error || data.partialFailureError;
   if (!pfe) return null;
@@ -214,10 +218,19 @@ export function queueStats(db, slug) {
     `SELECT COUNT(*) AS n FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion' AND date(created_at) >= ?`,
   ).get(slug, thirtyDaysAgo)?.n ?? 0;
 
+  // Capture split by click source
+  const bySource = db.prepare(
+    `SELECT click_source, COUNT(*) AS n FROM tracking_upload_queue
+     WHERE store_slug = ? AND event_type = 'conversion' AND click_id != '' AND date(created_at) >= ?
+     GROUP BY click_source`,
+  ).all(slug, thirtyDaysAgo);
+  const captureBySource = Object.fromEntries(bySource.map((r) => [r.click_source || 'unknown', r.n]));
+
   return {
     total_conversions: totalOrders,
     with_click_id: withClickId,
     capture_rate_pct: totalOrders ? parseFloat(((withClickId / totalOrders) * 100).toFixed(1)) : 0,
+    capture_by_source: captureBySource,
     by_status: byStatus,
     queued: (byStatus.queued || 0) + (byStatus.retrying || 0),
     validated: byStatus.validated || 0,

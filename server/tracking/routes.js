@@ -134,6 +134,17 @@ export function mountTrackingWebhooks(app, db) {
   app.post('/webhooks/tracking/refunds_create', makeWebhookHandler(db, 'refunds/create'));
   app.post('/webhooks/tracking/orders_cancelled', makeWebhookHandler(db, 'orders/cancelled'));
 
+  // Pixel CORS preflight — allow X-Pixel-Token header.
+  app.options('/tracking/pixel', (req, res) => {
+    const origin = req.headers.origin || '';
+    // Allow any Shopify-related origin in preflight; the POST handler does the strict check.
+    res.set('Access-Control-Allow-Origin', origin || '*');
+    res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.set('Access-Control-Allow-Headers', 'Content-Type, X-Pixel-Token');
+    res.set('Access-Control-Max-Age', '86400');
+    res.status(204).end();
+  });
+
   // Pixel event intake (Phase 2).
   // Requires X-Pixel-Token header matching the per-store pixel_key.
   // CORS locked to store's Shopify domain + checkout.shopify.com.
@@ -150,9 +161,9 @@ export function mountTrackingWebhooks(app, db) {
       return res.status(429).json({ error: 'Rate limit exceeded. Max 20 requests per 60 seconds.' });
     }
 
-    // Per-store pixel key verification.
-    const cfg = db.prepare('SELECT pixel_key, shopify_domain FROM tracking_config WHERE store_slug = ?').get(slug)
-      || db.prepare('SELECT shopify_domain FROM stores WHERE slug = ?').get(slug);
+    // Per-store pixel key from tracking_config; shopify_domain from stores table.
+    const cfg = db.prepare('SELECT pixel_key FROM tracking_config WHERE store_slug = ?').get(slug);
+    const storeRow = db.prepare('SELECT shopify_domain FROM stores WHERE slug = ?').get(slug);
     const pixelToken = req.headers['x-pixel-token'] || '';
     const storedKey = cfg?.pixel_key || '';
 
@@ -162,7 +173,7 @@ export function mountTrackingWebhooks(app, db) {
 
     // CORS check: allow only https://<shopify_domain> and https://checkout.shopify.com
     const origin = req.headers.origin || '';
-    const storeDomain = cfg?.shopify_domain || '';
+    const storeDomain = storeRow?.shopify_domain || '';
     const allowedOrigins = new Set([
       storeDomain ? `https://${storeDomain}` : null,
       'https://checkout.shopify.com',
@@ -345,6 +356,10 @@ export function mountTracking(api, db) {
 
     let result;
     try {
+      // Validate first
+      const validateArgs = buildMutateConversionActionArgs(customerId, confirmName, { validateOnly: true });
+      await executeTracking('GOOGLEADS_MUTATE_CONVERSION_ACTIONS', validateArgs, composioConfig);
+      // Then create for real
       const args = buildMutateConversionActionArgs(customerId, confirmName);
       result = await executeTracking('GOOGLEADS_MUTATE_CONVERSION_ACTIONS', args, composioConfig);
     } catch (err) {

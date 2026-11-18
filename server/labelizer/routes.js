@@ -144,6 +144,8 @@ function formatParent(parent, variants) {
   const statsAgg = parseJson(parent.stats_agg, {});
   return {
     product_id: parent.product_id,
+    title: parent.title || '',
+    image_url: parent.image_url || '',
     season: parent.season,
     season_manual: Boolean(parent.season_manual),
     perf_label_agg: parent.perf_label_agg,
@@ -205,7 +207,7 @@ function runEngine(db, store, dry_run = false) {
     // Compute variant-level labels
     const variantResults = productItems.map((item) => {
       const stats = parseJson(item.stats, {});
-      const rawLabel = computePerfLabel(stats, params, item.synced_at || stamp);
+      const rawLabel = computePerfLabel(stats, params, item.first_seen_at || item.synced_at || stamp);
       const { label: stickyLabel, downgradeStartedAt } = applySticky(
         item.perf_label,
         rawLabel,
@@ -220,7 +222,7 @@ function runEngine(db, store, dry_run = false) {
     const agg = aggregateVariantStats(
       variantResults.map((v) => ({
         stats: v.stats,
-        firstSeenAt: v.item.synced_at || stamp,
+        firstSeenAt: v.item.first_seen_at || v.item.synced_at || stamp,
       })),
     );
     const parentRawLabel = computePerfLabel(agg.stats, params, agg.firstSeenAt);
@@ -404,8 +406,16 @@ export function mountLabelizer(api, db) {
       return res.status(400).json({ error: 'Run scan first.' });
     }
     preflight.scan_reviewed = true;
-    db.prepare(`UPDATE label_settings SET preflight = ?, updated_at = ? WHERE store = ?`)
-      .run(JSON.stringify(preflight), now(), store);
+
+    // Auto-set primary_ds_id from scan report
+    const primaryId = preflight.scan?.primary_source?.id || '';
+    const updates = primaryId
+      ? `preflight = ?, primary_ds_id = ?, updated_at = ?`
+      : `preflight = ?, updated_at = ?`;
+    const args = primaryId
+      ? [JSON.stringify(preflight), primaryId, now(), store]
+      : [JSON.stringify(preflight), now(), store];
+    db.prepare(`UPDATE label_settings SET ${updates} WHERE store = ?`).run(...args);
 
     res.json({ ok: true, settings: publicSettings(getSettings(db, store)) });
   });
@@ -435,10 +445,14 @@ export function mountLabelizer(api, db) {
       const data = await merchantExecute(
         'GOOGLE_MERCHANT_CREATE_DATA_SOURCE',
         {
-          merchant_id: settings.merchant_id,
-          displayName: 'MOAR Labels',
-          type: 'SUPPLEMENTAL',
-          primaryFeedId: settings.primary_ds_id,
+          parent_account_name: `accounts/${settings.merchant_id}`,
+          body: {
+            displayName: 'MOAR Labels',
+            supplementalProductDataSource: {
+              feedLabel: settings.feed_label || '',
+              contentLanguage: settings.content_language || '',
+            },
+          },
         },
         getAccount(settings),
       );
@@ -701,17 +715,13 @@ export function mountLabelizer(api, db) {
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
 
-    // Fix 7: block pushes if preflight checklist not complete (unless test_mode)
-    const testMode = Boolean(req.body?.test_mode);
-    if (!testMode) {
-      const pub = publicSettings(settings);
-      if (!pub.writes_enabled) {
-        return res.status(400).json({ error: 'Preflight checklist incomplete. Complete all checks before pushing.' });
-      }
+    const pub = publicSettings(settings);
+    if (!pub.writes_enabled) {
+      return res.status(400).json({ error: 'Preflight checklist incomplete. Complete all checks before pushing.' });
     }
 
     try {
-      const result = await pushBatch(db, store, settings, getAccount(settings), { testMode });
+      const result = await pushBatch(db, store, settings, getAccount(settings));
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -775,16 +785,17 @@ export function mountLabelizer(api, db) {
     const stamp = now();
     let upserted = 0;
     for (const item of items) {
-      const { item_id, product_id, variant_id, stats, gmc_labels, synced_at } = item;
+      const { item_id, product_id, variant_id, stats, gmc_labels, synced_at, first_seen_at } = item;
       if (!item_id) continue;
       db.prepare(
-        `INSERT INTO item_labels (store, item_id, product_id, variant_id, stats, gmc_labels, synced_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO item_labels (store, item_id, product_id, variant_id, stats, gmc_labels, first_seen_at, synced_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(store, item_id) DO UPDATE SET
            product_id = excluded.product_id,
            variant_id = excluded.variant_id,
            stats = excluded.stats,
            gmc_labels = excluded.gmc_labels,
+           first_seen_at = CASE WHEN excluded.first_seen_at != '' THEN excluded.first_seen_at ELSE item_labels.first_seen_at END,
            synced_at = excluded.synced_at,
            updated_at = excluded.updated_at`,
       ).run(
@@ -794,6 +805,7 @@ export function mountLabelizer(api, db) {
         variant_id || '',
         JSON.stringify(stats || {}),
         JSON.stringify(gmc_labels || {}),
+        first_seen_at || '',
         synced_at || stamp,
         stamp,
       );
@@ -809,50 +821,62 @@ export function mountLabelizer(api, db) {
     res.json({ upserted });
   });
 
-  // Fix 6 — Shopify created_at as first-seen
+  // Shopify first_seen_at via Admin GraphQL
   api.post('/labelizer/items/sync-shopify', async (req, res) => {
     const store = String(req.body?.store || 'adler-bay');
-    const { getStore, listStores } = await import('../db.js');
-    const storeRow = getStore(db, store);
-    if (!storeRow || !storeRow.shopify_domain || !storeRow.access_token) {
+    const { getStore: getStoreRow } = await import('../db.js');
+    const { shopifyAdminFetch } = await import('../shopifyAuth.js');
+    const storeRow = getStoreRow(db, store);
+    if (!storeRow || !storeRow.shopify_domain) {
       return res.status(400).json({ error: 'Shopify not connected for this store.' });
     }
+
+    const QUERY = `query ($cursor: String) {
+      productVariants(first: 250, after: $cursor) {
+        edges { cursor node { id legacyResourceId createdAt product { legacyResourceId } } }
+        pageInfo { hasNextPage }
+      }
+    }`;
+
     try {
       let updated = 0;
-      let page_info = null;
-      const baseUrl = `https://${storeRow.shopify_domain}/admin/api/2024-01`;
-      const headers = { 'X-Shopify-Access-Token': storeRow.access_token, 'Content-Type': 'application/json' };
+      let cursor = null;
+      const url = `https://${storeRow.shopify_domain}/admin/api/2025-01/graphql.json`;
       do {
-        const url = page_info
-          ? `${baseUrl}/products.json?fields=id,variants&limit=250&page_info=${page_info}`
-          : `${baseUrl}/products.json?fields=id,variants&limit=250`;
-        const resp = await fetch(url, { headers });
-        if (!resp.ok) throw new Error(`Shopify ${resp.status}: ${await resp.text()}`);
-        const data = await resp.json();
-        const products = data.products || [];
-        for (const product of products) {
-          for (const variant of (product.variants || [])) {
-            const item_id = `shopify_${store}_${product.id}_${variant.id}`;
-            const created = variant.created_at || '';
-            if (created) {
-              db.prepare(
-                `UPDATE item_labels SET synced_at = ?, updated_at = ? WHERE store = ? AND item_id = ? AND (synced_at = '' OR synced_at IS NULL)`,
-              ).run(created, now(), store, item_id);
-              updated++;
-            }
-          }
+        const resp = await shopifyAdminFetch(db, storeRow, url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: QUERY, variables: { cursor } }),
+        });
+        const json = await resp.json().catch(() => ({}));
+        const edges = json.data?.productVariants?.edges || [];
+        const hasNext = json.data?.productVariants?.pageInfo?.hasNextPage;
+
+        for (const { node, cursor: c } of edges) {
+          cursor = c;
+          const productId = node.product?.legacyResourceId || '';
+          const variantId = node.legacyResourceId || '';
+          const createdAt = node.createdAt || '';
+          if (!variantId || !createdAt) continue;
+          // Match GMC offerId format: shopify_<country>_<product>_<variant>
+          const settings_ = getSettings(db, store);
+          const feedLabel = (settings_?.feed_label || 'GB').toUpperCase();
+          const item_id = `shopify_${feedLabel}_${productId}_${variantId}`;
+          db.prepare(
+            `UPDATE item_labels SET first_seen_at = ?, updated_at = ?
+             WHERE store = ? AND item_id = ? AND (first_seen_at = '' OR first_seen_at IS NULL)`,
+          ).run(createdAt, now(), store, item_id);
+          updated++;
         }
-        const link = resp.headers.get('link') || '';
-        const next = link.match(/page_info=([^&>]+)[^>]*>;\s*rel="next"/);
-        page_info = next ? next[1] : null;
-      } while (page_info);
+        if (!hasNext) break;
+      } while (cursor);
       res.json({ updated });
     } catch (err) {
       res.status(502).json({ error: err.message });
     }
   });
 
-  // Fix 6 — Ads stats fill from ads_daily table
+  // Ads stats fill from ads_daily per item
   api.post('/labelizer/items/sync-ads', (req, res) => {
     const store = String(req.body?.store || 'adler-bay');
     const settings = getSettings(db, store);
@@ -861,24 +885,22 @@ export function mountLabelizer(api, db) {
     const since = new Date(Date.now() - window_days * 86400000).toISOString().slice(0, 10);
 
     try {
-      // Pull aggregated shopping stats from ads_daily table
+      // ads_daily has per-item rows with item_id and conversions_value
       const rows = db.prepare(
-        `SELECT campaign_id, impressions, clicks, cost_micros, conversions, conversion_value, date
-         FROM ads_daily WHERE store = ? AND date >= ?`,
+        `SELECT item_id, impressions, clicks, cost_micros, conversions, conversions_value, date
+         FROM ads_daily WHERE store_slug = ? AND date >= ? AND item_id IS NOT NULL AND item_id != ''`,
       ).all(store, since);
 
-      // Group by some item_id key — ads_daily doesn't have item granularity by default
-      // Update stats on item_labels matching the aggregation
       let updated = 0;
       const byItem = {};
       for (const row of rows) {
-        const key = row.campaign_id || '';
+        const key = row.item_id;
         if (!byItem[key]) byItem[key] = { impr: 0, clicks: 0, cost: 0, conv: 0, value: 0 };
         byItem[key].impr += Number(row.impressions) || 0;
         byItem[key].clicks += Number(row.clicks) || 0;
         byItem[key].cost += (Number(row.cost_micros) || 0) / 1e6;
         byItem[key].conv += Number(row.conversions) || 0;
-        byItem[key].value += Number(row.conversion_value) || 0;
+        byItem[key].value += Number(row.conversions_value) || 0;
       }
 
       for (const [item_id, stats] of Object.entries(byItem)) {
@@ -918,7 +940,7 @@ export function mountLabelizer(api, db) {
       try {
         const data = await merchantExecute(
           'GOOGLE_MERCHANT_GET_PRODUCT',
-          { merchant_id: settings.merchant_id, product_id: row.item_id },
+          { product_name: `accounts/${settings.merchant_id}/products/${row.item_id}` },
           getAccount(settings),
         );
         const product = data?.product ?? data;

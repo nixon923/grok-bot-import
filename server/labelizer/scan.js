@@ -12,10 +12,10 @@ import { merchantExecute } from './merchant.js';
  */
 export async function scanGmcBaseline(account) {
   const products = [];
-  let pageToken;
+  let cursor;
   do {
-    const args = { merchant_id: account.merchant_id };
-    if (pageToken) args.page_token = pageToken;
+    const args = { parent_account_name: `accounts/${account.merchant_id}` };
+    if (cursor) args.cursor = cursor;
     const data = await merchantExecute('GOOGLE_MERCHANT_LIST_PRODUCTS', args, account);
     const resources = data?.resources || data?.products || [];
     for (const p of resources) {
@@ -27,10 +27,11 @@ export async function scanGmcBaseline(account) {
         custom_label_2: String(p.customLabel2 ?? p.custom_label_2 ?? ''),
         custom_label_3: String(p.customLabel3 ?? p.custom_label_3 ?? ''),
         custom_label_4: String(p.customLabel4 ?? p.custom_label_4 ?? ''),
+        issues: p.issues ?? p.itemIssues ?? [],
       });
     }
-    pageToken = data?.nextPageToken ?? data?.next_page_token ?? null;
-  } while (pageToken);
+    cursor = data?.nextPageToken ?? data?.next_page_token ?? data?.cursor ?? null;
+  } while (cursor);
   return products;
 }
 
@@ -41,7 +42,7 @@ export async function scanGmcBaseline(account) {
  * @returns {Array<object>}
  */
 export async function scanDataSources(account) {
-  const data = await merchantExecute('GOOGLE_MERCHANT_LIST_DATA_SOURCES', {}, account);
+  const data = await merchantExecute('GOOGLE_MERCHANT_LIST_DATA_SOURCES', { parent_account_name: `accounts/${account.merchant_id}` }, account);
   return data?.dataSources ?? data?.data_sources ?? data?.resources ?? [];
 }
 
@@ -116,9 +117,19 @@ export async function runScan(account) {
     (ds) => ds.type === 'SUPPLEMENTAL' || ds.type === 'supplemental',
   );
 
+  // Count disapprovals from product-level issues
+  let disapproved_count = 0;
+  for (const p of baseline) {
+    const issues = p.issues || [];
+    if (issues.some((i) => /disapproved/i.test(i.resolution ?? i.servability ?? i.severity ?? ''))) {
+      disapproved_count++;
+    }
+  }
+
   return {
     scanned_at: new Date().toISOString(),
     product_count: baseline.length,
+    disapproved_count,
     slot_usage: slotUsage,
     occupied_slots: occupied,
     free_slots: free,

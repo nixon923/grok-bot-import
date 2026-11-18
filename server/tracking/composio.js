@@ -18,6 +18,31 @@ export function trackingError(message, code = '') {
   return err;
 }
 
+// Guard MUTATE_CONVERSION_ACTIONS: only one create op with the exact allowed shape.
+function guardMutateConversionActions(args) {
+  const ops = args?.operations;
+  if (!Array.isArray(ops) || ops.length !== 1) {
+    throw trackingError('MUTATE_CONVERSION_ACTIONS requires exactly one operation.', 'INVALID_MUTATE');
+  }
+  const op = ops[0];
+  if (!op.create) {
+    throw trackingError('Only "create" operations are allowed. update/remove are blocked.', 'INVALID_MUTATE');
+  }
+  if (op.update || op.remove) {
+    throw trackingError('update and remove operations are blocked on conversion actions.', 'INVALID_MUTATE');
+  }
+  const c = op.create;
+  if (c.name !== 'Purchase (Server)') {
+    throw trackingError(`Conversion action name must be "Purchase (Server)", got "${c.name}".`, 'INVALID_MUTATE');
+  }
+  if (c.category !== 'PURCHASE') {
+    throw trackingError(`Category must be PURCHASE, got "${c.category}".`, 'INVALID_MUTATE');
+  }
+  if (c.primary_for_goal !== false) {
+    throw trackingError('primary_for_goal must be false.', 'INVALID_MUTATE');
+  }
+}
+
 // Execute a tracking write. Throws if slug is not in ALLOW_LIST.
 export async function executeTracking(slug, args, config = {}, fetchImpl = fetch) {
   if (!ALLOW_LIST.has(slug)) {
@@ -25,6 +50,11 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
       `Tracking slug "${slug}" is not on the allow-list. Permitted: ${[...ALLOW_LIST].join(', ')}.`,
       'SLUG_BLOCKED',
     );
+  }
+
+  // Extra guard on mutate
+  if (slug === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS') {
+    guardMutateConversionActions(args);
   }
   const base = process.env.COMPOSIO_BASE_URL || BASE_DEFAULT;
   const key = (process.env.COMPOSIO_API_KEY || '').trim();
@@ -72,10 +102,21 @@ export function buildConversionPayload(row, config, validateOnly = false) {
   else if (row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
   else if (row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
 
-  // User data (Enhanced Conversions) — only include when consent allows.
+  // User data (Enhanced Conversions) — user_identifiers must be an array.
   const hashes = JSON.parse(row.user_data_hash_json || '{}');
   if (Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
-    conversion.user_identifiers = hashes;
+    const identifiers = [];
+    if (hashes.email) identifiers.push({ hashed_email: hashes.email });
+    if (hashes.phone) identifiers.push({ hashed_phone_number: hashes.phone });
+    if (hashes.firstName || hashes.lastName || hashes.country || hashes.postalCode) {
+      const addr = {};
+      if (hashes.firstName) addr.hashed_first_name = hashes.firstName;
+      if (hashes.lastName) addr.hashed_last_name = hashes.lastName;
+      if (hashes.country) addr.country_code = hashes.country;
+      if (hashes.postalCode) addr.postal_code = hashes.postalCode;
+      identifiers.push({ address_info: addr });
+    }
+    if (identifiers.length) conversion.user_identifiers = identifiers;
   }
 
   // Consent object — only include when at least one is not UNSPECIFIED.
@@ -133,7 +174,7 @@ export function buildAdjustmentPayload(row, config, validateOnly = false) {
 
 // Create a conversion action via GOOGLEADS_MUTATE_CONVERSION_ACTIONS.
 // Allowed only for one specific shape: "Purchase (Server)", PURCHASE, ENABLED, ONE_PER_CLICK, secondary.
-export function buildMutateConversionActionArgs(customerId, confirmName) {
+export function buildMutateConversionActionArgs(customerId, confirmName, { validateOnly = false } = {}) {
   if (confirmName !== 'Purchase (Server)') {
     throw trackingError(
       'Only "Purchase (Server)" is allowed as the conversion action name. Provide { confirm: "Purchase (Server)" }.',
@@ -142,10 +183,12 @@ export function buildMutateConversionActionArgs(customerId, confirmName) {
   }
   return {
     customer_id: String(customerId),
+    validate_only: validateOnly,
     operations: [
       {
         create: {
           name: 'Purchase (Server)',
+          type: 'UPLOAD_CLICKS',
           category: 'PURCHASE',
           status: 'ENABLED',
           counting_type: 'ONE_PER_CLICK',

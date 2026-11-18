@@ -84,21 +84,41 @@ export async function preflightHealthCheck(db, store, account) {
   try {
     const data = await merchantExecute(
       'GOOGLE_MERCHANT_LIST_ACCOUNT_ISSUES',
-      { merchant_id: account.merchant_id },
+      { parent_account_name: `accounts/${account.merchant_id}` },
       account,
     );
-    freshHealth = {
-      account_issues: data?.accountIssues ?? data?.account_issues ?? [],
-      disapproved_count: Number(data?.disapprovedCount ?? data?.disapproved_count ?? 0),
-      total_count: Number(data?.totalCount ?? data?.total_count ?? 0),
-    };
+    freshHealth.account_issues = data?.accountIssues ?? data?.account_issues ?? [];
   } catch (err) {
-    // Health check unavailable: don't block but flag it
     return {
       ok: false,
       reason: `Health check failed: ${err.message}`,
       health: freshHealth,
     };
+  }
+
+  // Count disapprovals from LIST_PRODUCTS item issues
+  try {
+    let cursor;
+    let disapproved = 0;
+    let total = 0;
+    do {
+      const args = { parent_account_name: `accounts/${account.merchant_id}` };
+      if (cursor) args.cursor = cursor;
+      const data = await merchantExecute('GOOGLE_MERCHANT_LIST_PRODUCTS', args, account);
+      const resources = data?.resources || data?.products || [];
+      for (const p of resources) {
+        total++;
+        const issues = p.issues ?? p.itemIssues ?? [];
+        if (issues.some((i) => /disapproved/i.test(i.resolution ?? i.servability ?? i.severity ?? ''))) {
+          disapproved++;
+        }
+      }
+      cursor = data?.nextPageToken ?? data?.next_page_token ?? data?.cursor ?? null;
+    } while (cursor);
+    freshHealth.disapproved_count = disapproved;
+    freshHealth.total_count = total;
+  } catch {
+    // Non-fatal: proceed with account-level check only
   }
 
   // Record the snapshot
@@ -129,14 +149,14 @@ export async function preflightHealthCheck(db, store, account) {
 
   if (prev) {
     const increase = freshHealth.disapproved_count - prev.disapproved_count;
-    const pctIncrease = prev.disapproved_count > 0
-      ? increase / prev.disapproved_count
-      : (increase > 0 ? 1 : 0);
+    const pctOfTotal = freshHealth.total_count > 0
+      ? freshHealth.disapproved_count / freshHealth.total_count
+      : 0;
 
-    if (increase > 5 || pctIncrease > 0.1) {
+    if (increase > 5 || pctOfTotal > 0.1) {
       return {
         ok: false,
-        reason: `Disapprovals rose by ${increase} (${Math.round(pctIncrease * 100)}%). Auto-paused.`,
+        reason: `Disapprovals: ${freshHealth.disapproved_count}/${freshHealth.total_count} (${Math.round(pctOfTotal * 100)}%), rose by ${increase}. Auto-paused.`,
         health: freshHealth,
       };
     }
@@ -196,7 +216,7 @@ function getRolloutCap(settings) {
  * Fix 3: rollout cap.
  * Fix 7: pause on any push failure.
  */
-export async function pushBatch(db, store, settings, account, { testMode = false } = {}) {
+export async function pushBatch(db, store, settings, account) {
   if (settings.paused) {
     throw new Error('Labelizer is paused. Resume in settings before pushing.');
   }
@@ -205,21 +225,21 @@ export async function pushBatch(db, store, settings, account, { testMode = false
   }
 
   const preflight = parseJson(settings.preflight, {});
-  if (!preflight.scan_reviewed && !testMode) {
+  if (!preflight.scan_reviewed) {
     throw new Error('Phase 0 scan has not been reviewed. Review and confirm before pushing.');
   }
 
-  if (!testMode) {
-    const health = await preflightHealthCheck(db, store, account);
-    if (!health.ok) {
-      db.prepare(`UPDATE label_settings SET paused = 1, updated_at = ? WHERE store = ?`).run(now(), store);
-      throw new Error(health.reason);
-    }
+  const health = await preflightHealthCheck(db, store, account);
+  if (!health.ok) {
+    db.prepare(`UPDATE label_settings SET paused = 1, updated_at = ? WHERE store = ?`).run(now(), store);
+    throw new Error(health.reason);
   }
 
-  // Fix 3: determine effective cap with rollout logic
+  // Ramp cap: day1=1, day2=10, then daily_cap (hard max 100)
   const { effectiveCap, updates, rollout_day, first_push_date } = getRolloutCap(settings);
-  const capToUse = testMode ? 1 : effectiveCap;
+  // Subtract items already pushed today from the cap
+  const alreadyPushed = todayPushCount(db, store);
+  const capToUse = Math.max(0, effectiveCap - alreadyPushed);
 
   // Apply rollout updates immediately
   if (Object.keys(updates).length) {
@@ -233,8 +253,8 @@ export async function pushBatch(db, store, settings, account, { testMode = false
 
   const batch_id = `lb_${randomBytes(6).toString('hex')}`;
   const slotMap = parseJson(settings.slot_map, {});
-  // Determine occupied slots from slot_map values (what primary feed uses)
-  const occupiedSlots = [];
+  // Occupied slots from the Phase 0 scan report
+  const occupiedSlots = preflight.scan?.occupied_slots ?? [];
 
   let pushed = 0, failed = 0, skipped = 0;
   let anyFailed = false;

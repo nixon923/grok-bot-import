@@ -30,7 +30,7 @@ export function ensureTrackingSchema(db) {
       UNIQUE(store_slug, topic, shopify_webhook_id)
     );
 
-    -- Upload queue. One row per (store, order, event_type) for conversions;
+    -- Upload queue. One row per (store, order) for conversions;
     -- multiple rows per order for refund adjustments (keyed by refund_id).
     -- event_type: conversion | retraction | restatement
     -- status:     no_click_id | queued | validated | uploaded | accepted | rejected | retrying | expired
@@ -57,12 +57,12 @@ export function ensureTrackingSchema(db) {
       google_response TEXT NOT NULL DEFAULT '',
       webhook_id INTEGER,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE(store_slug, order_id, event_type) ON CONFLICT IGNORE
+      updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_tracking_queue_status ON tracking_upload_queue(status, next_retry_at);
     CREATE INDEX IF NOT EXISTS idx_tracking_queue_store ON tracking_upload_queue(store_slug, created_at);
-    CREATE INDEX IF NOT EXISTS idx_tracking_queue_refund ON tracking_upload_queue(store_slug, refund_id, event_type);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_queue_conversion ON tracking_upload_queue(store_slug, order_id) WHERE event_type = 'conversion';
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tracking_queue_refund ON tracking_upload_queue(store_slug, refund_id, event_type) WHERE refund_id != '';
 
     -- Pixel backup events (Phase 2). Created now so the table exists for joins.
     CREATE TABLE IF NOT EXISTS tracking_pixel_events (
@@ -98,6 +98,12 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_config', 'conversion_action_created_at', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_config', 'pixel_key', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_upload_queue', 'refund_id', "TEXT NOT NULL DEFAULT ''");
+
+  // Migration: drop old UNIQUE(store_slug, order_id, event_type) and create new partial indexes.
+  // SQLite doesn't support DROP CONSTRAINT, so we create the new indexes and let the old
+  // constraint be on the CREATE TABLE which is IF NOT EXISTS (won't re-run on existing DB).
+  try { db.exec(`CREATE UNIQUE INDEX idx_tracking_queue_conversion ON tracking_upload_queue(store_slug, order_id) WHERE event_type = 'conversion'`); } catch { /* already exists */ }
+  try { db.exec(`CREATE UNIQUE INDEX idx_tracking_queue_refund ON tracking_upload_queue(store_slug, refund_id, event_type) WHERE refund_id != ''`); } catch { /* already exists */ }
 
   // Seed per-store rows so the UI can show config without an insert dance.
   for (const slug of ['adler-house', 'adler-bay']) {

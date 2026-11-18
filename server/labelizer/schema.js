@@ -56,6 +56,7 @@ export function ensureLabelizerSchema(db) {
       pending_since TEXT NOT NULL DEFAULT '',
       stats TEXT NOT NULL DEFAULT '{}',
       gmc_labels TEXT NOT NULL DEFAULT '{}',
+      first_seen_at TEXT NOT NULL DEFAULT '',
       synced_at TEXT NOT NULL DEFAULT '',
       pushed_at TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT '',
@@ -103,6 +104,9 @@ export function ensureLabelizerSchema(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_gmc_health_store ON gmc_health(store, checked_at);
   `);
+
+  // Migration: add first_seen_at if missing
+  try { db.exec(`ALTER TABLE item_labels ADD COLUMN first_seen_at TEXT NOT NULL DEFAULT ''`); } catch { /* already exists */ }
 
   const existing = db
     .prepare(`SELECT store FROM label_settings WHERE store = 'adler-bay'`)
