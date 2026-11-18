@@ -294,14 +294,15 @@ const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, total }) {
   const { title, copy, payload, image } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
-  const images = payload.images?.gallery || [];
+  const [panelImages, setPanelImages] = useState(payload.images?.gallery || []);
   const [shot, setShot] = useState(0);
-  const activeImg = images[shot]?.url || image;
+  const activeImg = panelImages[shot]?.url || image;
 
   // Copy tools state
   const [brandName, setBrandName] = useState(copy.brand_name || '');
   const [shuffling, setShuffling] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [regenImg, setRegenImg] = useState(false);
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
     description: { ...REGEN_INIT },
@@ -310,8 +311,21 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
 
   useEffect(() => {
     setShot(0);
+    setPanelImages(payload.images?.gallery || []);
     setBrandName(copy.brand_name || '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
+
+    // Load saved versions for each field
+    const fields = ['title', 'description', 'seo_title'];
+    fields.forEach(async (field) => {
+      try {
+        const r = await api(`/api/v2/versions/${job.id}/${field}`);
+        const vers = (r.versions || []).map((v, i) => ({ id: v.id, body: v.body, chosen: i === 0 }));
+        if (vers.length) {
+          setRegen((s) => ({ ...s, [field]: { ...s[field], versions: vers } }));
+        }
+      } catch {}
+    });
   }, [job.id]);
 
   function getActiveBody(field) {
@@ -339,6 +353,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
         versions: [{ id: r.version_id, body: r.body, chosen: true },
           ...regen[field].versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
       });
+      onRefresh?.();
     } catch {
       patchRegen(field, { loading: false });
     }
@@ -348,6 +363,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
     try {
       await api(`/api/v2/regen/${job.id}/choose`, { method: 'POST', body: { version_id: versionId, field } });
       patchRegen(field, { versions: regen[field].versions.map((v) => ({ ...v, chosen: v.id === versionId })) });
+      onRefresh?.();
     } catch {}
   }
 
@@ -361,9 +377,23 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
         versions: [{ id: r.version_id, body: r.body, chosen: true },
           ...regen.description.versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
       });
+      onRefresh?.();
     } catch {
       patchRegen('description', { loading: false });
     }
+  }
+
+  async function doRegenImage() {
+    setRegenImg(true);
+    try {
+      const r = await api(`/api/v2/regen/${job.id}/image`, { method: 'POST' });
+      if (r.url) {
+        const newImg = { id: r.token, url: r.url, mock: r.mock };
+        setPanelImages((imgs) => [newImg, ...imgs]);
+        setShot(0);
+      }
+    } catch {}
+    setRegenImg(false);
   }
 
   async function doShuffle() {
@@ -406,9 +436,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
           ) : (
             <div className="iv2-panel-hero ph">{(title || '?')[0]}</div>
           )}
-          {images.length > 1 ? (
+          <div className="iv2-panel-img-actions">
+            <button type="button" className="iv2-regen-btn" disabled={regenImg} onClick={doRegenImage} title="Regenerate image">
+              {regenImg ? '…' : '↺ Regen image'}
+            </button>
+            {panelImages[shot]?.mock ? <span className="iv2-mock-label">(mock)</span> : null}
+          </div>
+          {panelImages.length > 1 ? (
             <div className="iv2-panel-strip">
-              {images.map((img, i) => (
+              {panelImages.map((img, i) => (
                 <button
                   key={img.id || i}
                   type="button"

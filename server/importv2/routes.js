@@ -2,6 +2,7 @@
  * Import v2 API routes.
  * Mounted on the api and bot routers in server/app.js.
  */
+import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
@@ -9,6 +10,7 @@ import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffe
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
 import { dataDirectory } from '../media.js';
+import { getLibraryCategory } from '../promptLibrary.js';
 
 export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
   const resolvedDataDir = dataDir || dataDirectory();
@@ -340,6 +342,65 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   router.get('/v2/catalog/counts', (_req, res) => {
     res.json({ counts: offerCounts(db) });
+  });
+
+  // ---- House rules (teach-by-chat) ----
+
+  router.post('/v2/house-rules', (req, res) => {
+    const { store_slug = '*', text, scope = 'copy' } = req.body || {};
+    if (!text?.trim()) return res.status(400).json({ error: 'text required' });
+    const id = `lr_${randomBytes(6).toString('hex')}`;
+    const stamp = new Date().toISOString();
+    db.prepare(`INSERT INTO learn_rules (id, store_slug, scope, kind, text, source, created_at) VALUES (?, ?, ?, 'rule', ?, 'chat', ?)`)
+      .run(id, store_slug || '*', scope, text.trim(), stamp);
+    const rule = db.prepare('SELECT * FROM learn_rules WHERE id=?').get(id);
+    res.status(201).json({ rule: { ...rule } });
+  });
+
+  // ---- Image regen ----
+
+  router.post('/v2/regen/:id/image', async (req, res) => {
+    try {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(req.params.id);
+      if (!job) return res.status(404).json({ error: 'Job not found' });
+
+      let payload;
+      try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+      if (isMock) {
+        const mockToken = randomBytes(8).toString('hex');
+        return res.json({ token: mockToken, url: `/m/${mockToken}`, mock: true });
+      }
+
+      const { generateV2Images } = await import('./imageGen.js');
+      const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+      const result = await generateV2Images({
+        db,
+        stage1: payload.stage1 || {},
+        payload,
+        kiePool,
+        storeRules,
+        storeSlug: job.store_slug,
+      });
+      if (result.errors.length && !result.urls.length) {
+        return res.status(400).json({ error: result.errors[0] });
+      }
+      const url = result.urls[0] || '';
+      const token = url.replace('/m/', '');
+      res.json({ token, url, errors: result.errors });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Prompt scenes ----
+
+  router.get('/v2/prompts/scenes', (req, res) => {
+    const catPath = req.query.path || '';
+    const cat = getLibraryCategory(db, catPath);
+    const scenes = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
+    res.json({ scenes });
   });
 
   router.post('/v2/catalog/triage', (req, res) => {

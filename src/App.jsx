@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, setAdminPassword } from './api.js';
 import { BrandPage } from './BrandPage.jsx';
 import { CopyPage } from './CopyPage.jsx';
-import { PromptsPage } from './PromptsPage.jsx';
+import { PromptsPage } from './importv2/PromptsPage.jsx';
 import { FindsPage } from './FindsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
