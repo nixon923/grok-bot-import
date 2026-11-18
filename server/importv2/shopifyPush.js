@@ -1,0 +1,626 @@
+/**
+ * Import v2 — Shopify push logic.
+ * Uses GraphQL Admin API 2025-01.
+ * Always creates DRAFT products. Never sends tags.
+ * Category is NOT set during push — set separately after push if needed.
+ * Per-store sequential queue. Idempotent.
+ */
+
+import path from 'node:path';
+import fs from 'node:fs';
+import { shopifyAdminFetch } from '../shopifyAuth.js';
+import { dataDirectory, mediaDir } from '../media.js';
+
+const API_VERSION = '2025-01';
+
+// Per-store promise queues for sequential push (different stores run in parallel)
+const _storeQueues = new Map();
+
+/** Clear all store queues (for tests). */
+export function resetStoreQueues() {
+  _storeQueues.clear();
+}
+
+/**
+ * Enqueue a Shopify push for a job.
+ * Jobs for the same store run sequentially; different stores run in parallel.
+ */
+export function enqueueShopifyPush(db, jobId, storeRow, options = {}) {
+  const slug = storeRow?.slug || 'default';
+  const existing = _storeQueues.get(slug) ?? Promise.resolve();
+  const next = existing.then(
+    () => pushV2Job(db, jobId, storeRow, options),
+    () => pushV2Job(db, jobId, storeRow, options),
+  );
+  _storeQueues.set(slug, next.catch(() => {}));
+  return next;
+}
+
+// ── Utilities ────────────────────────────────────────────────────────────────
+
+function normalizeDomain(store) {
+  return String(store.shopify_domain || store.shop_domain || '')
+    .replace(/^https?:\/\//, '').replace(/\/$/, '');
+}
+
+function redactTokens(s) {
+  return String(s || '')
+    .replace(/X-Shopify-Access-Token[^\n]*/gi, '[token]')
+    .replace(/shp[as]t?_[A-Za-z0-9_]{6,}/g, '[token]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, '[token]');
+}
+
+function safeErr(msg) {
+  return redactTokens(String(msg || '')).slice(0, 300);
+}
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isRealUrl(s) {
+  return /^https?:\/\/.{4,}/.test(String(s || ''));
+}
+
+// ── GraphQL helper ────────────────────────────────────────────────────────────
+
+/**
+ * Execute a GraphQL mutation/query against the 2025-01 Admin API.
+ * Automatically throttles when the cost bucket drops below 20%.
+ */
+async function gqlV2(db, store, query, variables, fetchImpl) {
+  const domain = normalizeDomain(store);
+  const url = `https://${domain}/admin/api/${API_VERSION}/graphql.json`;
+  const response = await shopifyAdminFetch(db, store, url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables }),
+  }, { fetchImpl });
+
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`Shopify GQL ${response.status}: ${redactTokens(text).slice(0, 300)}`);
+  }
+
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { throw new Error('Shopify returned non-JSON'); }
+
+  // Throttle: sleep if bucket < 20%
+  const throttle = parsed?.extensions?.cost?.throttleStatus;
+  if (throttle) {
+    const pct = throttle.currentlyAvailable / (throttle.maximumAvailable || 1);
+    if (pct < 0.2) {
+      const restoreRate = throttle.restoreRate || 50;
+      const needed = (0.2 - pct) * throttle.maximumAvailable;
+      await sleep(Math.min(Math.ceil((needed / restoreRate) * 1000) + 200, 10_000));
+    }
+  }
+
+  if (parsed?.errors?.length) {
+    throw new Error(`Shopify GQL errors: ${parsed.errors.map((e) => e.message).join('; ')}`);
+  }
+  return { data: parsed.data || {}, extensions: parsed.extensions || {} };
+}
+
+// ── Variant parsing ───────────────────────────────────────────────────────────
+
+function parseVariants(payload, stage1) {
+  const src = (Array.isArray(stage1?.variants) && stage1.variants.length > 0)
+    ? stage1.variants
+    : (Array.isArray(payload?.variants) ? payload.variants : []);
+
+  return src.map((v, i) => {
+    let color = String(v.color || '').trim();
+    let size = String(v.size || '').trim();
+
+    if (!color && !size && v.name) {
+      const parts = String(v.name).split(/\s*\/\s*/);
+      color = parts[0]?.trim() || '';
+      size = parts[1]?.trim() || '';
+    }
+
+    const sku_id = String(v.sku_id || v.supplier_sku_id || v.variant_id || '').trim();
+    const price = v.price != null ? String(v.price) : null;
+
+    return { color: color || 'Default', size, sku_id, price };
+  });
+}
+
+// ── productSet input builder ──────────────────────────────────────────────────
+
+/**
+ * Build the ProductSetInput.
+ * No category (set separately after push). No tags.
+ * Uses descriptionHtml (not bodyHtml). Includes seo.title.
+ * supplier_url metafield only added when value is a valid HTTP URL.
+ */
+function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel) {
+  const variants = parseVariants(payload, stage1);
+
+  const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
+  const sizeValues = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+
+  const productOptions = [];
+  const hasDefaultOnly = colorValues.length === 1 && colorValues[0] === 'Default' && !sizeValues.length;
+
+  if (!hasDefaultOnly) {
+    if (colorValues.length) {
+      productOptions.push({ name: colorLabel, values: colorValues.map((n) => ({ name: n })) });
+    }
+    if (sizeValues.length) {
+      productOptions.push({ name: sizeLabel, values: sizeValues.map((n) => ({ name: n })) });
+    }
+  }
+
+  const basePrice = String(copy.price || payload.price || '29.99');
+  const variantInputs = variants.length
+    ? variants.map((v, i) => {
+        const sku = v.sku_id ? `${offerId}-${v.sku_id}` : `${offerId}-${i + 1}`;
+        const price = v.price ?? basePrice;
+        const optionValues = [];
+        if (productOptions.some((o) => o.name === colorLabel)) {
+          optionValues.push({ optionName: colorLabel, name: v.color });
+        }
+        if (productOptions.some((o) => o.name === sizeLabel) && v.size) {
+          optionValues.push({ optionName: sizeLabel, name: v.size });
+        }
+        return { price: String(price), sku, ...(optionValues.length ? { optionValues } : {}) };
+      })
+    : [{ price: basePrice, sku: `${offerId}-1` }];
+
+  const metafields = [
+    { namespace: 'moar', key: 'offer_id', value: offerId, type: 'single_line_text_field' },
+  ];
+  const supplierUrl = String(payload.url || payload.supplier_url || '');
+  if (isRealUrl(supplierUrl)) {
+    metafields.push({ namespace: 'moar', key: 'supplier_url', value: supplierUrl, type: 'url' });
+  }
+
+  const input = {
+    title: copy.title || stage1?.keyword_phrase || 'Product',
+    descriptionHtml: copy.description_html || '',
+    status: 'DRAFT',
+    vendor: copy.brand_name || '',
+    productType: stage1?.department || '',
+    seo: { title: copy.seo_title || copy.title || '' },
+    metafields,
+    // NO category — set separately after push
+    ...(productOptions.length ? { productOptions } : {}),
+    variants: variantInputs,
+  };
+
+  return { input, variantInputs };
+}
+
+// ── Shared productSet mutation ────────────────────────────────────────────────
+
+const SET_MUTATION = `
+  mutation productSet($synchronous: Boolean!, $input: ProductSetInput!) {
+    productSet(synchronous: $synchronous, input: $input) {
+      product {
+        id handle
+        variants(first: 50) { nodes { id sku } }
+      }
+      productSetUserErrors { field message code }
+    }
+  }
+`;
+
+// ── Idempotency ───────────────────────────────────────────────────────────────
+
+/**
+ * Check if a product with this offer_id metafield already exists on the store.
+ * Falls back to SKU prefix search.
+ * Returns { id, handle } or null.
+ */
+async function findExistingProduct(db, store, offerId, fetchImpl) {
+  const q = `
+    query checkOfferExists($query: String!) {
+      products(first: 1, query: $query) {
+        nodes { id handle }
+      }
+    }
+  `;
+  try {
+    const { data } = await gqlV2(db, store, q, {
+      query: `metafield:moar.offer_id:${offerId}`,
+    }, fetchImpl);
+    const node = data?.products?.nodes?.[0];
+    if (node) return node;
+  } catch { /* ignore — fall through to SKU check */ }
+
+  try {
+    const { data: data2 } = await gqlV2(db, store, q, {
+      query: `sku:${offerId}-*`,
+    }, fetchImpl);
+    return data2?.products?.nodes?.[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+// ── Image upload ──────────────────────────────────────────────────────────────
+
+async function uploadImages(db, store, images, dataDir, fetchImpl) {
+  const mDir = mediaDir(dataDir);
+  const uploaded = [];
+
+  for (const img of images) {
+    const token = img.token;
+    if (!token) continue;
+    const filePath = path.join(mDir, `${token}.jpg`);
+    if (!fs.existsSync(filePath)) continue;
+
+    let bytes;
+    try { bytes = fs.readFileSync(filePath); } catch { continue; }
+
+    try {
+      const stageMut = `
+        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+          stagedUploadsCreate(input: $input) {
+            stagedTargets { url resourceUrl parameters { name value } }
+            userErrors { field message }
+          }
+        }
+      `;
+      const { data: stageData } = await gqlV2(db, store, stageMut, {
+        input: [{
+          filename: `${token}.jpg`,
+          mimeType: 'image/jpeg',
+          fileSize: String(bytes.length),
+          resource: 'IMAGE',
+          httpMethod: 'POST',
+        }],
+      }, fetchImpl);
+      const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
+      if (stageErrors.length) throw new Error(stageErrors[0].message);
+
+      const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
+      if (!target) throw new Error('No staged target returned');
+
+      const form = new FormData();
+      for (const p of target.parameters) form.append(p.name, p.value);
+      form.append('file', new Blob([bytes], { type: 'image/jpeg' }), `${token}.jpg`);
+      const uploadResp = await fetchImpl(target.url, {
+        method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
+      });
+      if (!uploadResp.ok) {
+        const txt = await uploadResp.text().catch(() => '');
+        throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
+      }
+
+      uploaded.push({ resourceUrl: target.resourceUrl, token });
+    } catch (imgErr) {
+      console.warn(`[shopifyPush] image upload skipped for token ${token}: ${imgErr.message}`);
+    }
+  }
+  return uploaded;
+}
+
+async function attachMedia(db, store, productId, mediaItems, fetchImpl) {
+  const mutation = `
+    mutation productCreateMedia($productId: ID!, $media: [CreateMediaInput!]!) {
+      productCreateMedia(productId: $productId, media: $media) {
+        media { ... on MediaImage { id } }
+        mediaUserErrors { field message }
+      }
+    }
+  `;
+  const { data } = await gqlV2(db, store, mutation, { productId, media: mediaItems }, fetchImpl);
+  const errors = data?.productCreateMedia?.mediaUserErrors || [];
+  if (errors.length) throw new Error(`productCreateMedia: ${errors[0].message}`);
+  return (data?.productCreateMedia?.media || []).map((m) => m?.id).filter(Boolean);
+}
+
+// ── Read-back and verify ──────────────────────────────────────────────────────
+
+async function readProductBack(db, store, productId, fetchImpl) {
+  const q = `
+    query readProductBack($id: ID!) {
+      product(id: $id) {
+        id handle status
+        seo { title }
+        variants(first: 50) { nodes { id sku } }
+        media(first: 30) { nodes { id mediaContentType } }
+      }
+    }
+  `;
+  const { data } = await gqlV2(db, store, q, { id: productId }, fetchImpl);
+  return data?.product || null;
+}
+
+async function reorderMedia(db, store, productId, moves, fetchImpl) {
+  const mutation = `
+    mutation productReorderMedia($id: ID!, $moves: [MoveInput!]!) {
+      productReorderMedia(id: $id, moves: $moves) {
+        job { id }
+        mediaUserErrors { message }
+      }
+    }
+  `;
+  const { data } = await gqlV2(db, store, mutation, { id: productId, moves }, fetchImpl);
+  const errors = data?.productReorderMedia?.mediaUserErrors || [];
+  if (errors.length) throw new Error(`productReorderMedia: ${errors[0].message}`);
+}
+
+/**
+ * Verify a pushed product. No category check (set separately).
+ * Image order compared by actual returned media IDs, not just count.
+ * Returns { verified, verifyErrors, mediaTokensToDelete }.
+ * Caller must delete tokens ONLY on verified===true.
+ */
+async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia }, fetchImpl) {
+  const verifyErrors = [];
+
+  const product = await readProductBack(db, store, productId, fetchImpl);
+  if (!product) {
+    return { verified: false, verifyErrors: ['Read-back returned no product'], mediaTokensToDelete: [] };
+  }
+
+  if (product.status !== 'DRAFT') {
+    verifyErrors.push(`Status is ${product.status}, expected DRAFT`);
+  }
+
+  const expectedSeo = String(copy.seo_title || copy.title || '');
+  if (expectedSeo && product.seo?.title !== expectedSeo) {
+    verifyErrors.push(`SEO title mismatch: expected "${expectedSeo}", got "${product.seo?.title || ''}"`);
+  }
+
+  const returnedSkus = new Set((product.variants?.nodes || []).map((v) => v.sku));
+  for (const v of variantInputs) {
+    if (v.sku && !returnedSkus.has(v.sku)) {
+      verifyErrors.push(`SKU missing: ${v.sku}`);
+    }
+  }
+
+  // Image order: compare actual returned media IDs in sequence (not just count)
+  const mediaTokensToDelete = uploadedMedia.map((u) => u.token);
+  const expectedMediaIds = uploadedMedia.map((u) => u.mediaId).filter(Boolean);
+
+  if (expectedMediaIds.length > 1) {
+    const returnedMediaIds = (product.media?.nodes || []).map((m) => m.id);
+    const orderMatches = expectedMediaIds.every((id, i) => returnedMediaIds[i] === id);
+    if (!orderMatches) {
+      const moves = expectedMediaIds.map((id, i) => ({ id, newPosition: String(i) }));
+      try {
+        await reorderMedia(db, store, productId, moves, fetchImpl);
+        const product2 = await readProductBack(db, store, productId, fetchImpl);
+        const afterReorder = (product2?.media?.nodes || []).map((m) => m.id);
+        const stillWrong = expectedMediaIds.some((id, i) => afterReorder[i] !== id);
+        if (stillWrong) verifyErrors.push('image_order_mismatch (reorder attempted, still wrong)');
+      } catch (reorderErr) {
+        verifyErrors.push(`image_order_mismatch: ${safeErr(reorderErr.message)}`);
+      }
+    }
+  }
+
+  return { verified: verifyErrors.length === 0, verifyErrors, mediaTokensToDelete };
+}
+
+// ── Media cleanup ─────────────────────────────────────────────────────────────
+
+function deleteMediaTokens(dataDir, tokens) {
+  const mDir = mediaDir(dataDir);
+  for (const token of tokens) {
+    if (!token) continue;
+    try { fs.unlinkSync(path.join(mDir, `${token}.jpg`)); } catch { /* ignore */ }
+  }
+}
+
+// ── Fix existing product via productSet, then verify ─────────────────────────
+
+/**
+ * Re-apply productSet on an existing product (by id) to fix SEO/title/variants,
+ * then verify. Sets lane=done ONLY on verified===true; lane=failed with reason otherwise.
+ * Never creates a second product.
+ */
+async function fixAndVerify(db, storeRow, {
+  jobId, storeSlug, productId, productHandle, payload, copy, stage1, offerId, uploadedMedia, dataDir,
+}, fetchImpl, stamp) {
+  const storeRules = db.prepare('SELECT color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(storeSlug) || {};
+  const colorLabel = storeRules.color_option_label || 'Color';
+  const sizeLabel = storeRules.size_option_label || 'Size';
+
+  const { input: baseInput, variantInputs } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel);
+
+  // Use productSet with the existing product id to fix any mismatches
+  try {
+    await gqlV2(db, storeRow, SET_MUTATION, {
+      synchronous: true,
+      input: { id: productId, ...baseInput },
+    }, fetchImpl);
+  } catch (fixErr) {
+    // Non-fatal — verify will reveal what remains broken
+    console.warn(`[shopifyPush] fixAndVerify productSet failed for ${productId}: ${safeErr(fixErr.message)}`);
+  }
+
+  const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
+    db, storeRow, productId, { copy, variantInputs, uploadedMedia }, fetchImpl,
+  );
+
+  const domain = normalizeDomain(storeRow);
+  const adminUrl = `https://${domain}/admin/products/${productId.replace(/[^0-9]/g, '')}`;
+
+  if (verified) {
+    db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
+      .run(productId, stamp(), jobId);
+    if (mediaTokensToDelete.length && dataDir) {
+      deleteMediaTokens(dataDir, mediaTokensToDelete);
+    }
+  } else {
+    db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
+      .run(productId, verifyErrors.join('; '), stamp(), jobId);
+  }
+
+  return {
+    shopify_product_id: productId,
+    handle: productHandle || productId,
+    admin_url: adminUrl,
+    verified,
+    already_existed: true,
+    errors: verifyErrors,
+  };
+}
+
+// ── Retry path (job already has a shopify_product_id) ────────────────────────
+
+async function retryVerify(db, job, storeRow, { payload, copy, stage1, offerId, dataDir, fetchImpl, stamp }) {
+  const jobId = job.id;
+  const storeSlug = job.store_slug;
+  let productId = job.shopify_product_id;
+  let productHandle;
+
+  // Try to confirm the product still exists
+  const product = await readProductBack(db, storeRow, productId, fetchImpl).catch(() => null);
+
+  if (!product) {
+    // Search by metafield then SKU prefix
+    const found = await findExistingProduct(db, storeRow, offerId, fetchImpl);
+    if (found) {
+      productId = found.id;
+      productHandle = found.handle;
+    } else {
+      // Clear stale product id — ready for a fresh push on next retry
+      db.prepare("UPDATE intake_jobs SET shopify_product_id='', lane='failed', shopify_push_error=?, updated_at=? WHERE id=?")
+        .run('Previously pushed product not found on Shopify — ready for fresh push', stamp(), jobId);
+      throw new Error('Previously pushed product not found. Cleared product ID for fresh retry.');
+    }
+  } else {
+    productHandle = product.handle;
+  }
+
+  return fixAndVerify(db, storeRow, {
+    jobId, storeSlug, productId, productHandle, payload, copy, stage1, offerId, uploadedMedia: [], dataDir,
+  }, fetchImpl, stamp);
+}
+
+// ── Main push ─────────────────────────────────────────────────────────────────
+
+/**
+ * Push a single v2 job to Shopify as a DRAFT product.
+ *
+ * @param {Object} db
+ * @param {string} jobId
+ * @param {Object} storeRow  — full stores table row (needs shopify_domain + credentials)
+ * @param {Object} [options]
+ * @param {Function} [options.fetchImpl]
+ * @param {string}  [options.dataDir]
+ * @param {boolean} [options.mock]
+ */
+export async function pushV2Job(db, jobId, storeRow, options = {}) {
+  const isMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
+  const fetchImpl = options.fetchImpl || fetch;
+  const dataDir = options.dataDir || dataDirectory();
+  const stamp = () => new Date().toISOString();
+
+  const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
+  if (!job) throw new Error(`Job not found: ${jobId}`);
+
+  let payload;
+  try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+
+  const copy = payload.copy || {};
+  const stage1 = payload.stage1 || {};
+  const generatedImages = payload.generated_images || [];
+  const offerId = String(payload.offer_id || payload.id || jobId);
+
+  // ── Mock ───────────────────────────────────────────────────────────────────
+  if (isMock) {
+    db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
+      .run('mock_123', stamp(), jobId);
+    return { shopify_product_id: 'mock_123', handle: 'mock-product', admin_url: '', verified: true, mock: true, errors: [] };
+  }
+
+  // ── Real push ──────────────────────────────────────────────────────────────
+  db.prepare("UPDATE intake_jobs SET lane='pushing', updated_at=? WHERE id=?").run(stamp(), jobId);
+
+  try {
+    // Retry path: job already has a product ID from a previous attempt
+    if (job.shopify_product_id) {
+      return await retryVerify(db, job, storeRow, { payload, copy, stage1, offerId, dataDir, fetchImpl, stamp });
+    }
+
+    // Idempotency: check if product already exists on this store
+    const existing = await findExistingProduct(db, storeRow, offerId, fetchImpl);
+    if (existing) {
+      // Don't blindly mark done — fix and verify (never mark done before verify finishes)
+      return await fixAndVerify(db, storeRow, {
+        jobId,
+        storeSlug: job.store_slug,
+        productId: existing.id,
+        productHandle: existing.handle,
+        payload, copy, stage1, offerId,
+        uploadedMedia: [],
+        dataDir,
+      }, fetchImpl, stamp);
+    }
+
+    // Build input (no category)
+    const storeRules = db.prepare('SELECT color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+    const colorLabel = storeRules.color_option_label || 'Color';
+    const sizeLabel = storeRules.size_option_label || 'Size';
+
+    const { input: productSetInput, variantInputs } = buildProductSetInput(
+      payload, stage1, copy, offerId, colorLabel, sizeLabel,
+    );
+
+    // Create product via productSet
+    const { data: setData } = await gqlV2(db, storeRow, SET_MUTATION, {
+      synchronous: true,
+      input: productSetInput,
+    }, fetchImpl);
+
+    const setErrors = setData?.productSet?.productSetUserErrors || [];
+    if (setErrors.length) {
+      throw new Error(`productSet errors: ${setErrors.map((e) => `${e.field}: ${e.message}`).join('; ')}`);
+    }
+    const created = setData?.productSet?.product;
+    if (!created?.id) throw new Error('productSet returned no product id');
+    const productId = created.id;
+
+    // Upload images in order and track { mediaId, token } pairs
+    const uploadedMedia = [];
+    if (generatedImages.length > 0) {
+      const uploaded = await uploadImages(db, storeRow, generatedImages, dataDir, fetchImpl);
+      if (uploaded.length > 0) {
+        const mediaItems = uploaded.map((u) => ({
+          originalSource: u.resourceUrl,
+          mediaContentType: 'IMAGE',
+          alt: copy.title || '',
+        }));
+        const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
+        for (let i = 0; i < uploaded.length; i++) {
+          uploadedMedia.push({ token: uploaded[i].token, mediaId: mediaIds[i] || null });
+        }
+      }
+    }
+
+    // Verify (status, SEO title, SKUs, image order by actual IDs)
+    const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
+      db, storeRow, productId, { copy, variantInputs, uploadedMedia }, fetchImpl,
+    );
+
+    // Write DB — lane=done ONLY when verified, else lane=failed; always save product_id for retry
+    if (verified) {
+      db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
+        .run(productId, stamp(), jobId);
+      // Delete local media only after a verified push
+      if (mediaTokensToDelete.length > 0) {
+        deleteMediaTokens(dataDir, mediaTokensToDelete);
+      }
+    } else {
+      db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
+        .run(productId, verifyErrors.join('; '), stamp(), jobId);
+    }
+
+    const domain = normalizeDomain(storeRow);
+    const adminUrl = `https://${domain}/admin/products/${productId.replace(/[^0-9]/g, '')}`;
+    return { shopify_product_id: productId, handle: created.handle, admin_url: adminUrl, verified, errors: verifyErrors };
+
+  } catch (err) {
+    const reason = safeErr(err.message);
+    db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=?")
+      .run(reason, stamp(), jobId);
+    throw err;
+  }
+}

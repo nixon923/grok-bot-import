@@ -354,9 +354,79 @@
     return out;
   }
 
+  /**
+   * Build a v2 import payload for POST /api/v2/import.
+   * Uses multi-store dock state: stores[], settings.generate, settings.backgrounds,
+   * settings.unique_images_per_store, tags, note, and scraped product data.
+   *
+   * @param {Object} productData — raw scraped product data
+   * @param {string} url — product page URL
+   * @param {string} platform — detected platform
+   * @param {Object} dockState — { stores, generate, backgrounds, uniqueImagesPerStore, tags, note, sizeChartImageUrl, sizeChartSkipped }
+   * @returns {Object} payload for POST /api/v2/import
+   */
+  function buildV2DockPayload(productData, url, platform, dockState) {
+    const pd = productData || {};
+    const ds = dockState || {};
+
+    const stores = Array.isArray(ds.stores) && ds.stores.length
+      ? ds.stores.map(String).filter(Boolean)
+      : ['adler-house'];
+
+    const tags = Array.isArray(ds.tags) && ds.tags.length ? ds.tags : [];
+    const note = cleanString(ds.note || '');
+    const generate = !!ds.generate;
+    const backgrounds = Array.isArray(ds.backgrounds) ? ds.backgrounds.map(String).filter(Boolean) : [];
+    const uniqueImagesPerStore = !!ds.uniqueImagesPerStore;
+
+    const scraped = {
+      url: url || pd.url || '',
+      title: cleanString(pd.title || pd.productName || ''),
+      platform: platform || pd.platform || 'unknown',
+      images: (pd.images || []).slice(0, 50).map(cleanString),
+      descriptionImages: (pd.descriptionImages || []).slice(0, 80).map(cleanString),
+      shopifyOptions: (pd.shopifyOptions || []).map((opt) => ({
+        id: cleanString(String(opt.id || 'option')),
+        name: cleanString(opt.name || 'Option'),
+        values: (opt.values || []).map((v) => ({
+          id: cleanString(String(v.id || '')),
+          value: cleanString(v.value || 'Value'),
+          imageUrl: v.imageUrl || null,
+        })),
+      })),
+      variantPricesStock: pd.variantPricesStock || null,
+      variantCombinations: pd.variantCombinations || null,
+      spuCode: pd.spuCode || pd.offerMeta?.spuCode || null,
+      unitPriceRMB: pd.unitPriceRMB ?? pd.offerMeta?.unitPriceRMB ?? null,
+      domesticShippingRMB: pd.domesticShippingRMB ?? pd.offerMeta?.domesticShippingRMB ?? null,
+      isFreeShipping: pd.isFreeShipping ?? pd.offerMeta?.isFreeShipping ?? false,
+      sizeChartImageUrl: !ds.sizeChartSkipped ? (ds.sizeChartImageUrl || pd.sizeChartImageUrl || null) : null,
+      sizeChartCandidates: pd.sizeChartCandidates || [],
+      sizeChartHtmlDetected: !!pd.sizeChartHtmlDetected,
+      partial: !!pd.partial,
+      partialReason: pd.partialReason || null,
+    };
+
+    return {
+      url: url || pd.url || '',
+      source: 'plugin',
+      stores,
+      settings: {
+        generate,
+        backgrounds,
+        unique_images_per_store: uniqueImagesPerStore,
+        aspect: ds.aspect || '4:5',
+      },
+      tags,
+      note: note || undefined,
+      scraped,
+    };
+  }
+
   global.AgentPayload = {
     cleanString,
     buildAgentImportPayload,
+    buildV2DockPayload,
     applyVariantEdits,
     buildAgentOptions,
     deriveVariantSourceUrls,

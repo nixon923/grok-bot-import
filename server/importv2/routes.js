@@ -1,0 +1,461 @@
+/**
+ * Import v2 API routes.
+ * Mounted on the api and bot routers in server/app.js.
+ */
+import { randomBytes } from 'node:crypto';
+import { Router } from 'express';
+import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
+import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
+import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
+import { enqueueShopifyPush } from './shopifyPush.js';
+import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
+import { dataDirectory, mediaDir } from '../media.js';
+import fs from 'node:fs';
+import { getLibraryCategory } from '../promptLibrary.js';
+
+export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
+  const resolvedDataDir = dataDir || dataDirectory();
+  const router = Router();
+
+  // ---- Store Rules ----
+
+  router.get('/v2/store-rules', (_req, res) => {
+    const rows = db.prepare('SELECT * FROM store_rules ORDER BY store_slug').all();
+    res.json({ rules: rows.map((r) => ({ ...r })) });
+  });
+
+  router.get('/v2/store-rules/:slug', (req, res) => {
+    const row = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(req.params.slug);
+    if (!row) return res.status(404).json({ error: 'Store rules not found' });
+    res.json({ rules: { ...row } });
+  });
+
+  router.patch('/v2/store-rules/:slug', (req, res) => {
+    const { slug } = req.params;
+    const existing = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(slug);
+    if (!existing) return res.status(404).json({ error: 'Store rules not found' });
+
+    const allowed = [
+      'language', 'size_system', 'size_option_label', 'color_option_label',
+      'default_aspect', 'ready_threshold', 'picks_per_week', 'lifestyle_count',
+      'return_note', 'extra_json',
+    ];
+    const sets = [];
+    const params = [];
+    for (const key of allowed) {
+      if (req.body[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        params.push(key === 'ready_threshold' ? Number(req.body[key])
+          : key === 'picks_per_week' || key === 'lifestyle_count' ? Math.round(Number(req.body[key]))
+          : String(req.body[key]));
+      }
+    }
+    if (!sets.length) return res.json({ rules: { ...existing } });
+
+    sets.push('updated_at = ?');
+    params.push(new Date().toISOString());
+    params.push(slug);
+
+    db.prepare(`UPDATE store_rules SET ${sets.join(', ')} WHERE store_slug = ?`).run(...params);
+    const updated = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(slug);
+    res.json({ rules: { ...updated } });
+  });
+
+  // ---- Import v2 pipeline ----
+
+  router.post('/v2/import', (req, res) => {
+    try {
+      const { url, offer_id, source, stores, settings, scraped, tags, note } = req.body || {};
+      const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped, tags, note });
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+
+      // Return immediately with group_id; process jobs in background
+      const jobsOut = result.jobs.map((job) => ({
+        id: job.id,
+        store_slug: job.store_slug,
+        deduped: job.deduped || false,
+      }));
+      res.json({ group_id: result.group_id, jobs: jobsOut });
+
+      // Fire-and-forget background processing
+      setImmediate(async () => {
+        for (const job of result.jobs) {
+          if (job.deduped) continue;
+          try {
+            await processV2Job(db, job.id, {
+              mock: isMock,
+              vertex: isMock ? null : vertex,
+              geminiPool: isMock ? null : geminiPool,
+              kiePool: isMock ? null : kiePool,
+            });
+          } catch (err) {
+            // Mark as failed
+            try {
+              db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+                .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), new Date().toISOString(), job.id);
+            } catch { /* ignore */ }
+          }
+        }
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/imports', (req, res) => {
+    const { store, lane, limit, offset } = req.query;
+    const jobs = listV2Jobs(db, {
+      store: store || undefined,
+      lane: lane || undefined,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json({ jobs });
+  });
+
+  router.get('/v2/imports/counts', (req, res) => {
+    const counts = laneCountsV2(db, req.query.store || undefined);
+    res.json({ counts });
+  });
+
+  // ---- Review / Approve ----
+
+  router.post('/v2/review/approve', (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length) {
+      return res.status(400).json({ error: 'ids array required' });
+    }
+
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const stamp = new Date().toISOString();
+    let approved = 0;
+    const pushing = [];
+
+    for (const id of ids) {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(id);
+      if (!job || job.stage === 'done') continue;
+
+      // Get the store row for Shopify push
+      const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+
+      // Set to 'pushing' immediately so UI can show progress
+      db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, id);
+      approved++;
+      pushing.push(id);
+
+      // Enqueue Shopify push (runs in background, per-store sequential)
+      enqueueShopifyPush(db, id, storeRow, {
+        mock: isMock,
+        dataDir: resolvedDataDir,
+        vertex: isMock ? null : vertex,
+        geminiPool: isMock ? null : geminiPool,
+        kiePool: isMock ? null : kiePool,
+      }).catch((err) => {
+        // Error already written to DB inside pushV2Job; log here for visibility
+        console.error(`[routes] enqueueShopifyPush error for ${id}:`, err.message);
+      });
+    }
+
+    res.json({ approved, pushing });
+  });
+
+  router.post('/v2/retry/:id', (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    if (job.lane !== 'failed') return res.status(400).json({ error: 'Job is not in failed state' });
+
+    const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const stamp = new Date().toISOString();
+
+    db.prepare("UPDATE intake_jobs SET lane = 'pushing', shopify_push_error = '', updated_at = ? WHERE id = ?").run(stamp, job.id);
+
+    enqueueShopifyPush(db, job.id, storeRow, {
+      mock: isMock,
+      dataDir: resolvedDataDir,
+      vertex: isMock ? null : vertex,
+      geminiPool: isMock ? null : geminiPool,
+      kiePool: isMock ? null : kiePool,
+    }).catch((err) => {
+      console.error(`[routes] retry error for ${job.id}:`, err.message);
+    });
+
+    res.json({ retrying: true, id: job.id });
+  });
+
+  // ---- Regen routes ----
+
+  router.post('/v2/regen/:id/field', async (req, res) => {
+    try {
+      const { field, hint = '' } = req.body || {};
+      if (!['title', 'description', 'seo_title'].includes(field)) {
+        return res.status(400).json({ error: 'field must be title, description, or seo_title' });
+      }
+      const { versionId, body } = await regenField(db, req.params.id, field, hint, { vertex, geminiPool });
+      res.json({ version_id: versionId, body, field });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/regen/:id/tone', async (req, res) => {
+    try {
+      const { tone, hint = '' } = req.body || {};
+      if (!tone) return res.status(400).json({ error: 'tone required' });
+      const { versionId, body } = await expandTone(db, req.params.id, tone, hint, { vertex, geminiPool });
+      res.json({ version_id: versionId, body });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/regen/:id/choose', (req, res) => {
+    try {
+      const { version_id, field } = req.body || {};
+      if (!version_id || !field) return res.status(400).json({ error: 'version_id and field required' });
+      const result = chooseVersion(db, version_id, req.params.id, field);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/versions/:id/:field', (req, res) => {
+    try {
+      const versions = listVersions(db, req.params.id, req.params.field);
+      res.json({ versions });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/shuffle-brand/:id', (req, res) => {
+    try {
+      const result = shuffleBrand(db, req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/tone-choice/:id', (req, res) => {
+    try {
+      const { tone } = req.body || {};
+      if (!tone) return res.status(400).json({ error: 'tone required' });
+      recordToneChoice(db, req.params.id, tone);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Doubts ----
+
+  router.get('/v2/doubts', (req, res) => {
+    const doubts = listOpenDoubts(db, {
+      store: req.query.store || undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 20,
+    });
+    res.json({ doubts: doubts.map((d) => ({ ...d })) });
+  });
+
+  router.post('/v2/doubts/:id/answer', (req, res) => {
+    try {
+      const { answer, remember = true, answered_by = 'owner' } = req.body || {};
+      const doubt = answerDoubt(db, req.params.id, { answer, remember, answered_by });
+      res.json({ doubt: { ...doubt } });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Learn rules ----
+
+  router.get('/v2/learn-rules/:store', (req, res) => {
+    const rules = listLearnRules(db, req.params.store);
+    res.json({ rules: rules.map((r) => ({ ...r })) });
+  });
+
+  router.patch('/v2/learn-rules/:id', (req, res) => {
+    try {
+      const { active } = req.body || {};
+      const rule = toggleLearnRule(db, req.params.id, active);
+      if (!rule) return res.status(404).json({ error: 'Rule not found' });
+      res.json({ rule: { ...rule } });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.delete('/v2/learn-rules/:id', (req, res) => {
+    deleteLearnRule(db, req.params.id);
+    res.json({ ok: true });
+  });
+
+  // ---- Edit events ----
+
+  router.post('/v2/edit-event', (req, res) => {
+    try {
+      const { intake_job_id, store_slug, field, before, after, edited_by } = req.body || {};
+      const id = recordEditEvent(db, { intake_job_id, store_slug, field, before, after, edited_by });
+      res.json({ id });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Variant alias learning ----
+
+  router.post('/v2/learn-alias', (req, res) => {
+    try {
+      const { store_slug, before, after } = req.body || {};
+      const id = learnVariantAlias(db, store_slug, before, after);
+      res.json({ id });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Catalog (supplier offers) ----
+
+  router.post('/v2/catalog', (req, res) => {
+    try {
+      const { offers } = req.body || {};
+      if (!Array.isArray(offers) || !offers.length) {
+        return res.status(400).json({ error: 'offers array required' });
+      }
+      const result = upsertOffers(db, offers);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/catalog', (req, res) => {
+    const { status, limit, offset } = req.query;
+    const offers = listSupplierOffers(db, {
+      status: status || undefined,
+      limit: limit ? Number(limit) : 50,
+      offset: offset ? Number(offset) : 0,
+    });
+    res.json({ offers });
+  });
+
+  router.get('/v2/catalog/counts', (_req, res) => {
+    res.json({ counts: offerCounts(db) });
+  });
+
+  // ---- House rules (teach-by-chat) ----
+
+  router.post('/v2/house-rules', (req, res) => {
+    const { store_slug = '*', text, scope = 'copy' } = req.body || {};
+    if (!text?.trim()) return res.status(400).json({ error: 'text required' });
+    const id = `lr_${randomBytes(6).toString('hex')}`;
+    const stamp = new Date().toISOString();
+    db.prepare(`INSERT INTO learn_rules (id, store_slug, scope, kind, text, source, created_at) VALUES (?, ?, ?, 'rule', ?, 'chat', ?)`)
+      .run(id, store_slug || '*', scope, text.trim(), stamp);
+    const rule = db.prepare('SELECT * FROM learn_rules WHERE id=?').get(id);
+    res.status(201).json({ rule: { ...rule } });
+  });
+
+  // ---- Image regen ----
+
+  router.post('/v2/regen/:id/image', async (req, res) => {
+    try {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(req.params.id);
+      if (!job) return res.status(404).json({ error: 'Job not found' });
+
+      let payload;
+      try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+
+      let newUrl;
+      let newToken;
+
+      if (isMock) {
+        // Write a minimal placeholder JPEG to media directory
+        newToken = randomBytes(8).toString('hex');
+        const dir = mediaDir(resolvedDataDir);
+        try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+        // Minimal 1x1 JPEG bytes
+        const tiny1x1Jpeg = Buffer.from(
+          '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U' +
+          'HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBg' +
+          'NDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy' +
+          'MjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/E' +
+          'ABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAA' +
+          'AAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=',
+          'base64'
+        );
+        fs.writeFileSync(`${dir}/${newToken}.jpg`, tiny1x1Jpeg);
+        newUrl = `/m/${newToken}`;
+      } else {
+        const { generateV2Images } = await import('./imageGen.js');
+        const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+        const result = await generateV2Images({
+          db,
+          stage1: payload.stage1 || {},
+          payload,
+          kiePool,
+          storeRules,
+          storeSlug: job.store_slug,
+        });
+        if (result.errors.length && !result.urls.length) {
+          return res.status(400).json({ error: result.errors[0] });
+        }
+        newUrl = result.urls[0] || '';
+        newToken = newUrl.replace('/m/', '');
+      }
+
+      // Update job payload: prepend new image to gallery, keep existing order
+      const gallery = payload.images?.gallery || [];
+      const newEntry = { id: newToken, url: newUrl };
+      const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
+      const updatedPayload = {
+        ...payload,
+        images: { ...(payload.images || {}), gallery: updatedGallery },
+      };
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(updatedPayload), new Date().toISOString(), job.id);
+
+      res.json({ token: newToken, url: newUrl, mock: isMock });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Prompt scenes ----
+
+  router.get('/v2/prompts/scenes', (req, res) => {
+    const catPath = req.query.path || '';
+    const cat = getLibraryCategory(db, catPath);
+    const scenes = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
+    res.json({ scenes });
+  });
+
+  router.post('/v2/catalog/triage', (req, res) => {
+    try {
+      // Get new offers to triage
+      const newOffers = db.prepare("SELECT * FROM supplier_offers WHERE status = 'new' LIMIT 50").all();
+      if (!newOffers.length) return res.json({ triaged: 0, distributed: {} });
+
+      // Get stores with their rules
+      const storeRows = db.prepare('SELECT * FROM store_rules').all();
+      const stores = storeRows.map((r) => ({ slug: r.store_slug, name: r.store_slug }));
+      const storeRules = Object.fromEntries(storeRows.map((r) => [r.store_slug, r]));
+
+      // Triage
+      const triaged = triageOffers(newOffers, stores);
+
+      // Distribute picks
+      const { distributed } = distributePicksFromTriage(db, triaged, storeRules);
+
+      res.json({ triaged: triaged.length, distributed });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  return router;
+}

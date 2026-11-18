@@ -1,0 +1,498 @@
+/**
+ * Import v2 — Unified pipeline.
+ *
+ * One source product → one import_group → N intake_jobs (one per store).
+ * Images are prepared once (shared). Copy is generated once per store.
+ * Price is per store currency. Confidence + lanes assigned per job.
+ */
+
+import { randomBytes } from 'node:crypto';
+import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
+import { stubV2Copy, runUnderstand, runWrite } from './copyV2.js';
+import { listActiveLearnRulesForPrompt } from './learn.js';
+import { generateV2Images } from './imageGen.js';
+import { productSku, variantSku, v2Metafields } from './locale.js';
+
+function hashString(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function randomId() {
+  return randomBytes(6).toString('hex');
+}
+
+function now() {
+  return new Date().toISOString();
+}
+
+/**
+ * Create an import group and fan out to multiple stores.
+ * This is the entry point for POST /api/v2/import.
+ *
+ * @param {Object} db — SQLite database
+ * @param {Object} params
+ * @param {string} params.url — source URL
+ * @param {string} params.offer_id — 1688 offer ID
+ * @param {string} params.source — 'plugin'|'finds'|'picks'|'spy'|'bot'
+ * @param {string[]} params.stores — store slugs to import to
+ * @param {Object} params.settings — { image_mode, aspect, variants, tags, keywords, ... }
+ * @param {Object} params.scraped — scraped product data (title, images, variants, cost, etc.)
+ * @returns {{ group_id: string, jobs: Object[] }}
+ */
+
+/**
+ * Fold plugin/API intake fields into the job payload processV2Job actually reads.
+ * The raw scraped blob alone is not enough: settings, tags, note, and size chart
+ * live next to `scraped` on POST /api/v2/import.
+ */
+function asImageList(images) {
+  if (!Array.isArray(images)) return [];
+  return images.map((img) => {
+    if (typeof img === 'string') return { url: img, type: 'gallery' };
+    if (img && typeof img === 'object') {
+      return { ...img, url: img.url || img.src || '', type: img.type || 'gallery' };
+    }
+    return null;
+  }).filter((img) => img && img.url);
+}
+
+function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
+  const images = asImageList(scraped.images);
+  const sizeChartUrl = scraped.sizeChartImageUrl || scraped.size_chart_image_url || null;
+  if (sizeChartUrl && !images.some((img) => img.url === sizeChartUrl)) {
+    images.push({ url: sizeChartUrl, type: 'description' });
+  }
+  const sizeChart = scraped.size_chart
+    || (sizeChartUrl ? { image_url: sizeChartUrl } : null);
+  return {
+    ...scraped,
+    images,
+    settings: settings || {},
+    tags: Array.isArray(tags) ? tags : (Array.isArray(scraped.tags) ? scraped.tags : []),
+    note: note || scraped.note || '',
+    size_chart: sizeChart,
+    size_chart_paste: scraped.size_chart_paste || null,
+    size_chart_image_url: sizeChartUrl,
+  };
+}
+
+export function createImportGroup(db, params) {
+  const {
+    url = '',
+    offer_id = '',
+    source = 'plugin',
+    stores = [],
+    settings = {},
+    scraped = {},
+    tags,
+    note,
+  } = params;
+
+  if (!stores.length) throw new Error('At least one store is required.');
+
+  const groupId = `ig_${randomId()}`;
+  const stamp = now();
+
+  // Create the import group
+  db.prepare(`
+    INSERT INTO import_groups (id, source, source_url, offer_id, settings_json, images_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
+  `).run(groupId, source, url, offer_id, JSON.stringify({
+      ...(settings || {}),
+      ...(Array.isArray(tags) ? { tags } : {}),
+      ...(note ? { note } : {}),
+    }), stamp, stamp);
+
+  // Create one intake_job per store
+  const jobs = [];
+  for (const storeSlug of stores) {
+    const jobId = `ij_${randomId()}`;
+    const urlKey = canonicalUrlKey(url, offer_id);
+
+    // Check for duplicates (same url_key + store)
+    const existing = db.prepare(
+      'SELECT id FROM intake_jobs WHERE url_key = ? AND store_slug = ?'
+    ).get(urlKey, storeSlug);
+
+    if (existing) {
+      jobs.push({ id: existing.id, store_slug: storeSlug, deduped: true });
+      continue;
+    }
+
+    db.prepare(`
+      INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, group_id, lane, payload_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, '', ?, ?, ?)
+    `).run(
+      jobId, url, urlKey, storeSlug, source, groupId,
+      JSON.stringify(buildJobPayload({ scraped, settings, tags, note })), stamp, stamp,
+    );
+
+    jobs.push({ id: jobId, store_slug: storeSlug, deduped: false });
+  }
+
+  return { group_id: groupId, jobs };
+}
+
+/**
+ * Canonical URL key for deduplication.
+ */
+function canonicalUrlKey(url, offerId) {
+  if (offerId) return `offer:${offerId}`;
+  // Strip query params for dedup
+  try {
+    const parsed = new URL(url);
+    return parsed.origin + parsed.pathname;
+  } catch {
+    return url || `unknown:${randomId()}`;
+  }
+}
+
+/**
+ * Process a single intake job through the v2 pipeline.
+ * Called after the group is created, typically by the job runner.
+ *
+ * @param {Object} db
+ * @param {string} jobId — intake_jobs.id
+ * @param {Object} options
+ * @param {Object|null} options.vertex — resolved Vertex config ({ project, location, credentials, apiKey })
+ * @param {Object|null} options.geminiPool — Gemini key pool (createGeminiPool())
+ * @param {Object|null} options.kiePool — Kie key pool (createKiePool())
+ * @param {Object|null} options.visionResult — pre-computed vision result (or mock)
+ * @param {Object|null} options.imageResult — pre-computed image pipeline result
+ * @param {boolean} options.mock — use mock mode (overrides keys)
+ * @returns {Promise<Object>} — { job_id, lane, confidence, flags }
+ */
+export async function processV2Job(db, jobId, options = {}) {
+  const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
+  if (!job) throw new Error(`Job not found: ${jobId}`);
+
+  const storeSlug = job.store_slug;
+  const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(storeSlug);
+  const readyThreshold = storeRules?.ready_threshold || 0.85;
+
+  // Parse the scraped payload
+  let payload;
+  try {
+    payload = JSON.parse(job.payload_json || '{}');
+  } catch {
+    payload = {};
+  }
+
+  // Get the group for shared images
+  let group = null;
+  if (job.group_id) {
+    group = db.prepare('SELECT * FROM import_groups WHERE id = ?').get(job.group_id);
+  }
+
+  // Settings/tags/note may live on the group if an older job payload is scrape-only
+  if (group) {
+    let groupSettings = {};
+    try { groupSettings = JSON.parse(group.settings_json || '{}'); } catch { groupSettings = {}; }
+    if (!payload.settings || typeof payload.settings !== 'object') payload.settings = groupSettings;
+    if ((!Array.isArray(payload.tags) || !payload.tags.length) && Array.isArray(groupSettings.tags)) {
+      payload.tags = groupSettings.tags;
+    }
+    if (!payload.note && groupSettings.note) payload.note = groupSettings.note;
+  }
+
+  // Build context for confidence
+  const isApparel = isApparelCategory(payload.category || payload.tags);
+  const hasCost = Number(payload.cost_cny || payload.price_cny || 0) > 0;
+  const hasSizeChart = Boolean(payload.size_chart || payload.size_chart_paste);
+  const variants = extractVariantColours(payload.variants);
+
+  // Image flags (from pre-computed result or empty)
+  const imageFlags = options.imageResult?.flags || [];
+  const variantImageMismatch = imageFlags.some((f) => f.code === 'variant_no_image');
+
+  const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
+  const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
+
+  const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
+
+  // Stage 1 — Understand
+  let stage1 = options.stage1 || null;
+  if (hasRealKeys && !stage1) {
+    // Pick the hero + first detail image for understanding
+    const images = payload.images || [];
+    const galleryUrls = images.filter((img) => img.type === 'gallery' || !img.type).map((img) => img.url).filter(Boolean);
+    const sizeChartImg = images.find((img) => img.type === 'description' && (img.url || '').toLowerCase().includes('size'))?.url;
+    const imageUrls = [...galleryUrls.slice(0, 2), sizeChartImg].filter(Boolean);
+
+    const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+    const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
+
+    try {
+      stage1 = await runUnderstand({
+        imageUrls,
+        product: payload,
+        storeRules,
+        examples,
+        learnRules,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
+      });
+    } catch (err) {
+      // Stage 1 failure — mark failed and bail out
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const stamp = now();
+      db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify([{ type: 'hard', code: 'understand_failed', message: safeMsg }]), stamp, jobId);
+      return { job_id: jobId, group_id: job.group_id, store_slug: storeSlug, lane: 'failed', confidence: 0, flags: [{ type: 'hard', code: 'understand_failed', message: safeMsg }] };
+    }
+  } else if (!hasRealKeys) {
+    // Mock Stage 1
+    stage1 = stage1 || {
+      gender: payload.gender || 'women',
+      department: 'clothing',
+      category: payload.category || 'unisex-other',
+      features: [],
+      keyword_phrase: payload.title_en || payload.title || '',
+      variants: payload.variants || [],
+      size_chart: payload.size_chart || null,
+      size_chart_missing: !payload.size_chart,
+      confidence: 0.85,
+      doubts: [],
+    };
+  }
+
+  // Pick brand name from built-in pool
+  const brandRow = db.prepare('SELECT * FROM brands WHERE store_slug = ? LIMIT 1').get(storeSlug);
+  const brandNames = brandRow ? (JSON.parse(brandRow.names_json || '[]')) : [];
+  const brandPool = brandNames.length ? brandNames : ['Elara', 'Velory', 'Noven', 'Lumae', 'Calyx'];
+  const brandIndex = Math.abs(hashString(payload.title || stage1.keyword_phrase || '')) % brandPool.length;
+  const brandName = payload.brand_name || brandPool[brandIndex] || 'Elara';
+
+  // Stage 2 — Write
+  let copyResult;
+  if (hasRealKeys) {
+    const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
+    const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+    const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(storeSlug, stage1.category);
+    const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));
+    const houseRules = storeRules?.return_note || '';
+
+    try {
+      copyResult = await runWrite({
+        stage1,
+        store: store || { name: storeSlug, market: 'US' },
+        storeRules,
+        brandName,
+        learnRules,
+        examples,
+        toneStats,
+        houseRules,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
+      });
+    } catch (err) {
+      // Write failure — mark failed and bail out
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const stamp = now();
+      db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify([{ type: 'hard', code: 'write_failed', message: safeMsg }]), stamp, jobId);
+      return { job_id: jobId, group_id: job.group_id, store_slug: storeSlug, lane: 'failed', confidence: 0, flags: [{ type: 'hard', code: 'write_failed', message: safeMsg }] };
+    }
+  } else if (options.copyResult) {
+    copyResult = options.copyResult;
+  } else {
+    copyResult = stubV2Copy({
+      product: {
+        keyword_phrase: stage1.keyword_phrase,
+        keyword_title: stage1.keyword_phrase,
+        category: stage1.category,
+        gender: stage1.gender,
+        variants: payload.variants || [],
+      },
+      store: store || { name: storeSlug, market: 'US' },
+      brandName,
+    });
+  }
+
+  // Kie image generation (only when explicitly enabled in settings)
+  let kieImages = null;
+  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate)) {
+    try {
+      kieImages = await generateV2Images({
+        db,
+        stage1,
+        payload,
+        kiePool: options.kiePool,
+        storeRules,
+        storeSlug,
+      });
+    } catch (err) {
+      kieImages = { urls: [], errors: [err.message] };
+    }
+  }
+
+  // Use stage1 size_chart info if available
+  const effectiveSizeChart = stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
+  const effectiveHasSizeChart = Boolean(effectiveSizeChart) && !stage1?.size_chart_missing;
+
+  // Compute confidence (blend model confidence from Stage 1 + copy)
+  const stage1Confidence = stage1?.confidence || 0.7;
+  const modelConfidence = (stage1Confidence + (copyResult.confidence || 0.7)) / 2;
+  const { confidence, penalties } = computeConfidence(modelConfidence, {
+    hasCost,
+    hasSizeChart: effectiveHasSizeChart,
+    isApparel,
+    keywordOverlapWeak: false,
+    variantImageMismatch,
+    priceOutsideBand: false,
+  });
+
+  // Merge flags
+  const allFlags = [
+    ...imageFlags,
+    ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
+    ...(isApparel && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
+  ];
+
+  // Assign lane
+  const lane = assignLane(confidence, allFlags, readyThreshold);
+
+  // Collect doubts: from Stage 1 AI doubts + hard code flags
+  const codedDoubts = generateDoubts(allFlags, {
+    costCny: payload.cost_cny || payload.price_cny,
+    variants,
+  });
+
+  // Store Stage 1 doubts (plain text questions) + coded doubts
+  const stamp = now();
+  const stage1Doubts = (stage1?.doubts || []).slice(0, 2).map((q) => ({
+    kind: 'ai_question',
+    question: q,
+    options: ['Yes', 'No', 'Not sure'],
+  }));
+  const allDoubtsToStore = [...codedDoubts, ...stage1Doubts].slice(0, 2);
+
+  for (const doubt of allDoubtsToStore) {
+    db.prepare(`
+      INSERT INTO import_doubts (id, intake_job_id, store_slug, kind, question, options_json, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'open', ?)
+    `).run(`id_${randomId()}`, jobId, storeSlug, doubt.kind, doubt.question, JSON.stringify(doubt.options), stamp);
+  }
+
+  // Build the generated images list
+  const generatedImages = kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || [];
+
+  // Update the intake job
+  db.prepare(`
+    UPDATE intake_jobs
+    SET lane = ?, confidence = ?, flags_json = ?, stage = 'processed',
+        payload_json = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+    lane,
+    confidence,
+    JSON.stringify(allFlags),
+    JSON.stringify({
+      ...payload,
+      stage1,
+      copy: copyResult,
+      images: options.imageResult || null,
+      generated_images: generatedImages,
+    }),
+    stamp,
+    jobId,
+  );
+
+  // Update the group with shared images if available
+  const groupImages = [...generatedImages, ...(options.imageResult?.gallery || [])];
+  if (group && groupImages.length) {
+    db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(groupImages), stamp, group.id);
+  }
+
+  return {
+    job_id: jobId,
+    group_id: job.group_id,
+    store_slug: storeSlug,
+    lane,
+    confidence,
+    flags: allFlags,
+    penalties,
+    doubts: allDoubtsToStore,
+    copy: copyResult,
+    stage1,
+    generated_images: generatedImages,
+  };
+}
+
+/**
+ * Check if a category indicates apparel/shoes.
+ */
+function isApparelCategory(categoryOrTags) {
+  if (!categoryOrTags) return false;
+  if (Array.isArray(categoryOrTags)) {
+    const tags = categoryOrTags.map((t) => String(t).toLowerCase());
+    return tags.some((t) => ['clothing', 'shoes', 'apparel', 'dress', 'jacket', 'pants', 'tops', 'bottoms', 'outerwear', 'skirts', 'swimwear'].includes(t));
+  }
+  const cat = String(categoryOrTags).toLowerCase();
+  return /cloth|shoe|apparel|dress|jacket|pant|top|bottom|outerwear|skirt|swim|boot|heel|sandal|sneaker|loafer|flat/i.test(cat);
+}
+
+/**
+ * Extract colour names from variants.
+ */
+function extractVariantColours(variants) {
+  if (!Array.isArray(variants)) return [];
+  const colours = new Set();
+  for (const v of variants) {
+    const name = v.name || v.color || '';
+    const parts = String(name).split(/\s*\/\s*/);
+    if (parts.length > 1) {
+      colours.add(parts[0].trim());
+    } else if (v.color) {
+      colours.add(v.color);
+    }
+  }
+  return [...colours];
+}
+
+/**
+ * List import jobs with optional filters.
+ */
+export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
+  const where = ["group_id != ''"];
+  const params = [];
+
+  if (store) {
+    where.push('store_slug = ?');
+    params.push(store);
+  }
+  if (lane) {
+    where.push('lane = ?');
+    params.push(lane);
+  }
+
+  params.push(limit, offset);
+  const sql = `SELECT * FROM intake_jobs WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+  return db.prepare(sql).all(...params).map((r) => ({ ...r }));
+}
+
+/**
+ * Count jobs by lane, optionally filtered by store.
+ */
+export function laneCountsV2(db, store) {
+  const where = ["group_id != ''"];
+  const params = [];
+  if (store) {
+    where.push('store_slug = ?');
+    params.push(store);
+  }
+  const sql = `SELECT lane, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane`;
+  const rows = db.prepare(sql).all(...params);
+  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, '': 0 };
+  for (const row of rows) {
+    counts[row.lane] = row.count;
+  }
+  return counts;
+}

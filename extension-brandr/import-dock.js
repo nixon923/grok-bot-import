@@ -490,7 +490,7 @@
     aspectRow.appendChild(aspectBtns);
     optionsPanel.appendChild(aspectRow);
 
-    // Store switcher — quick toggle without opening the popup
+    // Store multi-select chips
     const storeRow = document.createElement('div');
     storeRow.className = 'agent-import-store-row';
 
@@ -498,19 +498,95 @@
     storeLabel.className = 'agent-import-options-label';
     storeLabel.textContent = 'Store';
 
+    const storeChipsHost = document.createElement('div');
+    storeChipsHost.className = 'agent-import-store-chips';
+
+    // Legacy select kept hidden for compat with existing code that reads storeSelect.value
     const storeSelect = document.createElement('select');
     storeSelect.className = 'agent-import-store-select';
     storeSelect.setAttribute('aria-label', 'Shopify store');
     storeSelect.disabled = true;
+    storeSelect.hidden = true;
+
+    // Track selected store slugs (multi-select)
+    let selectedStoreIds = [];
 
     const storeMarket = document.createElement('p');
     storeMarket.className = 'agent-import-store-market';
     storeMarket.hidden = true;
 
+    // Unique images per store checkbox
+    const uniqueImagesRow = document.createElement('label');
+    uniqueImagesRow.className = 'agent-import-unique-images-row';
+    uniqueImagesRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;color:#a0a0ab;cursor:pointer;padding:2px 0;';
+
+    const uniqueImagesInput = document.createElement('input');
+    uniqueImagesInput.type = 'checkbox';
+    uniqueImagesInput.checked = false;
+    uniqueImagesInput.addEventListener('change', (e) => e.stopPropagation());
+
+    const uniqueImagesLabel = document.createElement('span');
+    uniqueImagesLabel.textContent = 'Unique images per store';
+    uniqueImagesRow.appendChild(uniqueImagesInput);
+    uniqueImagesRow.appendChild(uniqueImagesLabel);
+
     storeRow.appendChild(storeLabel);
+    storeRow.appendChild(storeChipsHost);
     storeRow.appendChild(storeSelect);
     optionsPanel.appendChild(storeRow);
     optionsPanel.appendChild(storeMarket);
+    optionsPanel.appendChild(uniqueImagesRow);
+
+    // Scenes row (between tags and variants, populated after tag change)
+    const scenesRow = document.createElement('div');
+    scenesRow.className = 'agent-import-scenes-row';
+    scenesRow.hidden = true;
+    let selectedBackgrounds = [];
+
+    function renderSceneChips(scenes) {
+      scenesRow.replaceChildren();
+      if (!scenes || !scenes.length) {
+        scenesRow.hidden = true;
+        return;
+      }
+      const sceneLabel = document.createElement('span');
+      sceneLabel.className = 'agent-import-options-label';
+      sceneLabel.textContent = 'Scene';
+      sceneLabel.style.marginRight = '4px';
+      scenesRow.appendChild(sceneLabel);
+      scenes.forEach((scene) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'agent-import-scene-chip';
+        chip.textContent = scene.name;
+        chip.dataset.sceneId = scene.id;
+        chip.dataset.sceneName = scene.name;
+        const isSelected = selectedBackgrounds.includes(scene.name);
+        if (isSelected) chip.classList.add('selected');
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const name = scene.name;
+          if (selectedBackgrounds.includes(name)) {
+            selectedBackgrounds = selectedBackgrounds.filter((n) => n !== name);
+            chip.classList.remove('selected');
+          } else {
+            selectedBackgrounds.push(name);
+            chip.classList.add('selected');
+          }
+        });
+        scenesRow.appendChild(chip);
+      });
+      scenesRow.hidden = false;
+    }
+
+    function loadScenesForPath(tagsPath) {
+      if (!tagsPath) { scenesRow.hidden = true; return; }
+      const BASE = typeof DESK_API !== 'undefined' ? DESK_API : 'http://localhost:3002';
+      fetch(`${BASE}/api/v2/prompts/scenes?path=${encodeURIComponent(tagsPath)}`)
+        .then((r) => r.ok ? r.json() : null)
+        .then((data) => { if (data) renderSceneChips(data.scenes || []); })
+        .catch(() => { scenesRow.hidden = true; });
+    }
 
     const STORES_API = 'http://localhost:3002/api/stores';
     const NOTES_KEY = 'storeInstructionNotes';
@@ -521,19 +597,8 @@
         storeMarket.hidden = true;
         return;
       }
-      fetch(`http://localhost:3002/api/pipeline/stores/${encodeURIComponent(storeId)}/publish-defaults`)
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (activeDockStoreId !== storeId) return;
-          const line = data && data.copySummary ? String(data.copySummary) : '';
-          storeMarket.textContent = line;
-          storeMarket.hidden = !line;
-        })
-        .catch(() => {
-          if (activeDockStoreId !== storeId) return;
-          storeMarket.textContent = '';
-          storeMarket.hidden = true;
-        });
+      storeMarket.textContent = '';
+      storeMarket.hidden = true;
     }
 
     function persistInstructions(storeId) {
@@ -581,6 +646,7 @@
     }
 
     function fillStoreSelect(stores, selectedId) {
+      // Fill hidden legacy select
       storeSelect.replaceChildren();
       (stores || []).forEach((s) => {
         const opt = document.createElement('option');
@@ -591,6 +657,44 @@
       const next = pickStoreId(stores, selectedId);
       if (next) storeSelect.value = next;
       storeSelect.disabled = !(stores && stores.length);
+
+      // Render multi-select chips
+      storeChipsHost.replaceChildren();
+      if (!stores || !stores.length) return;
+      // Default: select all stores
+      if (!selectedStoreIds.length) {
+        selectedStoreIds = stores.map((s) => String(s.id));
+      }
+      (stores || []).forEach((s) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'agent-import-store-chip';
+        chip.textContent = s.name || s.id;
+        chip.dataset.storeId = String(s.id);
+        const isSelected = selectedStoreIds.includes(String(s.id));
+        if (isSelected) chip.classList.add('selected');
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = String(s.id);
+          if (selectedStoreIds.includes(id)) {
+            // Don't deselect last store
+            if (selectedStoreIds.length > 1) {
+              selectedStoreIds = selectedStoreIds.filter((x) => x !== id);
+              chip.classList.remove('selected');
+            }
+          } else {
+            selectedStoreIds.push(id);
+            chip.classList.add('selected');
+          }
+          // Sync legacy select to first selected
+          if (selectedStoreIds.length) {
+            storeSelect.value = selectedStoreIds[0];
+            switchDockStore(selectedStoreIds[0], true);
+            try { chrome.storage.local.set({ storeId: selectedStoreIds[0] }); } catch (_) {}
+          }
+        });
+        storeChipsHost.appendChild(chip);
+      });
     }
 
     function loadDockStores() {
@@ -762,6 +866,9 @@
         .slice(0, 12);
     }
 
+    // Scenes row (populated when tags change)
+    expandedSection.appendChild(scenesRow);
+
     const variantsHost = document.createElement('div');
     variantsHost.className = 'agent-import-variants-host';
     expandedSection.appendChild(variantsHost);
@@ -841,9 +948,20 @@
       persistInstructions(activeDockStoreId || storeSelect.value);
     });
     // Keep page-level shortcut handlers from stealing keystrokes.
+    // Don't submit on Enter when focus is in the textarea.
     instructionsInput.addEventListener('keydown', (e) => e.stopPropagation());
     instructionsRow.appendChild(instructionsInput);
     expandedSection.appendChild(instructionsRow);
+
+    // Enter key on the dock triggers import (not when focus is in textarea/input)
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      const tag = e.target?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'INPUT') return;
+      if (!dockRoot.contains(e.target)) return;
+      e.preventDefault();
+      opts.onImport?.();
+    }, true);
 
     optionsHost.appendChild(optionsPanel);
     dockRoot.appendChild(optionsHost);
@@ -966,6 +1084,12 @@
           dockState.tagsInitialized = true;
           void updateSizeChartVisibility();
           opts.onTagsChange?.(tags);
+          // Load scene presets for the current tag path
+          if (tags && tags.length) {
+            loadScenesForPath(tags.join('>'));
+          } else {
+            scenesRow.hidden = true;
+          }
         }
       });
       return tagEditor;
@@ -1759,6 +1883,9 @@
       },
       getSizeChartSkipped: () => dockState.sizeChartMode === 'none',
       getStoreId: () => activeDockStoreId,
+      getSelectedStores: () => selectedStoreIds.slice(),
+      getBackgrounds: () => selectedBackgrounds.slice(),
+      getUniqueImagesPerStore: () => uniqueImagesInput.checked,
       resetPillForStoreSwitch: restoreActionablePill,
       setExtractReady,
       setToggleChecked,

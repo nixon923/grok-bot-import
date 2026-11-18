@@ -3,6 +3,89 @@ import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
 import { BackgroundPicker } from './ProductPanel.jsx';
 
+function StoreRulesSection({ slug }) {
+  const [rules, setRules] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api(`/api/v2/store-rules/${slug}`).then((d) => setRules(d.rules)).catch(() => {});
+  }, [slug]);
+
+  if (!rules) return null;
+
+  function set(key, value) {
+    setRules((r) => ({ ...r, [key]: value }));
+  }
+
+  async function save() {
+    setBusy(true);
+    try {
+      const d = await api(`/api/v2/store-rules/${slug}`, { method: 'PATCH', body: rules });
+      setRules(d.rules);
+    } catch {}
+    setBusy(false);
+  }
+
+  return (
+    <>
+      <p className="sheet-group">Import v2 Rules</p>
+      <div className="sheet-grid">
+        <label title="Language code for copy (en, en-GB, de)">Language<input value={rules.language} onChange={(e) => set('language', e.target.value)} /></label>
+        <label title="Size system for shoe charts">Size system<select value={rules.size_system} onChange={(e) => set('size_system', e.target.value)}>{['US', 'UK', 'EU'].map((s) => <option key={s}>{s}</option>)}</select></label>
+        <label title="Shopify option name for size on shoes">Size label<input value={rules.size_option_label} onChange={(e) => set('size_option_label', e.target.value)} /></label>
+        <label title="Shopify option name for colour">Colour label<input value={rules.color_option_label} onChange={(e) => set('color_option_label', e.target.value)} /></label>
+        <label title="Default crop aspect">Aspect<input value={rules.default_aspect} onChange={(e) => set('default_aspect', e.target.value)} /></label>
+        <label title="Confidence needed for the Ready lane">Threshold<input type="number" step="0.01" min="0" max="1" value={rules.ready_threshold} onChange={(e) => set('ready_threshold', e.target.value)} /></label>
+        <label title="AI Picks target per week">Picks/wk<input type="number" step="1" min="0" value={rules.picks_per_week} onChange={(e) => set('picks_per_week', e.target.value)} /></label>
+        <label title="Number of lifestyle shots for home/generic">Lifestyle<input type="number" step="1" min="0" max="5" value={rules.lifestyle_count} onChange={(e) => set('lifestyle_count', e.target.value)} /></label>
+      </div>
+      <button className="btn" type="button" disabled={busy} onClick={save}>Save rules</button>
+    </>
+  );
+}
+
+function LearnedRulesSection({ slug }) {
+  const [rules, setRules] = useState([]);
+
+  useEffect(() => {
+    api(`/api/v2/learn-rules/${slug}`).then((d) => setRules(d.rules || [])).catch(() => {});
+  }, [slug]);
+
+  async function toggle(id, active) {
+    try {
+      await api(`/api/v2/learn-rules/${id}`, { method: 'PATCH', body: { active } });
+      setRules((r) => r.map((rule) => rule.id === id ? { ...rule, active: active ? 1 : 0 } : rule));
+    } catch {}
+  }
+
+  async function remove(id) {
+    try {
+      await api(`/api/v2/learn-rules/${id}`, { method: 'DELETE' });
+      setRules((r) => r.filter((rule) => rule.id !== id));
+    } catch {}
+  }
+
+  if (!rules.length) return null;
+
+  return (
+    <>
+      <p className="sheet-group">Learned Rules</p>
+      <div className="iv2-rules-list">
+        {rules.map((rule) => (
+          <div key={rule.id} className="iv2-rule-row">
+            <label className="iv2-rule-toggle">
+              <input type="checkbox" checked={rule.active === 1} onChange={(e) => toggle(rule.id, e.target.checked)} />
+            </label>
+            <span className="iv2-rule-text">{rule.text}</span>
+            <span className="iv2-rule-meta">{rule.kind} · {rule.scope} · {rule.hits} hits</span>
+            <button type="button" className="iv2-rule-del" onClick={() => remove(rule.id)}>×</button>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 function StoreSheet({ store, onSaved, onError }) {
   const [draft, setDraft] = useState(() => sheetDraft(store));
   const [busy, setBusy] = useState(false);
@@ -169,6 +252,8 @@ function StoreSheet({ store, onSaved, onError }) {
           </button>
         ))}
       </div>
+      <StoreRulesSection slug={store.slug} />
+      <LearnedRulesSection slug={store.slug} />
       <button className="send" type="button" disabled={busy} onClick={save}>Save sheet</button>
     </fieldset>
   );
