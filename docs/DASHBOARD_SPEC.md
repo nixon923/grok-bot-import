@@ -273,7 +273,7 @@ The daily query was verified live on 2026-11-12. Run it once per day:
 SELECT segments.product_item_id, segments.product_title, metrics.cost_micros, metrics.clicks,
        metrics.impressions, metrics.conversions, metrics.conversions_value
 FROM shopping_performance_view
-WHERE segments.date = 'YYYY-MM-DD' AND metrics.impressions > 0
+WHERE segments.date = 'YYYY-MM-DD' AND (metrics.impressions > 0 OR metrics.clicks > 0 OR metrics.cost_micros > 0)
 ```
 
 - **Arguments:** `{ query, customer_id: '5957841942' }`
@@ -281,7 +281,7 @@ WHERE segments.date = 'YYYY-MM-DD' AND metrics.impressions > 0
   - Expect Google Ads REST JSON in camelCase: `{ segments: { productItemId, productTitle }, metrics: { costMicros, clicks, impressions, conversions, conversionsValue } }`.
   - Numbers may come back as strings, for example `costMicros: "1234567"`.
   - **The parser must accept camelCase and snake_case and coerce strings to numbers.** Write a test for both shapes.
-- **Zero-impression spend:** the query filters `impressions > 0`, so spend with zero impressions is dropped. That matches the verified totals.
+- **Zero-impression spend:** keep rows with clicks or cost even when impressions are 0. Filtering `impressions > 0` only dropped real spend (for example 2026-11-11: one click and 2.49 of cost) and made the item pull fail the account-total check.
 - **Setup check (read-only, also one call each):**
   - `SELECT customer.currency_code, customer.time_zone, customer.descriptive_name FROM customer`. Store `ads_currency` and `ads_time_zone`.
   - `SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status = 'ENABLED'`. This shows whether campaigns are PMax (`PERFORMANCE_MAX`) or Standard Shopping (`SHOPPING`).

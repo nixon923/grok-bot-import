@@ -13,8 +13,8 @@ delete process.env.ADS_MOCK;
 process.env.COMPOSIO_API_KEY = 'ck_test_key';
 delete process.env.COMPOSIO_TRANSPORT;
 
-const { parseRpc, mcpShoppingDays, mcpSearch, CHUNK } = await import('../server/ads/composioMcp.js');
-const { composioTransport } = await import('../server/ads/composio.js');
+const { parseRpc, mcpShoppingDays, mcpSearch, CHUNK, shoppingRangeQuery, shoppingCheckQuery, SHOPPING_ACTIVITY } = await import('../server/ads/composioMcp.js');
+const { composioTransport, gaqlDaily } = await import('../server/ads/composio.js');
 const { openDatabase } = await import('../server/db.js');
 const { queryProducts } = await import('../server/ads/query.js');
 const { toCsv } = await import('../server/ads/csv.js');
@@ -133,6 +133,43 @@ test('fails loudly when item rows do not add up to the account total', { skip: !
   await assert.rejects(
     mcpShoppingDays({ customer_id: '1' }, ['2026-11-10'], { fetchImpl }),
     (error) => error.code === 'INCOMPLETE' && /2026-11-10/.test(error.message) && /cost/.test(error.message),
+  );
+});
+
+test('item and account-total queries use the same activity filter', () => {
+  assert.ok(shoppingRangeQuery('2026-11-11', '2026-11-17').includes(SHOPPING_ACTIVITY));
+  assert.ok(shoppingCheckQuery('2026-11-11', '2026-11-17').includes(SHOPPING_ACTIVITY));
+  assert.ok(gaqlDaily('2026-11-11').includes(SHOPPING_ACTIVITY));
+});
+
+// Live case: 2026-11-11 had one product with 0 impressions, 1 click and 2.49 cost.
+// The old impressions>0 item filter dropped it, so sync failed the account-total check.
+test('keeps a zero-impression row that still has spend and matches the account total', { skip: !hasPython }, async () => {
+  const rows = dayRows('2026-11-11', 40);
+  rows.push({
+    segments: { date: '2026-11-11', productItemId: 'shopify_us_111_222' },
+    metrics: { impressions: '0', clicks: '1', costMicros: '2490000', conversions: 0, conversionsValue: 0 },
+  });
+  const { fetchImpl } = fakeMcp((q) => (/product_item_id/.test(q) ? rows : totalsOf(rows)));
+  const { byDate } = await mcpShoppingDays({ customer_id: '1' }, ['2026-11-11'], { fetchImpl });
+  const day = byDate.get('2026-11-11');
+  assert.equal(day.length, 41);
+  const extra = day.find((row) => row.item_id === 'shopify_us_111_222');
+  assert.equal(extra?.impressions, 0);
+  assert.equal(extra?.clicks, 1);
+  assert.equal(extra?.cost_micros, 2490000);
+});
+
+test('still fails when a zero-impression spend row is missing from the item pull', { skip: !hasPython }, async () => {
+  const rows = dayRows('2026-11-11', 40);
+  const withSpend = rows.concat([{
+    segments: { date: '2026-11-11', productItemId: 'shopify_us_111_222' },
+    metrics: { impressions: '0', clicks: '1', costMicros: '2490000', conversions: 0, conversionsValue: 0 },
+  }]);
+  const { fetchImpl } = fakeMcp((q) => (/product_item_id/.test(q) ? rows : totalsOf(withSpend)));
+  await assert.rejects(
+    mcpShoppingDays({ customer_id: '1' }, ['2026-11-11'], { fetchImpl }),
+    (error) => error.code === 'INCOMPLETE' && /cost/.test(error.message) && /clicks/.test(error.message),
   );
 });
 

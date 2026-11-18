@@ -249,18 +249,23 @@ export async function mcpSearch(query, account, { fetchImpl = fetch, stats } = {
   return payload;
 }
 
+// Keep rows that have spend or clicks even when Google reports 0 impressions
+// (a delayed click, a cost adjustment). The item pull used to drop those, so
+// its sum came in under the un-segmented account total and sync aborted.
+export const SHOPPING_ACTIVITY = '(metrics.impressions > 0 OR metrics.clicks > 0 OR metrics.cost_micros > 0)';
+
 export function shoppingRangeQuery(from, to) {
   return 'SELECT segments.date, segments.product_item_id, metrics.cost_micros, metrics.clicks, '
     + 'metrics.impressions, metrics.conversions, metrics.conversions_value '
     + 'FROM shopping_performance_view '
-    + `WHERE segments.date BETWEEN '${from}' AND '${to}' AND metrics.impressions > 0`;
+    + `WHERE segments.date BETWEEN '${from}' AND '${to}' AND ${SHOPPING_ACTIVITY}`;
 }
 
 export function shoppingCheckQuery(from, to) {
   return 'SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions, '
     + 'metrics.conversions, metrics.conversions_value '
     + 'FROM shopping_performance_view '
-    + `WHERE segments.date BETWEEN '${from}' AND '${to}'`;
+    + `WHERE segments.date BETWEEN '${from}' AND '${to}' AND ${SHOPPING_ACTIVITY}`;
 }
 
 // [[from, to], ...] covering the dates in runs of `size` days.
