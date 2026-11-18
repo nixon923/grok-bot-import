@@ -115,6 +115,7 @@ function canonicalUrlKey(url, offerId) {
  * @param {Object} db
  * @param {string} jobId — intake_jobs.id
  * @param {Object} options
+ * @param {Object|null} options.vertex — resolved Vertex config ({ project, location, credentials, apiKey })
  * @param {Object|null} options.geminiPool — Gemini key pool (createGeminiPool())
  * @param {Object|null} options.kiePool — Kie key pool (createKiePool())
  * @param {Object|null} options.visionResult — pre-computed vision result (or mock)
@@ -157,9 +158,11 @@ export async function processV2Job(db, jobId, options = {}) {
   const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
   const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
 
+  const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
+
   // Stage 1 — Understand
   let stage1 = options.stage1 || null;
-  if (!useMock && options.geminiPool && !stage1) {
+  if (hasRealKeys && !stage1) {
     // Pick the hero + first detail image for understanding
     const images = payload.images || [];
     const galleryUrls = images.filter((img) => img.type === 'gallery' || !img.type).map((img) => img.url).filter(Boolean);
@@ -174,25 +177,18 @@ export async function processV2Job(db, jobId, options = {}) {
         product: payload,
         storeRules,
         examples,
-        keyPool: options.geminiPool,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
       });
     } catch (err) {
-      // Stage 1 failure — fall back to payload-derived data, mark as check
-      stage1 = {
-        gender: payload.gender || 'women',
-        department: 'clothing',
-        category: payload.category || 'unisex-other',
-        features: [],
-        keyword_phrase: payload.title_en || payload.title || '',
-        variants: payload.variants || [],
-        size_chart: payload.size_chart || null,
-        size_chart_missing: !payload.size_chart,
-        confidence: 0.5,
-        doubts: [],
-        _error: err.message,
-      };
+      // Stage 1 failure — mark failed and bail out
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const stamp = now();
+      db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify([{ type: 'hard', code: 'understand_failed', message: safeMsg }]), stamp, jobId);
+      return { job_id: jobId, group_id: job.group_id, store_slug: storeSlug, lane: 'failed', confidence: 0, flags: [{ type: 'hard', code: 'understand_failed', message: safeMsg }] };
     }
-  } else if (useMock || !options.geminiPool) {
+  } else if (!hasRealKeys) {
     // Mock Stage 1
     stage1 = stage1 || {
       gender: payload.gender || 'women',
@@ -217,7 +213,7 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Stage 2 — Write
   let copyResult;
-  if (!useMock && options.geminiPool) {
+  if (hasRealKeys) {
     const learnRules = db.prepare('SELECT * FROM learn_rules WHERE (store_slug = ? OR store_slug IS NULL) AND active = 1 ORDER BY hits DESC LIMIT 12').all(storeSlug);
     const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
     const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(storeSlug, stage1.category);
@@ -234,16 +230,16 @@ export async function processV2Job(db, jobId, options = {}) {
         examples,
         toneStats,
         houseRules,
-        keyPool: options.geminiPool,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
       });
     } catch (err) {
-      // Write failure — fall back to stub
-      copyResult = stubV2Copy({
-        product: { ...stage1, keyword_title: stage1.keyword_phrase },
-        store: store || { name: storeSlug, market: 'US' },
-        brandName,
-      });
-      copyResult._write_error = err.message;
+      // Write failure — mark failed and bail out
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const stamp = now();
+      db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify([{ type: 'hard', code: 'write_failed', message: safeMsg }]), stamp, jobId);
+      return { job_id: jobId, group_id: job.group_id, store_slug: storeSlug, lane: 'failed', confidence: 0, flags: [{ type: 'hard', code: 'write_failed', message: safeMsg }] };
     }
   } else if (options.copyResult) {
     copyResult = options.copyResult;

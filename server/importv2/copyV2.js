@@ -8,7 +8,8 @@
  * This is a new exported function in a new file; existing copy.js functions unchanged.
  */
 
-import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, geminiUrl } from '../copy.js';
+import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, geminiUrl, vertexUrl } from '../copy.js';
+import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 
 const TONES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Style', 'Comfort'];
@@ -55,9 +56,51 @@ RULES:
 - doubts: at most 2 short one-tap question strings. Only when genuinely unclear.
 - keyword_phrase: Western style, e.g. "Women's Fleece-Lined Quilted Hooded Puffer Jacket".`;
 
-async function geminiCall(keyPool, model, body) {
-  if (!keyPool) throw new Error('No Gemini keys configured.');
-  return keyPool.call(async (apiKey) => {
+/**
+ * Call the model using Vertex first (same as existing app), then Gemini key pool.
+ * @param {Object} params
+ * @param {Object|null} params.vertex — from resolveVertex(db)
+ * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
+ * @param {string} params.model — Gemini model id
+ * @param {string} params.systemText — system instruction
+ * @param {Array}  params.parts — user content parts [{text}|{inlineData}]
+ * @param {number} [params.temperature]
+ */
+async function callV2Model({ vertex, geminiPool, model, systemText, parts, temperature = 0.1 }) {
+  const body = {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: { temperature, responseMimeType: 'application/json' },
+  };
+
+  // Try Vertex first — same priority as the existing copy.js callModel()
+  if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
+    try {
+      const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model });
+      const headers = { 'Content-Type': 'application/json' };
+      if (vertex.credentials) {
+        const bearer = await mintServiceAccountToken(vertex.credentials);
+        headers.Authorization = `Bearer ${bearer}`;
+      } else {
+        headers['x-goog-api-key'] = vertex.apiKey;
+      }
+      const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
+      const raw = await response.text();
+      if (!response.ok) {
+        const err = new Error(`Vertex ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      return JSON.parse(raw);
+    } catch (vertexErr) {
+      // Fall through to Gemini pool only if one is configured
+      if (!geminiPool) throw vertexErr;
+    }
+  }
+
+  // Gemini key pool (round-robin, 429 failover)
+  if (!geminiPool) throw new Error('No Vertex or Gemini keys configured for import v2.');
+  return geminiPool.call(async (apiKey) => {
     const url = geminiUrl(model);
     const response = await fetch(url, {
       method: 'POST',
@@ -67,7 +110,7 @@ async function geminiCall(keyPool, model, body) {
     });
     const raw = await response.text();
     if (!response.ok) {
-      const err = new Error(`Gemini ${response.status}: ${raw.slice(0, 180)}`);
+      const err = new Error(`Gemini ${response.status}`);
       err.status = response.status;
       throw err;
     }
@@ -96,16 +139,19 @@ async function fetchImageBase64(url) {
 }
 
 /**
- * Stage 1: Understand — Flash, one call.
+ * Stage 1: Understand — gemini-2.5-flash, one call.
+ * Uses Vertex first (same as the rest of the app), then Gemini key pool.
+ *
  * @param {Object} params
  * @param {string[]} params.imageUrls — up to 3 image URLs (hero, detail, [size_chart])
  * @param {Object} params.product — scraped product payload
  * @param {Object} params.storeRules — store_rules row
  * @param {Object[]} params.examples — 3 nearest example_listings for same category
- * @param {Object} params.keyPool — Gemini key pool
+ * @param {Object|null} params.vertex — from resolveVertex(db)
+ * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
  * @returns {Promise<Object>} — Stage 1 JSON (category, features, keyword_phrase, variants, etc.)
  */
-export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], keyPool }) {
+export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], vertex, geminiPool }) {
   const sizeSystem = storeRules?.size_system || 'US';
   const imageParts = [];
 
@@ -133,15 +179,15 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     examplesText ? `\nExamples (style reference):\n${examplesText}` : '',
   ].filter(Boolean).join('\n');
 
-  const userParts = [
-    { text: supplierText },
-    ...imageParts,
-  ];
+  const userParts = [{ text: supplierText }, ...imageParts];
 
-  const data = await geminiCall(keyPool, UNDERSTAND_MODEL, {
-    system_instruction: { parts: [{ text: UNDERSTAND_SYSTEM }] },
-    contents: [{ role: 'user', parts: userParts }],
-    generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+  const data = await callV2Model({
+    vertex,
+    geminiPool,
+    model: UNDERSTAND_MODEL,
+    systemText: UNDERSTAND_SYSTEM,
+    parts: userParts,
+    temperature: 0.1,
   });
 
   const raw = JSON.parse(textFrom(data) || '{}');
@@ -172,7 +218,9 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
 }
 
 /**
- * Stage 2: Write — Flash-Lite, one call.
+ * Stage 2: Write — gemini-2.5-flash-lite, one call.
+ * Uses Vertex first, then Gemini key pool. Retries on Flash if Lite fails.
+ *
  * @param {Object} params
  * @param {Object} params.stage1 — output from runUnderstand
  * @param {Object} params.store — store record
@@ -182,10 +230,11 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
  * @param {Object[]} params.examples — 3 nearest example_listings
  * @param {Object} params.toneStats — { tone: count }
  * @param {string} params.houseRules — house rules text
- * @param {Object} params.keyPool — Gemini key pool
+ * @param {Object|null} params.vertex — from resolveVertex(db)
+ * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
  * @returns {Promise<Object>} — copy result
  */
-export async function runWrite({ stage1, store, storeRules, brandName, learnRules = [], examples = [], toneStats = {}, houseRules = '', keyPool }) {
+export async function runWrite({ stage1, store, storeRules, brandName, learnRules = [], examples = [], toneStats = {}, houseRules = '', vertex, geminiPool }) {
   const { system, user } = buildV2CopyPrompt({
     product: stage1,
     store,
@@ -197,21 +246,15 @@ export async function runWrite({ stage1, store, storeRules, brandName, learnRule
     houseRules,
   });
 
+  const callArgs = { vertex, geminiPool, systemText: system, parts: [{ text: user }], temperature: 0.7 };
+
   let data;
   try {
-    data = await geminiCall(keyPool, WRITE_MODEL, {
-      system_instruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
-    });
+    data = await callV2Model({ ...callArgs, model: WRITE_MODEL });
   } catch (liteErr) {
     // Retry once on Flash if Lite fails
     try {
-      data = await geminiCall(keyPool, UNDERSTAND_MODEL, {
-        system_instruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.7, responseMimeType: 'application/json' },
-      });
+      data = await callV2Model({ ...callArgs, model: UNDERSTAND_MODEL });
     } catch {
       throw liteErr;
     }

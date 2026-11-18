@@ -7,7 +7,7 @@ import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pip
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 
-export function createImportV2Router(db, { geminiPool = null, kiePool = null } = {}) {
+export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null } = {}) {
   const router = Router();
 
   // ---- Store Rules ----
@@ -77,6 +77,7 @@ export function createImportV2Router(db, { geminiPool = null, kiePool = null } =
           try {
             await processV2Job(db, job.id, {
               mock: isMock,
+              vertex: isMock ? null : vertex,
               geminiPool: isMock ? null : geminiPool,
               kiePool: isMock ? null : kiePool,
             });

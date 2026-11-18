@@ -1007,7 +1007,7 @@ export function createApp(db) {
   mountCs(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
-  api.use(createImportV2Router(db, { geminiPool, kiePool }));
+  api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);
