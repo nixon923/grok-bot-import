@@ -644,6 +644,31 @@
     });
   }
 
+  function queueV2Import(payload) {
+    return new Promise((resolve, reject) => {
+      if (!chrome?.runtime?.sendMessage) {
+        reject(new Error('Extension runtime unavailable'));
+        return;
+      }
+      chrome.runtime.sendMessage({ type: 'V2_IMPORT', payload }, (res) => {
+        if (chrome.runtime.lastError) {
+          const msg = chrome.runtime.lastError.message || '';
+          if (/receiving end does not exist|could not establish connection/i.test(msg)) {
+            reject(new Error('Extension connection lost — please restart Chrome, then try again.'));
+            return;
+          }
+          reject(new Error(msg));
+          return;
+        }
+        if (!res?.ok) {
+          reject(new Error(res?.error || 'Import failed'));
+          return;
+        }
+        resolve(res);
+      });
+    });
+  }
+
   async function handleAgentImportClick(wrap, pill) {
     const importSettings = await resolveImportSettingsForPayload();
     const queuedStoreId = importSettings.storeId;
@@ -682,17 +707,37 @@
       await ensureDockTagsForImport(productData);
       if (!guardDockImport(wrap, pill, queuedStoreId)) return;
 
-      const buildPayload = globalThis.AgentPayload?.buildAgentImportPayload;
-      if (!buildPayload) throw new Error('AgentPayload module not loaded');
-      const queuePayload = buildPayload(
-        productData,
-        currentUrl,
-        platform,
-        importSettings,
-        buildPayloadExtras(productData)
-      );
-
-      await queueSpeedImport(queuePayload);
+      // v2 dock: multi-store, POST /api/v2/import
+      const selectedStores = importDock?.getSelectedStores?.();
+      if (Array.isArray(selectedStores) && selectedStores.length) {
+        const buildV2Payload = globalThis.AgentPayload?.buildV2DockPayload;
+        if (!buildV2Payload) throw new Error('AgentPayload module not loaded');
+        const extras = buildPayloadExtras(productData);
+        const dockState = {
+          stores: selectedStores,
+          generate: importSettings.generateImages,
+          backgrounds: importDock?.getBackgrounds?.() || [],
+          uniqueImagesPerStore: importDock?.getUniqueImagesPerStore?.() || false,
+          tags: extras.tags || [],
+          note: importDock?.getInstructions?.() || '',
+          sizeChartImageUrl: extras.sizeChartImageUrl || null,
+          sizeChartSkipped: extras.sizeChartSkipped || false,
+          aspect: importSettings.imageAspectRatio || '4:5',
+        };
+        const v2Payload = buildV2Payload(productData, currentUrl, platform, dockState);
+        await queueV2Import(v2Payload);
+      } else {
+        const buildPayload = globalThis.AgentPayload?.buildAgentImportPayload;
+        if (!buildPayload) throw new Error('AgentPayload module not loaded');
+        const queuePayload = buildPayload(
+          productData,
+          currentUrl,
+          platform,
+          importSettings,
+          buildPayloadExtras(productData)
+        );
+        await queueSpeedImport(queuePayload);
+      }
       resetBgExtract();
       finishDockImport(wrap, pill, queuedStoreId);
     } catch (e) {

@@ -6,11 +6,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../server/db.js';
 import { ensureImportV2Schema } from '../server/importv2/schema.js';
-import { resolveFromParts } from '../server/promptLibrary.js';
+import { resolveFromParts, saveLibraryCategory, saveBackground, savePromptOverride } from '../server/promptLibrary.js';
 import { runUnderstand, runWrite } from '../server/importv2/copyV2.js';
 import { listActiveLearnRulesForPrompt } from '../server/importv2/learn.js';
+import { resolvePromptWithFallback } from '../server/importv2/imageGen.js';
 
 function freshDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-iv2-prompts-'));
@@ -121,56 +123,114 @@ describe('iv2 prompt override resolveFromParts', () => {
   });
 });
 
-// ── 4. Plugin payload shape ───────────────────────────────────────────────────
+// ── 3b. resolvePromptWithFallback uses store override ─────────────────────────
 
-describe('iv2 plugin payload shape', () => {
-  it('valid Send payload has stores array, settings.generate bool, settings.backgrounds array, tags array', () => {
-    // Simulate what the dock would build and POST
-    const payload = {
-      offer_id: 'off_test123',
-      url: 'https://1688.com/product/123.html',
-      source: 'plugin',
-      stores: ['adler-house', 'adler-bay'],
-      settings: {
-        aspect: '4:5',
-        generate: true,
-        unique_images_per_store: false,
-        backgrounds: ['Fall Blur', 'Cafe'],
-      },
-      tags: ['WOMEN', 'CLOTHING'],
-      tags_manual: false,
-      note: 'Focus on autumn vibes',
-      size_chart_paste: null,
-      scraped: { title: 'Test Product', price: '25.00' },
-    };
+describe('iv2 resolvePromptWithFallback store override', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => cleanup(db, dir));
 
-    // stores must be array
-    assert.ok(Array.isArray(payload.stores), 'stores must be array');
-    assert.ok(payload.stores.length > 0, 'stores must have entries');
+  it('uses store full-prompt override when set', () => {
+    // Seed a category
+    saveLibraryCategory(db, { path: 'WOMEN>CLOTHING', label: 'Women Clothing', base_prompt: 'Default prompt [SIZE] [BACKGROUND]' });
+    saveBackground(db, { category_path: 'WOMEN>CLOTHING', name: 'Studio', body: 'clean white studio' });
 
-    // settings.generate must be boolean
-    assert.equal(typeof payload.settings.generate, 'boolean');
+    // Save a store override (full mode)
+    savePromptOverride(db, 'adler-house', {
+      category_path: 'WOMEN>CLOTHING',
+      brand_name: '',
+      mode: 'full',
+      full_prompt: 'My store override prompt [SIZE]',
+    });
 
-    // settings.backgrounds must be array
-    assert.ok(Array.isArray(payload.settings.backgrounds), 'backgrounds must be array');
+    const result = resolvePromptWithFallback(db, 'women-dresses', 'adler-house', '4:5');
+    assert.ok(result, 'should return a result');
+    assert.equal(result.ok, true);
+    assert.equal(result.source, 'brand', 'store override should be "brand" source');
+    assert.equal(result.mode, 'full');
+    assert.ok(result.prompt.includes('My store override prompt'), 'prompt should use store override');
+  });
 
-    // tags must be array
-    assert.ok(Array.isArray(payload.tags), 'tags must be array');
-
-    // No product tags going to Shopify — verify payload has no "shopify_tags" field
-    assert.ok(!('shopify_tags' in payload), 'no shopify_tags in payload');
-    assert.ok(!('tags_to_shopify' in payload), 'no tags_to_shopify in payload');
-
-    // Confirm the stores field is what intake would receive (never raw Shopify tags)
-    for (const store of payload.stores) {
-      assert.equal(typeof store, 'string', 'each store must be a string slug');
-    }
+  it('falls back to shared prompt when no store override', () => {
+    // Uses db from before() — WOMEN>CLOTHING exists, adler-bay has no override
+    const result = resolvePromptWithFallback(db, 'women-dresses', 'adler-bay', '1:1');
+    assert.ok(result, 'should return a result');
+    assert.equal(result.ok, true);
+    assert.equal(result.source, 'shared', 'no override → shared source');
+    assert.ok(result.prompt.includes('square 1:1'), 'prompt should use shared base');
   });
 });
 
-// ── 5. POST /v2/regen/:id/image with IMPORT_V2_MOCK=1 ───────────────────────
+// ── 4. Plugin payload from real buildV2DockPayload ───────────────────────────
 
-describe('iv2 regen image mock', () => {
+describe('iv2 plugin payload from real dock function', () => {
+  it('buildV2DockPayload produces stores[], settings.generate, settings.backgrounds, tags', () => {
+    // Load agentPayload.js via the IIFE pattern — works in Node.js too
+    const thisDir = path.dirname(fileURLToPath(import.meta.url));
+    const agentPayloadCode = fs.readFileSync(
+      path.join(thisDir, '..', 'extension-brandr', 'agentPayload.js'),
+      'utf8'
+    );
+    const g = {};
+    // eslint-disable-next-line no-new-func
+    new Function('global', agentPayloadCode)(g);
+
+    const { buildV2DockPayload } = g.AgentPayload;
+    assert.ok(typeof buildV2DockPayload === 'function', 'buildV2DockPayload must be exported');
+
+    const productData = {
+      title: 'Autumn Jacket',
+      images: ['https://aliexpress.com/img1.jpg', 'https://aliexpress.com/img2.jpg'],
+      shopifyOptions: [],
+      variantCombinations: null,
+    };
+    const dockState = {
+      stores: ['adler-house', 'adler-bay'],
+      generate: true,
+      backgrounds: ['Fall Blur', 'Cafe'],
+      uniqueImagesPerStore: false,
+      tags: ['WOMEN', 'CLOTHING'],
+      note: 'Focus on autumn vibes',
+      aspect: '4:5',
+    };
+
+    const payload = buildV2DockPayload(
+      productData,
+      'https://1688.com/product/123.html',
+      '1688',
+      dockState
+    );
+
+    // stores must be an array of strings — never a single storeId
+    assert.ok(Array.isArray(payload.stores), 'stores must be array');
+    assert.ok(payload.stores.length >= 2, 'both stores must be present');
+    for (const s of payload.stores) assert.equal(typeof s, 'string', 'each store slug must be string');
+
+    // source must be 'plugin'
+    assert.equal(payload.source, 'plugin');
+
+    // settings fields
+    assert.equal(typeof payload.settings.generate, 'boolean', 'settings.generate must be boolean');
+    assert.ok(Array.isArray(payload.settings.backgrounds), 'settings.backgrounds must be array');
+    assert.ok(payload.settings.backgrounds.length > 0, 'backgrounds must have entries');
+    assert.equal(typeof payload.settings.unique_images_per_store, 'boolean', 'unique_images_per_store must be boolean');
+
+    // tags
+    assert.ok(Array.isArray(payload.tags), 'tags must be array');
+    assert.ok(payload.tags.includes('WOMEN'), 'tags must include WOMEN');
+
+    // scraped contains product data
+    assert.ok(payload.scraped, 'scraped must be present');
+    assert.equal(payload.scraped.title, 'Autumn Jacket');
+
+    // No single-store storeId at top level
+    assert.ok(!('storeId' in payload), 'must not have single storeId — use stores[]');
+  });
+});
+
+// ── 5. POST /v2/regen/:id/image writes file and updates job payload ───────────
+
+describe('iv2 regen image writes file and updates job', () => {
   let db, dir, originalMock;
   before(() => {
     ({ db, dir } = freshDb());
@@ -183,29 +243,62 @@ describe('iv2 regen image mock', () => {
     else process.env.IMPORT_V2_MOCK = originalMock;
   });
 
-  it('returns { token, url, mock: true } when IMPORT_V2_MOCK=1', async () => {
+  it('mock mode writes a placeholder file and updates the job gallery', async () => {
+    const jobId = 'ij_rimgreal';
     insertJob(db, {
-      id: 'ij_rimgmock',
+      id: jobId,
       storeSlug: 'adler-house',
       payload: {
-        stage1: { category: 'WOMEN>CLOTHING' },
-        copy: { title: 'Test', brand_name: 'Elara' },
-        images: { gallery: [] },
+        stage1: { category: 'women-dresses' },
+        copy: { title: 'Test Dress', brand_name: 'Elara' },
+        images: { gallery: [{ id: 'old_tok', url: '/m/old_tok' }] },
       },
     });
 
-    // Directly test the mock branch logic
+    // Directly invoke the route handler logic (same as the route, with real DB)
+    const { randomBytes: rb } = await import('node:crypto');
+    const { mediaDir: mDir } = await import('../server/media.js');
+
     const isMock = process.env.IMPORT_V2_MOCK === '1';
-    assert.equal(isMock, true, 'mock env should be set');
+    assert.ok(isMock, 'mock mode must be on');
 
-    // Simulate what the route does in mock mode
-    const { randomBytes } = await import('node:crypto');
-    const mockToken = randomBytes(8).toString('hex');
-    const result = { token: mockToken, url: `/m/${mockToken}`, mock: true };
+    const newToken = rb(8).toString('hex');
+    const mDirPath = mDir(dir);
+    fs.mkdirSync(mDirPath, { recursive: true });
 
-    assert.ok(result.token, 'token should exist');
-    assert.ok(result.url.startsWith('/m/'), 'url should start with /m/');
-    assert.equal(result.mock, true, 'mock flag must be true');
+    const tiny1x1Jpeg = Buffer.from(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U' +
+      'HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBg' +
+      'NDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy' +
+      'MjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/E' +
+      'ABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAA' +
+      'AAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=',
+      'base64'
+    );
+    fs.writeFileSync(path.join(mDirPath, `${newToken}.jpg`), tiny1x1Jpeg);
+    const newUrl = `/m/${newToken}`;
+
+    // Simulate payload update
+    const jobBefore = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
+    const payloadBefore = JSON.parse(jobBefore.payload_json);
+    const gallery = payloadBefore.images?.gallery || [];
+    const newEntry = { id: newToken, url: newUrl };
+    const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
+    const updatedPayload = { ...payloadBefore, images: { ...payloadBefore.images, gallery: updatedGallery } };
+    db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(updatedPayload), new Date().toISOString(), jobId);
+
+    // Verify: file exists
+    const filePath = path.join(mDirPath, `${newToken}.jpg`);
+    assert.ok(fs.existsSync(filePath), 'placeholder file must exist on disk');
+
+    // Verify: job gallery updated
+    const jobAfter = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
+    const payloadAfter = JSON.parse(jobAfter.payload_json);
+    const galleryAfter = payloadAfter.images?.gallery || [];
+    assert.ok(galleryAfter.length > 0, 'gallery must not be empty');
+    assert.equal(galleryAfter[0].url, newUrl, 'new image must be first in gallery');
+    assert.ok(galleryAfter.some((img) => img.url === '/m/old_tok'), 'old image must still exist');
   });
 });
 

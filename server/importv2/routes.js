@@ -9,7 +9,8 @@ import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggle
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
-import { dataDirectory } from '../media.js';
+import { dataDirectory, mediaDir } from '../media.js';
+import fs from 'node:fs';
 import { getLibraryCategory } from '../promptLibrary.js';
 
 export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
@@ -368,27 +369,57 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
 
       const isMock = process.env.IMPORT_V2_MOCK === '1';
+
+      let newUrl;
+      let newToken;
+
       if (isMock) {
-        const mockToken = randomBytes(8).toString('hex');
-        return res.json({ token: mockToken, url: `/m/${mockToken}`, mock: true });
+        // Write a minimal placeholder JPEG to media directory
+        newToken = randomBytes(8).toString('hex');
+        const dir = mediaDir(resolvedDataDir);
+        try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+        // Minimal 1x1 JPEG bytes
+        const tiny1x1Jpeg = Buffer.from(
+          '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U' +
+          'HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBg' +
+          'NDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy' +
+          'MjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/E' +
+          'ABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAA' +
+          'AAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=',
+          'base64'
+        );
+        fs.writeFileSync(`${dir}/${newToken}.jpg`, tiny1x1Jpeg);
+        newUrl = `/m/${newToken}`;
+      } else {
+        const { generateV2Images } = await import('./imageGen.js');
+        const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+        const result = await generateV2Images({
+          db,
+          stage1: payload.stage1 || {},
+          payload,
+          kiePool,
+          storeRules,
+          storeSlug: job.store_slug,
+        });
+        if (result.errors.length && !result.urls.length) {
+          return res.status(400).json({ error: result.errors[0] });
+        }
+        newUrl = result.urls[0] || '';
+        newToken = newUrl.replace('/m/', '');
       }
 
-      const { generateV2Images } = await import('./imageGen.js');
-      const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
-      const result = await generateV2Images({
-        db,
-        stage1: payload.stage1 || {},
-        payload,
-        kiePool,
-        storeRules,
-        storeSlug: job.store_slug,
-      });
-      if (result.errors.length && !result.urls.length) {
-        return res.status(400).json({ error: result.errors[0] });
-      }
-      const url = result.urls[0] || '';
-      const token = url.replace('/m/', '');
-      res.json({ token, url, errors: result.errors });
+      // Update job payload: prepend new image to gallery, keep existing order
+      const gallery = payload.images?.gallery || [];
+      const newEntry = { id: newToken, url: newUrl };
+      const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
+      const updatedPayload = {
+        ...payload,
+        images: { ...(payload.images || {}), gallery: updatedGallery },
+      };
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(updatedPayload), new Date().toISOString(), job.id);
+
+      res.json({ token: newToken, url: newUrl, mock: isMock });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

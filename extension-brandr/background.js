@@ -135,6 +135,8 @@ async function injectPanelWithImage(tabId, imageUrl) {
 
 const LOCAL_IMPORT_API = 'http://localhost:3002/api/pipeline/listings/from-extension-product';
 const MOAR_IMPORT_API = 'https://moarbrands.com/bot/v1/intake';
+const LOCAL_V2_IMPORT_API = 'http://localhost:4317/api/v2/import';
+const MOAR_V2_IMPORT_API = 'https://moarbrands.com/api/v2/import';
 
 function readDestination() {
   return new Promise((resolve) => {
@@ -182,9 +184,39 @@ async function handleSpeedImportQueue(msg) {
   return { ok: true, listingId: data.listing?.id ?? null };
 }
 
+async function handleV2Import(msg) {
+  const { destination, token } = await readDestination();
+  const payload = msg.payload || {};
+  const moar = destination === 'moar';
+  const url = moar ? MOAR_V2_IMPORT_API : LOCAL_V2_IMPORT_API;
+  const headers = { 'Content-Type': 'application/json' };
+  if (moar && token) headers.Authorization = `Bearer ${token}`;
+  let res;
+  try {
+    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });
+  } catch (e) {
+    const detail = String(e?.message || e);
+    if (/failed to fetch|networkerror|econnrefused/i.test(detail)) {
+      throw new Error('Import server not running — start with: npm run dev');
+    }
+    throw e;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
+  }
+  return { ok: true, group_id: data.group_id ?? null, jobs: data.jobs ?? [] };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'QUEUE_SPEED_IMPORT') {
     handleSpeedImportQueue(msg)
+      .then(sendResponse)
+      .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg.type === 'V2_IMPORT') {
+    handleV2Import(msg)
       .then(sendResponse)
       .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
     return true;

@@ -1792,6 +1792,19 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .pv2-rule-del { background: none; border: none; color: var(--soft); cursor: pointer; font-size: 14px; padding: 2px 4px; }
 .pv2-rule-del:hover { color: var(--lane-failed, #f87171); }
 
+.pv2-hint { font-size: 11px; color: var(--soft); margin: 2px 0 6px; }
+.pv2-label-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.pv2-add-bg-btn { font-size: 11px; padding: 2px 8px; }
+.pv2-bg-section { display: flex; flex-direction: column; gap: 6px; }
+.pv2-bg-row { display: flex; gap: 6px; align-items: flex-start; }
+.pv2-bg-name { flex: 0 0 120px; background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); padding: 5px 8px; font-size: 12px; font-family: inherit; }
+.pv2-bg-body { flex: 1; background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); padding: 5px 8px; font-size: 12px; font-family: inherit; resize: vertical; }
+.pv2-bg-del { background: none; border: none; color: var(--soft); cursor: pointer; font-size: 16px; padding: 4px; flex-shrink: 0; }
+.pv2-bg-del:hover { color: var(--lane-failed, #f87171); }
+.pv2-brand-section { border-top: 1px solid var(--line); padding-top: 16px; }
+.pv2-brand-row { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.pv2-brand-name { font-size: 18px; font-weight: 600; color: var(--ink); flex: 1; }
+
 /* V2Panel image regen */
 .iv2-panel-img-actions { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .iv2-mock-label { font-size: 10px; color: var(--soft); }

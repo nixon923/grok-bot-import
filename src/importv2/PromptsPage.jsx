@@ -1,13 +1,30 @@
 /**
  * Import v2 — Prompts page.
- * Tag tree, editable prompt text, per-store overrides, background scene chips,
- * version history, and teach-by-chat house rules.
+ * Tag tree, editable prompt text, per-store overrides, editable background presets,
+ * Brand name generator, and teach-by-chat house rules.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { api } from '../api.js';
 import { Banner } from '../ui.jsx';
 
 const STORES_DEFAULT = [{ slug: '*', name: 'Default' }];
+
+// Premium brand name generator — no curated lists, just phonemic patterns
+const PREFIXES = ['Ael','Arc','Aur','Ax','Bel','Bren','Cal','Cas','Cel','Cor','Dal','Dav','Del','Dom','Dun','El','Era','Ev','Fox','Gal','Hal','Hav','Ion','Ivo','Jay','Kai','Lan','Leo','Lev','Lin','Lor','Luc','Lun','Lux','Mal','Mar','Max','Mil','Mon','Mor','Mur','Nav','Nor','Nov','Oak','Oc','Or','Par','Pav','Pier','Qua','Raf','Rey','Ric','Riv','Rob','Ros','Roy','Ryd','Sal','San','Sav','Sen','Ser','Sil','Sol','Sor','Stir','Sto','Sum','Tal','Tan','Ter','Tor','Val','Ven','Vic','Vil','Viv','Vol','Wes','Win','Xan','Yar','Zel'];
+const SUFFIXES = ['a','aine','al','an','ane','ara','ari','aris','aro','art','as','ca','co','da','den','don','dor','dra','e','el','en','era','ero','et','eux','ford','ia','ien','ier','in','ine','io','ion','is','ium','ix','la','lan','lar','las','le','len','li','lon','lor','los','lux','ma','mer','mi','mo','mon','na','ne','ni','no','nor','on','or','ora','ore','ori','os','ot','ra','ran','re','ri','rin','rio','ron','ror','ros','ru','rum','rus','sa','sen','si','son','sor','ta','tan','te','ten','ti','tion','to','ton','tor','tus','ul','un','us','val','van','vel','ven','ver','via','vil','vin','vis','vo','vol'];
+
+function generateBrandName() {
+  const pre = PREFIXES[Math.floor(Math.random() * PREFIXES.length)];
+  const suf = SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)];
+  const name = pre + suf;
+  // Sometimes add a second word for a 2-word brand
+  if (Math.random() > 0.5) {
+    const pre2 = PREFIXES[Math.floor(Math.random() * PREFIXES.length)];
+    const suf2 = SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)];
+    return name.charAt(0).toUpperCase() + name.slice(1) + ' ' + (pre2 + suf2).charAt(0).toUpperCase() + (pre2 + suf2).slice(1);
+  }
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
 
 export function PromptsPage() {
   const [categories, setCategories] = useState(null);
@@ -18,9 +35,16 @@ export function PromptsPage() {
   const [versions, setVersions] = useState([]);
   const [stores, setStores] = useState([]);
   const [storeSlug, setStoreSlug] = useState('*');
+  // Per-store override state
+  const [overridePrompt, setOverridePrompt] = useState('');
+  const [overrideMode, setOverrideMode] = useState('none'); // 'none'|'full'
+  const [overrideLoading, setOverrideLoading] = useState(false);
+  // House rules
   const [rules, setRules] = useState([]);
   const [ruleText, setRuleText] = useState('');
   const [ruleStore, setRuleStore] = useState('*');
+  // Brand name generator
+  const [brandName, setBrandName] = useState(() => generateBrandName());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -40,6 +64,31 @@ export function PromptsPage() {
     setBackgrounds((cat.backgrounds || []).map((b) => ({ ...b })));
   }
 
+  async function loadOverride(slug, catPath) {
+    if (!slug || slug === '*' || !catPath) {
+      setOverridePrompt('');
+      setOverrideMode('none');
+      return;
+    }
+    setOverrideLoading(true);
+    try {
+      const r = await api(`/api/brands/${encodeURIComponent(slug)}/prompt-overrides`);
+      const override = (r.overrides || []).find((o) => o.category_path === catPath && !o.brand_name);
+      if (override?.mode === 'full') {
+        setOverridePrompt(override.full_prompt || '');
+        setOverrideMode('full');
+      } else {
+        setOverridePrompt('');
+        setOverrideMode('none');
+      }
+    } catch {
+      setOverridePrompt('');
+      setOverrideMode('none');
+    } finally {
+      setOverrideLoading(false);
+    }
+  }
+
   async function loadRules(slug) {
     try {
       const r = await api(`/api/v2/learn-rules/${encodeURIComponent(slug || '*')}`);
@@ -50,7 +99,6 @@ export function PromptsPage() {
   async function loadVersions(catPath) {
     if (!catPath) return;
     try {
-      // version history key is the category path as the "field"
       const r = await api(`/api/v2/versions/prompt/${encodeURIComponent(catPath)}`);
       setVersions((r.versions || []).slice(0, 10));
     } catch {
@@ -66,6 +114,7 @@ export function PromptsPage() {
 
   useEffect(() => {
     loadRules(storeSlug);
+    if (path) loadOverride(storeSlug, path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeSlug]);
 
@@ -75,6 +124,7 @@ export function PromptsPage() {
     if (cat) fillCategory(cat);
     setNotice('');
     loadVersions(nextPath);
+    loadOverride(storeSlug, nextPath);
   }
 
   async function saveCategory(e) {
@@ -83,16 +133,33 @@ export function PromptsPage() {
     setError('');
     setNotice('');
     try {
-      await api('/api/prompt-library/categories', {
-        method: 'PUT',
-        body: { path, label, base_prompt: base },
-      });
-      for (const bg of backgrounds) {
-        if (bg.id) {
-          await api(`/api/prompt-library/backgrounds/${bg.id}`, {
-            method: 'PUT',
-            body: { category_path: path, name: bg.name, body: bg.body },
-          });
+      if (storeSlug && storeSlug !== '*') {
+        // Save store override
+        const mode = overridePrompt.trim() ? 'full' : 'none';
+        await api(`/api/brands/${encodeURIComponent(storeSlug)}/prompt-overrides`, {
+          method: 'PUT',
+          body: { category_path: path, brand_name: '', mode, full_prompt: overridePrompt.trim() },
+        });
+        setOverrideMode(mode);
+      } else {
+        // Save shared prompt
+        await api('/api/prompt-library/categories', {
+          method: 'PUT',
+          body: { path, label, base_prompt: base },
+        });
+        // Save backgrounds
+        for (const bg of backgrounds) {
+          if (bg.id) {
+            await api(`/api/prompt-library/backgrounds/${bg.id}`, {
+              method: 'PUT',
+              body: { category_path: path, name: bg.name, body: bg.body },
+            });
+          } else if (bg.name && bg.body) {
+            await api('/api/prompt-library/backgrounds', {
+              method: 'POST',
+              body: { category_path: path, name: bg.name, body: bg.body },
+            });
+          }
         }
       }
       setNotice('Saved.');
@@ -102,6 +169,19 @@ export function PromptsPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function deleteBackground(id) {
+    try {
+      await api(`/api/prompt-library/backgrounds/${id}`, { method: 'DELETE' });
+      setBackgrounds((bgs) => bgs.filter((b) => b.id !== id));
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function addBackground() {
+    setBackgrounds((bgs) => [...bgs, { id: '', name: '', body: '' }]);
   }
 
   async function submitRule(e) {
@@ -138,6 +218,7 @@ export function PromptsPage() {
     } catch {}
   }
 
+  const isStoreOverride = storeSlug && storeSlug !== '*';
   const current = (categories || []).find((c) => c.path === path);
 
   return (
@@ -187,32 +268,80 @@ export function PromptsPage() {
                   ))}
                 </div>
 
-                {/* Background scene chips */}
-                {backgrounds.length > 0 ? (
-                  <div className="pv2-scenes-row">
-                    <span className="pv2-label">Scenes</span>
-                    {backgrounds.map((bg) => (
-                      <span key={bg.id} className="pv2-scene-chip">{bg.name}</span>
-                    ))}
-                  </div>
-                ) : null}
-
-                {/* Prompt editor */}
                 <form onSubmit={saveCategory} className="pv2-form">
-                  <div className="pv2-field">
-                    <label className="pv2-label">Base prompt</label>
-                    <textarea
-                      className="pv2-textarea"
-                      rows={12}
-                      value={base}
-                      onChange={(e) => setBase(e.target.value)}
-                    />
-                  </div>
-                  <button type="submit" className="ui-btn solid" disabled={busy}>Save {current.path}</button>
+                  {isStoreOverride ? (
+                    // Store override editor
+                    <div className="pv2-field">
+                      <label className="pv2-label">
+                        Override prompt for {stores.find((s) => s.slug === storeSlug)?.name || storeSlug}
+                        {overrideLoading ? <span className="subtle"> (loading…)</span> : null}
+                      </label>
+                      <p className="pv2-hint">Leave blank to use the Default prompt.</p>
+                      <textarea
+                        className="pv2-textarea"
+                        rows={12}
+                        value={overridePrompt}
+                        onChange={(e) => setOverridePrompt(e.target.value)}
+                        placeholder={base}
+                      />
+                      {overrideMode === 'full' && !overridePrompt.trim() ? (
+                        <p className="pv2-hint" style={{ color: 'var(--accent)' }}>Saving blank will remove the override.</p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    // Shared / Default editor
+                    <>
+                      {/* Background scene presets — editable */}
+                      <div className="pv2-bg-section">
+                        <div className="pv2-label-row">
+                          <span className="pv2-label">Background scenes</span>
+                          <button type="button" className="ui-btn ghost pv2-add-bg-btn" onClick={addBackground}>+ Add</button>
+                        </div>
+                        {backgrounds.length === 0 ? (
+                          <p className="subtle" style={{ fontSize: 12 }}>No scenes yet. Add one above.</p>
+                        ) : null}
+                        {backgrounds.map((bg, i) => (
+                          <div key={bg.id || `new-${i}`} className="pv2-bg-row">
+                            <input
+                              className="pv2-bg-name"
+                              placeholder="Scene name"
+                              value={bg.name}
+                              onChange={(e) => setBackgrounds((bgs) => bgs.map((b, j) => j === i ? { ...b, name: e.target.value } : b))}
+                            />
+                            <textarea
+                              className="pv2-bg-body"
+                              rows={2}
+                              placeholder="Background prompt text"
+                              value={bg.body}
+                              onChange={(e) => setBackgrounds((bgs) => bgs.map((b, j) => j === i ? { ...b, body: e.target.value } : b))}
+                            />
+                            {bg.id ? (
+                              <button type="button" className="pv2-bg-del" onClick={() => deleteBackground(bg.id)} title="Delete">×</button>
+                            ) : (
+                              <button type="button" className="pv2-bg-del" onClick={() => setBackgrounds((bgs) => bgs.filter((_, j) => j !== i))} title="Remove">×</button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="pv2-field">
+                        <label className="pv2-label">Base prompt</label>
+                        <textarea
+                          className="pv2-textarea"
+                          rows={12}
+                          value={base}
+                          onChange={(e) => setBase(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                  <button type="submit" className="ui-btn solid" disabled={busy}>
+                    Save {isStoreOverride ? stores.find((s) => s.slug === storeSlug)?.name || storeSlug : current.path}
+                  </button>
                 </form>
 
-                {/* Version history */}
-                {versions.length > 0 ? (
+                {/* Version history (shared only) */}
+                {!isStoreOverride && versions.length > 0 ? (
                   <div className="pv2-versions">
                     <p className="pv2-label">Version history</p>
                     {versions.map((v, i) => (
@@ -232,6 +361,22 @@ export function PromptsPage() {
                 ) : null}
               </>
             ) : null}
+
+            {/* Brand name generator */}
+            <div className="pv2-brand-section">
+              <p className="pv2-label">Brand name</p>
+              <div className="pv2-brand-row">
+                <span className="pv2-brand-name">{brandName}</span>
+                <button
+                  type="button"
+                  className="ui-btn ghost"
+                  onClick={() => setBrandName(generateBrandName())}
+                >
+                  Shuffle
+                </button>
+              </div>
+              <p className="subtle" style={{ fontSize: 11, marginTop: 4 }}>Random premium-sounding name. Shuffle for a new one.</p>
+            </div>
 
             {/* House rules */}
             <div className="pv2-rules">

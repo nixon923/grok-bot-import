@@ -7,7 +7,7 @@
  */
 
 import { createKieClient } from '../kie.js';
-import { getLibraryCategory, resolveFromParts } from '../promptLibrary.js';
+import { getLibraryCategory, resolveFromParts, listOverrides, pickOverride } from '../promptLibrary.js';
 import { cropToFile, dataDirectory } from '../media.js';
 
 /** Map v2 category id to prompt library path, with fallback chain. */
@@ -75,10 +75,13 @@ export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect) {
   for (const path of paths) {
     const category = getLibraryCategory(db, path);
     if (!category) continue;
+    const override = storeSlug
+      ? pickOverride(listOverrides(db, storeSlug, path), null)
+      : null;
     const result = resolveFromParts({
       category,
       backgrounds: category.backgrounds,
-      override: null,
+      override,
       backgroundName: null,
       aspectRatio: aspect || '4:5',
     });
