@@ -1,7 +1,7 @@
 # Auto Importer: understand → write → push
 
 **For:** Claude Code, on the `import-v2` branch. Additive to `docs/IMPORT_V2_SPEC.md` — where they differ, this file wins (including §5.1 dock controls).
-**Do not** change Product-Import-Employee-v2. Legacy job/intake copy paths may stay for old jobs.
+**Do not** change the separate legacy importer repo. Legacy job/intake copy paths may stay for old jobs.
 
 The owner lands on a 1688 listing, picks variants, glances at the auto-detected tag chips like `[MEN][SHOES]` (and changes them only if needed), optionally turns on image generation, optionally pastes a size chart or a short note, and hits **Send**. Everything else is automatic. The frontend stays simple; the backend does the work. Teaching is a chat box, not a form.
 
