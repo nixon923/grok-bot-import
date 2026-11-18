@@ -9,6 +9,8 @@ import path from 'node:path';
 import { openDatabase } from '../server/db.js';
 import { ensureImportV2Schema } from '../server/importv2/schema.js';
 import { resolveFromParts } from '../server/promptLibrary.js';
+import { runUnderstand, runWrite } from '../server/importv2/copyV2.js';
+import { listActiveLearnRulesForPrompt } from '../server/importv2/learn.js';
 
 function freshDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-iv2-prompts-'));
@@ -204,5 +206,97 @@ describe('iv2 regen image mock', () => {
     assert.ok(result.token, 'token should exist');
     assert.ok(result.url.startsWith('/m/'), 'url should start with /m/');
     assert.equal(result.mock, true, 'mock flag must be true');
+  });
+});
+
+// ── 6. '*' house rule appears in Understand and Write system prompts ──────────
+
+describe('house rules reach Understand and Write prompts', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => cleanup(db, dir));
+
+  it("includes a store_slug='*' rule in both Understand and Write system prompts (mock fetch)", async () => {
+    const ruleText = 'never say Quilted unless visible';
+    const stamp = new Date().toISOString();
+    db.prepare(`INSERT INTO learn_rules (id, store_slug, scope, kind, text, source, active, created_at) VALUES ('lr_prompt1', '*', 'copy', 'rule', ?, 'chat', 1, ?)`)
+      .run(ruleText, stamp);
+
+    const rows = listActiveLearnRulesForPrompt(db, 'adler-house');
+    const found = rows.find((r) => r.text === ruleText);
+    assert.ok(found, 'wildcard * rule must be returned for a specific store');
+
+    const captured = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+      const systemText = body.systemInstruction?.parts?.[0]?.text || '';
+      captured.push(systemText);
+      const isUnderstand = /analyze a supplier product listing/i.test(systemText);
+      const payload = isUnderstand
+        ? {
+          gender: 'women',
+          department: 'clothing',
+          category: 'women-outerwear',
+          features: [],
+          keyword_phrase: "Women's Jacket",
+          variants: [],
+          size_chart_missing: true,
+          confidence: 0.8,
+          doubts: [],
+        }
+        : {
+          title: 'Elara Quilted Jacket',
+          description: '<p>A warm jacket.</p><ul><li>Soft lining</li></ul>',
+          description_tone: 'Style',
+          hooks: [
+            { tone: 'Witty', hook: 'Layer up without the lecture.' },
+            { tone: 'Comfort', hook: 'Soft enough to live in.' },
+            { tone: 'Craftsmanship', hook: 'Cut to last the season.' },
+          ],
+          seo_title: "Women's Quilted Hooded Jacket",
+          keyword_phrase: "Women's Jacket",
+          confidence: 0.8,
+        };
+      return {
+        ok: true,
+        text: async () => JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }],
+        }),
+      };
+    };
+
+    try {
+      await runUnderstand({
+        imageUrls: [],
+        product: { title: 'Test Jacket' },
+        storeRules: { size_system: 'US' },
+        learnRules: rows,
+        vertex: { project: 'test-proj', apiKey: 'test-key', location: 'us-central1' },
+      });
+      await runWrite({
+        stage1: {
+          category: 'women-outerwear',
+          gender: 'women',
+          keyword_phrase: "Women's Jacket",
+          features: [],
+          variants: [],
+        },
+        store: { name: 'Adler House', market: 'US' },
+        storeRules: { language: 'en' },
+        brandName: 'Elara',
+        learnRules: rows,
+        vertex: { project: 'test-proj', apiKey: 'test-key', location: 'us-central1' },
+      });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    assert.equal(captured.length, 2, 'Understand and Write should each call the model once');
+    for (const label of ['Understand', 'Write']) {
+      const text = captured[label === 'Understand' ? 0 : 1];
+      assert.ok(text.includes('LEARNED RULES'), `${label} prompt must include a LEARNED RULES block`);
+      assert.ok(text.includes(ruleText), `${label} prompt must include the * house rule text`);
+    }
   });
 });

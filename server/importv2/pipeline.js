@@ -9,6 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
 import { stubV2Copy, runUnderstand, runWrite } from './copyV2.js';
+import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 
@@ -170,6 +171,7 @@ export async function processV2Job(db, jobId, options = {}) {
     const imageUrls = [...galleryUrls.slice(0, 2), sizeChartImg].filter(Boolean);
 
     const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+    const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
 
     try {
       stage1 = await runUnderstand({
@@ -177,6 +179,7 @@ export async function processV2Job(db, jobId, options = {}) {
         product: payload,
         storeRules,
         examples,
+        learnRules,
         vertex: options.vertex,
         geminiPool: options.geminiPool,
       });
@@ -214,7 +217,7 @@ export async function processV2Job(db, jobId, options = {}) {
   // Stage 2 — Write
   let copyResult;
   if (hasRealKeys) {
-    const learnRules = db.prepare('SELECT * FROM learn_rules WHERE (store_slug = ? OR store_slug IS NULL) AND active = 1 ORDER BY hits DESC LIMIT 12').all(storeSlug);
+    const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
     const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
     const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(storeSlug, stage1.category);
     const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));

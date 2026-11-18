@@ -121,6 +121,9 @@ export function recordEditEvent(db, { intake_job_id, store_slug, field, before, 
   return id;
 }
 
+/** Shared WHERE clause: this store, global '*', or NULL slug. */
+export const ACTIVE_LEARN_RULES_WHERE = "(store_slug = ? OR store_slug = '*' OR store_slug IS NULL) AND active = 1";
+
 /**
  * List active learn rules for a store (includes '*' global rules).
  * @param {Object} db
@@ -130,8 +133,17 @@ export function recordEditEvent(db, { intake_job_id, store_slug, field, before, 
 export function listLearnRules(db, storeSlug) {
   return db.prepare(`
     SELECT * FROM learn_rules
-    WHERE (store_slug = ? OR store_slug = '*') AND active = 1
+    WHERE ${ACTIVE_LEARN_RULES_WHERE}
     ORDER BY hits DESC, created_at DESC
+  `).all(storeSlug);
+}
+
+/** Active rules for Understand/Write prompts (global '*' + this store). Capped at 12. */
+export function listActiveLearnRulesForPrompt(db, storeSlug) {
+  return db.prepare(`
+    SELECT * FROM learn_rules
+    WHERE ${ACTIVE_LEARN_RULES_WHERE}
+    ORDER BY hits DESC LIMIT 12
   `).all(storeSlug);
 }
 

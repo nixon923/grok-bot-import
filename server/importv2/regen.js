@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { runWrite, expandToneV2 } from './copyV2.js';
+import { listActiveLearnRulesForPrompt } from './learn.js';
 
 function randomId() {
   return randomBytes(6).toString('hex');
@@ -122,7 +123,7 @@ export async function regenField(db, jobId, field, hint = '', { vertex, geminiPo
   const storeSlug = job.store_slug;
   const store = db.prepare('SELECT * FROM stores WHERE slug=?').get(storeSlug) || { name: storeSlug, market: 'US' };
   const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(storeSlug) || {};
-  const learnRules = db.prepare('SELECT * FROM learn_rules WHERE (store_slug=? OR store_slug IS NULL) AND active=1 ORDER BY hits DESC LIMIT 12').all(storeSlug);
+  const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
   const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug=? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
   const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug=? AND category=? GROUP BY tone').all(storeSlug, stage1.category || 'unisex-other');
   const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));

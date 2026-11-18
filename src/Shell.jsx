@@ -20,7 +20,6 @@ const SUPPORT = [
 const SETTINGS = [
   ['prompts', 'Prompts', 'frame'],
   ['copy', 'Copy', 'lines'],
-  ['brand', 'Brand', 'mark'],
   ['settings', 'Store Settings', 'gear'],
 ];
 

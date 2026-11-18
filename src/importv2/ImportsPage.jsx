@@ -320,7 +320,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
     fields.forEach(async (field) => {
       try {
         const r = await api(`/api/v2/versions/${job.id}/${field}`);
-        const vers = (r.versions || []).map((v, i) => ({ id: v.id, body: v.body, chosen: i === 0 }));
+        const vers = (r.versions || []).map((v) => ({ id: v.id, body: v.body, chosen: !!v.chosen }));
         if (vers.length) {
           setRegen((s) => ({ ...s, [field]: { ...s[field], versions: vers } }));
         }

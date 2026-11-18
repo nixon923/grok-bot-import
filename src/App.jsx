@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { api, setAdminPassword } from './api.js';
-import { BrandPage } from './BrandPage.jsx';
 import { CopyPage } from './CopyPage.jsx';
 import { PromptsPage } from './importv2/PromptsPage.jsx';
 import { FindsPage } from './FindsPage.jsx';
@@ -15,7 +14,7 @@ import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 
-const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'support', 'support-settings', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -51,7 +50,6 @@ export function App() {
       'support-settings': 'Support Settings',
       prompts: 'Prompts',
       copy: 'Copy',
-      brand: 'Brand',
       settings: 'Store Settings',
     };
     document.title = `${titles[section]} · MOAR Import`;
@@ -124,7 +122,6 @@ export function App() {
       {section === 'support-settings' && <SupportSettings />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
-      {section === 'brand' && <BrandPage />}
       {section === 'settings' && <SettingsPage />}
     </Shell>
   );

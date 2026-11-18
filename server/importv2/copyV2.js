@@ -56,6 +56,24 @@ RULES:
 - doubts: at most 2 short one-tap question strings. Only when genuinely unclear.
 - keyword_phrase: Western style, e.g. "Women's Fleece-Lined Quilted Hooded Puffer Jacket".`;
 
+/** Format active learn_rules as a LEARNED RULES block (max 12, ~2400 chars). */
+export function formatLearnedRulesBlock(learnRules = []) {
+  const rulesBlock = (learnRules || [])
+    .filter((r) => r.active)
+    .sort((a, b) => (b.hits - a.hits) || (b.created_at || '').localeCompare(a.created_at || ''))
+    .slice(0, 12)
+    .map((r) => `- ${r.text}`)
+    .join('\n')
+    .slice(0, 2400);
+  return rulesBlock ? `LEARNED RULES:\n${rulesBlock}` : '';
+}
+
+/** Understand system prompt, with optional LEARNED RULES from house/chat rules. */
+export function buildUnderstandSystem(learnRules = []) {
+  const block = formatLearnedRulesBlock(learnRules);
+  return block ? `${UNDERSTAND_SYSTEM}\n\n${block}` : UNDERSTAND_SYSTEM;
+}
+
 /**
  * Call the model using Vertex first (same as existing app), then Gemini key pool.
  * @param {Object} params
@@ -147,11 +165,12 @@ async function fetchImageBase64(url) {
  * @param {Object} params.product — scraped product payload
  * @param {Object} params.storeRules — store_rules row
  * @param {Object[]} params.examples — 3 nearest example_listings for same category
+ * @param {Object[]} [params.learnRules] — active learn_rules (includes store_slug='*')
  * @param {Object|null} params.vertex — from resolveVertex(db)
  * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
  * @returns {Promise<Object>} — Stage 1 JSON (category, features, keyword_phrase, variants, etc.)
  */
-export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], vertex, geminiPool }) {
+export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], learnRules = [], vertex, geminiPool }) {
   const sizeSystem = storeRules?.size_system || 'US';
   const imageParts = [];
 
@@ -185,7 +204,7 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     vertex,
     geminiPool,
     model: UNDERSTAND_MODEL,
-    systemText: UNDERSTAND_SYSTEM,
+    systemText: buildUnderstandSystem(learnRules),
     parts: userParts,
     temperature: 0.1,
   });
@@ -299,14 +318,7 @@ export function buildV2CopyPrompt({
     .map(([tone, count]) => `${tone} (${count})`)
     .join(', ');
 
-  // Learn rules block (max 12, capped at ~600 tokens ≈ 2400 chars)
-  const rulesBlock = learnRules
-    .filter((r) => r.active)
-    .sort((a, b) => (b.hits - a.hits) || (b.created_at || '').localeCompare(a.created_at || ''))
-    .slice(0, 12)
-    .map((r) => `- ${r.text}`)
-    .join('\n')
-    .slice(0, 2400);
+  const rulesBlock = formatLearnedRulesBlock(learnRules);
 
   // Examples block (3 max)
   const examplesBlock = examples
@@ -349,7 +361,7 @@ RULES:
 - Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Elevate, Timeless, Chic, Versatile, emojis, em dashes.
 - No Shopify product tags.
 ${houseRules ? `\nHOUSE RULES:\n${houseRules}` : ''}
-${rulesBlock ? `\nLEARNED RULES:\n${rulesBlock}` : ''}`;
+${rulesBlock ? `\n${rulesBlock}` : ''}`;
 
   const user = `PRODUCT:
 Category: ${product.category || 'unknown'}
