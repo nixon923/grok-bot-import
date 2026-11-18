@@ -134,6 +134,20 @@ export function ImportsPage() {
     });
   }
 
+  async function refreshOpenJob() {
+    if (!openJob) return;
+    try {
+      const params = new URLSearchParams();
+      if (store) params.set('store', store);
+      params.set('limit', '50');
+      const fresh = await api(`/api/v2/imports?${params}`);
+      const freshJobs = fresh.jobs || [];
+      setJobs(freshJobs);
+      const refreshed = freshJobs.find((j) => j.id === openJob.id);
+      if (refreshed) setOpenJob(refreshed);
+    } catch {}
+  }
+
   async function approveSelected() {
     const ids = selected.size ? [...selected] : jobs.filter((_, i) => i === cursor).map((j) => j.id);
     if (!ids.length) return;
@@ -254,6 +268,7 @@ export function ImportsPage() {
             onClose={() => setOpenJob(null)}
             onPrev={() => stepPanel(-1)}
             onNext={() => stepPanel(1)}
+            onRefresh={refreshOpenJob}
             index={jobs.findIndex((j) => j.id === openJob.id)}
             total={jobs.length}
           />
@@ -274,14 +289,101 @@ export function ImportsPage() {
   );
 }
 
-function V2Panel({ job, display, onClose, onPrev, onNext, index, total }) {
+const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
+
+function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, total }) {
   const { title, copy, payload, image } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const images = payload.images?.gallery || [];
   const [shot, setShot] = useState(0);
   const activeImg = images[shot]?.url || image;
 
-  useEffect(() => setShot(0), [job.id]);
+  // Copy tools state
+  const [brandName, setBrandName] = useState(copy.brand_name || '');
+  const [shuffling, setShuffling] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [regen, setRegen] = useState({
+    title: { ...REGEN_INIT },
+    description: { ...REGEN_INIT },
+    seo_title: { ...REGEN_INIT },
+  });
+
+  useEffect(() => {
+    setShot(0);
+    setBrandName(copy.brand_name || '');
+    setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
+  }, [job.id]);
+
+  function getActiveBody(field) {
+    const chosen = regen[field]?.versions.find((v) => v.chosen);
+    if (chosen) return chosen.body;
+    if (field === 'description') return copy.description_html || '';
+    if (field === 'title') return copy.title || '';
+    if (field === 'seo_title') return copy.seo_title || '';
+    return '';
+  }
+
+  function patchRegen(field, patch) {
+    setRegen((s) => ({ ...s, [field]: { ...s[field], ...patch } }));
+  }
+
+  async function doRegen(field) {
+    patchRegen(field, { loading: true });
+    try {
+      const r = await api(`/api/v2/regen/${job.id}/field`, {
+        method: 'POST',
+        body: { field, hint: regen[field].hint },
+      });
+      patchRegen(field, {
+        loading: false,
+        versions: [{ id: r.version_id, body: r.body, chosen: true },
+          ...regen[field].versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
+      });
+    } catch {
+      patchRegen(field, { loading: false });
+    }
+  }
+
+  async function chooseVersion(field, versionId) {
+    try {
+      await api(`/api/v2/regen/${job.id}/choose`, { method: 'POST', body: { version_id: versionId, field } });
+      patchRegen(field, { versions: regen[field].versions.map((v) => ({ ...v, chosen: v.id === versionId })) });
+    } catch {}
+  }
+
+  async function expandHook(tone) {
+    patchRegen('description', { loading: true });
+    try {
+      const r = await api(`/api/v2/regen/${job.id}/tone`, { method: 'POST', body: { tone } });
+      await api(`/api/v2/tone-choice/${job.id}`, { method: 'POST', body: { tone } });
+      patchRegen('description', {
+        loading: false,
+        versions: [{ id: r.version_id, body: r.body, chosen: true },
+          ...regen.description.versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
+      });
+    } catch {
+      patchRegen('description', { loading: false });
+    }
+  }
+
+  async function doShuffle() {
+    setShuffling(true);
+    try {
+      const r = await api(`/api/v2/shuffle-brand/${job.id}`, { method: 'POST' });
+      setBrandName(r.brand_name);
+      onRefresh?.();
+    } catch {}
+    setShuffling(false);
+  }
+
+  async function doRetry() {
+    setRetrying(true);
+    try {
+      await api(`/api/v2/retry/${job.id}`, { method: 'POST' });
+      onRefresh?.();
+    } catch {}
+    setRetrying(false);
+  }
 
   return (
     <aside className="iv2-panel">
@@ -322,31 +424,83 @@ function V2Panel({ job, display, onClose, onPrev, onNext, index, total }) {
 
         {/* Details */}
         <div className="iv2-panel-details">
-          <h2>{title}</h2>
+          <h2>{getActiveBody('title') || title}</h2>
           <dl className="iv2-dl">
             <div><dt>Store</dt><dd>{job.store_slug}</dd></div>
             <div><dt>Lane</dt><dd><span style={flagDot(job.lane)} />{job.lane}</dd></div>
             <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
-            {copy.seo_title ? <div><dt>SEO Title</dt><dd>{copy.seo_title}</dd></div> : null}
             {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
-            {copy.brand_name ? <div><dt>Brand</dt><dd>{copy.brand_name}</dd></div> : null}
-            {copy.description_tone ? <div><dt>Tone</dt><dd>{copy.description_tone}</dd></div> : null}
           </dl>
 
-          {/* Description */}
-          {copy.description_html ? (
-            <div className="iv2-desc" dangerouslySetInnerHTML={{ __html: copy.description_html }} />
-          ) : null}
-
-          {/* Hooks */}
-          {copy.hooks?.length ? (
-            <div className="iv2-hooks">
-              <p className="iv2-hooks-label">Alt hooks</p>
-              {copy.hooks.map((h, i) => (
-                <p key={i} className="iv2-hook"><strong>{h.tone}:</strong> {h.hook}</p>
-              ))}
+          {/* Copy tools */}
+          <div className="iv2-copy-tools">
+            {/* Brand + Shuffle */}
+            <div className="iv2-brand-row">
+              <span className="iv2-copy-label">Brand</span>
+              <strong className="iv2-brand-name">{brandName}</strong>
+              <button type="button" className="iv2-regen-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand">
+                {shuffling ? '…' : '↺'}
+              </button>
             </div>
-          ) : null}
+
+            {/* Title */}
+            <RegenField
+              label="Title"
+              value={getActiveBody('title')}
+              state={regen.title}
+              onRegen={() => doRegen('title')}
+              onHint={(h) => patchRegen('title', { hint: h })}
+              onToggleHint={() => patchRegen('title', { showHint: !regen.title.showHint })}
+              onChoose={(id) => chooseVersion('title', id)}
+            />
+
+            {/* Description + hook expand */}
+            <RegenField
+              label="Description"
+              value={getActiveBody('description')}
+              isHtml
+              state={regen.description}
+              onRegen={() => doRegen('description')}
+              onHint={(h) => patchRegen('description', { hint: h })}
+              onToggleHint={() => patchRegen('description', { showHint: !regen.description.showHint })}
+              onChoose={(id) => chooseVersion('description', id)}
+            />
+            {copy.hooks?.length ? (
+              <div className="iv2-hook-row">
+                <span className="iv2-copy-label">Expand</span>
+                {copy.hooks.map((h) => (
+                  <button key={h.tone} type="button" className="iv2-hook-btn"
+                    disabled={regen.description.loading}
+                    onClick={() => expandHook(h.tone)}>
+                    {h.tone}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {/* SEO Title */}
+            <RegenField
+              label="SEO Title"
+              value={getActiveBody('seo_title')}
+              state={regen.seo_title}
+              onRegen={() => doRegen('seo_title')}
+              onHint={(h) => patchRegen('seo_title', { hint: h })}
+              onToggleHint={() => patchRegen('seo_title', { showHint: !regen.seo_title.showHint })}
+              onChoose={(id) => chooseVersion('seo_title', id)}
+            />
+
+            {/* Retry on failed */}
+            {job.lane === 'failed' ? (
+              <div className="iv2-retry-row">
+                {job.shopify_push_error ? (
+                  <p className="iv2-push-error">{job.shopify_push_error}</p>
+                ) : null}
+                <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
+                  {retrying ? 'Retrying…' : 'Retry → Shopify'}
+                </button>
+              </div>
+            ) : null}
+          </div>
 
           {/* Flags */}
           {flags.length ? (
@@ -362,6 +516,48 @@ function V2Panel({ job, display, onClose, onPrev, onNext, index, total }) {
         </div>
       </div>
     </aside>
+  );
+}
+
+function RegenField({ label, value, isHtml, state, onRegen, onHint, onToggleHint, onChoose }) {
+  return (
+    <div className="iv2-copy-field">
+      <div className="iv2-copy-field-head">
+        <span className="iv2-copy-label">{label}</span>
+        <button type="button" className="iv2-regen-btn" disabled={state.loading} onClick={onRegen}>
+          {state.loading ? '…' : '↺'}
+        </button>
+        <button type="button" className="iv2-hint-toggle" onClick={onToggleHint}>hint</button>
+      </div>
+      {state.showHint ? (
+        <input
+          type="text"
+          className="iv2-hint-input"
+          placeholder="Optional hint…"
+          value={state.hint}
+          onChange={(e) => onHint(e.target.value)}
+        />
+      ) : null}
+      <div className="iv2-copy-value">
+        {isHtml
+          ? <div dangerouslySetInnerHTML={{ __html: value }} />
+          : <span>{value}</span>}
+      </div>
+      {state.versions.length > 0 ? (
+        <div className="iv2-versions">
+          {state.versions.map((v, i) => (
+            <button
+              key={v.id}
+              type="button"
+              className={`iv2-version-btn ${v.chosen ? 'chosen' : ''}`}
+              onClick={() => onChoose(v.id)}
+            >
+              v{i + 1}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 

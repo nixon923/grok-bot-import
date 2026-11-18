@@ -1683,6 +1683,32 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-flag.hard { color: var(--lane-failed); }
 .iv2-flag.soft { color: var(--lane-check); }
 
+/* Copy tools */
+.iv2-copy-tools { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.iv2-brand-row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.iv2-brand-name { flex: 1; }
+.iv2-copy-label { font-size: 10px; color: var(--soft); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; min-width: 60px; }
+.iv2-copy-field { display: flex; flex-direction: column; gap: 3px; }
+.iv2-copy-field-head { display: flex; align-items: center; gap: 5px; }
+.iv2-regen-btn { background: rgba(255,255,255,0.08); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); padding: 1px 7px; font-size: 12px; cursor: pointer; height: 20px; line-height: 1; }
+.iv2-regen-btn:disabled { opacity: 0.35; cursor: default; }
+.iv2-regen-btn:hover:not(:disabled) { background: rgba(255,255,255,0.14); }
+.iv2-hint-toggle { background: none; border: 1px dashed rgba(255,255,255,0.15); border-radius: 3px; color: var(--soft); font-size: 10px; padding: 1px 5px; cursor: pointer; }
+.iv2-hint-input { background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 5px; color: var(--ink); font-size: 12px; padding: 4px 8px; width: 100%; box-sizing: border-box; }
+.iv2-copy-value { font-size: 12px; line-height: 1.45; color: var(--ink); background: rgba(255,255,255,0.03); border-radius: 5px; padding: 5px 8px; min-height: 22px; }
+.iv2-copy-value p { margin: 0 0 4px; }
+.iv2-copy-value ul { margin: 2px 0; padding-left: 16px; }
+.iv2-versions { display: flex; gap: 4px; flex-wrap: wrap; }
+.iv2-version-btn { padding: 1px 8px; border-radius: 3px; border: 1px solid var(--line); background: rgba(255,255,255,0.05); color: var(--soft); font-size: 11px; cursor: pointer; }
+.iv2-version-btn.chosen { border-color: var(--accent, #6366f1); color: var(--accent, #6366f1); background: rgba(99,102,241,0.12); }
+.iv2-hook-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.iv2-hook-btn { padding: 2px 8px; border-radius: 3px; border: 1px solid var(--line); background: rgba(255,255,255,0.05); color: var(--soft); font-size: 11px; cursor: pointer; }
+.iv2-hook-btn:hover:not(:disabled) { background: rgba(255,255,255,0.1); color: var(--ink); }
+.iv2-hook-btn:disabled { opacity: 0.35; cursor: default; }
+.iv2-retry-row { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.iv2-push-error { font-size: 11px; color: var(--lane-failed, #f87171); margin: 0; word-break: break-word; }
+.iv2-retry-btn { align-self: flex-start; }
+
 /* Doubts stack */
 .iv2-doubt-stack { flex: 1; display: flex; align-items: start; justify-content: center; padding: 32px 16px; }
 .iv2-doubt-card { background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 12px; padding: 24px; max-width: 440px; width: 100%; }

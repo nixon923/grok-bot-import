@@ -37,6 +37,37 @@ function makeStoreRow() {
   };
 }
 
+// Standard mock fetchImpl responses
+function makeProductSetOk(productId = 'gid://shopify/Product/777', handle = 'test-product', skus = []) {
+  return JSON.stringify({
+    data: {
+      productSet: {
+        product: {
+          id: productId,
+          handle,
+          variants: { nodes: skus.map((sku, i) => ({ id: `gid://shopify/ProductVariant/${i + 1}`, sku })) },
+        },
+        productSetUserErrors: [],
+      },
+    },
+  });
+}
+
+function makeReadProductBack(productId, { status = 'DRAFT', seoTitle = 'Test SEO', skus = [], mediaIds = [] } = {}) {
+  return JSON.stringify({
+    data: {
+      product: {
+        id: productId,
+        handle: 'test-product',
+        status,
+        seo: { title: seoTitle },
+        variants: { nodes: skus.map((sku, i) => ({ id: `gid://shopify/ProductVariant/${i + 1}`, sku })) },
+        media: { nodes: mediaIds.map((id) => ({ id, mediaContentType: 'IMAGE' })) },
+      },
+    },
+  });
+}
+
 // ── Schema ──────────────────────────────────────────────────────────────────
 
 describe('iv2 shopify schema columns', () => {
@@ -104,10 +135,8 @@ describe('pushV2Job mock mode', () => {
         generated_images: [],
       },
     });
-    // In mock mode we just verify the function completes without sending tags
     const result = await pushV2Job(db, 'ij_notags', makeStoreRow(), { mock: true });
     assert.ok(result.mock);
-    // The result should NOT include any tags field
     assert.ok(!('tags' in result));
   });
 
@@ -123,13 +152,11 @@ describe('pushV2Job mock mode', () => {
     });
     await pushV2Job(db, 'ij_draft', makeStoreRow(), { mock: true });
     const job = db.prepare("SELECT lane, stage FROM intake_jobs WHERE id='ij_draft'").get();
-    // In mock mode, job is done (not active/live)
     assert.equal(job.stage, 'done');
     assert.equal(job.lane, 'done');
   });
 
   it('records media tokens from payload generated_images for deletion tracking', async () => {
-    // After a mock push, generated_images tokens should be accessible from the payload
     const payload = {
       offer_id: 'off_media',
       copy: { title: 'Media Product', seo_title: 'Media', brand_name: 'Calyx', description_html: '<p>desc</p>' },
@@ -139,7 +166,6 @@ describe('pushV2Job mock mode', () => {
     insertJob(db, { id: 'ij_media', payload });
     const result = await pushV2Job(db, 'ij_media', makeStoreRow(), { mock: true });
     assert.ok(result.mock);
-    // Job done — payload unchanged (tokens not deleted in mock mode from filesystem since no real file)
     const job = db.prepare("SELECT shopify_product_id FROM intake_jobs WHERE id='ij_media'").get();
     assert.equal(job.shopify_product_id, 'mock_123');
   });
@@ -185,7 +211,6 @@ describe('pushV2Job failed push', () => {
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('marks job lane=failed with reason when Shopify call throws', async () => {
-    // We simulate a real push (not mock) but with a fetchImpl that always throws
     insertJob(db, {
       id: 'ij_fail1',
       payload: {
@@ -196,14 +221,11 @@ describe('pushV2Job failed push', () => {
       },
     });
 
-    // Mock store row with no real shopify config so it will fail auth
     const badStore = {
       slug: 'adler-house',
       shopify_domain: 'adler-house.myshopify.com',
-      // no access_token, no client creds — will fail
     };
 
-    // Provide a fetchImpl that throws for any shopify call
     const failFetch = async () => { throw new Error('Network failure (test)'); };
 
     let threw = false;
@@ -217,7 +239,6 @@ describe('pushV2Job failed push', () => {
     const job = db.prepare("SELECT lane, shopify_push_error FROM intake_jobs WHERE id='ij_fail1'").get();
     assert.equal(job.lane, 'failed');
     assert.ok(job.shopify_push_error.length > 0, 'push error should be recorded');
-    // Error should not contain raw tokens
     assert.ok(!job.shopify_push_error.includes('shpat_'), 'raw token should not appear in error');
   });
 
@@ -281,7 +302,6 @@ describe('enqueueShopifyPush per-store queue', () => {
   });
 
   it('resetStoreQueues clears the queue map', () => {
-    // Just verify it doesn't throw
     resetStoreQueues();
     assert.ok(true);
   });
@@ -294,7 +314,7 @@ describe('pushV2Job GraphQL input shape', () => {
   before(() => ({ db, dir } = freshDb()));
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
-  it('sends productSet with status DRAFT, descriptionHtml, seo.title, official category GID, no tags', async () => {
+  it('sends productSet with status DRAFT, descriptionHtml, seo.title, NO category, NO tags', async () => {
     insertJob(db, {
       id: 'ij_gql1',
       payload: {
@@ -312,39 +332,28 @@ describe('pushV2Job GraphQL input shape', () => {
       const body = typeof init?.body === 'string' ? init.body : '';
       const parsed = JSON.parse(body);
 
-      // Idempotency check: return no existing product
-      if (parsed.query && (parsed.query.includes('metafield') || parsed.query.includes('products'))) {
-        // Distinguish idempotency search from productSet
-        if (!parsed.query.includes('productSet')) {
-          return {
-            ok: true,
-            text: async () => JSON.stringify({ data: { products: { nodes: [] } } }),
-          };
-        }
+      // Idempotency search — return no existing product
+      if (parsed.query && parsed.query.includes('checkOfferExists')) {
+        return { ok: true, text: async () => JSON.stringify({ data: { products: { nodes: [] } } }) };
       }
 
-      // productSet call — capture the input
+      // productSet call — capture input
       if (parsed.query && parsed.query.includes('productSet')) {
         capturedQuery = parsed.query;
         capturedInput = parsed.variables?.input;
         return {
           ok: true,
-          text: async () => JSON.stringify({
-            data: {
-              productSet: {
-                product: {
-                  id: 'gid://shopify/Product/777',
-                  handle: 'gql-product',
-                  variants: { nodes: [{ id: 'gid://shopify/ProductVariant/1', sku: 'off_gql1-sku1' }] },
-                  media: { nodes: [] },
-                  seo: { title: 'GQL SEO Title' },
-                  category: { id: 'gid://shopify/TaxonomyCategory/aa-1-4' },
-                  status: 'DRAFT',
-                  metafields: { nodes: [] },
-                },
-                productSetUserErrors: [],
-              },
-            },
+          text: async () => makeProductSetOk('gid://shopify/Product/777', 'gql-product', ['off_gql1-sku1']),
+        };
+      }
+
+      // readProductBack
+      if (parsed.query && parsed.query.includes('readProductBack')) {
+        return {
+          ok: true,
+          text: async () => makeReadProductBack('gid://shopify/Product/777', {
+            seoTitle: 'GQL SEO Title',
+            skus: ['off_gql1-sku1'],
           }),
         };
       }
@@ -366,12 +375,298 @@ describe('pushV2Job GraphQL input shape', () => {
     assert.ok(!('bodyHtml' in capturedInput), 'must NOT use bodyHtml');
     assert.ok(!('tags' in capturedInput), 'must NOT send tags');
     assert.ok(capturedInput.seo?.title, 'seo.title must be set');
-    assert.ok(capturedInput.category, 'category must be set');
-    // Official GID format: gid://shopify/TaxonomyCategory/<shortcode>
-    assert.match(capturedInput.category, /^gid:\/\/shopify\/TaxonomyCategory\/(aa-|lb-|jl|hg-)/, 'category must be official Shopify taxonomy GID');
+    // NO category in push input — set separately
+    assert.ok(!('category' in capturedInput), 'must NOT send category in productSet');
     // productSet mutation (not deprecated productCreate with ProductInput)
     assert.ok(capturedQuery.includes('productSet'), 'must use productSet mutation');
     assert.ok(!capturedQuery.includes('ProductInput'), 'must NOT use deprecated ProductInput');
+  });
+});
+
+// ── Verify fail keeps media ───────────────────────────────────────────────────
+
+describe('pushV2Job verify-fail keeps media', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => { cleanup(db, dir); resetStoreQueues(); });
+
+  it('does not delete local media files when verify fails', async () => {
+    // Create a fake media file in the dataDir/media dir
+    const mediaPath = path.join(dir, 'media');
+    fs.mkdirSync(mediaPath, { recursive: true });
+    const tokenToKeep = 'keeptoken12345678';
+    const filePath = path.join(mediaPath, `${tokenToKeep}.jpg`);
+    fs.writeFileSync(filePath, 'fake-image-data');
+
+    insertJob(db, {
+      id: 'ij_keepmedia',
+      payload: {
+        offer_id: 'off_keep',
+        copy: { title: 'Keep Media', seo_title: 'Keep SEO Title', brand_name: 'Elara', description_html: '' },
+        stage1: { category: 'women-dresses', variants: [{ color: 'Blue', size: 'M', sku_id: 'sku1' }] },
+        generated_images: [{ token: tokenToKeep, url: 'http://example.com/img.jpg' }],
+      },
+    });
+
+    const mockFetch = async (url, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      const parsed = JSON.parse(body || '{}');
+
+      if (parsed.query?.includes('checkOfferExists')) {
+        return { ok: true, text: async () => JSON.stringify({ data: { products: { nodes: [] } } }) };
+      }
+      if (parsed.query?.includes('productSet')) {
+        return { ok: true, text: async () => makeProductSetOk('gid://shopify/Product/555', 'keep-media', ['off_keep-sku1']) };
+      }
+      if (parsed.query?.includes('stagedUploadsCreate')) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            data: {
+              stagedUploadsCreate: {
+                stagedTargets: [{ url: 'https://s3.test.invalid/upload', resourceUrl: 'https://cdn.test.invalid/img.jpg', parameters: [] }],
+                userErrors: [],
+              },
+            },
+          }),
+        };
+      }
+      if (typeof url === 'string' && url.includes('s3.test.invalid')) {
+        return { ok: true, text: async () => '' };
+      }
+      if (parsed.query?.includes('productCreateMedia')) {
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            data: { productCreateMedia: { media: [{ id: 'gid://shopify/MediaImage/1' }], mediaUserErrors: [] } },
+          }),
+        };
+      }
+      if (parsed.query?.includes('readProductBack')) {
+        // Return WRONG SEO title to trigger verify failure
+        return {
+          ok: true,
+          text: async () => makeReadProductBack('gid://shopify/Product/555', {
+            seoTitle: 'WRONG SEO — will fail verify',
+            skus: ['off_keep-sku1'],
+            mediaIds: ['gid://shopify/MediaImage/1'],
+          }),
+        };
+      }
+      return { ok: true, text: async () => JSON.stringify({ data: {} }) };
+    };
+
+    const storeRow = {
+      slug: 'adler-house',
+      shopify_domain: 'adler-house.myshopify.com',
+      access_token: 'shpat_test_token',
+    };
+
+    // Should NOT throw even though verify fails
+    const result = await pushV2Job(db, 'ij_keepmedia', storeRow, { mock: false, fetchImpl: mockFetch, dataDir: dir });
+
+    assert.equal(result.verified, false, 'verify should fail (SEO mismatch)');
+
+    // Media file must NOT be deleted
+    assert.ok(fs.existsSync(filePath), 'media file must be kept when verify fails');
+
+    // Job must be failed with error
+    const job = db.prepare("SELECT lane, shopify_push_error, shopify_product_id FROM intake_jobs WHERE id='ij_keepmedia'").get();
+    assert.equal(job.lane, 'failed');
+    assert.ok(job.shopify_push_error.length > 0, 'push error should be recorded on verify failure');
+    // Product id saved so retry can find it
+    assert.equal(job.shopify_product_id, 'gid://shopify/Product/555');
+  });
+});
+
+// ── Image order by actual IDs ─────────────────────────────────────────────────
+
+describe('pushV2Job image order by actual media IDs', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => { cleanup(db, dir); resetStoreQueues(); });
+
+  it('flags image_order_mismatch when returned media IDs differ from attached order', async () => {
+    // Create two fake media files
+    const mediaPath = path.join(dir, 'media');
+    fs.mkdirSync(mediaPath, { recursive: true });
+    const token1 = 'imgtoken1111aaaa';
+    const token2 = 'imgtoken2222bbbb';
+    fs.writeFileSync(path.join(mediaPath, `${token1}.jpg`), 'fake1');
+    fs.writeFileSync(path.join(mediaPath, `${token2}.jpg`), 'fake2');
+
+    insertJob(db, {
+      id: 'ij_imgorder',
+      payload: {
+        offer_id: 'off_imgorder',
+        copy: { title: 'Image Order', seo_title: 'Image Order SEO', brand_name: 'Elara', description_html: '' },
+        stage1: { category: 'women-tops', variants: [] },
+        generated_images: [
+          { token: token1, url: 'http://cdn/1.jpg' },
+          { token: token2, url: 'http://cdn/2.jpg' },
+        ],
+      },
+    });
+
+    const mediaId1 = 'gid://shopify/MediaImage/10';
+    const mediaId2 = 'gid://shopify/MediaImage/20';
+    let reorderCalled = false;
+
+    const mockFetch = async (url, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      const parsed = JSON.parse(body || '{}');
+
+      if (parsed.query?.includes('checkOfferExists')) {
+        return { ok: true, text: async () => JSON.stringify({ data: { products: { nodes: [] } } }) };
+      }
+      if (parsed.query?.includes('productSet')) {
+        return { ok: true, text: async () => makeProductSetOk('gid://shopify/Product/888', 'img-order', []) };
+      }
+      if (parsed.query?.includes('stagedUploadsCreate')) {
+        const params = parsed.variables?.input?.[0] || {};
+        const tokenName = params.filename?.replace('.jpg', '') || 'tok';
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            data: {
+              stagedUploadsCreate: {
+                stagedTargets: [{
+                  url: `https://s3.test.invalid/${tokenName}`,
+                  resourceUrl: `https://cdn.test.invalid/${tokenName}.jpg`,
+                  parameters: [],
+                }],
+                userErrors: [],
+              },
+            },
+          }),
+        };
+      }
+      if (typeof url === 'string' && url.includes('s3.test.invalid')) {
+        return { ok: true, text: async () => '' };
+      }
+      if (parsed.query?.includes('productCreateMedia')) {
+        // Return media IDs for both images in correct order
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            data: { productCreateMedia: { media: [{ id: mediaId1 }, { id: mediaId2 }], mediaUserErrors: [] } },
+          }),
+        };
+      }
+      if (parsed.query?.includes('productReorderMedia')) {
+        reorderCalled = true;
+        return { ok: true, text: async () => JSON.stringify({ data: { productReorderMedia: { job: { id: 'j1' }, mediaUserErrors: [] } } }) };
+      }
+      if (parsed.query?.includes('readProductBack')) {
+        // First read: wrong order (20 before 10)
+        // After reorder: still wrong (simulate persistent failure)
+        return {
+          ok: true,
+          text: async () => makeReadProductBack('gid://shopify/Product/888', {
+            seoTitle: 'Image Order SEO',
+            skus: [],
+            mediaIds: [mediaId2, mediaId1], // wrong order
+          }),
+        };
+      }
+      return { ok: true, text: async () => JSON.stringify({ data: {} }) };
+    };
+
+    const storeRow = {
+      slug: 'adler-house',
+      shopify_domain: 'adler-house.myshopify.com',
+      access_token: 'shpat_test_token',
+    };
+
+    const result = await pushV2Job(db, 'ij_imgorder', storeRow, { mock: false, fetchImpl: mockFetch, dataDir: dir });
+
+    assert.equal(result.verified, false, 'should fail verify due to image order mismatch');
+    assert.ok(reorderCalled, 'productReorderMedia should be called when order is wrong');
+
+    const job = db.prepare("SELECT lane, shopify_push_error FROM intake_jobs WHERE id='ij_imgorder'").get();
+    assert.equal(job.lane, 'failed');
+    assert.ok(job.shopify_push_error.includes('image_order_mismatch'), 'error should mention image_order_mismatch');
+
+    // Media files kept because verify failed
+    assert.ok(fs.existsSync(path.join(mediaPath, `${token1}.jpg`)), 'token1 file must be kept');
+    assert.ok(fs.existsSync(path.join(mediaPath, `${token2}.jpg`)), 'token2 file must be kept');
+  });
+});
+
+// ── Retry of existing product — no second productSet without id ───────────────
+
+describe('pushV2Job retry with existing product_id', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => { cleanup(db, dir); resetStoreQueues(); });
+
+  it('uses fixAndVerify (productSet with existing id), never creates a second product', async () => {
+    const existingProductId = 'gid://shopify/Product/existing999';
+
+    insertJob(db, {
+      id: 'ij_retry1',
+      payload: {
+        offer_id: 'off_retry1',
+        copy: { title: 'Retry Product', seo_title: 'Retry SEO', brand_name: 'Elara', description_html: '' },
+        stage1: { category: 'women-tops', variants: [{ color: 'Red', size: 'L', sku_id: 'sku1' }] },
+        generated_images: [],
+      },
+    });
+    // Simulate a previous push that left a product_id but failed verify
+    db.prepare("UPDATE intake_jobs SET shopify_product_id=?, lane='failed' WHERE id='ij_retry1'").run(existingProductId);
+
+    let productSetCallCount = 0;
+    let productSetInputId = null;
+    let noIdProductSetCalled = false;
+
+    const mockFetch = async (url, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      const parsed = JSON.parse(body || '{}');
+
+      // readProductBack — confirm existing product
+      if (parsed.query?.includes('readProductBack')) {
+        return {
+          ok: true,
+          text: async () => makeReadProductBack(existingProductId, {
+            seoTitle: 'Retry SEO',
+            skus: ['off_retry1-sku1'],
+          }),
+        };
+      }
+
+      // productSet in fixAndVerify — must include the existing product id
+      if (parsed.query?.includes('productSet')) {
+        productSetCallCount++;
+        productSetInputId = parsed.variables?.input?.id;
+        if (!productSetInputId) noIdProductSetCalled = true;
+        return {
+          ok: true,
+          text: async () => makeProductSetOk(existingProductId, 'retry-product', ['off_retry1-sku1']),
+        };
+      }
+
+      return { ok: true, text: async () => JSON.stringify({ data: {} }) };
+    };
+
+    const storeRow = {
+      slug: 'adler-house',
+      shopify_domain: 'adler-house.myshopify.com',
+      access_token: 'shpat_test_token',
+    };
+
+    const result = await pushV2Job(db, 'ij_retry1', storeRow, { mock: false, fetchImpl: mockFetch });
+
+    // Should use the existing product id — no new product created
+    assert.equal(result.shopify_product_id, existingProductId, 'must use existing product id');
+    assert.equal(result.already_existed, true, 'already_existed must be true');
+    assert.ok(!noIdProductSetCalled, 'productSet must NEVER be called without an id (would create new product)');
+    assert.equal(productSetInputId, existingProductId, 'productSet input.id must be the existing product id');
+
+    const job = db.prepare("SELECT stage, lane, shopify_product_id FROM intake_jobs WHERE id='ij_retry1'").get();
+    assert.equal(job.shopify_product_id, existingProductId, 'DB must retain the same product id');
+    // Verified (SEO matched)
+    assert.equal(job.stage, 'done');
+    assert.equal(job.lane, 'done');
   });
 });
 
@@ -382,34 +677,53 @@ describe('pushV2Job idempotency check', () => {
   before(() => ({ db, dir } = freshDb()));
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
-  it('returns existing product when moar.offer_id already exists', async () => {
+  it('runs fixAndVerify on existing product — done only when verified', async () => {
     insertJob(db, {
       id: 'ij_idem1',
       payload: {
         offer_id: 'off_idem',
-        copy: { title: 'Idem Product', seo_title: 'Idem', brand_name: 'Elara', description_html: '' },
-        stage1: { category: 'women-dresses', variants: [] },
+        copy: { title: 'Idem Product', seo_title: 'Idem SEO Title', brand_name: 'Elara', description_html: '' },
+        stage1: { category: 'women-dresses', variants: [{ color: 'Pink', size: 'XS', sku_id: 'sku1' }] },
         generated_images: [],
       },
     });
 
-    // fetchImpl that returns an existing product on the GQL check
+    const existingId = 'gid://shopify/Product/999';
+
     const mockFetch = async (url, init) => {
       const body = typeof init?.body === 'string' ? init.body : '';
-      if (body.includes('checkOfferExists') || body.includes('metafield')) {
+      const parsed = JSON.parse(body || '{}');
+
+      // Idempotency metafield search — returns existing product
+      if (parsed.query?.includes('checkOfferExists')) {
         return {
           ok: true,
           text: async () => JSON.stringify({
-            data: {
-              products: {
-                nodes: [{ id: 'gid://shopify/Product/999', handle: 'existing-product' }],
-              },
-            },
+            data: { products: { nodes: [{ id: existingId, handle: 'existing-product' }] } },
           }),
         };
       }
-      // Any other call shouldn't happen
-      return { ok: false, text: async () => 'unexpected call' };
+
+      // productSet in fixAndVerify (with id)
+      if (parsed.query?.includes('productSet')) {
+        return {
+          ok: true,
+          text: async () => makeProductSetOk(existingId, 'existing-product', ['off_idem-sku1']),
+        };
+      }
+
+      // readProductBack — returns correct data, verify passes
+      if (parsed.query?.includes('readProductBack')) {
+        return {
+          ok: true,
+          text: async () => makeReadProductBack(existingId, {
+            seoTitle: 'Idem SEO Title',
+            skus: ['off_idem-sku1'],
+          }),
+        };
+      }
+
+      return { ok: true, text: async () => JSON.stringify({ data: {} }) };
     };
 
     const storeRow = {
@@ -419,10 +733,12 @@ describe('pushV2Job idempotency check', () => {
     };
 
     const result = await pushV2Job(db, 'ij_idem1', storeRow, { mock: false, fetchImpl: mockFetch });
-    assert.equal(result.shopify_product_id, 'gid://shopify/Product/999');
+    assert.equal(result.shopify_product_id, existingId);
     assert.equal(result.already_existed, true);
+    assert.equal(result.verified, true);
 
     const job = db.prepare("SELECT stage, lane FROM intake_jobs WHERE id='ij_idem1'").get();
     assert.equal(job.stage, 'done');
+    assert.equal(job.lane, 'done');
   });
 });
