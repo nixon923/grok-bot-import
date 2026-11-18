@@ -51,6 +51,7 @@ export function FindsPage() {
           />
           <Density value={density} onChange={setDensity} />
           <button className="pop-btn" type="button" aria-pressed={rail} onClick={() => setRail((open) => !open)}>Suppliers</button>
+          <button className="ui-btn ghost" type="button" onClick={() => setNotice('Install BRANDR to scan suppliers. Open any vetted supplier page on 1688, then click "Scan this page" or "Scan suppliers" in the extension.')}>Scan suppliers</button>
         </div>
       </div>
       <Banner>{error}</Banner>

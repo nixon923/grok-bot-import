@@ -11,6 +11,7 @@ export function SpyHome({ route = [] }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [q, setQ] = useState('');
+  const [country, setCountry] = useState('');
   const folderId = route[1] === 'folder' ? Number(route[2]) : 0;
 
   async function load() {
@@ -23,7 +24,7 @@ export function SpyHome({ route = [] }) {
 
   const folders = data?.folders || [];
   const needle = q.trim().toLowerCase();
-  const stores = (data?.stores || []).filter((store) => store.cohort !== 'own' && (!needle || `${store.name} ${store.domain}`.toLowerCase().includes(needle)));
+  const stores = (data?.stores || []).filter((store) => store.cohort !== 'own' && (!needle || `${store.name} ${store.domain}`.toLowerCase().includes(needle)) && (!country || store.market === country));
   const current = folders.find((folder) => folder.id === folderId) || null;
   const crumbs = [];
   if (current?.parent_id) {
@@ -56,6 +57,12 @@ export function SpyHome({ route = [] }) {
             </nav>
           ) : null}
           <input className="spy-search" type="search" placeholder="Search stores" aria-label="Search stores" value={q} onChange={(event) => setQ(event.target.value)} />
+          <div className="spy-country-chips">
+            <button type="button" className={`ui-chip ${!country ? 'on' : ''}`} onClick={() => setCountry('')}>All</button>
+            {Object.entries(FLAGS).filter(([code]) => (data?.stores || []).some((s) => s.market === code)).map(([code, flag]) => (
+              <button key={code} type="button" className={`ui-chip ${country === code ? 'on' : ''}`} onClick={() => setCountry(country === code ? '' : code)}>{flag} {code}</button>
+            ))}
+          </div>
           <a className="ui-chip" href="#spy/new">New this week</a>
           <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit'}</Button>
           {editing ? <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button> : null}

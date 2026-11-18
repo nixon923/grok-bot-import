@@ -123,6 +123,8 @@ import { applySettings, presentSettings, resolveBotKey, resolveGemini, resolveMo
 import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
+import { createImportV2Router } from './importv2/routes.js';
+import { createBotV2Router } from './importv2/botRoutes.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -400,6 +402,7 @@ export function createApp(db) {
     }
   }));
   bot.get('/jobs/:id', (req, res) => jobHandler(db, req, res));
+  bot.use(createBotV2Router(db));
   app.use('/bot/v1', bot);
 
   const api = express.Router();
@@ -1001,6 +1004,7 @@ export function createApp(db) {
   }));
   mountAds(api, db);
   mountCs(api, db);
+  api.use(createImportV2Router(db));
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);

@@ -1,0 +1,35 @@
+{
+  "title": "Elara Fleece-Lined Quilted Puffer Jacket",
+  "description_html": "<p>Warm meets sharp. This quilted puffer wraps you in soft fleece lining from collar to hem, with a water-resistant shell that shrugs off drizzle.</p><ul><li>Fleece-lined interior for all-day warmth</li><li>Quilted puffer construction with hood</li><li>Two zip pockets, ribbed cuffs</li></ul>",
+  "description_tone": "Craftsmanship",
+  "hooks": [
+    { "tone": "Witty", "hook": "Cold never looked this put-together." },
+    { "tone": "Comfort", "hook": "Fleece so soft you will forget you are outside." },
+    { "tone": "Style", "hook": "The puffer that works from school run to dinner." }
+  ],
+  "seo_title": "Elara Fleece-Lined Quilted Puffer Jacket | Adler House",
+  "brand_name": "Elara",
+  "keyword_phrase": "Women's Elegant Winter Fleece-Lined Quilted Puffer Jacket",
+  "verified_features": [
+    { "name": "Quilted", "evidence": "image", "confidence": 0.95 },
+    { "name": "Fleece-lined", "evidence": "text", "confidence": 0.98 },
+    { "name": "Hooded", "evidence": "image", "confidence": 0.90 }
+  ],
+  "confidence": 0.91,
+  "category": "outerwear",
+  "gender": "women",
+  "department": "clothing",
+  "variants": [
+    { "color": "Black", "sizes": ["S", "M", "L"] },
+    { "color": "Olive", "sizes": ["S", "M", "L"] }
+  ],
+  "size_chart": {
+    "headers": ["Size", "Bust (cm)", "Length (cm)", "Shoulder (cm)"],
+    "rows": [
+      ["S", "96", "62", "38"],
+      ["M", "100", "64", "39"],
+      ["L", "104", "66", "40"]
+    ]
+  },
+  "mock": true
+}
