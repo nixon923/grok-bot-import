@@ -40,7 +40,7 @@ export function gaqlDaily(date) {
     'SELECT segments.product_item_id, segments.product_title, metrics.cost_micros, metrics.clicks, '
     + 'metrics.impressions, metrics.conversions, metrics.conversions_value '
     + 'FROM shopping_performance_view '
-    + `WHERE segments.date = '${date}' AND (metrics.impressions > 0 OR metrics.clicks > 0 OR metrics.cost_micros > 0)`
+    + `WHERE segments.date = '${date}'`
   );
 }
 

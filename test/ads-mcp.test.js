@@ -13,7 +13,7 @@ delete process.env.ADS_MOCK;
 process.env.COMPOSIO_API_KEY = 'ck_test_key';
 delete process.env.COMPOSIO_TRANSPORT;
 
-const { parseRpc, mcpShoppingDays, mcpSearch, CHUNK, shoppingRangeQuery, shoppingCheckQuery, SHOPPING_ACTIVITY } = await import('../server/ads/composioMcp.js');
+const { parseRpc, mcpShoppingDays, mcpSearch, CHUNK, shoppingRangeQuery, shoppingCheckQuery } = await import('../server/ads/composioMcp.js');
 const { composioTransport, gaqlDaily } = await import('../server/ads/composio.js');
 const { openDatabase } = await import('../server/db.js');
 const { queryProducts } = await import('../server/ads/query.js');
@@ -136,10 +136,18 @@ test('fails loudly when item rows do not add up to the account total', { skip: !
   );
 });
 
-test('item and account-total queries use the same activity filter', () => {
-  assert.ok(shoppingRangeQuery('2026-11-11', '2026-11-17').includes(SHOPPING_ACTIVITY));
-  assert.ok(shoppingCheckQuery('2026-11-11', '2026-11-17').includes(SHOPPING_ACTIVITY));
-  assert.ok(gaqlDaily('2026-11-11').includes(SHOPPING_ACTIVITY));
+test('item and account-total queries use the same date filter and keep zero-impression spend', () => {
+  const range = shoppingRangeQuery('2026-11-11', '2026-11-17');
+  const check = shoppingCheckQuery('2026-11-11', '2026-11-17');
+  const daily = gaqlDaily('2026-11-11');
+  assert.match(range, /segments\.date BETWEEN '2026-11-11' AND '2026-11-17'/);
+  assert.match(check, /segments\.date BETWEEN '2026-11-11' AND '2026-11-17'/);
+  assert.match(daily, /segments\.date = '2026-11-11'/);
+  assert.equal(range.includes('impressions > 0'), false);
+  assert.equal(check.includes('impressions > 0'), false);
+  assert.equal(daily.includes('impressions > 0'), false);
+  assert.equal(range.includes('('), false, 'GAQL rejects parentheses in WHERE');
+  assert.equal(check.includes('('), false, 'GAQL rejects parentheses in WHERE');
 });
 
 // Live case: 2026-11-11 had one product with 0 impressions, 1 click and 2.49 cost.

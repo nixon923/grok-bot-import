@@ -273,7 +273,7 @@ The daily query was verified live on 2026-11-12. Run it once per day:
 SELECT segments.product_item_id, segments.product_title, metrics.cost_micros, metrics.clicks,
        metrics.impressions, metrics.conversions, metrics.conversions_value
 FROM shopping_performance_view
-WHERE segments.date = 'YYYY-MM-DD' AND (metrics.impressions > 0 OR metrics.clicks > 0 OR metrics.cost_micros > 0)
+WHERE segments.date = 'YYYY-MM-DD'
 ```
 
 - **Arguments:** `{ query, customer_id: '5957841942' }`
@@ -281,7 +281,7 @@ WHERE segments.date = 'YYYY-MM-DD' AND (metrics.impressions > 0 OR metrics.click
   - Expect Google Ads REST JSON in camelCase: `{ segments: { productItemId, productTitle }, metrics: { costMicros, clicks, impressions, conversions, conversionsValue } }`.
   - Numbers may come back as strings, for example `costMicros: "1234567"`.
   - **The parser must accept camelCase and snake_case and coerce strings to numbers.** Write a test for both shapes.
-- **Zero-impression spend:** keep rows with clicks or cost even when impressions are 0. Filtering `impressions > 0` only dropped real spend (for example 2026-11-11: one click and 2.49 of cost) and made the item pull fail the account-total check.
+- **Zero-impression spend:** do not filter `impressions > 0`. Google can report a click and cost with 0 impressions (for example 2026-11-11: one click and 2.49 CAD). That spend is in the account total, and dropping it made the item pull fail the check. GAQL also rejects parentheses in WHERE, so an OR activity filter is not used — both the item query and the account-total check filter only by date.
 - **Setup check (read-only, also one call each):**
   - `SELECT customer.currency_code, customer.time_zone, customer.descriptive_name FROM customer`. Store `ads_currency` and `ads_time_zone`.
   - `SELECT campaign.id, campaign.name, campaign.advertising_channel_type, campaign.status FROM campaign WHERE campaign.status = 'ENABLED'`. This shows whether campaigns are PMax (`PERFORMANCE_MAX`) or Standard Shopping (`SHOPPING`).
