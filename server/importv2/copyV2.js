@@ -66,7 +66,7 @@ RULES:
  * @param {Array}  params.parts — user content parts [{text}|{inlineData}]
  * @param {number} [params.temperature]
  */
-async function callV2Model({ vertex, geminiPool, model, systemText, parts, temperature = 0.1 }) {
+export async function callV2Model({ vertex, geminiPool, model, systemText, parts, temperature = 0.1 }) {
   const body = {
     systemInstruction: { parts: [{ text: systemText }] },
     contents: [{ role: 'user', parts }],
@@ -427,4 +427,52 @@ export function stubV2Copy({ product, store, brandName }) {
     confidence: 0.85,
     mock: true,
   };
+}
+
+/**
+ * Expand a single tone hook into a full description.
+ * One focused Flash-Lite call. Used by regen.js.
+ *
+ * @param {Object} params
+ * @param {Object} params.stage1 — stage1 output (category, keyword_phrase, features, variants)
+ * @param {Object} params.store — store record
+ * @param {Object} params.storeRules — store_rules row
+ * @param {string} params.tone — e.g. 'Witty'
+ * @param {string} [params.hint]
+ * @param {Object|null} params.vertex
+ * @param {Object|null} params.geminiPool
+ * @returns {Promise<string>} — description HTML
+ */
+export async function expandToneV2({ stage1, store, storeRules, tone, hint = '', vertex, geminiPool }) {
+  const keyword = stage1?.keyword_phrase || '';
+  const features = (stage1?.features || []).map((f) => f.name).join(', ') || 'none';
+  const market = store?.market || 'US';
+  const lang = storeRules?.language || store?.language || 'en';
+
+  const systemText = `You write one Shopify product description. Return ONLY valid JSON.
+OUTPUT JSON: { "description": "<full HTML description in the requested tone>" }
+RULES:
+- Write a full hook-first body in the specified tone: one opening paragraph + a bullet list.
+- Use <p> and <ul><li> HTML.
+- Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Elevate, Timeless, Chic, Versatile, emojis, em dashes.
+- Language: ${lang}. Market: ${market}.`;
+
+  const userText = `Tone: ${tone}
+Product: ${keyword}
+Features: ${features}
+${hint ? `Extra instruction: ${hint}` : ''}
+
+Write the full description in the ${tone} tone.`;
+
+  const data = await callV2Model({
+    vertex,
+    geminiPool,
+    model: WRITE_MODEL,
+    systemText,
+    parts: [{ text: userText }],
+    temperature: 0.75,
+  });
+
+  const raw = JSON.parse(textFrom(data) || '{}');
+  return sanitizeHtml(String(raw.description || ''));
 }

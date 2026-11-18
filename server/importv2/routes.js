@@ -6,8 +6,12 @@ import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
+import { enqueueShopifyPush } from './shopifyPush.js';
+import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
+import { dataDirectory } from '../media.js';
 
-export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null } = {}) {
+export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
+  const resolvedDataDir = dataDir || dataDirectory();
   const router = Router();
 
   // ---- Store Rules ----
@@ -119,18 +123,103 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       return res.status(400).json({ error: 'ids array required' });
     }
 
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
     const stamp = new Date().toISOString();
     let approved = 0;
+    const pushing = [];
+
     for (const id of ids) {
       const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(id);
       if (!job || job.stage === 'done') continue;
-      db.prepare(`
-        UPDATE intake_jobs SET lane = 'done', stage = 'done', updated_at = ? WHERE id = ?
-      `).run(stamp, id);
+
+      // Get the store row for Shopify push
+      const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+
+      // Set to 'pushing' immediately so UI can show progress
+      db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, id);
       approved++;
+      pushing.push(id);
+
+      // Enqueue Shopify push (runs in background, per-store sequential)
+      enqueueShopifyPush(db, id, storeRow, {
+        mock: isMock,
+        dataDir: resolvedDataDir,
+        vertex: isMock ? null : vertex,
+        geminiPool: isMock ? null : geminiPool,
+        kiePool: isMock ? null : kiePool,
+      }).catch((err) => {
+        // Error already written to DB inside pushV2Job; log here for visibility
+        console.error(`[routes] enqueueShopifyPush error for ${id}:`, err.message);
+      });
     }
 
-    res.json({ approved });
+    res.json({ approved, pushing });
+  });
+
+  // ---- Regen routes ----
+
+  router.post('/v2/regen/:id/field', async (req, res) => {
+    try {
+      const { field, hint = '' } = req.body || {};
+      if (!['title', 'description', 'seo_title'].includes(field)) {
+        return res.status(400).json({ error: 'field must be title, description, or seo_title' });
+      }
+      const { versionId, body } = await regenField(db, req.params.id, field, hint, { vertex, geminiPool });
+      res.json({ version_id: versionId, body, field });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/regen/:id/tone', async (req, res) => {
+    try {
+      const { tone, hint = '' } = req.body || {};
+      if (!tone) return res.status(400).json({ error: 'tone required' });
+      const { versionId, body } = await expandTone(db, req.params.id, tone, hint, { vertex, geminiPool });
+      res.json({ version_id: versionId, body });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/regen/:id/choose', (req, res) => {
+    try {
+      const { version_id, field } = req.body || {};
+      if (!version_id || !field) return res.status(400).json({ error: 'version_id and field required' });
+      const result = chooseVersion(db, version_id, req.params.id, field);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/versions/:id/:field', (req, res) => {
+    try {
+      const versions = listVersions(db, req.params.id, req.params.field);
+      res.json({ versions });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/shuffle-brand/:id', (req, res) => {
+    try {
+      const result = shuffleBrand(db, req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/tone-choice/:id', (req, res) => {
+    try {
+      const { tone } = req.body || {};
+      if (!tone) return res.status(400).json({ error: 'tone required' });
+      recordToneChoice(db, req.params.id, tone);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   // ---- Doubts ----

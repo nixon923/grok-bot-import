@@ -147,6 +147,8 @@ export function ensureImportV2Schema(db) {
   ensureColumn(db, 'intake_jobs', 'lane', "TEXT DEFAULT ''");
   ensureColumn(db, 'intake_jobs', 'confidence', 'REAL DEFAULT 0');
   ensureColumn(db, 'intake_jobs', 'flags_json', "TEXT DEFAULT '[]'");
+  ensureColumn(db, 'intake_jobs', 'shopify_product_id', "TEXT DEFAULT ''");
+  ensureColumn(db, 'intake_jobs', 'shopify_push_error', "TEXT DEFAULT ''");
 }
 
 /**
