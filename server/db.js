@@ -23,6 +23,7 @@ import { ensureIntakeSchema } from './intake/schema.js';
 import { ensureAdsSchema } from './ads/schema.js';
 import { ensureCsSchema } from './cs/schema.js';
 import { ensureImportV2Schema, seedStoreRules } from './importv2/schema.js';
+import { ensureTrackingSchema } from './tracking/schema.js';
 
 const SEED_STORES = [
   {
@@ -326,6 +327,7 @@ function migrate(db) {
   ensureAdsSchema(db);
   ensureCsSchema(db);
   ensureImportV2Schema(db);
+  ensureTrackingSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {

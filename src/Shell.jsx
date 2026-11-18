@@ -10,7 +10,7 @@ const PRODUCTS = [
   ['spy', 'Spy', 'mark'],
 ];
 
-const ADS = [['ads', 'Performance', 'chart']];
+const ADS = [['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin']];
 
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
@@ -195,7 +195,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={['imports', 'picks', 'queue', 'spy', 'finds', 'ads', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'queue', 'spy', 'finds', 'ads', 'tracking', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
@@ -257,6 +257,7 @@ export function Icon({ name }) {
     home: 'M3 7.2L8 3.2l5 4V13H9.5V9.5h-3V13H3V7.2z',
     mark: 'M8 2.2l1.6 3.4 3.7.4-2.8 2.5.8 3.6L8 10.3 4.7 12.1l.8-3.6L2.7 6l3.7-.4L8 2.2z',
     chart: 'M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5',
+    pin: 'M8 2a4 4 0 0 1 4 4c0 3-4 8-4 8S4 9 4 6a4 4 0 0 1 4-4zm0 3a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
     gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
   };
   return (

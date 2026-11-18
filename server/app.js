@@ -108,6 +108,7 @@ import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
+import { mountTracking } from './tracking/routes.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -157,7 +158,11 @@ export function createApp(db) {
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password'],
   }));
-  app.use(express.json({ limit: '1mb' }));
+  // Capture raw body for Shopify webhook HMAC verification before JSON parsing.
+  app.use(express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => { req.rawBody = buf; },
+  }));
 
   app.get('/m/:token', (req, res) => {
     const file = readMediaFile(dataDirectory(), req.params.token);
@@ -1005,6 +1010,7 @@ export function createApp(db) {
   }));
   mountAds(api, db);
   mountCs(api, db);
+  mountTracking(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
