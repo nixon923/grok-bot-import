@@ -12,7 +12,10 @@ import { ensureImportV2Schema } from '../server/importv2/schema.js';
 import { resolveFromParts, saveLibraryCategory, saveBackground, savePromptOverride } from '../server/promptLibrary.js';
 import { runUnderstand, runWrite } from '../server/importv2/copyV2.js';
 import { listActiveLearnRulesForPrompt } from '../server/importv2/learn.js';
+import express from 'express';
 import { resolvePromptWithFallback } from '../server/importv2/imageGen.js';
+import { createImportV2Router } from '../server/importv2/routes.js';
+import { mediaDir } from '../server/media.js';
 
 function freshDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-iv2-prompts-'));
@@ -191,6 +194,8 @@ describe('iv2 plugin payload from real dock function', () => {
       uniqueImagesPerStore: false,
       tags: ['WOMEN', 'CLOTHING'],
       note: 'Focus on autumn vibes',
+      sizeChartImageUrl: 'https://img.example/size-chart.jpg',
+      sizeChartSkipped: false,
       aspect: '4:5',
     };
 
@@ -223,6 +228,10 @@ describe('iv2 plugin payload from real dock function', () => {
     assert.ok(payload.scraped, 'scraped must be present');
     assert.equal(payload.scraped.title, 'Autumn Jacket');
 
+    // note + size chart travel with the payload
+    assert.equal(payload.note, 'Focus on autumn vibes');
+    assert.equal(payload.scraped.sizeChartImageUrl, 'https://img.example/size-chart.jpg');
+
     // No single-store storeId at top level
     assert.ok(!('storeId' in payload), 'must not have single storeId — use stores[]');
   });
@@ -243,7 +252,7 @@ describe('iv2 regen image writes file and updates job', () => {
     else process.env.IMPORT_V2_MOCK = originalMock;
   });
 
-  it('mock mode writes a placeholder file and updates the job gallery', async () => {
+  it('POST /v2/regen/:id/image writes a placeholder file and updates the job gallery', async () => {
     const jobId = 'ij_rimgreal';
     insertJob(db, {
       id: jobId,
@@ -255,50 +264,37 @@ describe('iv2 regen image writes file and updates job', () => {
       },
     });
 
-    // Directly invoke the route handler logic (same as the route, with real DB)
-    const { randomBytes: rb } = await import('node:crypto');
-    const { mediaDir: mDir } = await import('../server/media.js');
+    assert.equal(process.env.IMPORT_V2_MOCK, '1', 'mock mode must be on');
 
-    const isMock = process.env.IMPORT_V2_MOCK === '1';
-    assert.ok(isMock, 'mock mode must be on');
+    const app = express();
+    app.use(express.json());
+    app.use(createImportV2Router(db, { dataDir: dir }));
+    const server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const { port } = server.address();
+      const res = await fetch(`http://127.0.0.1:${port}/v2/regen/${jobId}/image`, { method: 'POST' });
+      const body = await res.json();
+      assert.equal(res.ok, true, body.error || JSON.stringify(body));
+      assert.ok(body.token, 'response must include a media token');
+      assert.equal(body.url, `/m/${body.token}`);
+      assert.equal(body.mock, true);
 
-    const newToken = rb(8).toString('hex');
-    const mDirPath = mDir(dir);
-    fs.mkdirSync(mDirPath, { recursive: true });
+      const filePath = path.join(mediaDir(dir), `${body.token}.jpg`);
+      assert.ok(fs.existsSync(filePath), 'placeholder file must exist on disk');
 
-    const tiny1x1Jpeg = Buffer.from(
-      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U' +
-      'HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBg' +
-      'NDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy' +
-      'MjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/E' +
-      'ABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAA' +
-      'AAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJQA/9k=',
-      'base64'
-    );
-    fs.writeFileSync(path.join(mDirPath, `${newToken}.jpg`), tiny1x1Jpeg);
-    const newUrl = `/m/${newToken}`;
-
-    // Simulate payload update
-    const jobBefore = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
-    const payloadBefore = JSON.parse(jobBefore.payload_json);
-    const gallery = payloadBefore.images?.gallery || [];
-    const newEntry = { id: newToken, url: newUrl };
-    const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
-    const updatedPayload = { ...payloadBefore, images: { ...payloadBefore.images, gallery: updatedGallery } };
-    db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(updatedPayload), new Date().toISOString(), jobId);
-
-    // Verify: file exists
-    const filePath = path.join(mDirPath, `${newToken}.jpg`);
-    assert.ok(fs.existsSync(filePath), 'placeholder file must exist on disk');
-
-    // Verify: job gallery updated
-    const jobAfter = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
-    const payloadAfter = JSON.parse(jobAfter.payload_json);
-    const galleryAfter = payloadAfter.images?.gallery || [];
-    assert.ok(galleryAfter.length > 0, 'gallery must not be empty');
-    assert.equal(galleryAfter[0].url, newUrl, 'new image must be first in gallery');
-    assert.ok(galleryAfter.some((img) => img.url === '/m/old_tok'), 'old image must still exist');
+      const jobAfter = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
+      const payloadAfter = JSON.parse(jobAfter.payload_json);
+      const galleryAfter = payloadAfter.images?.gallery || [];
+      assert.ok(galleryAfter.length > 0, 'gallery must not be empty');
+      assert.equal(galleryAfter[0].url, body.url, 'new image must be first in gallery');
+      assert.ok(galleryAfter.some((img) => img.url === '/m/old_tok'), 'old image must still exist');
+    } finally {
+      await new Promise((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });
 

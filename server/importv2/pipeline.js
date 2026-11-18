@@ -44,6 +44,43 @@ function now() {
  * @param {Object} params.scraped — scraped product data (title, images, variants, cost, etc.)
  * @returns {{ group_id: string, jobs: Object[] }}
  */
+
+/**
+ * Fold plugin/API intake fields into the job payload processV2Job actually reads.
+ * The raw scraped blob alone is not enough: settings, tags, note, and size chart
+ * live next to `scraped` on POST /api/v2/import.
+ */
+function asImageList(images) {
+  if (!Array.isArray(images)) return [];
+  return images.map((img) => {
+    if (typeof img === 'string') return { url: img, type: 'gallery' };
+    if (img && typeof img === 'object') {
+      return { ...img, url: img.url || img.src || '', type: img.type || 'gallery' };
+    }
+    return null;
+  }).filter((img) => img && img.url);
+}
+
+function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
+  const images = asImageList(scraped.images);
+  const sizeChartUrl = scraped.sizeChartImageUrl || scraped.size_chart_image_url || null;
+  if (sizeChartUrl && !images.some((img) => img.url === sizeChartUrl)) {
+    images.push({ url: sizeChartUrl, type: 'description' });
+  }
+  const sizeChart = scraped.size_chart
+    || (sizeChartUrl ? { image_url: sizeChartUrl } : null);
+  return {
+    ...scraped,
+    images,
+    settings: settings || {},
+    tags: Array.isArray(tags) ? tags : (Array.isArray(scraped.tags) ? scraped.tags : []),
+    note: note || scraped.note || '',
+    size_chart: sizeChart,
+    size_chart_paste: scraped.size_chart_paste || null,
+    size_chart_image_url: sizeChartUrl,
+  };
+}
+
 export function createImportGroup(db, params) {
   const {
     url = '',
@@ -52,6 +89,8 @@ export function createImportGroup(db, params) {
     stores = [],
     settings = {},
     scraped = {},
+    tags,
+    note,
   } = params;
 
   if (!stores.length) throw new Error('At least one store is required.');
@@ -63,7 +102,11 @@ export function createImportGroup(db, params) {
   db.prepare(`
     INSERT INTO import_groups (id, source, source_url, offer_id, settings_json, images_json, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
-  `).run(groupId, source, url, offer_id, JSON.stringify(settings), stamp, stamp);
+  `).run(groupId, source, url, offer_id, JSON.stringify({
+      ...(settings || {}),
+      ...(Array.isArray(tags) ? { tags } : {}),
+      ...(note ? { note } : {}),
+    }), stamp, stamp);
 
   // Create one intake_job per store
   const jobs = [];
@@ -86,7 +129,7 @@ export function createImportGroup(db, params) {
       VALUES (?, ?, ?, ?, ?, 'queued', ?, '', ?, ?, ?)
     `).run(
       jobId, url, urlKey, storeSlug, source, groupId,
-      JSON.stringify(scraped), stamp, stamp,
+      JSON.stringify(buildJobPayload({ scraped, settings, tags, note })), stamp, stamp,
     );
 
     jobs.push({ id: jobId, store_slug: storeSlug, deduped: false });
@@ -144,6 +187,17 @@ export async function processV2Job(db, jobId, options = {}) {
   let group = null;
   if (job.group_id) {
     group = db.prepare('SELECT * FROM import_groups WHERE id = ?').get(job.group_id);
+  }
+
+  // Settings/tags/note may live on the group if an older job payload is scrape-only
+  if (group) {
+    let groupSettings = {};
+    try { groupSettings = JSON.parse(group.settings_json || '{}'); } catch { groupSettings = {}; }
+    if (!payload.settings || typeof payload.settings !== 'object') payload.settings = groupSettings;
+    if ((!Array.isArray(payload.tags) || !payload.tags.length) && Array.isArray(groupSettings.tags)) {
+      payload.tags = groupSettings.tags;
+    }
+    if (!payload.note && groupSettings.note) payload.note = groupSettings.note;
   }
 
   // Build context for confidence

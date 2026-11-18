@@ -65,8 +65,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   router.post('/v2/import', (req, res) => {
     try {
-      const { url, offer_id, source, stores, settings, scraped } = req.body || {};
-      const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped });
+      const { url, offer_id, source, stores, settings, scraped, tags, note } = req.body || {};
+      const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped, tags, note });
       const isMock = process.env.IMPORT_V2_MOCK === '1';
 
       // Return immediately with group_id; process jobs in background

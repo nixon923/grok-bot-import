@@ -265,6 +265,41 @@ describe('createImportGroup', () => {
   it('throws when no stores provided', () => {
     assert.throws(() => createImportGroup(db, { stores: [] }), /At least one store/);
   });
+
+  it('folds settings, tags, note, and size chart into each job payload', () => {
+    const result = createImportGroup(db, {
+      url: 'https://detail.1688.com/offer/fold-fields.html',
+      offer_id: 'fold-fields',
+      source: 'plugin',
+      stores: ['adler-house'],
+      settings: { generate: true, backgrounds: ['Cafe'], unique_images_per_store: false },
+      tags: ['WOMEN', 'CLOTHING'],
+      note: 'Keep the collar in frame',
+      scraped: {
+        title: 'Autumn Jacket',
+        images: ['https://img.example/1.jpg'],
+        sizeChartImageUrl: 'https://img.example/chart.jpg',
+      },
+    });
+
+    const row = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(result.jobs[0].id);
+    const payload = JSON.parse(row.payload_json);
+    assert.equal(payload.settings.generate, true);
+    assert.deepEqual(payload.settings.backgrounds, ['Cafe']);
+    assert.equal(payload.settings.unique_images_per_store, false);
+    assert.deepEqual(payload.tags, ['WOMEN', 'CLOTHING']);
+    assert.equal(payload.note, 'Keep the collar in frame');
+    assert.equal(payload.size_chart_image_url, 'https://img.example/chart.jpg');
+    assert.ok(payload.size_chart, 'size_chart must be present so apparel is not flagged missing');
+    assert.ok(payload.images.some((img) => img.url === 'https://img.example/1.jpg' && img.type === 'gallery'));
+    assert.ok(payload.images.some((img) => img.url === 'https://img.example/chart.jpg' && img.type === 'description'));
+
+    const group = db.prepare('SELECT * FROM import_groups WHERE id = ?').get(result.group_id);
+    const groupSettings = JSON.parse(group.settings_json);
+    assert.equal(groupSettings.generate, true);
+    assert.deepEqual(groupSettings.tags, ['WOMEN', 'CLOTHING']);
+    assert.equal(groupSettings.note, 'Keep the collar in frame');
+  });
 });
 
 describe('processV2Job', () => {
