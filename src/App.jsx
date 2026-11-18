@@ -10,12 +10,13 @@ import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
 import { AdsPage } from './ads/AdsPage.jsx';
 import { TrackingPage } from './tracking/TrackingPage.jsx';
+import { LabelsPage } from './labels/LabelsPage.jsx';
 import { SupportPage } from './cs/SupportPage.jsx';
 import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 
-const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'tracking', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -48,6 +49,7 @@ export function App() {
       mine: 'My Feeds',
       ads: 'Performance',
       tracking: 'Tracking',
+      labels: 'Labels',
       support: 'Support',
       'support-settings': 'Support Settings',
       prompts: 'Prompts',
@@ -121,6 +123,7 @@ export function App() {
       {section === 'finds' && <FindsPage />}
       {section === 'ads' && <AdsPage route={route.parts} />}
       {section === 'tracking' && <TrackingPage />}
+      {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
       {section === 'support-settings' && <SupportSettings />}
       {section === 'prompts' && <PromptsPage />}
