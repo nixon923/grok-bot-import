@@ -287,6 +287,94 @@ describe('enqueueShopifyPush per-store queue', () => {
   });
 });
 
+// ── GraphQL input assertions ─────────────────────────────────────────────────
+
+describe('pushV2Job GraphQL input shape', () => {
+  let db, dir;
+  before(() => ({ db, dir } = freshDb()));
+  after(() => { cleanup(db, dir); resetStoreQueues(); });
+
+  it('sends productSet with status DRAFT, descriptionHtml, seo.title, official category GID, no tags', async () => {
+    insertJob(db, {
+      id: 'ij_gql1',
+      payload: {
+        offer_id: 'off_gql1',
+        copy: { title: 'GQL Product', seo_title: 'GQL SEO Title', brand_name: 'Lumae', description_html: '<p>desc</p>' },
+        stage1: { category: 'women-dresses', keyword_phrase: 'Women Dress', variants: [{ color: 'Black', size: 'S', sku_id: 'sku1' }] },
+        generated_images: [],
+      },
+    });
+
+    let capturedInput = null;
+    let capturedQuery = null;
+
+    const captureFetch = async (url, init) => {
+      const body = typeof init?.body === 'string' ? init.body : '';
+      const parsed = JSON.parse(body);
+
+      // Idempotency check: return no existing product
+      if (parsed.query && (parsed.query.includes('metafield') || parsed.query.includes('products'))) {
+        // Distinguish idempotency search from productSet
+        if (!parsed.query.includes('productSet')) {
+          return {
+            ok: true,
+            text: async () => JSON.stringify({ data: { products: { nodes: [] } } }),
+          };
+        }
+      }
+
+      // productSet call — capture the input
+      if (parsed.query && parsed.query.includes('productSet')) {
+        capturedQuery = parsed.query;
+        capturedInput = parsed.variables?.input;
+        return {
+          ok: true,
+          text: async () => JSON.stringify({
+            data: {
+              productSet: {
+                product: {
+                  id: 'gid://shopify/Product/777',
+                  handle: 'gql-product',
+                  variants: { nodes: [{ id: 'gid://shopify/ProductVariant/1', sku: 'off_gql1-sku1' }] },
+                  media: { nodes: [] },
+                  seo: { title: 'GQL SEO Title' },
+                  category: { id: 'gid://shopify/TaxonomyCategory/aa-1-4' },
+                  status: 'DRAFT',
+                  metafields: { nodes: [] },
+                },
+                productSetUserErrors: [],
+              },
+            },
+          }),
+        };
+      }
+
+      return { ok: true, text: async () => JSON.stringify({ data: {} }) };
+    };
+
+    const storeRow = {
+      slug: 'adler-house',
+      shopify_domain: 'adler-house.myshopify.com',
+      access_token: 'shpat_test_token',
+    };
+
+    await pushV2Job(db, 'ij_gql1', storeRow, { mock: false, fetchImpl: captureFetch });
+
+    assert.ok(capturedInput, 'productSet input should have been captured');
+    assert.equal(capturedInput.status, 'DRAFT', 'status must be DRAFT');
+    assert.ok('descriptionHtml' in capturedInput, 'must use descriptionHtml not bodyHtml');
+    assert.ok(!('bodyHtml' in capturedInput), 'must NOT use bodyHtml');
+    assert.ok(!('tags' in capturedInput), 'must NOT send tags');
+    assert.ok(capturedInput.seo?.title, 'seo.title must be set');
+    assert.ok(capturedInput.category, 'category must be set');
+    // Official GID format: gid://shopify/TaxonomyCategory/<shortcode>
+    assert.match(capturedInput.category, /^gid:\/\/shopify\/TaxonomyCategory\/(aa-|lb-|jl|hg-)/, 'category must be official Shopify taxonomy GID');
+    // productSet mutation (not deprecated productCreate with ProductInput)
+    assert.ok(capturedQuery.includes('productSet'), 'must use productSet mutation');
+    assert.ok(!capturedQuery.includes('ProductInput'), 'must NOT use deprecated ProductInput');
+  });
+});
+
 // ── Idempotency (mock via fetch) ─────────────────────────────────────────────
 
 describe('pushV2Job idempotency check', () => {

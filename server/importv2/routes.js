@@ -156,6 +156,30 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ approved, pushing });
   });
 
+  router.post('/v2/retry/:id', (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    if (job.lane !== 'failed') return res.status(400).json({ error: 'Job is not in failed state' });
+
+    const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const stamp = new Date().toISOString();
+
+    db.prepare("UPDATE intake_jobs SET lane = 'pushing', shopify_push_error = '', updated_at = ? WHERE id = ?").run(stamp, job.id);
+
+    enqueueShopifyPush(db, job.id, storeRow, {
+      mock: isMock,
+      dataDir: resolvedDataDir,
+      vertex: isMock ? null : vertex,
+      geminiPool: isMock ? null : geminiPool,
+      kiePool: isMock ? null : kiePool,
+    }).catch((err) => {
+      console.error(`[routes] retry error for ${job.id}:`, err.message);
+    });
+
+    res.json({ retrying: true, id: job.id });
+  });
+
   // ---- Regen routes ----
 
   router.post('/v2/regen/:id/field', async (req, res) => {
