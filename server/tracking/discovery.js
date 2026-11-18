@@ -3,13 +3,10 @@
 // No uploads, no writes to Google Ads.
 import { getStore } from '../db.js';
 import { searchGaql, composioTransport } from '../ads/composio.js';
-import { getAccount } from '../ads/sync.js';
 import { makeGraphql } from '../ads/shopify.js';
 import { listGoogleAdsTools, ALLOW_LIST } from './composio.js';
 import { parseClickIds, isOnlineStoreOrder } from './capture.js';
-
-const TRACKING_API_VERSION = '2024-10';
-const REQUIRED_SCOPES = ['read_orders', 'write_orders'];
+import { REQUIRED_SCOPES } from './webhooks.js';
 
 function item(id, label, state, detail = '') {
   return { id, label, state, detail };
@@ -22,7 +19,14 @@ const CONVERSION_ACTIONS_GAQL =
   + 'conversion_action.status, conversion_action.type '
   + "FROM conversion_action WHERE conversion_action.status != 'REMOVED'";
 
-// Order sample query — tries customerJourneySummary. If access is denied we retry without it.
+// GAQL: Google-attributed conversions for the server-side action in last 7 days.
+const GOOGLE_ATTRIBUTED_GAQL =
+  "SELECT metrics.conversions, metrics.conversions_value "
+  + "FROM conversion_action "
+  + "WHERE conversion_action.name = 'Purchase (Server)' "
+  + "AND segments.date DURING LAST_7_DAYS";
+
+// Order sample query — uses corrected Admin GraphQL field set (no landingSite, noteAttributes, financialStatus, channelInformation).
 const ORDER_SAMPLE_QUERY = `
 query OrderJourneySample($cursor: String, $filter: String!) {
   orders(first: 50, after: $cursor, query: $filter) {
@@ -32,13 +36,14 @@ query OrderJourneySample($cursor: String, $filter: String!) {
       processedAt
       test
       cancelledAt
-      financialStatus
+      displayFinancialStatus
       currencyCode
+      taxesIncluded
+      customerAcceptsMarketing
+      sourceName
+      app { name }
       currentSubtotalPriceSet { shopMoney { amount currencyCode } }
-      sourceIdentifier
-      landingSite
-      channelInformation { channelDefinition { channelName } }
-      noteAttributes { name value }
+      customAttributes { key value }
       customerJourneySummary {
         firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
         lastVisit { landingPage occurredAt utmParameters { source medium campaign } }
@@ -57,12 +62,14 @@ query OrderSampleNoJourney($cursor: String, $filter: String!) {
       processedAt
       test
       cancelledAt
-      financialStatus
+      displayFinancialStatus
       currencyCode
-      sourceIdentifier
-      landingSite
-      channelInformation { channelDefinition { channelName } }
-      noteAttributes { name value }
+      taxesIncluded
+      customerAcceptsMarketing
+      sourceName
+      app { name }
+      currentSubtotalPriceSet { shopMoney { amount currencyCode } }
+      customAttributes { key value }
     }
   }
 }`;
@@ -82,24 +89,36 @@ async function checkComposioTools(fetchImpl) {
 
   const uploadFound = tools.some((t) => t === 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS');
   const adjustFound = tools.some((t) => t === 'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS');
-  const createFound = tools.some((t) => t === 'GOOGLEADS_CREATE_CONVERSION_ACTION');
+  const mutateFound = tools.some((t) => t === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS');
+  const dataManagerFound = tools.some((t) => t === 'GOOGLEADS_INGEST_CONVERSION_EVENTS');
   const googleadsCount = tools.filter((t) => t.startsWith('GOOGLEADS_')).length;
 
   const parts = [`${googleadsCount} GOOGLEADS tools found`];
-  if (!uploadFound) parts.push('⚠ GOOGLEADS_UPLOAD_CLICK_CONVERSIONS not listed — may need a Composio upgrade or different connection scope');
+
+  let uploadPathDetail;
+  if (uploadFound) {
+    uploadPathDetail = 'click upload path available';
+  } else if (dataManagerFound) {
+    uploadPathDetail = 'Data Manager path available (Enhanced Conversions)';
+  } else {
+    uploadPathDetail = '⚠ no upload path found in this Composio connection — contact Composio support; click upload may be an allow-listed integration';
+  }
+  parts.push(uploadPathDetail);
+
   if (!adjustFound) parts.push('⚠ GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS not listed — refund adjustments will fall back to direct API (needs developer token)');
-  if (!createFound) parts.push('ℹ GOOGLEADS_CREATE_CONVERSION_ACTION not listed — conversion action creation may be unavailable via Composio');
+  if (!mutateFound) parts.push('ℹ GOOGLEADS_MUTATE_CONVERSION_ACTIONS not listed — conversion action creation may be unavailable via Composio');
 
   return {
     id: 'composio_tools',
     label: 'Composio Google Ads tools',
-    state: uploadFound ? 'ok' : 'warn',
+    state: uploadFound ? 'ok' : (dataManagerFound ? 'warn' : 'warn'),
     detail: parts.join(' · '),
     upload_tool: 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS',
     upload_tool_found: uploadFound,
+    data_manager_found: dataManagerFound,
     adjust_tool: 'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS',
     adjust_tool_found: adjustFound,
-    create_tool_found: createFound,
+    mutate_tool_found: mutateFound,
     all_tools: tools,
   };
 }
@@ -159,7 +178,7 @@ async function checkShopifyScopes(store) {
     label: 'Shopify API scopes',
     state: missing.length ? 'warn' : 'ok',
     detail: [
-      missing.length ? `Missing: ${missing.join(', ')}` : 'read_orders ✓ write_orders ✓',
+      missing.length ? `Missing: ${missing.join(', ')}` : 'read_orders ✓',
       hasProtected ? 'protected_customer_data ✓' : '⚠ protected_customer_data not granted — customerJourneySummary and hashed user identifiers may be unavailable',
     ].join(' · '),
     granted,
@@ -251,19 +270,19 @@ function captureClickIds(order) {
     const hit = parseClickIds(visit.landingPage);
     if (hit) return { click_id: hit.id, click_source: 'journey' };
   }
-  // note attrs
+  // customAttributes (key/value shape)
+  const attrs = order?.customAttributes || order?.noteAttributes || [];
   for (const type of ['gclid', 'gbraid', 'wbraid']) {
-    const attr = (order?.noteAttributes || []).find((a) => a.name === `_${type}`);
+    const attr = attrs.find((a) => (a.key || a.name) === `_${type}`);
     if (attr?.value?.trim()) return { click_id: attr.value.trim(), click_source: 'cart_attr' };
   }
-  // landing_site
+  // landing_site legacy
   const hit = parseClickIds(order?.landingSite);
   if (hit) return { click_id: hit.id, click_source: 'landing_site' };
   return { click_id: '', click_source: '' };
 }
 
 function checkAdlerBayCustomerId(db) {
-  const { getAccount: _get } = /** @type {any} */ ({ getAccount: (d, s) => d.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(s, 'google') });
   const account = db.prepare('SELECT customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?').get('adler-bay', 'google');
   const configured = Boolean(account?.customer_id?.trim());
   return {
@@ -276,6 +295,31 @@ function checkAdlerBayCustomerId(db) {
     customer_id: account?.customer_id || '',
     configured,
   };
+}
+
+// Check Google-attributed conversions for the server-side action in the last 7 days.
+export async function checkGoogleAttributed(account, fetchImpl) {
+  if (!account?.customer_id) {
+    return item('google_attributed', 'Google-attributed conversions', 'warn', 'No Google Ads customer ID configured.');
+  }
+  try {
+    const rows = await searchGaql(GOOGLE_ATTRIBUTED_GAQL, account, fetchImpl);
+    const total = rows.reduce((sum, row) => {
+      const m = row?.metrics || row?.Metrics || {};
+      return sum + parseFloat(m.conversions || m.Conversions || 0);
+    }, 0);
+    return {
+      id: 'google_attributed',
+      label: 'Google-attributed conversions (last 7d)',
+      state: total > 0 ? 'ok' : 'warn',
+      detail: total > 0
+        ? `${total} conversions attributed in the last 7 days`
+        : '0 (action not yet created or no data)',
+      conversions: total,
+    };
+  } catch (err) {
+    return item('google_attributed', 'Google-attributed conversions (last 7d)', 'warn', String(err?.message || err));
+  }
 }
 
 // Run all Phase 0 checks for one store.
@@ -309,6 +353,9 @@ export async function runDiscovery(db, slug, { fetchImpl } = {}) {
 
   // 5. Adler Bay customer ID (always check, relevant for both stores)
   checks.push(checkAdlerBayCustomerId(db));
+
+  // 6. Google-attributed conversions (last 7 days)
+  checks.push(await checkGoogleAttributed(account, doFetch));
 
   const report = {
     slug,

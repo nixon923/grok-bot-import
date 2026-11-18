@@ -38,6 +38,10 @@ export function TrackingPage() {
   const [registerResult, setRegisterResult] = useState(null);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
+  // Create conversion action state
+  const [createConfirm, setCreateConfirm] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createResult, setCreateResult] = useState(null);
 
   function showToast(msg) {
     setToast(msg);
@@ -76,6 +80,7 @@ export function TrackingPage() {
 
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
+    setCreateResult(null); setCreateConfirm('');
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -110,7 +115,6 @@ export function TrackingPage() {
   async function toggleFlag(flag) {
     const current = config?.[flag];
     const patch = { [flag]: !current };
-    // kill_switch needs a typed confirm
     if (flag === 'live' && !current) {
       if (!confirm(`Enable live uploads for ${store}? Conversions will be sent to Google Ads.`)) return;
     }
@@ -138,7 +142,25 @@ export function TrackingPage() {
     }
   }
 
+  async function createConversionAction() {
+    setCreating(true);
+    setError('');
+    try {
+      const body = await api(`/api/tracking/create-conversion-action/${store}`, {
+        method: 'POST', body: { confirm: createConfirm.trim() },
+      });
+      setCreateResult(body);
+      loadConfig();
+      showToast('Conversion action created.');
+    } catch (err) {
+      setError(err.message || 'Failed to create conversion action.');
+    } finally {
+      setCreating(false);
+    }
+  }
+
   const liveMode = Boolean(config?.live && !config?.kill_switch);
+  const canCreate = createConfirm.trim() === 'Purchase (Server)';
 
   return (
     <div className="page tracking-page" style={{ maxWidth: 900, margin: '0 auto', padding: '24px 16px' }}>
@@ -198,16 +220,13 @@ export function TrackingPage() {
         </div>
       )}
 
-      {/* Tabs */}
-      <div style={{ display: 'flex', gap: 4, borderBottom: '1px solid #30363d', marginBottom: 20 }}>
+      {/* Tabs — neutral pill style consistent with the rest of the app */}
+      <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
         {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log']].map(([id, label]) => (
           <button
             key={id}
+            className={tab === id ? 'btn btn-sm active' : 'btn btn-sm'}
             onClick={() => setTab(id)}
-            style={{
-              background: 'none', border: 'none', borderBottom: tab === id ? '2px solid #58a6ff' : '2px solid transparent',
-              color: tab === id ? '#e6edf3' : '#8b949e', padding: '8px 14px', cursor: 'pointer', fontSize: 13,
-            }}
           >
             {label}
           </button>
@@ -337,6 +356,44 @@ export function TrackingPage() {
             ))}
           </div>
 
+          {/* Create conversion action panel */}
+          <div style={{ marginTop: 24, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '16px' }}>
+            <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 6 }}>Create conversion action</div>
+            {config.conversion_action_created_at ? (
+              <div style={{ fontSize: 12, color: '#3fb950' }}>
+                Created {new Date(config.conversion_action_created_at).toLocaleString()}
+                {config.conversion_action_id && <span style={{ color: '#8b949e' }}> · ID: {config.conversion_action_id}</span>}
+              </div>
+            ) : (
+              <>
+                <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 10 }}>
+                  Creates a secondary PURCHASE action named "Purchase (Server)" via Composio. One-time only. Type the name to confirm.
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    className="input"
+                    value={createConfirm}
+                    onChange={(e) => setCreateConfirm(e.target.value)}
+                    placeholder='Type "Purchase (Server)" to confirm'
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    className="btn btn-primary"
+                    onClick={createConversionAction}
+                    disabled={!canCreate || creating}
+                  >
+                    {creating ? 'Creating…' : 'Create'}
+                  </button>
+                </div>
+                {createResult && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: '#3fb950' }}>
+                    Created · Action ID: {createResult.conversion_action_id || '(see discovery)'}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
           <div style={{ marginTop: 24 }}>
             <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 8 }}>Register Shopify Webhooks</div>
             <div style={{ display: 'flex', gap: 8 }}>
@@ -374,6 +431,7 @@ export function TrackingPage() {
                   <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Type</th>
                   <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Value</th>
                   <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Click ID</th>
+                  <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Consent</th>
                   <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Status</th>
                   <th style={{ textAlign: 'left', padding: '4px 8px 4px 0' }}>Error</th>
                 </tr>
@@ -389,6 +447,9 @@ export function TrackingPage() {
                     <td style={{ padding: '5px 8px 5px 0' }}>{row.currency} {Number(row.value).toFixed(2)}</td>
                     <td style={{ padding: '5px 8px 5px 0', color: row.click_id_type ? '#e6edf3' : '#484f58' }}>
                       {row.click_id_type ? `${row.click_id_type} · ${row.click_source}` : '—'}
+                    </td>
+                    <td style={{ padding: '5px 8px 5px 0', color: '#8b949e', fontSize: 11 }}>
+                      {row.consent_ad_user_data !== 'UNSPECIFIED' ? row.consent_ad_user_data : '—'}
                     </td>
                     <td style={{ padding: '5px 8px 5px 0' }}><StatusBadge status={row.status} /></td>
                     <td style={{ padding: '5px 8px 5px 0', color: '#f85149', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

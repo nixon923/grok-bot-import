@@ -1,11 +1,13 @@
-// REST routes for server-side tracking. Mount with mountTracking(api, db).
-// Webhook endpoints require raw body access (see app.js rawBody middleware).
+// REST routes for server-side tracking.
+// mountTracking(api, db) — admin routes (require auth, mounted under /api).
+// mountTrackingWebhooks(app, db) — raw app routes (no admin auth, webhooks + pixel).
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { getStore } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore } from './webhooks.js';
-import { getTrackingConfig, runQueue, queueStats } from './queue.js';
-import { ALLOW_LIST } from './composio.js';
+import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
+import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 
 function asyncRoute(fn) {
   return (req, res, next) => {
@@ -39,6 +41,7 @@ function publicConfig(row) {
     store_slug: row.store_slug,
     ads_customer_id: row.ads_customer_id || '',
     conversion_action_id: row.conversion_action_id || '',
+    conversion_action_created_at: row.conversion_action_created_at || '',
     value_mode: row.value_mode || 'net_sales',
     enabled: Boolean(row.enabled),
     live: Boolean(row.live),
@@ -48,10 +51,149 @@ function publicConfig(row) {
   };
 }
 
-// Return slug→store for HMAC lookup (needs client_secret or access_token for HMAC).
-function storeByDomain(db, domain) {
-  return db.prepare(`SELECT * FROM stores WHERE shopify_domain = ?`).get(String(domain || '').trim()) || null;
+// In-memory rate limiter for pixel endpoint: (slug_ip) -> { count, resetAt }.
+const pixelRateMap = new Map();
+function pixelRateLimit(key) {
+  const now = Date.now();
+  let entry = pixelRateMap.get(key);
+  if (!entry || entry.resetAt < now) {
+    entry = { count: 0, resetAt: now + 60_000 };
+    pixelRateMap.set(key, entry);
+  }
+  entry.count += 1;
+  return entry.count <= 20;
 }
+
+// ── Webhook handlers (shared by mountTrackingWebhooks) ────────────────────────
+
+function makeWebhookHandler(db, topic) {
+  return asyncRoute(async (req, res) => {
+    const shopDomain = req.headers['x-shopify-shop-domain'] || '';
+    const webhookId = req.headers['x-shopify-webhook-id'] || '';
+    const hmacHeader = req.headers['x-shopify-hmac-sha256'] || '';
+
+    // Find store by domain.
+    const store = shopDomain ? db.prepare('SELECT * FROM stores WHERE shopify_domain = ?').get(shopDomain) : null;
+    if (!store) return res.status(200).send('ok'); // 200 to stop Shopify retries for unknown shops
+
+    // HMAC verification — always required. Reject if header missing or secret not set.
+    const { decryptAppSecret } = await import('../crypto.js');
+    const clientSecret = decryptAppSecret(store.shopify_client_secret_enc || '');
+
+    if (!hmacHeader) {
+      return res.status(401).json({ error: 'Missing X-Shopify-Hmac-SHA256 header.' });
+    }
+    if (!clientSecret) {
+      return res.status(401).json({ error: 'Store client secret is not configured.' });
+    }
+
+    const rawBody = req.rawBody || req.body;
+    if (!verifyHmac(rawBody, hmacHeader, clientSecret)) {
+      return res.status(401).json({ error: 'HMAC verification failed.' });
+    }
+
+    // Parse body.
+    let payload;
+    try {
+      payload = typeof rawBody === 'string' ? JSON.parse(rawBody)
+        : Buffer.isBuffer(rawBody) ? JSON.parse(rawBody.toString('utf8'))
+        : rawBody;
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON payload.' });
+    }
+
+    // Always respond 200 fast — process async.
+    res.status(200).send('ok');
+
+    // Dedup + process.
+    const orderId = String(payload?.id || '');
+    const webhookRow = recordWebhook(db, store.slug, topic, webhookId, orderId);
+    if (!webhookRow) return; // duplicate
+
+    try {
+      if (topic === 'orders/paid') {
+        await processOrderPaid(db, store, payload, webhookRow.id);
+      } else if (topic === 'refunds/create') {
+        const order = { id: payload.order_id };
+        await processRefund(db, store, order, payload, webhookRow.id);
+      } else if (topic === 'orders/cancelled') {
+        await processOrderCancelled(db, store, payload, webhookRow.id);
+      }
+    } catch (err) {
+      console.error(`[tracking] webhook ${topic} error for ${store.slug}/${orderId}:`, err?.message || err);
+    }
+  });
+}
+
+// ── mountTrackingWebhooks: raw app routes (no admin auth) ────────────────────
+// Called BEFORE the admin middleware in createApp.
+
+export function mountTrackingWebhooks(app, db) {
+  // Shopify webhook receivers — HMAC required.
+  app.post('/webhooks/tracking/orders_paid', makeWebhookHandler(db, 'orders/paid'));
+  app.post('/webhooks/tracking/refunds_create', makeWebhookHandler(db, 'refunds/create'));
+  app.post('/webhooks/tracking/orders_cancelled', makeWebhookHandler(db, 'orders/cancelled'));
+
+  // Pixel event intake (Phase 2).
+  // Requires X-Pixel-Token header matching the per-store pixel_key.
+  // CORS locked to store's Shopify domain + checkout.shopify.com.
+  // Rate limited: 20 req / 60s per (store_slug, ip).
+  app.post('/tracking/pixel', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
+    const body = req.body || {};
+    const slug = body.store_slug;
+    const orderId = String(body.order_id || '').replace(/\D/g, '');
+    if (!slug || !orderId) return res.status(400).json({ error: 'store_slug and order_id are required.' });
+
+    // Rate limit
+    const clientIp = req.ip || req.socket?.remoteAddress || '';
+    if (!pixelRateLimit(`${slug}:${clientIp}`)) {
+      return res.status(429).json({ error: 'Rate limit exceeded. Max 20 requests per 60 seconds.' });
+    }
+
+    // Per-store pixel key verification.
+    const cfg = db.prepare('SELECT pixel_key, shopify_domain FROM tracking_config WHERE store_slug = ?').get(slug)
+      || db.prepare('SELECT shopify_domain FROM stores WHERE slug = ?').get(slug);
+    const pixelToken = req.headers['x-pixel-token'] || '';
+    const storedKey = cfg?.pixel_key || '';
+
+    if (!pixelToken || !storedKey || pixelToken !== storedKey) {
+      return res.status(401).json({ error: 'Missing or invalid X-Pixel-Token.' });
+    }
+
+    // CORS check: allow only https://<shopify_domain> and https://checkout.shopify.com
+    const origin = req.headers.origin || '';
+    const storeDomain = cfg?.shopify_domain || '';
+    const allowedOrigins = new Set([
+      storeDomain ? `https://${storeDomain}` : null,
+      'https://checkout.shopify.com',
+    ].filter(Boolean));
+    if (origin && !allowedOrigins.has(origin)) {
+      res.set('Access-Control-Allow-Origin', [...allowedOrigins][0] || '');
+      return res.status(403).json({ error: 'CORS: origin not allowed.' });
+    }
+    if (origin) res.set('Access-Control-Allow-Origin', origin);
+
+    const now = new Date().toISOString();
+    try {
+      db.prepare(
+        `INSERT OR REPLACE INTO tracking_pixel_events
+           (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, joined_at)
+         VALUES (?, ?, ?, ?, ?, ?, '')`,
+      ).run(
+        slug, orderId,
+        JSON.stringify(body.click_ids || {}),
+        body.hashed_email || '',
+        body.hashed_phone || '',
+        now,
+      );
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  }));
+}
+
+// ── mountTracking: admin routes (under /api) ──────────────────────────────────
 
 export function mountTracking(api, db) {
   // ── Config ────────────────────────────────────────────────────────────────
@@ -94,14 +236,12 @@ export function mountTracking(api, db) {
 
   // ── Discovery ─────────────────────────────────────────────────────────────
 
-  // GET returns cached report (fast).
   api.get('/tracking/discovery/:slug', (req, res) => {
     const cached = getCachedDiscovery(db, req.params.slug);
     if (!cached) return res.status(404).json({ error: 'No discovery report yet. POST to run one.' });
     res.json(cached);
   });
 
-  // POST runs a fresh discovery (may take 10–30s).
   api.post('/tracking/discovery/:slug', asyncRoute(async (req, res) => {
     const slug = req.params.slug;
     const store = getStore(db, slug);
@@ -110,7 +250,7 @@ export function mountTracking(api, db) {
     res.json(report);
   }));
 
-  // ── Stats / queue log ─────────────────────────────────────────────────────
+  // ── Stats / queue log / alerts ────────────────────────────────────────────
 
   api.get('/tracking/stats/:slug', (req, res) => {
     const store = getStore(db, req.params.slug);
@@ -118,17 +258,32 @@ export function mountTracking(api, db) {
     res.json(queueStats(db, req.params.slug));
   });
 
+  api.get('/tracking/alerts/:slug', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json({ alerts: computeAlerts(db, req.params.slug) });
+  });
+
   api.get('/tracking/log/:slug', (req, res) => {
     const slug = req.params.slug;
     const limit = Math.min(200, parseInt(req.query.limit, 10) || 50);
     const offset = parseInt(req.query.offset, 10) || 0;
     const rows = db.prepare(
-      `SELECT id, order_id, order_name, event_type, click_id_type, click_source,
-              conversion_time, value, currency, status, retries, error, created_at, updated_at
+      `SELECT id, order_id, order_name, event_type, refund_id, click_id_type, click_source,
+              conversion_time, value, currency, status, retries, error,
+              consent_ad_user_data, consent_ad_personalization, user_data_hash_json,
+              created_at, updated_at
        FROM tracking_upload_queue WHERE store_slug = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
     ).all(slug, limit, offset);
+
+    // Add payload_hash (SHA-256 of user_data_hash_json — no raw PII).
+    const enriched = rows.map((row) => ({
+      ...row,
+      payload_hash: createHash('sha256').update(row.user_data_hash_json || '{}').digest('hex'),
+    }));
+
     const total = db.prepare(`SELECT COUNT(*) AS n FROM tracking_upload_queue WHERE store_slug = ?`).get(slug)?.n || 0;
-    res.json({ rows, total, limit, offset });
+    res.json({ rows: enriched, total, limit, offset });
   });
 
   // ── Run queue manually (for testing / backfill) ───────────────────────────
@@ -155,90 +310,65 @@ export function mountTracking(api, db) {
     res.json(result);
   }));
 
-  // ── Pixel event intake (Phase 2 — table ready, endpoint live) ─────────────
+  // ── Create conversion action (one-time, typed confirm required) ───────────
 
-  api.post('/tracking/pixel', express.json({ limit: '64kb' }), (req, res) => {
-    const body = req.body || {};
-    const slug = body.store_slug;
-    const orderId = String(body.order_id || '').replace(/\D/g, '');
-    if (!slug || !orderId) return res.status(400).json({ error: 'store_slug and order_id are required.' });
+  api.post('/tracking/create-conversion-action/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const confirmName = String(req.body?.confirm || '');
+    if (confirmName !== 'Purchase (Server)') {
+      return res.status(400).json({ error: 'Body must include { confirm: "Purchase (Server)" }.' });
+    }
+
+    // Guard: only create once.
+    const cfg = getConfig(db, slug);
+    if (cfg?.conversion_action_created_at) {
+      return res.status(409).json({
+        error: 'Conversion action already created.',
+        conversion_action_id: cfg.conversion_action_id,
+        created_at: cfg.conversion_action_created_at,
+      });
+    }
+
+    const adsAccount = db.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
+    const customerId = cfg?.ads_customer_id || adsAccount.customer_id || '';
+    if (!customerId) {
+      return res.status(400).json({ error: 'ads_customer_id must be set before creating a conversion action.' });
+    }
+
+    const composioConfig = {
+      composio_connected_account_id: adsAccount.composio_connected_account_id || '',
+      composio_user_id: adsAccount.composio_user_id || '',
+    };
+
+    let result;
+    try {
+      const args = buildMutateConversionActionArgs(customerId, confirmName);
+      result = await executeTracking('GOOGLEADS_MUTATE_CONVERSION_ACTIONS', args, composioConfig);
+    } catch (err) {
+      return res.status(500).json({ error: String(err?.message || err), code: err?.code || '' });
+    }
+
+    // Extract action ID from result (shape varies).
+    const actionId = result?.results?.[0]?.conversionAction?.id
+      || result?.results?.[0]?.conversion_action?.id
+      || result?.conversion_action_id
+      || result?.id
+      || '';
 
     const now = new Date().toISOString();
-    try {
-      db.prepare(
-        `INSERT OR REPLACE INTO tracking_pixel_events
-           (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, joined_at)
-         VALUES (?, ?, ?, ?, ?, ?, '')`,
-      ).run(
-        slug, orderId,
-        JSON.stringify(body.click_ids || {}),
-        body.hashed_email || '',
-        body.hashed_phone || '',
-        now,
-      );
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: String(err?.message || err) });
-    }
-  });
-
-  // ── Shopify webhook receivers ─────────────────────────────────────────────
-  // These use req.rawBody set by the verify middleware in app.js.
-
-  function webhookHandler(topic) {
-    return asyncRoute(async (req, res) => {
-      const shopDomain = req.headers['x-shopify-shop-domain'] || '';
-      const webhookId = req.headers['x-shopify-webhook-id'] || '';
-      const hmacHeader = req.headers['x-shopify-hmac-sha256'] || '';
-
-      // Find store by domain.
-      const store = shopDomain ? db.prepare('SELECT * FROM stores WHERE shopify_domain = ?').get(shopDomain) : null;
-      if (!store) return res.status(200).send('ok'); // 200 to stop Shopify retries for unknown shops
-
-      // HMAC verification using the store's client_secret.
-      const { decryptAppSecret } = await import('../crypto.js');
-      const clientSecret = decryptAppSecret(store.shopify_client_secret_enc || '');
-      const rawBody = req.rawBody || req.body;
-      if (hmacHeader && clientSecret) {
-        if (!verifyHmac(rawBody, hmacHeader, clientSecret)) {
-          return res.status(401).json({ error: 'HMAC verification failed.' });
-        }
-      }
-
-      // Parse body.
-      let payload;
-      try {
-        payload = typeof rawBody === 'string' ? JSON.parse(rawBody)
-          : Buffer.isBuffer(rawBody) ? JSON.parse(rawBody.toString('utf8'))
-          : rawBody;
-      } catch {
-        return res.status(400).json({ error: 'Invalid JSON payload.' });
-      }
-
-      // Always respond 200 fast — process async.
-      res.status(200).send('ok');
-
-      // Dedup + process.
-      const orderId = String(payload?.id || '');
-      const webhookRow = recordWebhook(db, store.slug, topic, webhookId, orderId);
-      if (!webhookRow) return; // duplicate
-
-      try {
-        if (topic === 'orders/paid') {
-          await processOrderPaid(db, store, payload, webhookRow.id);
-        } else if (topic === 'refunds/create') {
-          const order = { id: payload.order_id };
-          await processRefund(db, store, order, payload, webhookRow.id);
-        } else if (topic === 'orders/cancelled') {
-          await processOrderCancelled(db, store, payload, webhookRow.id);
-        }
-      } catch (err) {
-        console.error(`[tracking] webhook ${topic} error for ${store.slug}/${orderId}:`, err?.message || err);
-      }
+    upsertConfig(db, slug, {
+      conversion_action_id: String(actionId),
+      conversion_action_created_at: now,
     });
-  }
 
-  api.post('/webhooks/tracking/orders_paid', webhookHandler('orders/paid'));
-  api.post('/webhooks/tracking/refunds_create', webhookHandler('refunds/create'));
-  api.post('/webhooks/tracking/orders_cancelled', webhookHandler('orders/cancelled'));
+    res.json({
+      ok: true,
+      conversion_action_id: String(actionId),
+      created_at: now,
+      raw: result,
+    });
+  }));
 }

@@ -47,6 +47,7 @@ export function App() {
       finds: 'Finds',
       mine: 'My Feeds',
       ads: 'Performance',
+      tracking: 'Tracking',
       support: 'Support',
       'support-settings': 'Support Settings',
       prompts: 'Prompts',

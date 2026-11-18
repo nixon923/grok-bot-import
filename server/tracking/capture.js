@@ -24,9 +24,9 @@ export function parseClickIds(url) {
   return null;
 }
 
-// Extract the best click ID from an order's journey, note_attributes, and landing_site.
+// Extract the best click ID from an order's journey, customAttributes, and sourceName.
 // Returns { click_id_type, click_id, click_source, utm_source, utm_medium, utm_campaign }.
-// Priority: customerJourneySummary > noteAttributes > landingSite.
+// Priority: customerJourneySummary > customAttributes > sourceName.
 export function captureFromOrder(order) {
   const result = {
     click_id_type: '',
@@ -54,22 +54,22 @@ export function captureFromOrder(order) {
     }
   }
 
-  // 2. noteAttributes written by the cart snippet (Phase 2 theme snippet)
-  const attrs = order?.noteAttributes || [];
+  // 2. customAttributes written by the cart snippet (Phase 2 theme snippet)
+  const attrs = order?.customAttributes || order?.noteAttributes || [];
   for (const type of CLICK_ID_PARAMS) {
-    const attr = attrs.find((a) => a.name === `_${type}`);
+    const attr = attrs.find((a) => (a.key || a.name) === `_${type}`);
     if (attr?.value?.trim()) {
       result.click_id_type = type;
       result.click_id = attr.value.trim();
       result.click_source = 'cart_attr';
-      result.utm_source = attrs.find((a) => a.name === '_utm_source')?.value || '';
-      result.utm_medium = attrs.find((a) => a.name === '_utm_medium')?.value || '';
-      result.utm_campaign = attrs.find((a) => a.name === '_utm_campaign')?.value || '';
+      result.utm_source = attrs.find((a) => (a.key || a.name) === '_utm_source')?.value || '';
+      result.utm_medium = attrs.find((a) => (a.key || a.name) === '_utm_medium')?.value || '';
+      result.utm_campaign = attrs.find((a) => (a.key || a.name) === '_utm_campaign')?.value || '';
       return result;
     }
   }
 
-  // 3. landingSite URL in the order
+  // 3. landingSite URL in the order (legacy fallback)
   if (order?.landingSite) {
     const hit = parseClickIds(order.landingSite);
     if (hit) {
@@ -95,13 +95,21 @@ export function hashEmail(email) {
 }
 
 // Normalize + hash phone per Google's spec: E.164 format required.
-// We try to detect and normalize common formats.
-export function hashPhone(phone) {
+// Handles UK local format (07xxx -> +447xxx) and international 00xx prefix.
+export function hashPhone(phone, storeCountry = '') {
   if (!phone) return '';
-  let normalized = String(phone).replace(/\s|-|\(|\)/g, '').trim();
-  // Add + if missing but starts with country code digits
-  if (!normalized.startsWith('+')) normalized = `+${normalized}`;
-  return sha256(normalized);
+  let n = String(phone).replace(/[\s\-().]/g, '');
+  // UK: 07xxx -> +447xxx, 0xxx -> +44xxx
+  if (!n.startsWith('+')) {
+    if ((storeCountry === 'GB' || storeCountry === 'UK') && n.startsWith('0')) {
+      n = '+44' + n.slice(1);
+    } else if (n.startsWith('00')) {
+      n = '+' + n.slice(2);
+    } else {
+      n = '+' + n;
+    }
+  }
+  return sha256(n);
 }
 
 // Normalize + hash a name part (first or last): lowercase, trim.
@@ -112,7 +120,8 @@ export function hashName(name) {
 
 // Build user_data_hash_json from order. Returns JSON string (no raw PII stored).
 // consent: { ad_user_data: 'GRANTED'|'DENIED'|'UNSPECIFIED' }
-export function buildUserDataHashes(order, consent) {
+// storeCountry: 'GB' | 'UK' | 'US' etc. for phone E.164 normalization.
+export function buildUserDataHashes(order, consent, storeCountry = '') {
   if (!order) return '{}';
   if (consent?.ad_user_data === 'DENIED') return '{}';
 
@@ -121,7 +130,7 @@ export function buildUserDataHashes(order, consent) {
 
   const hashes = {};
   if (customer.email) hashes.email = hashEmail(customer.email);
-  if (customer.phone) hashes.phone = hashPhone(customer.phone);
+  if (customer.phone) hashes.phone = hashPhone(customer.phone, storeCountry);
   if (customer.firstName) hashes.firstName = hashName(customer.firstName);
   if (customer.lastName) hashes.lastName = hashName(customer.lastName);
   if (addr.country) hashes.country = String(addr.country).toUpperCase().trim();
@@ -132,6 +141,8 @@ export function buildUserDataHashes(order, consent) {
 
 // Determine consent signals for a given order + store market.
 // Adler Bay (UK) defaults to DENIED; Adler House (US) defaults to UNSPECIFIED.
+// For UK/EEA: only grant consent when pixelConsent explicitly sets it.
+// Without pixel consent, always return DENIED for UK/EEA.
 export function resolveConsent(order, market, pixelConsent = null) {
   // Pixel consent (Phase 2) overrides everything — it has explicit browser-side CMP state.
   if (pixelConsent) {
@@ -141,60 +152,73 @@ export function resolveConsent(order, market, pixelConsent = null) {
     };
   }
 
-  // EEA/UK: default deny unless we have positive marketing consent.
+  // EEA/UK: default deny. Pixel consent required for GRANTED; email opt-in alone is NOT enough.
   const isEea = market === 'UK' || market === 'DE' || market === 'EU';
   if (isEea) {
-    const emailState = String(order?.customer?.emailMarketingConsent?.marketingState || '').toUpperCase();
-    const smsState = String(order?.customer?.smsMarketingConsent?.marketingState || '').toUpperCase();
-    const hasConsent = emailState === 'SUBSCRIBED' || smsState === 'SUBSCRIBED';
     return {
-      ad_user_data: hasConsent ? 'GRANTED' : 'DENIED',
-      ad_personalization: hasConsent ? 'GRANTED' : 'DENIED',
+      ad_user_data: 'DENIED',
+      ad_personalization: 'DENIED',
     };
   }
 
   // US: unspecified (Google treats as granted for non-EEA).
-  const buyerAccepts = Boolean(order?.buyerAcceptsMarketing);
   return {
     ad_user_data: 'UNSPECIFIED',
-    ad_personalization: buyerAccepts ? 'UNSPECIFIED' : 'UNSPECIFIED',
+    ad_personalization: 'UNSPECIFIED',
   };
 }
 
-// Net merchandise value for a Shopify order: subtotal after discounts, excl. tax + shipping.
+// Net merchandise value for a Shopify order: subtotal after discounts, excl. tax.
+// When taxesIncluded the subtotal already bakes in tax; we back it out.
 // Returns { value, currency }.
 export function orderNetValue(order) {
-  const amount = order?.currentSubtotalPriceSet?.shopMoney?.amount
+  const subtotal  = parseFloat(order?.currentSubtotalPriceSet?.shopMoney?.amount
     ?? order?.subtotalPriceSet?.shopMoney?.amount
-    ?? '0';
-  const currency = order?.currentSubtotalPriceSet?.shopMoney?.currencyCode
-    ?? order?.currencyCode
-    ?? '';
-  return { value: parseFloat(amount) || 0, currency };
+    ?? 0);
+  const tax       = parseFloat(order?.currentTotalTaxSet?.shopMoney?.amount ?? 0);
+  const taxesIncl = Boolean(order?.taxesIncluded);
+  const value     = taxesIncl ? subtotal - tax : subtotal;
+  const currency  = order?.currentSubtotalPriceSet?.shopMoney?.currencyCode
+                 ?? order?.subtotalPriceSet?.shopMoney?.currencyCode
+                 ?? order?.currencyCode ?? '';
+  return { value: Math.max(0, value), currency };
 }
 
-// Net value after a refund for RESTATEMENT: original net minus refund subtotal.
-export function orderRestatementValue(original, refund) {
-  const refundAmount = refund?.refundLineItems?.nodes?.reduce((sum, line) => {
-    return sum + parseFloat(line?.subtotalSet?.shopMoney?.amount || 0);
-  }, 0) ?? 0;
-  return Math.max(0, original - refundAmount);
+// Restatement value: original net minus sum of all refunds so far (excl. tax + shipping).
+export function orderRestatementValue(order, originalValue) {
+  const refundNodes = order?.refunds?.nodes ?? [];
+  const totalRefunded = refundNodes.reduce((sum, refund) => {
+    const lines = refund?.refundLineItems?.nodes ?? [];
+    const lineSum = lines.reduce((s, line) => {
+      const sub = parseFloat(line?.subtotalSet?.shopMoney?.amount || 0);
+      const tax = parseFloat(line?.totalTaxSet?.shopMoney?.amount  || 0);
+      const taxesIncl = Boolean(order?.taxesIncluded);
+      return s + (taxesIncl ? sub - tax : sub);
+    }, 0);
+    return sum + lineSum;
+  }, 0);
+  return Math.max(0, originalValue - totalRefunded);
 }
 
 // Is this order from the Online Store channel?
+// Online Store: sourceName === 'web' or null/'' AND app is null (not "Shop", "POS", etc.)
 export function isOnlineStoreOrder(order) {
   if (!order) return false;
   if (order.test) return false;
-  if (order.cancelledAt && order.financialStatus !== 'paid') return false;
+  if (order.cancelledAt && order.displayFinancialStatus !== 'PAID') return false;
 
+  // Check channelInformation if present (legacy / REST webhook payload)
   const channelName = String(
     order?.channelInformation?.channelDefinition?.channelName || '',
   ).toLowerCase();
-  const sourceName = String(order?.sourceName || '').toLowerCase();
-
-  // Online Store orders have channelName 'Online Store' or sourceName 'web' / ''
   if (channelName === 'online store') return true;
-  if (channelName && channelName !== 'online store') return false; // POS, Shop app, etc.
-  // Fall back to source_name when channelInformation isn't present
+  if (channelName && channelName !== 'online store') return false;
+
+  // GraphQL Admin API fields
+  const sourceName = String(order?.sourceName || '').toLowerCase();
+  const appName = order?.app?.name ? String(order.app.name).toLowerCase() : null;
+
+  // Online Store: sourceName 'web' or '' AND no app (or app is null)
+  if (appName && appName !== '') return false; // Shop, POS app, etc.
   return sourceName === 'web' || sourceName === '';
 }

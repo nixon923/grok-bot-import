@@ -5,10 +5,11 @@
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
 // Exact slugs permitted for tracking writes + one-time setup.
+// GOOGLEADS_CREATE_CONVERSION_ACTION replaced by GOOGLEADS_MUTATE_CONVERSION_ACTIONS.
 export const ALLOW_LIST = new Set([
   'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS',
   'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS',
-  'GOOGLEADS_CREATE_CONVERSION_ACTION',
+  'GOOGLEADS_MUTATE_CONVERSION_ACTIONS',
 ]);
 
 export function trackingError(message, code = '') {
@@ -53,49 +54,106 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
 
 // Build the ConversionUploadService payload for a queue row.
 // validate_only=true runs the Google validation without writing.
+// Shape: { customer_id, conversions: [...], partial_failure: true }
 export function buildConversionPayload(row, config, validateOnly = false) {
-  const args = {
-    customer_id: String(config.ads_customer_id || ''),
-    conversion_action_id: String(config.conversion_action_id || ''),
-    conversion_date_time: row.conversion_time,  // 'YYYY-MM-DD HH:MM:SS+ZZ:ZZ'
+  const customerId = String(config.ads_customer_id || '');
+  const actionId = String(config.conversion_action_id || '');
+  const conversionAction = `customers/${customerId}/conversionActions/${actionId}`;
+
+  const conversion = {
+    conversion_action: conversionAction,
+    conversion_date_time: row.conversion_time,
     conversion_value: row.value,
     currency_code: row.currency,
     order_id: String(row.order_id),
-    validate_only: validateOnly,
   };
 
-  if (row.click_id_type === 'gclid') args.gclid = row.click_id;
-  else if (row.click_id_type === 'gbraid') args.gbraid = row.click_id;
-  else if (row.click_id_type === 'wbraid') args.wbraid = row.click_id;
+  if (row.click_id_type === 'gclid') conversion.gclid = row.click_id;
+  else if (row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
+  else if (row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
 
   // User data (Enhanced Conversions) — only include when consent allows.
   const hashes = JSON.parse(row.user_data_hash_json || '{}');
   if (Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
-    args.user_identifiers = hashes;
+    conversion.user_identifiers = hashes;
   }
 
-  if (row.consent_ad_user_data !== 'UNSPECIFIED') args.consent_ad_user_data = row.consent_ad_user_data;
-  if (row.consent_ad_personalization !== 'UNSPECIFIED') args.consent_ad_personalization = row.consent_ad_personalization;
+  // Consent object — only include when at least one is not UNSPECIFIED.
+  const consentAdUserData = row.consent_ad_user_data;
+  const consentAdPersonalization = row.consent_ad_personalization;
+  if (consentAdUserData !== 'UNSPECIFIED' || consentAdPersonalization !== 'UNSPECIFIED') {
+    conversion.consent = {};
+    if (consentAdUserData !== 'UNSPECIFIED') conversion.consent.ad_user_data = consentAdUserData;
+    if (consentAdPersonalization !== 'UNSPECIFIED') conversion.consent.ad_personalization = consentAdPersonalization;
+  }
 
-  return args;
+  return {
+    customer_id: customerId,
+    conversions: [conversion],
+    partial_failure: true,
+    validate_only: validateOnly,
+  };
 }
 
 // Build the ConversionAdjustmentUploadService payload.
 // adjustmentType: 'RETRACTION' | 'RESTATEMENT'
 export function buildAdjustmentPayload(row, config, validateOnly = false) {
-  const args = {
-    customer_id: String(config.ads_customer_id || ''),
-    conversion_action_id: String(config.conversion_action_id || ''),
+  const customerId = String(config.ads_customer_id || '');
+  const actionId = String(config.conversion_action_id || '');
+  const conversionAction = `customers/${customerId}/conversionActions/${actionId}`;
+
+  const adjustment = {
+    conversion_action: conversionAction,
     adjustment_type: row.event_type === 'retraction' ? 'RETRACTION' : 'RESTATEMENT',
     order_id: String(row.order_id),
     adjustment_date_time: row.conversion_time,
+  };
+
+  if (row.event_type === 'restatement') {
+    adjustment.restatement_value = row.value;
+    adjustment.restatement_currency_code = row.currency;
+  }
+
+  // Consent object.
+  const consentAdUserData = row.consent_ad_user_data;
+  const consentAdPersonalization = row.consent_ad_personalization;
+  if (consentAdUserData !== 'UNSPECIFIED' || consentAdPersonalization !== 'UNSPECIFIED') {
+    adjustment.consent = {};
+    if (consentAdUserData !== 'UNSPECIFIED') adjustment.consent.ad_user_data = consentAdUserData;
+    if (consentAdPersonalization !== 'UNSPECIFIED') adjustment.consent.ad_personalization = consentAdPersonalization;
+  }
+
+  return {
+    customer_id: customerId,
+    conversion_adjustments: [adjustment],
+    partial_failure: true,
     validate_only: validateOnly,
   };
-  if (row.event_type === 'restatement') {
-    args.restatement_value = row.value;
-    args.restatement_currency_code = row.currency;
+}
+
+// Create a conversion action via GOOGLEADS_MUTATE_CONVERSION_ACTIONS.
+// Allowed only for one specific shape: "Purchase (Server)", PURCHASE, ENABLED, ONE_PER_CLICK, secondary.
+export function buildMutateConversionActionArgs(customerId, confirmName) {
+  if (confirmName !== 'Purchase (Server)') {
+    throw trackingError(
+      'Only "Purchase (Server)" is allowed as the conversion action name. Provide { confirm: "Purchase (Server)" }.',
+      'INVALID_ACTION_NAME',
+    );
   }
-  return args;
+  return {
+    customer_id: String(customerId),
+    operations: [
+      {
+        create: {
+          name: 'Purchase (Server)',
+          category: 'PURCHASE',
+          status: 'ENABLED',
+          counting_type: 'ONE_PER_CLICK',
+          primary_for_goal: false,
+        },
+      },
+    ],
+  };
 }
 
 // List available Google Ads toolkit tools from Composio.

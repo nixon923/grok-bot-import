@@ -1,15 +1,19 @@
 // Tracking schema: Google Ads server-side conversion upload tables.
 // Additive only — new tables, no changes to existing ones.
+import { randomBytes } from 'node:crypto';
+
 export function ensureTrackingSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_config (
       store_slug TEXT PRIMARY KEY,
       ads_customer_id TEXT NOT NULL DEFAULT '',
       conversion_action_id TEXT NOT NULL DEFAULT '',
+      conversion_action_created_at TEXT NOT NULL DEFAULT '',
       value_mode TEXT NOT NULL DEFAULT 'net_sales',
       enabled INTEGER NOT NULL DEFAULT 0,
       live INTEGER NOT NULL DEFAULT 0,
       kill_switch INTEGER NOT NULL DEFAULT 0,
+      pixel_key TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -26,7 +30,8 @@ export function ensureTrackingSchema(db) {
       UNIQUE(store_slug, topic, shopify_webhook_id)
     );
 
-    -- Upload queue. One row per (store, order, event_type).
+    -- Upload queue. One row per (store, order, event_type) for conversions;
+    -- multiple rows per order for refund adjustments (keyed by refund_id).
     -- event_type: conversion | retraction | restatement
     -- status:     no_click_id | queued | validated | uploaded | accepted | rejected | retrying | expired
     CREATE TABLE IF NOT EXISTS tracking_upload_queue (
@@ -35,6 +40,7 @@ export function ensureTrackingSchema(db) {
       order_id TEXT NOT NULL,
       order_name TEXT NOT NULL DEFAULT '',
       event_type TEXT NOT NULL DEFAULT 'conversion',
+      refund_id TEXT NOT NULL DEFAULT '',
       click_id_type TEXT NOT NULL DEFAULT '',
       click_id TEXT NOT NULL DEFAULT '',
       click_source TEXT NOT NULL DEFAULT '',
@@ -52,10 +58,11 @@ export function ensureTrackingSchema(db) {
       webhook_id INTEGER,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      UNIQUE(store_slug, order_id, event_type)
+      UNIQUE(store_slug, order_id, event_type) ON CONFLICT IGNORE
     );
     CREATE INDEX IF NOT EXISTS idx_tracking_queue_status ON tracking_upload_queue(status, next_retry_at);
     CREATE INDEX IF NOT EXISTS idx_tracking_queue_store ON tracking_upload_queue(store_slug, created_at);
+    CREATE INDEX IF NOT EXISTS idx_tracking_queue_refund ON tracking_upload_queue(store_slug, refund_id, event_type);
 
     -- Pixel backup events (Phase 2). Created now so the table exists for joins.
     CREATE TABLE IF NOT EXISTS tracking_pixel_events (
@@ -79,14 +86,35 @@ export function ensureTrackingSchema(db) {
     );
   `);
 
+  // Add new columns to existing tables if they don't exist (migration-safe).
+  const addColumnIfMissing = (table, column, definition) => {
+    try {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    } catch {
+      // Column already exists — ignore.
+    }
+  };
+
+  addColumnIfMissing('tracking_config', 'conversion_action_created_at', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_config', 'pixel_key', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'refund_id', "TEXT NOT NULL DEFAULT ''");
+
   // Seed per-store rows so the UI can show config without an insert dance.
   for (const slug of ['adler-house', 'adler-bay']) {
     const existing = db.prepare('SELECT 1 FROM tracking_config WHERE store_slug = ?').get(slug);
     if (!existing) {
       const now = new Date().toISOString();
+      const pixelKey = randomBytes(32).toString('hex');
       db.prepare(
-        `INSERT INTO tracking_config (store_slug, created_at, updated_at) VALUES (?, ?, ?)`,
-      ).run(slug, now, now);
+        `INSERT INTO tracking_config (store_slug, pixel_key, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+      ).run(slug, pixelKey, now, now);
+    } else {
+      // Ensure pixel_key is set for existing rows.
+      const row = db.prepare('SELECT pixel_key FROM tracking_config WHERE store_slug = ?').get(slug);
+      if (!row?.pixel_key) {
+        db.prepare('UPDATE tracking_config SET pixel_key = ? WHERE store_slug = ?')
+          .run(randomBytes(32).toString('hex'), slug);
+      }
     }
   }
 }

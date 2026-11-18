@@ -8,7 +8,8 @@ const BACKOFF_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 24 * 60 * 60_000,
 const MAX_RETRIES = BACKOFF_MS.length;
 const MAX_AGE_DAYS = 90;
 
-function nextRetryAt(retries) {
+// Exported for testing.
+export function nextRetryAt(retries) {
   const delay = BACKOFF_MS[Math.min(retries, BACKOFF_MS.length - 1)];
   return new Date(Date.now() + delay).toISOString();
 }
@@ -25,6 +26,21 @@ function isExpired(row) {
 
 function adsAccountFor(db, slug) {
   return db.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
+}
+
+// Check partial_failure_error in Composio response data.
+// Returns 'rejected' for permanent errors, 'retrying' for transient, or null if no error.
+function checkPartialFailure(data) {
+  if (!data) return null;
+  const pfe = data.partial_failure_error || data.partialFailureError;
+  if (!pfe) return null;
+  const msg = typeof pfe === 'string' ? pfe : JSON.stringify(pfe);
+  // Permanent errors.
+  if (/INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED/i.test(msg)) {
+    return 'rejected';
+  }
+  // Transient / rate-limit.
+  return 'retrying';
 }
 
 // Process a single queue row. Returns 'accepted' | 'validated' | 'retrying' | 'rejected' | 'expired'.
@@ -63,7 +79,22 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       ? buildAdjustmentPayload(row, composioConfig, true)
       : buildConversionPayload(row, composioConfig, true);
 
-    await executeTracking(uploadSlug, validateArgs, composioConfig, fetchImpl);
+    const validateResult = await executeTracking(uploadSlug, validateArgs, composioConfig, fetchImpl);
+
+    // Check for partial_failure_error in validation response.
+    const pfOutcome = checkPartialFailure(validateResult);
+    if (pfOutcome === 'rejected') {
+      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
+        .run(`partial_failure_error in validate: ${JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError).slice(0, 400)}`, now, row.id);
+      return 'rejected';
+    }
+    if (pfOutcome === 'retrying') {
+      const retries = (row.retries || 0) + 1;
+      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
+        .run(`partial_failure transient in validate`, retries, nextRetryAt(retries), now, row.id);
+      return 'retrying';
+    }
+
     db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='', updated_at=? WHERE id=?`).run(now, row.id);
   } catch (err) {
     const msg = String(err?.message || err);
@@ -89,6 +120,22 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       : buildConversionPayload(row, composioConfig, false);
 
     const result = await executeTracking(uploadSlug, liveArgs, composioConfig, fetchImpl);
+
+    // Check for partial_failure_error in live response.
+    const pfOutcome = checkPartialFailure(result);
+    if (pfOutcome === 'rejected') {
+      const pfMsg = JSON.stringify(result?.partial_failure_error || result?.partialFailureError).slice(0, 400);
+      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
+        .run(`partial_failure_error: ${pfMsg}`, row.retries || 0, now, row.id);
+      return 'rejected';
+    }
+    if (pfOutcome === 'retrying') {
+      const retries = (row.retries || 0) + 1;
+      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
+        .run('partial_failure transient in live upload', retries, nextRetryAt(retries), now, row.id);
+      return 'retrying';
+    }
+
     const responseText = typeof result === 'object' ? JSON.stringify(result).slice(0, 1000) : String(result || '').slice(0, 1000);
 
     db.prepare(`UPDATE tracking_upload_queue SET status='accepted', google_response=?, error='', retries=?, updated_at=? WHERE id=?`)
@@ -178,4 +225,99 @@ export function queueStats(db, slug) {
     rejected: byStatus.rejected || 0,
     no_click_id: byStatus.no_click_id || 0,
   };
+}
+
+// Compute alert conditions for the monitoring dashboard.
+// Returns array of { id, label, state: 'ok'|'warn', detail }.
+export function computeAlerts(db, slug) {
+  const alerts = [];
+  const now = Date.now();
+
+  // 1. Capture rate: today vs 7-day rolling average.
+  const todayStr = new Date(now).toISOString().slice(0, 10);
+  const sevenDaysAgo = new Date(now - 7 * 86_400_000).toISOString().slice(0, 10);
+
+  const todayRow = db.prepare(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN click_id != '' THEN 1 ELSE 0 END) AS with_click
+     FROM tracking_upload_queue
+     WHERE store_slug = ? AND event_type = 'conversion' AND date(created_at) = ?`,
+  ).get(slug, todayStr);
+
+  const weekRow = db.prepare(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN click_id != '' THEN 1 ELSE 0 END) AS with_click
+     FROM tracking_upload_queue
+     WHERE store_slug = ? AND event_type = 'conversion'
+       AND date(created_at) >= ? AND date(created_at) < ?`,
+  ).get(slug, sevenDaysAgo, todayStr);
+
+  const todayRate = todayRow?.total ? (todayRow.with_click / todayRow.total) * 100 : null;
+  const weekRate = weekRow?.total ? (weekRow.with_click / weekRow.total) * 100 : null;
+
+  if (todayRate !== null && weekRate !== null && todayRate < weekRate - 20) {
+    alerts.push({
+      id: 'capture_rate_drop',
+      label: 'Capture rate drop',
+      state: 'warn',
+      detail: `Today: ${todayRate.toFixed(1)}% vs 7-day avg: ${weekRate.toFixed(1)}% — drop exceeds 20pp`,
+    });
+  } else {
+    alerts.push({
+      id: 'capture_rate',
+      label: 'Capture rate',
+      state: 'ok',
+      detail: todayRate !== null ? `Today: ${todayRate.toFixed(1)}%` : 'No data today',
+    });
+  }
+
+  // 2. Error rate: rejected / total in last 24h > 2%.
+  const h24Ago = new Date(now - 86_400_000).toISOString();
+  const recentRows = db.prepare(
+    `SELECT status, COUNT(*) AS n FROM tracking_upload_queue
+     WHERE store_slug = ? AND updated_at >= ? AND status IN ('accepted', 'rejected', 'retrying')
+     GROUP BY status`,
+  ).all(slug, h24Ago);
+
+  const statusMap = Object.fromEntries(recentRows.map((r) => [r.status, r.n]));
+  const totalRecent = (statusMap.accepted || 0) + (statusMap.rejected || 0) + (statusMap.retrying || 0);
+  const errorRate = totalRecent ? ((statusMap.rejected || 0) / totalRecent) * 100 : 0;
+
+  if (errorRate > 2) {
+    alerts.push({
+      id: 'error_rate',
+      label: 'Error rate',
+      state: 'warn',
+      detail: `${errorRate.toFixed(1)}% rejected in last 24h (${statusMap.rejected || 0}/${totalRecent})`,
+    });
+  } else {
+    alerts.push({
+      id: 'error_rate',
+      label: 'Error rate',
+      state: 'ok',
+      detail: `${errorRate.toFixed(1)}% rejected in last 24h`,
+    });
+  }
+
+  // 3. Webhook silence: no webhooks for >6h during 09:00–21:00 UTC.
+  const utcHour = new Date(now).getUTCHours();
+  if (utcHour >= 9 && utcHour < 21) {
+    const h6Ago = new Date(now - 6 * 60 * 60_000).toISOString();
+    const recentWebhook = db.prepare(
+      `SELECT id FROM tracking_webhooks WHERE store_slug = ? AND received_at >= ? LIMIT 1`,
+    ).get(slug, h6Ago);
+
+    if (!recentWebhook) {
+      alerts.push({
+        id: 'webhook_silence',
+        label: 'Webhook silence',
+        state: 'warn',
+        detail: 'No webhooks received in the last 6h during trading hours (09:00–21:00 UTC)',
+      });
+    } else {
+      alerts.push({ id: 'webhook_silence', label: 'Webhook activity', state: 'ok', detail: 'Webhooks received within last 6h' });
+    }
+  }
+
+  return alerts;
 }

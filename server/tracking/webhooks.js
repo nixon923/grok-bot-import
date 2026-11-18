@@ -6,8 +6,10 @@ import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { getStore } from '../db.js';
 import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from './capture.js';
 
-const SHOPIFY_API_VERSION = '2024-10';
+const SHOPIFY_API_VERSION = '2025-01';
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
+// write_orders dropped — only read_orders required.
+export const REQUIRED_SCOPES = ['read_orders'];
 
 // HMAC-SHA256 of raw request body. Returns true if signature matches.
 export function verifyHmac(rawBody, signatureHeader, secret) {
@@ -31,23 +33,37 @@ query OrderDetail($id: ID!) {
     processedAt
     test
     cancelledAt
-    financialStatus
+    displayFinancialStatus
     currencyCode
-    buyerAcceptsMarketing
-    sourceIdentifier
-    landingSite
+    taxesIncluded
+    customerAcceptsMarketing
+    sourceName
+    app { name }
     currentSubtotalPriceSet { shopMoney { amount currencyCode } }
-    channelInformation { channelDefinition { channelName } }
-    noteAttributes { name value }
+    currentTotalTaxSet       { shopMoney { amount } }
+    customAttributes { key value }
     customerJourneySummary {
       firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
-      lastVisit { landingPage occurredAt utmParameters { source medium campaign } }
+      lastVisit  { landingPage occurredAt utmParameters { source medium campaign } }
     }
     customer {
       email phone firstName lastName
       emailMarketingConsent { marketingState }
-      smsMarketingConsent { marketingState }
+      smsMarketingConsent   { marketingState }
       defaultAddress { country zip }
+    }
+    refunds(first: 50) {
+      nodes {
+        id
+        createdAt
+        refundLineItems(first: 100) {
+          nodes {
+            subtotalSet          { shopMoney { amount } }
+            totalTaxSet          { shopMoney { amount } }
+          }
+        }
+        shipping { maximumRefundableSet { shopMoney { amount } } }
+      }
     }
   }
 }`;
@@ -117,7 +133,8 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   const capture = captureFromOrder(order);
   const market = getStoreMarket(store);
   const consent = resolveConsent(order, market);
-  const userDataHash = buildUserDataHashes(order, consent);
+  const storeCountry = market === 'UK' ? 'GB' : market;
+  const userDataHash = buildUserDataHashes(order, consent, storeCountry);
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
   const status = capture.click_id ? 'queued' : 'no_click_id';
   const now = new Date().toISOString();
@@ -159,6 +176,7 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
 
 // Enqueue an adjustment for a refund event.
 // Full refund → RETRACTION; partial refund → RESTATEMENT.
+// Idempotency is per (store_slug, refund_id, event_type).
 export async function processRefund(db, store, webhookOrder, refundData, webhookRowId, { fetchImpl } = {}) {
   const orderId = String(webhookOrder.id || '').replace(/\D/g, '') || String(webhookOrder.id || '');
   if (!orderId) return 'skipped';
@@ -169,48 +187,60 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
      WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped'; // no conversion to adjust
+  // Skip adjustment if the conversion row is not accepted.
+  if (conversion.status !== 'accepted') return 'skipped';
 
-  // Determine retraction vs restatement.
-  const refundLines = refundData?.refund_line_items || [];
-  const refundAmount = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
+  // Extract refund GID or numeric ID for idempotency key.
+  const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
+
+  // Fetch full order detail to compute accurate restatement value.
+  const order = await fetchOrderDetail(db, store, orderId, fetchImpl);
+
+  // Compute net value after all refunds so far.
   const originalValue = conversion.value;
-  const newValue = Math.max(0, originalValue - refundAmount);
-  const eventType = newValue <= 0 ? 'retraction' : 'restatement';
+  let newValue;
+  let eventType;
 
-  // Check idempotency.
-  const existing = db.prepare(
-    `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = ?`,
-  ).get(store.slug, orderId, eventType);
-  if (existing && existing.status === 'accepted') return 'skipped';
+  if (order) {
+    newValue = orderRestatementValue(order, originalValue);
+    eventType = newValue <= 0 ? 'retraction' : 'restatement';
+  } else {
+    // Fallback: use the refund line items from the webhook payload.
+    const refundLines = refundData?.refund_line_items || [];
+    const refundAmount = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
+    newValue = Math.max(0, originalValue - refundAmount);
+    eventType = newValue <= 0 ? 'retraction' : 'restatement';
+  }
 
   const now = new Date().toISOString();
   const adjustmentTime = toGoogleDateTime(refundData?.created_at || now);
 
-  // Fetch order for consent/capture data
-  const order = await fetchOrderDetail(db, store, orderId, fetchImpl);
   const market = getStoreMarket(store);
   const consent = order ? resolveConsent(order, market) : { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED' };
 
-  if (existing) {
-    db.prepare(
-      `UPDATE tracking_upload_queue SET value=?, conversion_time=?, status='queued', error='', retries=0, next_retry_at='', updated_at=? WHERE id=?`,
-    ).run(newValue, adjustmentTime, now, existing.id);
-  } else {
-    db.prepare(
-      `INSERT INTO tracking_upload_queue
-         (store_slug, order_id, order_name, event_type, click_id_type, click_id, click_source,
-          conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
-          user_data_hash_json, status, webhook_id, created_at, updated_at)
-       SELECT store_slug, order_id, order_name, ?, click_id_type, click_id, click_source,
-              ?, ?, currency, ?, ?, user_data_hash_json, 'queued', ?, ?, ?
-       FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
-    ).run(
-      eventType, adjustmentTime, newValue,
-      consent.ad_user_data, consent.ad_personalization,
-      webhookRowId, now, now,
-      store.slug, orderId,
-    );
+  // Insert a new row per refund (not upsert) keyed by (store_slug, refund_id, event_type).
+  // Skip if this exact refund_id + event_type already has a row.
+  if (refundId) {
+    const dup = db.prepare(
+      `SELECT id FROM tracking_upload_queue WHERE store_slug = ? AND refund_id = ? AND event_type = ?`,
+    ).get(store.slug, refundId, eventType);
+    if (dup) return 'skipped';
   }
+
+  db.prepare(
+    `INSERT INTO tracking_upload_queue
+       (store_slug, order_id, order_name, event_type, refund_id, click_id_type, click_id, click_source,
+        conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
+        user_data_hash_json, status, webhook_id, created_at, updated_at)
+     SELECT store_slug, order_id, order_name, ?, ?, click_id_type, click_id, click_source,
+            ?, ?, currency, ?, ?, user_data_hash_json, 'queued', ?, ?, ?
+     FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
+  ).run(
+    eventType, refundId || '', adjustmentTime, newValue,
+    consent.ad_user_data, consent.ad_personalization,
+    webhookRowId, now, now,
+    store.slug, orderId,
+  );
 
   if (webhookRowId) {
     db.prepare('UPDATE tracking_webhooks SET processed = 1 WHERE id = ?').run(webhookRowId);
@@ -225,9 +255,10 @@ export async function processOrderCancelled(db, store, webhookOrder, webhookRowI
   if (!orderId) return 'skipped';
 
   const conversion = db.prepare(
-    `SELECT id FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
+    `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped';
+  if (conversion.status !== 'accepted') return 'skipped';
 
   const existing = db.prepare(
     `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'retraction'`,
@@ -245,10 +276,10 @@ export async function processOrderCancelled(db, store, webhookOrder, webhookRowI
   } else {
     db.prepare(
       `INSERT INTO tracking_upload_queue
-         (store_slug, order_id, order_name, event_type, click_id_type, click_id, click_source,
+         (store_slug, order_id, order_name, event_type, refund_id, click_id_type, click_id, click_source,
           conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
           user_data_hash_json, status, webhook_id, created_at, updated_at)
-       SELECT store_slug, order_id, order_name, 'retraction', click_id_type, click_id, click_source,
+       SELECT store_slug, order_id, order_name, 'retraction', '', click_id_type, click_id, click_source,
               ?, 0, currency, consent_ad_user_data, consent_ad_personalization,
               user_data_hash_json, 'queued', ?, ?, ?
        FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,

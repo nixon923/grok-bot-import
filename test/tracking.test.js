@@ -3,9 +3,9 @@ import test from 'node:test';
 import { createHmac } from 'node:crypto';
 
 import { verifyHmac, recordWebhook } from '../server/tracking/webhooks.js';
-import { parseClickIds, captureFromOrder, hashEmail, hashPhone, resolveConsent, orderNetValue, isOnlineStoreOrder } from '../server/tracking/capture.js';
+import { parseClickIds, captureFromOrder, hashEmail, hashPhone, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from '../server/tracking/capture.js';
 import { buildConversionPayload, buildAdjustmentPayload, ALLOW_LIST, executeTracking } from '../server/tracking/composio.js';
-import { processQueueRow, queueStats } from '../server/tracking/queue.js';
+import { processQueueRow, queueStats, nextRetryAt } from '../server/tracking/queue.js';
 import { ensureTrackingSchema } from '../server/tracking/schema.js';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -232,15 +232,16 @@ test('resolveConsent: Adler Bay (UK) defaults to DENIED', () => {
   assert.equal(consent.ad_personalization, 'DENIED');
 });
 
-test('resolveConsent: Adler Bay with SUBSCRIBED email gets GRANTED', () => {
+test('resolveConsent: Adler Bay with SUBSCRIBED email still DENIED (pixel consent required)', () => {
   const order = makeOrder({
     customer: {
       ...makeOrder().customer,
       emailMarketingConsent: { marketingState: 'SUBSCRIBED' },
     },
   });
+  // Fix 7: EEA/UK always DENIED without pixelConsent; email opt-in alone is insufficient.
   const consent = resolveConsent(order, 'UK');
-  assert.equal(consent.ad_user_data, 'GRANTED');
+  assert.equal(consent.ad_user_data, 'DENIED');
 });
 
 test('resolveConsent: Adler House (US) defaults to UNSPECIFIED', () => {
@@ -283,7 +284,7 @@ test('executeTracking: blocked slug throws even with valid API key set', async (
 test('ALLOW_LIST: contains exactly the permitted slugs', () => {
   assert.ok(ALLOW_LIST.has('GOOGLEADS_UPLOAD_CLICK_CONVERSIONS'));
   assert.ok(ALLOW_LIST.has('GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS'));
-  assert.ok(ALLOW_LIST.has('GOOGLEADS_CREATE_CONVERSION_ACTION'));
+  assert.ok(ALLOW_LIST.has('GOOGLEADS_MUTATE_CONVERSION_ACTIONS'));
   assert.equal(ALLOW_LIST.size, 3);
 });
 
@@ -305,12 +306,16 @@ test('buildConversionPayload: sets gclid and validate_only', () => {
   };
   const config = { ads_customer_id: '5957841942', conversion_action_id: '99999' };
   const payload = buildConversionPayload(row, config, true);
-  assert.equal(payload.gclid, 'abc123');
+  // Fix 4: nested in conversions array
+  assert.ok(Array.isArray(payload.conversions), 'conversions must be an array');
+  assert.equal(payload.partial_failure, true);
   assert.equal(payload.validate_only, true);
-  assert.equal(payload.order_id, '5001');
-  assert.equal(payload.conversion_value, 89.99);
-  assert.ok(!('gbraid' in payload));
-  assert.ok(!('wbraid' in payload));
+  const conv = payload.conversions[0];
+  assert.equal(conv.gclid, 'abc123');
+  assert.equal(conv.order_id, '5001');
+  assert.equal(conv.conversion_value, 89.99);
+  assert.ok(!('gbraid' in conv));
+  assert.ok(!('wbraid' in conv));
 });
 
 test('buildConversionPayload: consent DENIED removes user_identifiers', () => {
@@ -322,8 +327,10 @@ test('buildConversionPayload: consent DENIED removes user_identifiers', () => {
     event_type: 'conversion',
   };
   const payload = buildConversionPayload(row, { ads_customer_id: '1', conversion_action_id: '2' }, true);
-  assert.ok(!payload.user_identifiers, 'user_identifiers must be absent when consent is DENIED');
-  assert.equal(payload.consent_ad_user_data, 'DENIED');
+  const conv = payload.conversions[0];
+  assert.ok(!conv.user_identifiers, 'user_identifiers must be absent when consent is DENIED');
+  // consent object should include DENIED values
+  assert.equal(conv.consent?.ad_user_data, 'DENIED');
 });
 
 test('buildAdjustmentPayload: RETRACTION has no restatement_value', () => {
@@ -334,8 +341,10 @@ test('buildAdjustmentPayload: RETRACTION has no restatement_value', () => {
     user_data_hash_json: '{}', event_type: 'retraction',
   };
   const payload = buildAdjustmentPayload(row, { ads_customer_id: '1', conversion_action_id: '2' }, true);
-  assert.equal(payload.adjustment_type, 'RETRACTION');
-  assert.ok(!('restatement_value' in payload));
+  assert.ok(Array.isArray(payload.conversion_adjustments), 'conversion_adjustments must be an array');
+  const adj = payload.conversion_adjustments[0];
+  assert.equal(adj.adjustment_type, 'RETRACTION');
+  assert.ok(!('restatement_value' in adj));
 });
 
 test('buildAdjustmentPayload: RESTATEMENT includes new value', () => {
@@ -346,9 +355,10 @@ test('buildAdjustmentPayload: RESTATEMENT includes new value', () => {
     user_data_hash_json: '{}', event_type: 'restatement',
   };
   const payload = buildAdjustmentPayload(row, { ads_customer_id: '1', conversion_action_id: '2' }, false);
-  assert.equal(payload.adjustment_type, 'RESTATEMENT');
-  assert.equal(payload.restatement_value, 45.00);
-  assert.equal(payload.restatement_currency_code, 'GBP');
+  const adj = payload.conversion_adjustments[0];
+  assert.equal(adj.adjustment_type, 'RESTATEMENT');
+  assert.equal(adj.restatement_value, 45.00);
+  assert.equal(adj.restatement_currency_code, 'GBP');
 });
 
 // ── Queue stats ───────────────────────────────────────────────────────────────
@@ -381,4 +391,109 @@ test('queueStats: counts rows by status', () => {
   assert.equal(stats.accepted, 3);
   assert.equal(stats.no_click_id, 1);
   assert.equal(stats.capture_rate_pct, 75.0);
+});
+
+// ── New tests (Fix 11) ────────────────────────────────────────────────────────
+
+// 1. Missing HMAC rejected (401)
+test('verifyHmac gate: missing header returns false', () => {
+  // verifyHmac with empty signatureHeader returns false
+  assert.ok(!verifyHmac('{"id":1}', '', 'secret'), 'empty header must return false');
+  assert.ok(!verifyHmac('{"id":1}', null, 'secret'), 'null header must return false');
+});
+
+// 2. Tax-inclusive value math
+test('orderNetValue: tax-inclusive order backs out tax from subtotal', () => {
+  const order = {
+    taxesIncluded: true,
+    currentSubtotalPriceSet: { shopMoney: { amount: '119.99', currencyCode: 'GBP' } },
+    currentTotalTaxSet: { shopMoney: { amount: '20.00' } },
+    currencyCode: 'GBP',
+  };
+  const { value, currency } = orderNetValue(order);
+  assert.ok(Math.abs(value - 99.99) < 0.001, `expected 99.99, got ${value}`);
+  assert.equal(currency, 'GBP');
+});
+
+// 3. Two partial refunds — restatement value
+test('orderRestatementValue: two partial refunds reduces original correctly', () => {
+  const order = {
+    taxesIncluded: false,
+    refunds: {
+      nodes: [
+        {
+          refundLineItems: {
+            nodes: [
+              { subtotalSet: { shopMoney: { amount: '20.00' } }, totalTaxSet: { shopMoney: { amount: '0' } } },
+            ],
+          },
+        },
+        {
+          refundLineItems: {
+            nodes: [
+              { subtotalSet: { shopMoney: { amount: '15.00' } }, totalTaxSet: { shopMoney: { amount: '0' } } },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const result = orderRestatementValue(order, 89.99);
+  assert.ok(Math.abs(result - 54.99) < 0.001, `expected 54.99, got ${result}`);
+});
+
+// 4. nextRetryAt backoff: delays strictly increasing
+test('nextRetryAt: backoff delays are strictly increasing', () => {
+  const delays = [];
+  const base = Date.now();
+  for (let i = 0; i < 5; i++) {
+    const t = new Date(nextRetryAt(i)).getTime();
+    delays.push(t - base);
+  }
+  for (let i = 1; i < delays.length; i++) {
+    assert.ok(delays[i] > delays[i - 1], `delay[${i}] (${delays[i]}) should be > delay[${i - 1}] (${delays[i - 1]})`);
+  }
+});
+
+// 5. partial_failure handling in processQueueRow
+test('processQueueRow: partial_failure_error in Composio response marks rejected', async () => {
+  const db = makeDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO tracking_upload_queue
+       (store_slug, order_id, event_type, click_id_type, click_id, click_source,
+        conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
+        user_data_hash_json, status, refund_id, created_at, updated_at)
+     VALUES ('adler-house', 'order-pf', 'conversion', 'gclid', 'gclid123', 'journey',
+             '2024-01-01 10:00:00+00:00', 50, 'USD', 'UNSPECIFIED', 'UNSPECIFIED',
+             '{}', 'queued', '', ?, ?)`,
+  ).run(now, now);
+  db.prepare(
+    `UPDATE tracking_config SET ads_customer_id = '123456', conversion_action_id = '999', enabled = 1, live = 1, kill_switch = 0, updated_at = ? WHERE store_slug = 'adler-house'`,
+  ).run(now);
+
+  const row = db.prepare('SELECT * FROM tracking_upload_queue WHERE order_id = ?').get('order-pf');
+  const config = db.prepare('SELECT * FROM tracking_config WHERE store_slug = ?').get('adler-house');
+
+  // Mock fetch: returns a successful Composio response with partial_failure_error
+  const mockFetch = async () => ({
+    ok: true,
+    json: async () => ({
+      successful: true,
+      data: { partial_failure_error: 'INVALID_ARGUMENT: conversion action not found' },
+    }),
+  });
+
+  const outcome = await processQueueRow(db, row, config, mockFetch);
+  assert.equal(outcome, 'rejected', `expected rejected, got ${outcome}`);
+  const updated = db.prepare('SELECT status FROM tracking_upload_queue WHERE order_id = ?').get('order-pf');
+  assert.equal(updated.status, 'rejected');
+});
+
+// 6. Phone E.164 UK normalization
+test('hashPhone: UK 07xxx and +447xxx produce the same hash', () => {
+  const h1 = hashPhone('07700900123', 'UK');
+  const h2 = hashPhone('+447700900123', 'UK');
+  assert.equal(h1, h2, 'UK local and E.164 must hash to the same value');
+  assert.ok(h1.length > 0, 'hash must not be empty');
 });
