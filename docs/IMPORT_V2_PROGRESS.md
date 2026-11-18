@@ -1,6 +1,6 @@
 # Import v2 — Progress
 
-## Current milestone: M7 (complete)
+## Current milestone: M8 (complete)
 
 ## Milestones
 
@@ -14,7 +14,7 @@
 | M5 | Doubts + learning loop | done |
 | M6 | Bot API + OpenAPI | done |
 | M7 | BRANDR dock + catalog + triage + AI Picks | done |
-| M8 | AI Picks, Finds, Spy, My Feeds UI | not started |
+| M8 | AI Picks, Finds, Spy, My Feeds UI | done |
 | M9 | Final screenshots, cleanup | not started |
 
 ## Decisions for Tony
@@ -71,3 +71,10 @@
 - Mock scan fixture: `test/fixtures/importv2/mock-scan-batch.json` (5 offers from 3 suppliers).
 - 10 tests for upsert, dedup detection, triage classification, pick distribution, listing, counts.
 - Note: BRANDR dock extension changes deferred to Tony (extension code is a zip served at /extension-brandr.zip, dock UI is in extension-brandr/ — the four controls and "Scan suppliers" action are designed to call POST /api/v2/import and POST /api/v2/catalog from the extension context).
+
+### M8
+- `src/importv2/AiPicksPage.jsx`: Per-store tabs, purple ✦ badge on cards, one-line reason (dept/season/sold), bulk select → choose stores → Import. Sidebar entry "AI Picks ✦" with sparkle icon.
+- `src/SpyHome.jsx`: Country filter chips (All + flags per market present in data).
+- `src/FindsPage.jsx`: "Scan suppliers" button (shows install prompt for BRANDR extension).
+- `src/MyFeeds.jsx`: Default sort = newest added (by created_at/updated_at descending).
+- CSS: AI Picks grid, purple badge, spy 3-per-row on mobile, country chip row.

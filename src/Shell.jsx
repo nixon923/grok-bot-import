@@ -3,6 +3,7 @@ import { api } from './api.js';
 
 const PRODUCTS = [
   ['imports', 'Imports', 'radar'],
+  ['picks', 'AI Picks ✦', 'spark'],
   ['queue', 'Legacy Queue', 'radar'],
   ['mine', 'My Feeds', 'home'],
   ['finds', '1688 Finds', 'spark'],
@@ -195,7 +196,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={section === 'imports' || section === 'queue' || section === 'picks' || section === 'spy' || section === 'finds' || section === 'ads' || section === 'support' ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'queue', 'spy', 'finds', 'ads', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">

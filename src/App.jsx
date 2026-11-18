@@ -13,13 +13,13 @@ import { AdsPage } from './ads/AdsPage.jsx';
 import { SupportPage } from './cs/SupportPage.jsx';
 import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
+import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 
-const SECTIONS = ['imports', 'queue', 'mine', 'spy', 'finds', 'ads', 'support', 'support-settings', 'prompts', 'copy', 'brand', 'settings'];
+const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'support', 'support-settings', 'prompts', 'copy', 'brand', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
   let section = parts[0] || 'imports';
-  if (section === 'picks') section = 'queue';
   if (!SECTIONS.includes(section)) section = 'imports';
   return { section, parts };
 }
@@ -41,8 +41,8 @@ export function App() {
   useEffect(() => {
     const titles = {
       imports: 'Imports',
+      picks: 'AI Picks',
       queue: 'Legacy Queue',
-      picks: 'Picks',
       spy: 'Spy',
       finds: 'Finds',
       mine: 'My Feeds',
@@ -114,6 +114,7 @@ export function App() {
   return (
     <Shell section={section}>
       {section === 'imports' && <ImportsPage />}
+      {section === 'picks' && <AiPicksPage />}
       {section === 'queue' && <QueuePage suggested={route.parts[1] === 'suggested'} />}
       {section === 'mine' && <MyFeeds />}
       {section === 'spy' && <SpyPage route={route.parts} />}

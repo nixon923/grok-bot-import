@@ -41,7 +41,12 @@ export function MyFeeds() {
   }, []);
 
   const shops = data?.shops || [];
-  const all = data?.products || [];
+  const all = (data?.products || []).slice().sort((a, b) => {
+    // Default sort: newest added first
+    const da = a.created_at || a.updated_at || '';
+    const db2 = b.created_at || b.updated_at || '';
+    return db2.localeCompare(da);
+  });
   const products = store ? all.filter((product) => product.store === store) : all;
 
   return (

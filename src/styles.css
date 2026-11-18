@@ -1705,8 +1705,27 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-rule-del { background: none; border: none; color: var(--soft); cursor: pointer; font-size: 14px; padding: 2px 4px; }
 .iv2-rule-del:hover { color: var(--lane-failed); }
 
+/* Spy country chips */
+.spy-country-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+
+/* AI Picks */
+.iv2-picks-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; padding: 8px 12px; overflow-y: auto; align-content: start; }
+.iv2-pick-card { position: relative; background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: pointer; transition: border-color 0.15s; }
+.iv2-pick-card.checked { border-color: var(--lane-doubt); }
+.iv2-pick-badge { position: absolute; top: 6px; right: 6px; color: var(--lane-doubt); font-size: 16px; z-index: 1; }
+.iv2-pick-img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: rgba(255,255,255,0.03); }
+.iv2-pick-img.ph { display: flex; align-items: center; justify-content: center; font-size: 32px; color: var(--soft); }
+.iv2-pick-info { padding: 8px 10px; }
+.iv2-pick-title { font-size: 12px; font-weight: 500; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.iv2-pick-meta { font-size: 11px; color: var(--soft); margin-top: 2px; }
+.iv2-pick-stores { display: flex; gap: 4px; flex-wrap: wrap; }
+
 @media (max-width: 860px) {
   .iv2-body.panel-open .iv2-grid { display: none; }
   .iv2-panel { width: 100%; border-left: 0; }
   .iv2-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .iv2-picks-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  /* Spy: 3 cards per row on mobile */
+  .spy-grid { grid-template-columns: repeat(3, 1fr) !important; }
+  .spy-card .spy-title { display: none; }
 }
