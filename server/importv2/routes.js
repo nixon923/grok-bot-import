@@ -441,6 +441,67 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     }
   });
 
+  // ---- Image pipeline overrides ----
+
+  router.post('/v2/jobs/:id/images', async (req, res) => {
+    try {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(req.params.id);
+      if (!job) return res.status(404).json({ error: 'Job not found' });
+
+      let payload;
+      try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+      const pipeline = payload.image_pipeline || {};
+      const gallery = pipeline.gallery || [];
+      const dropped = pipeline.dropped || [];
+
+      const { action, imageId, order } = req.body || {};
+
+      if (action === 'keep' && imageId) {
+        // Move from dropped to gallery (re-crop server-side would go here)
+        const idx = dropped.findIndex((d) => d.id === imageId);
+        if (idx >= 0) {
+          const restored = dropped.splice(idx, 1)[0];
+          gallery.push({ id: restored.id, url: restored.url, type: 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+        }
+      } else if (action === 'drop' && imageId) {
+        const idx = gallery.findIndex((g) => g.id === imageId);
+        if (idx >= 0) {
+          const removed = gallery.splice(idx, 1)[0];
+          dropped.push({ id: removed.id, url: '', reason: 'manual_drop' });
+        }
+      } else if (action === 'hero' && imageId) {
+        const idx = gallery.findIndex((g) => g.id === imageId);
+        if (idx > 0) {
+          const [item] = gallery.splice(idx, 1);
+          gallery.unshift(item);
+        }
+      } else if (action === 'reorder' && Array.isArray(order)) {
+        // Reorder gallery by provided ID order
+        const byId = new Map(gallery.map((g) => [g.id, g]));
+        const reordered = order.map((id) => byId.get(id)).filter(Boolean);
+        // Append any not in the new order
+        for (const g of gallery) {
+          if (!order.includes(g.id)) reordered.push(g);
+        }
+        gallery.length = 0;
+        gallery.push(...reordered);
+      } else {
+        return res.status(400).json({ error: 'Invalid action' });
+      }
+
+      pipeline.gallery = gallery;
+      pipeline.dropped = dropped;
+      payload.image_pipeline = pipeline;
+
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(payload), new Date().toISOString(), job.id);
+
+      res.json({ ok: true, gallery, dropped });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // ---- Prompt scenes ----
 
   router.get('/v2/prompts/scenes', scenesHandler(db));

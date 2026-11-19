@@ -456,6 +456,8 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
               ))}
             </div>
           ) : null}
+          {/* Pipeline image review: kept + dropped strips */}
+          <PipelineImageStrips jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} />
         </div>
 
         {/* Details */}
@@ -667,6 +669,76 @@ function DoubtStack({ store, onAnswered }) {
         </label>
         <p className="iv2-doubt-remain">{doubts.length} remaining</p>
       </div>
+    </div>
+  );
+}
+
+// ── Pipeline image strips (kept / dropped) ────────────────────────────────
+
+const REASON_LABELS = {
+  chinese_text: 'Chinese text', watermark: 'Watermark', other_brand_logo: 'Brand logo',
+  low_quality: 'Low quality', text_banner: 'Text banner', collage: 'Collage', packaging: 'Packaging',
+  other: 'Other type', too_small: 'Too small', bad_aspect: 'Bad aspect', blurry: 'Blurry',
+  bad_exposure: 'Bad exposure', flat: 'Flat', fetch_failed: 'Failed to fetch',
+  manual_drop: 'Dropped', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
+};
+
+function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
+  const [showDropped, setShowDropped] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!pipeline || !pipeline.gallery?.length) return null;
+
+  const gallery = pipeline.gallery || [];
+  const dropped = pipeline.dropped || [];
+
+  async function imageAction(action, imageId) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, {
+        method: 'POST', body: { action, imageId },
+      });
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setBusy(false);
+  }
+
+  return (
+    <div className="iv2-pipeline-strips">
+      <div className="iv2-strip-header">Kept ({gallery.length})</div>
+      <div className="iv2-pipeline-kept">
+        {gallery.map((img, i) => (
+          <div key={img.id} className="iv2-pipeline-thumb">
+            {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt={img.alt || ''} loading="lazy" /> : <div className="iv2-pipeline-ph" />}
+            <div className="iv2-pipeline-meta">
+              {i === 0 && <span className="iv2-hero-star" title="Hero">★</span>}
+              <span className="iv2-type-chip">{img.type}</span>
+              {img.view && img.view !== 'na' && <span className="iv2-view-chip">{img.view}</span>}
+            </div>
+            <div className="iv2-pipeline-actions">
+              {i > 0 && <button type="button" disabled={busy} onClick={() => imageAction('hero', img.id)} title="Make hero">★</button>}
+              <button type="button" disabled={busy} onClick={() => imageAction('drop', img.id)} title="Drop">✕</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {dropped.length > 0 && (
+        <>
+          <button type="button" className="iv2-strip-toggle" onClick={() => setShowDropped(!showDropped)}>
+            {showDropped ? '▾' : '▸'} Dropped ({dropped.length})
+          </button>
+          {showDropped && (
+            <div className="iv2-pipeline-dropped">
+              {dropped.map((img) => (
+                <div key={img.id} className="iv2-pipeline-thumb dropped">
+                  <div className="iv2-pipeline-ph" />
+                  <span className="iv2-reason-chip">{REASON_LABELS[img.reason] || img.reason || 'Dropped'}</span>
+                  <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)} title="Keep">+</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

@@ -233,9 +233,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const rawSizes = variants.map((v) => v.size);
     const shifted = applyShiftDown(rawSizes, payload);
     variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
-    // Append AI-extracted size chart if available
-    const aiChart = sizeChartToHtml(stage1?.size_chart);
-    if (aiChart) extraChartHtml = aiChart;
+    // Prefer AI-extracted size chart HTML (from Gemini image parsing) over JSON-to-HTML
+    const aiChartHtml = payload?.ai_size_chart_html;
+    const jsonChart = sizeChartToHtml(stage1?.size_chart);
+    if (aiChartHtml) extraChartHtml = aiChartHtml;
+    else if (jsonChart) extraChartHtml = jsonChart;
   }
 
   const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
@@ -442,6 +444,61 @@ async function uploadImages(db, store, images, dataDir, fetchImpl) {
       uploaded.push({ resourceUrl: target.resourceUrl, token });
     } catch (imgErr) {
       console.warn(`[shopifyPush] image upload skipped for token ${token}: ${imgErr.message}`);
+    }
+  }
+  return uploaded;
+}
+
+/**
+ * Upload pipeline-processed images via staged uploads.
+ * Each gallery entry must have a `file` path to a local JPEG.
+ */
+async function uploadPipelineImages(db, store, gallery, fetchImpl) {
+  const uploaded = [];
+  for (const img of gallery) {
+    if (!img.file || !fs.existsSync(img.file)) continue;
+    let bytes;
+    try { bytes = fs.readFileSync(img.file); } catch { continue; }
+    const filename = img.filename || path.basename(img.file);
+
+    try {
+      const stageMut = `
+        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+          stagedUploadsCreate(input: $input) {
+            stagedTargets { url resourceUrl parameters { name value } }
+            userErrors { field message }
+          }
+        }
+      `;
+      const { data: stageData } = await gqlV2(db, store, stageMut, {
+        input: [{
+          filename,
+          mimeType: 'image/jpeg',
+          fileSize: String(bytes.length),
+          resource: 'IMAGE',
+          httpMethod: 'POST',
+        }],
+      }, fetchImpl);
+      const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
+      if (stageErrors.length) throw new Error(stageErrors[0].message);
+
+      const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
+      if (!target) throw new Error('No staged target returned');
+
+      const form = new FormData();
+      for (const p of target.parameters) form.append(p.name, p.value);
+      form.append('file', new Blob([bytes], { type: 'image/jpeg' }), filename);
+      const uploadResp = await fetchImpl(target.url, {
+        method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
+      });
+      if (!uploadResp.ok) {
+        const txt = await uploadResp.text().catch(() => '');
+        throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
+      }
+
+      uploaded.push({ resourceUrl: target.resourceUrl, alt: img.alt || '', imageId: img.id });
+    } catch (imgErr) {
+      console.warn(`[shopifyPush] pipeline image upload skipped for ${filename}: ${imgErr.message}`);
     }
   }
   return uploaded;
@@ -716,7 +773,10 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const sizeLabel = storeRules.size_option_label || 'Size';
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-    const useSupplierFiles = generatedImages.length === 0;
+    const pipelineGallery = payload.image_pipeline?.gallery || [];
+    const hasPipelineImages = pipelineGallery.some((g) => g.file);
+    // Only fall back to raw supplier URLs when no Kie AND no pipeline images
+    const useSupplierFiles = generatedImages.length === 0 && !hasPipelineImages;
     const { input: productSetInput, variantInputs } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { withFiles: useSupplierFiles },
     );
@@ -742,7 +802,21 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     // Upload images in order and track { mediaId, token } pairs
     const uploadedMedia = [];
-    if (generatedImages.length > 0) {
+    if (hasPipelineImages) {
+      // Pipeline-processed images: upload via staged upload
+      const uploaded = await uploadPipelineImages(db, storeRow, pipelineGallery, fetchImpl);
+      if (uploaded.length > 0) {
+        const mediaItems = uploaded.map((u) => ({
+          originalSource: u.resourceUrl,
+          mediaContentType: 'IMAGE',
+          alt: u.alt,
+        }));
+        const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
+        for (let i = 0; i < uploaded.length; i++) {
+          uploadedMedia.push({ token: uploaded[i].imageId, mediaId: mediaIds[i] || null });
+        }
+      }
+    } else if (generatedImages.length > 0) {
       const uploaded = await uploadImages(db, storeRow, generatedImages, dataDir, fetchImpl);
       if (uploaded.length > 0) {
         const mediaItems = uploaded.map((u) => ({
@@ -756,7 +830,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
         }
       }
     }
-    // No AI images: supplier gallery + colour images were sent in productSet.files,
+    // No pipeline/Kie images: supplier gallery + colour images were sent in productSet.files,
     // with each colour's photo linked to its variants (variant.file).
 
     // Verify (status, SEO title, SKUs, image order by actual IDs)
