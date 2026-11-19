@@ -320,7 +320,8 @@ describe('house rules reach Understand and Write prompts', () => {
     globalThis.fetch = async (_url, init) => {
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
       const systemText = body.systemInstruction?.parts?.[0]?.text || '';
-      captured.push(systemText);
+      const userText = (body.contents || []).flatMap((c) => (c.parts || []).map((p) => p.text || '')).join(' ');
+      captured.push(systemText + '\n' + userText);
       const isUnderstand = /analyze a supplier product listing/i.test(systemText);
       const payload = isUnderstand
         ? {
@@ -335,17 +336,33 @@ describe('house rules reach Understand and Write prompts', () => {
           doubts: [],
         }
         : {
-          title: 'Elara Quilted Jacket',
-          description: '<p>A warm jacket.</p><ul><li>Soft lining</li></ul>',
-          description_tone: 'Style',
-          hooks: [
-            { tone: 'Witty', hook: 'Layer up without the lecture.' },
-            { tone: 'Comfort', hook: 'Soft enough to live in.' },
-            { tone: 'Craftsmanship', hook: 'Cut to last the season.' },
+          brand_suggestions: ['Elara', 'Velora', 'Lumae'],
+          product_titles: [
+            'Elara Quilted Jacket',
+            'Elara Soft Lined Winter Coat',
+            'Elara Warm Hooded Jacket',
+            'Elara Cozy Quilted Outerwear',
+            'Elara Classic Puffer Jacket',
+            'Elara Lightweight Warm Layer',
           ],
-          seo_title: "Women's Quilted Hooded Jacket",
-          keyword_phrase: "Women's Jacket",
-          confidence: 0.8,
+          descriptions: [
+            { label: 'Witty', description: 'Layer up without the lecture.\n\nA warm quilted jacket.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+            { label: 'Luxury', description: 'Step into warmth.\n\nQuilted with care.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+            { label: 'Persuasive', description: 'The jacket for every occasion.\n\nWarm, light, and ready.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+            { label: 'Emotional', description: 'Wrap yourself in comfort.\n\nSoft quilted warmth.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+            { label: 'Craftsmanship', description: 'Built to last.\n\nEvery stitch counts.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+            { label: 'Comfort', description: 'Soft enough to live in.\n\nAll-day cozy.', bullets: ['Soft lining', 'Warm fill', 'Hood included', 'Zip closure'] },
+          ],
+          seo_titles: [
+            "Women's Quilted Hooded Jacket",
+            "Women's Warm Puffer Coat",
+            "Women's Lightweight Quilted Outerwear",
+            "Women's Zip Up Quilted Jacket",
+            "Women's Cozy Winter Puffer",
+            "Women's Hooded Quilted Layer",
+          ],
+          seo_best_index: 0,
+          seo_best_score: 75,
         };
       return {
         ok: true,

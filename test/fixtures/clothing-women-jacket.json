@@ -1,0 +1,66 @@
+{
+  "url": "https://detail.1688.com/offer/999888777666.html",
+  "title": "秋冬新款女装毛呢短外套",
+  "platform": "1688",
+  "spuCode": "999888777666",
+  "unitPriceRMB": 89,
+  "domesticShippingRMB": 8,
+  "isFreeShipping": false,
+  "images": [
+    { "url": "https://cbu01.alicdn.com/jacket-main1.jpg", "type": "gallery" },
+    { "url": "https://cbu01.alicdn.com/jacket-main2.jpg", "type": "gallery" }
+  ],
+  "descriptionImages": [
+    "https://cbu01.alicdn.com/jacket-desc1.jpg",
+    "https://cbu01.alicdn.com/jacket-desc2.jpg"
+  ],
+  "shopifyOptions": [
+    {
+      "id": "opt1",
+      "name": "颜色",
+      "values": [
+        { "id": "c0", "value": "黑色", "imageUrl": "https://cbu01.alicdn.com/jacket-black.jpg" },
+        { "id": "c1", "value": "米白", "imageUrl": "https://cbu01.alicdn.com/jacket-ivory.jpg" }
+      ]
+    },
+    {
+      "id": "opt2",
+      "name": "尺码",
+      "values": [
+        { "value": "M" },
+        { "value": "L" },
+        { "value": "XL" },
+        { "value": "2XL" }
+      ]
+    }
+  ],
+  "variantCombinations": [
+    { "label": "黑色 / M", "optionValues": ["黑色", "M"], "skuId": "9001", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "黑色 / L", "optionValues": ["黑色", "L"], "skuId": "9002", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "黑色 / XL", "optionValues": ["黑色", "XL"], "skuId": "9003", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "黑色 / 2XL", "optionValues": ["黑色", "2XL"], "skuId": "9004", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "米白 / M", "optionValues": ["米白", "M"], "skuId": "9005", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "米白 / L", "optionValues": ["米白", "L"], "skuId": "9006", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "米白 / XL", "optionValues": ["米白", "XL"], "skuId": "9007", "price": "89.00", "inventory": 300, "weight": 650 },
+    { "label": "米白 / 2XL", "optionValues": ["米白", "2XL"], "skuId": "9008", "price": "89.00", "inventory": 300, "weight": 650 }
+  ],
+  "variantPricesStock": {
+    "黑色 / M": { "price": null, "stock": 300 },
+    "黑色 / L": { "price": null, "stock": 300 },
+    "黑色 / XL": { "price": null, "stock": 300 },
+    "黑色 / 2XL": { "price": null, "stock": 300 },
+    "米白 / M": { "price": null, "stock": 300 },
+    "米白 / L": { "price": null, "stock": 300 },
+    "米白 / XL": { "price": null, "stock": 300 },
+    "米白 / 2XL": { "price": null, "stock": 300 }
+  },
+  "sizeChartImageUrl": "https://cbu01.alicdn.com/jacket-sizechart.jpg",
+  "sizeShiftDown1": true,
+  "partial": false,
+  "settings": { "generate": false, "backgrounds": [], "unique_images_per_store": false, "aspect": "4:5" },
+  "tags": ["WOMEN", "CLOTHING"],
+  "note": "",
+  "size_chart": null,
+  "materialAttrs": "polyester blend",
+  "titleKeywords": ["秋冬", "毛呢", "短外套"]
+}

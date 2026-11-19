@@ -134,6 +134,17 @@ export function ensureImportV2Schema(db) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS brand_pools (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL,
+      gender TEXT NOT NULL DEFAULT 'unisex',
+      department TEXT NOT NULL DEFAULT '',
+      names_json TEXT NOT NULL DEFAULT '[]',
+      recent_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT '',
+      UNIQUE(store_slug, gender, department)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_import_doubts_job ON import_doubts(intake_job_id);
     CREATE INDEX IF NOT EXISTS idx_edit_events_job ON edit_events(intake_job_id);
     CREATE INDEX IF NOT EXISTS idx_learn_rules_store ON learn_rules(store_slug, scope, active);
@@ -149,6 +160,24 @@ export function ensureImportV2Schema(db) {
   ensureColumn(db, 'intake_jobs', 'flags_json', "TEXT DEFAULT '[]'");
   ensureColumn(db, 'intake_jobs', 'shopify_product_id', "TEXT DEFAULT ''");
   ensureColumn(db, 'intake_jobs', 'shopify_push_error', "TEXT DEFAULT ''");
+  ensureColumn(db, 'intake_jobs', 'suggested_taxonomy_gid', "TEXT DEFAULT ''");
+
+  // --- BOTTOM → BOTTOMS migration (image library paths) ---
+  try {
+    db.exec(`UPDATE image_library SET path = REPLACE(path, '>BOTTOM', '>BOTTOMS') WHERE path LIKE '%>BOTTOM' AND path NOT LIKE '%>BOTTOMS'`);
+  } catch { /* table may not exist yet */ }
+
+  // --- Migrate existing brands rows into brand_pools ---
+  try {
+    const brands = db.prepare('SELECT store_slug, names_json FROM brands').all();
+    const upsert = db.prepare(`
+      INSERT OR IGNORE INTO brand_pools (store_slug, gender, department, names_json, updated_at)
+      VALUES (?, 'unisex', '', ?, datetime('now'))
+    `);
+    for (const b of brands) {
+      upsert.run(b.store_slug, b.names_json || '[]');
+    }
+  } catch { /* brands table may not exist yet */ }
 }
 
 /**

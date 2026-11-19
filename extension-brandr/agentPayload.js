@@ -405,6 +405,22 @@
       sizeChartHtmlDetected: !!pd.sizeChartHtmlDetected,
       partial: !!pd.partial,
       partialReason: pd.partialReason || null,
+      // §0 — fields the original sent that were missing
+      materialAttrs: pd.materialAttrs || null,
+      titleKeywords: Array.isArray(pd.titleKeywords) ? pd.titleKeywords.map(cleanString) : [],
+      unitWeight: pd.unitWeight ?? null,
+      unitLength: pd.unitLength ?? null,
+      unitWidth: pd.unitWidth ?? null,
+      unitHeight: pd.unitHeight ?? null,
+      offerMeta: pd.offerMeta ? {
+        isFreeShipping: !!pd.offerMeta.isFreeShipping,
+        domesticShippingRMB: pd.offerMeta.domesticShippingRMB ?? null,
+        unitPriceRMB: pd.offerMeta.unitPriceRMB ?? null,
+        spuCode: pd.offerMeta.spuCode || null,
+      } : null,
+      sizeShiftDown1: !!(ds.sizeShiftDown1 || pd.sizeShiftDown1),
+      sizeShiftDown2: !!(ds.sizeShiftDown2 || pd.sizeShiftDown2),
+      variantImageMap: pd.variantImageMap || null,
     };
 
     return {
