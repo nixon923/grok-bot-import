@@ -276,7 +276,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     status: 'DRAFT',
     // Vendor = the store's own name (the invented brand stays in the title).
     vendor: store?.name || copy.brand_name || '',
-    productType: stage1?.department || '',
+    productType: copy.product_type || stage1?.department || '',
     seo: { title: copy.seo_title || copy.title || '' },
     metafields,
     // NO category — set separately after push

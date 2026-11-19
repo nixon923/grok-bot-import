@@ -20,7 +20,7 @@ export function optionLabels(storeRules) {
 // ---------------------------------------------------------------------------
 
 // Chinese → English colour translation (common 1688 / AliExpress names).
-const CN_COLOUR = {
+export const CN_COLOUR = {
   '黑色': 'Black', '黑': 'Black', '亮面黑': 'Glossy Black', '哑光黑': 'Matte Black',
   '白色': 'White', '白': 'White', '米白': 'Ivory', '奶白': 'Cream',
   '红色': 'Red', '红': 'Red', '酒红': 'Wine', '枣红': 'Burgundy', '玫红': 'Rose',
@@ -41,6 +41,73 @@ const CN_COLOUR = {
   '透明': 'Clear', '彩色': 'Multicolor',
   '加绒': 'Fleece-Lined', '加绒黑': 'Fleece-Lined Black', '加绒棕': 'Fleece-Lined Brown',
 };
+
+// ---------------------------------------------------------------------------
+// CN → EN keyword map (§6 — for 1688 title keywords)
+// ---------------------------------------------------------------------------
+
+export const CN_KEYWORD_MAP = {
+  '真皮': 'Genuine Leather',
+  '英伦风': 'British Style',
+  '厚底': 'Platform',
+  '松糕': 'Platform',
+  '乐福鞋': 'Loafers',
+  '学院风': 'Preppy',
+  '套脚': 'Slip-On',
+  '加绒': 'Fleece-Lined',
+  '玛丽珍': 'Mary Jane',
+  '增高': 'Height-Boosting',
+  '冬季': 'Winter',
+  '冬款': 'Winter',
+  '秋冬': 'Fall Winter',
+  '单鞋': 'Flats',
+  '高跟': 'High Heel',
+  '低跟': 'Low Heel',
+  '粗跟': 'Chunky Heel',
+  '细跟': 'Stiletto',
+  '方头': 'Square Toe',
+  '尖头': 'Pointed Toe',
+  '圆头': 'Round Toe',
+  '一字带': 'Ankle Strap',
+  '鱼嘴': 'Peep Toe',
+  '穆勒': 'Mule',
+  '拖鞋': 'Slides',
+  '凉鞋': 'Sandals',
+  '靴子': 'Boots',
+  '短靴': 'Ankle Boots',
+  '长靴': 'Knee-High Boots',
+  '雪地靴': 'Snow Boots',
+  '马丁靴': 'Combat Boots',
+  '运动鞋': 'Sneakers',
+  '帆布鞋': 'Canvas Shoes',
+  '皮鞋': 'Leather Shoes',
+  '豆豆鞋': 'Driving Moccasins',
+  '牛皮': 'Cowhide Leather',
+  '羊皮': 'Sheepskin Leather',
+  '漆皮': 'Patent Leather',
+  '绒面': 'Suede',
+  '磨砂': 'Suede',
+};
+
+/**
+ * Translate an array of 1688 title keywords to English.
+ * @param {string[]} keywords - raw Chinese keywords
+ * @returns {string[]}
+ */
+export function translateKeywords(keywords) {
+  if (!Array.isArray(keywords)) return [];
+  const result = [];
+  const seen = new Set();
+  for (const kw of keywords) {
+    const en = CN_KEYWORD_MAP[kw] || kw;
+    const lower = en.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      result.push(en);
+    }
+  }
+  return result;
+}
 
 const EN_COLOUR_CLEANUP = {
   'army green': 'Olive',

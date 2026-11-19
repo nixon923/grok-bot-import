@@ -115,8 +115,8 @@ export const IMAGE_LIBRARY_SEED = [
     backgrounds: WOMEN_BACKGROUNDS,
   },
   {
-    path: 'WOMEN>BOTTOM',
-    label: 'Women bottom',
+    path: 'WOMEN>BOTTOMS',
+    label: 'Women bottoms',
     base_prompt: WOMEN_BOTTOM_BASE,
     placeholder: false,
     sort_order: 1,
@@ -133,8 +133,8 @@ export const IMAGE_LIBRARY_SEED = [
     backgrounds: [],
   },
   {
-    path: 'MEN>BOTTOM',
-    label: 'Men bottom',
+    path: 'MEN>BOTTOMS',
+    label: 'Men bottoms',
     base_prompt: MEN_BOTTOM_BASE,
     placeholder: false,
     sort_order: 5,

@@ -8,10 +8,12 @@
 
 import { randomBytes } from 'node:crypto';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { stubV2Copy, runUnderstand, runWrite } from './copyV2.js';
+import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle } from './copyV2.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
+import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
+import { pickBrand } from './brands.js';
 
 function hashString(str) {
   let h = 2166136261;
@@ -275,12 +277,22 @@ export async function processV2Job(db, jobId, options = {}) {
     };
   }
 
-  // Pick brand name from built-in pool
-  const brandRow = db.prepare('SELECT * FROM brands WHERE store_slug = ? LIMIT 1').get(storeSlug);
-  const brandNames = brandRow ? (JSON.parse(brandRow.names_json || '[]')) : [];
-  const brandPool = brandNames.length ? brandNames : ['Elara', 'Velory', 'Noven', 'Lumae', 'Calyx'];
-  const brandIndex = Math.abs(hashString(payload.title || stage1.keyword_phrase || '')) % brandPool.length;
-  const brandName = payload.brand_name || brandPool[brandIndex] || 'Elara';
+  // Derive product type and suggested taxonomy GID
+  const productType = deriveProductType(payload.tags, stage1?.category);
+  const taxonomyGid = suggestedTaxonomyGid(stage1?.category);
+
+  // Derive gender from tags, then stage1
+  const tagGender = (payload.tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t));
+  const brandGender = tagGender ? tagGender.toLowerCase() : (stage1?.gender || 'unisex');
+  const brandDept = productType.split('>')[1]?.toLowerCase() || '';
+  const brandName = payload.brand_name || pickBrand(db, { storeSlug, gender: brandGender, department: brandDept });
+
+  // Load copy prompt overrides from DB
+  let copyPrompts = {};
+  try {
+    const cpRows = db.prepare('SELECT id, system_prompt, user_prompt FROM copy_prompts WHERE store_slug = ?').all(storeSlug);
+    copyPrompts = Object.fromEntries(cpRows.map((r) => [r.id, r]));
+  } catch { /* ok */ }
 
   // Stage 2 — Write
   let copyResult;
@@ -294,6 +306,8 @@ export async function processV2Job(db, jobId, options = {}) {
     try {
       copyResult = await runWrite({
         stage1,
+        payload,
+        productType,
         store: store || { name: storeSlug, market: 'US' },
         storeRules,
         brandName,
@@ -301,6 +315,7 @@ export async function processV2Job(db, jobId, options = {}) {
         examples,
         toneStats,
         houseRules,
+        copyPrompts,
         vertex: options.vertex,
         geminiPool: options.geminiPool,
       });
@@ -326,6 +341,59 @@ export async function processV2Job(db, jobId, options = {}) {
       store: store || { name: storeSlug, market: 'US' },
       brandName,
     });
+  }
+
+  // §6 — SEO title (separate call + validation)
+  if (hasRealKeys && copyResult && !copyResult.mock) {
+    try {
+      const seoResult = await runSeoTitle({
+        stage1, payload, productType,
+        store: store || { name: storeSlug, market: 'US' },
+        storeRules, brandName,
+        listingResult: copyResult,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
+        copyPrompts: copyPrompts || {},
+      });
+
+      const variants = stage1?.variants || [];
+      const variantColours = [...new Set(variants.map((v) => v.color).filter(Boolean))];
+      const variantSizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+      const gender = brandGender === 'women' ? 'women' : brandGender === 'men' ? 'men' : null;
+
+      let chosenSeo = seoResult.seo_title;
+      let validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
+
+      // Retry once on failure
+      if (!validation.valid) {
+        try {
+          const retry = await runSeoTitle({
+            stage1, payload, productType,
+            store: store || { name: storeSlug, market: 'US' },
+            storeRules, brandName,
+            listingResult: copyResult,
+            vertex: options.vertex,
+            geminiPool: options.geminiPool,
+            copyPrompts: copyPrompts || {},
+          });
+          chosenSeo = retry.seo_title;
+          validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
+          seoResult.tokens_used += retry.tokens_used;
+        } catch { /* keep first attempt */ }
+      }
+
+      if (validation.valid) {
+        copyResult.seo_title = chosenSeo;
+      } else {
+        // Fall back to listing SEO title
+        copyResult.seo_title = copyResult.seo_titles?.[copyResult.seo_best_index] || copyResult.seo_title;
+        copyResult.seo_validation_failed = validation.reason;
+      }
+
+      copyResult.tokens_used = (copyResult.tokens_used || 0) + (seoResult.tokens_used || 0);
+    } catch {
+      // SEO call failed entirely — keep listing SEO title
+    }
   }
 
   // Kie image generation (only when explicitly enabled in settings)
@@ -401,7 +469,7 @@ export async function processV2Job(db, jobId, options = {}) {
   db.prepare(`
     UPDATE intake_jobs
     SET lane = ?, confidence = ?, flags_json = ?, stage = 'processed',
-        payload_json = ?, updated_at = ?
+        payload_json = ?, suggested_taxonomy_gid = ?, updated_at = ?
     WHERE id = ?
   `).run(
     lane,
@@ -410,10 +478,12 @@ export async function processV2Job(db, jobId, options = {}) {
     JSON.stringify({
       ...payload,
       stage1,
-      copy: copyResult,
+      copy: { ...copyResult, product_type: productType },
       generated_images: generatedImages,
       tokens_used: (stage1?.tokens_used || 0) + (copyResult?.tokens_used || 0),
+      suggested_taxonomy_gid: taxonomyGid,
     }),
+    taxonomyGid || '',
     stamp,
     jobId,
   );

@@ -8,9 +8,12 @@
  * This is a new exported function in a new file; existing copy.js functions unchanged.
  */
 
-import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, geminiUrl, vertexUrl } from '../copy.js';
+import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, fillTemplate, seoTitleBounds, shapeProductTitle, listingToCopy, geminiUrl, vertexUrl } from '../copy.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
+import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
+import { DEFAULT_BRANDS } from './brands.js';
+import { translateKeywords, CN_COLOUR } from './locale.js';
 
 const TONES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Style', 'Comfort'];
 
@@ -260,16 +263,19 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
  * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
  * @returns {Promise<Object>} — copy result
  */
-export async function runWrite({ stage1, store, storeRules, brandName, learnRules = [], examples = [], toneStats = {}, houseRules = '', vertex, geminiPool }) {
-  const { system, user } = buildV2CopyPrompt({
+export async function runWrite({ stage1, store, storeRules, brandName, payload, productType, learnRules = [], examples = [], toneStats = {}, houseRules = '', copyPrompts, vertex, geminiPool }) {
+  const { system, user } = buildV2ListingPrompt({
     product: stage1,
+    payload,
     store,
     storeRules,
     brandName,
+    productType,
     learnRules,
     examples,
     toneStats,
     houseRules,
+    copyPrompts,
   });
 
   const callArgs = { vertex, geminiPool, systemText: system, parts: [{ text: user }], temperature: 0.7 };
@@ -286,8 +292,9 @@ export async function runWrite({ stage1, store, storeRules, brandName, learnRule
     }
   }
 
-  const result = parseV2CopyResult(textFrom(data), brandName);
+  const result = parseListingResult(textFrom(data), brandName, toneStats);
   result.tokens_used = tokensFrom(data);
+  result.product_type = productType;
   return result;
 }
 
@@ -387,8 +394,326 @@ Write for ${store.name} (${market}).`;
   return { system, user };
 }
 
+// ---------------------------------------------------------------------------
+// Original listing prompt (§2 — LISTING_ALL_IN_ONE)
+// ---------------------------------------------------------------------------
+
+function copyPromptPair(copyPrompts, id) {
+  const saved = copyPrompts?.[id];
+  const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
+  return {
+    system: String(saved?.system_prompt || fallback?.system_prompt || ''),
+    user: String(saved?.user_prompt || fallback?.user_prompt || ''),
+  };
+}
+
 /**
- * Parse the v2 copy model response.
+ * Build the LISTING_ALL_IN_ONE prompt using the original templates.
+ * Fills all placeholders, injects gendered brand examples, and respects DB overrides.
+ */
+export function buildV2ListingPrompt({
+  product, payload, store, storeRules, brandName, productType,
+  learnRules = [], examples = [], toneStats = {}, houseRules = '', copyPrompts,
+}) {
+  const lang = storeRules?.language || store?.language || 'en';
+  const market = store?.market || 'US';
+  const bounds = seoTitleBounds(product?.variants ? variantMap(product.variants) : {});
+
+  // Variant summary
+  const colours = [...new Set((product?.variants || []).map((v) => v.color || v.colour).filter(Boolean))];
+  const sizes = [...new Set((product?.variants || []).map((v) => v.size).filter(Boolean))];
+  const variantSummary = `Colours: ${colours.join(', ') || 'n/a'}. Sizes: ${sizes.join(', ') || 'n/a'}.`;
+
+  // Custom instructions: learn rules + house rules + examples
+  const learnBlock = formatLearnedRulesBlock(learnRules);
+  const exBlock = examples.slice(0, 3).map((ex) =>
+    `Title: ${ex.title}\nSEO: ${ex.seo_title}${ex.keyword_phrase ? `\nKeywords: ${ex.keyword_phrase}` : ''}`,
+  ).join('\n---\n');
+  const customParts = [learnBlock, houseRules, exBlock ? `EXAMPLES:\n${exBlock}` : ''].filter(Boolean);
+
+  const vars = {
+    BRAND_NAME: brandName,
+    TARGET_MARKET: market,
+    LANGUAGE: languageName(lang),
+    MARKET_VOCABULARY: marketVocabGuide(market),
+    MIN_TITLE_CHARS: String(bounds.min),
+    MAX_TITLE_CHARS: String(bounds.max),
+    PRODUCT_TITLE: product?.keyword_phrase || product?.keyword_title || '',
+    RAW_TITLE: payload?.title || '',
+    TITLE_KEYWORDS: (payload?.titleKeywords || []).join(', '),
+    CATEGORY: productType || product?.category || '',
+    TAGS: (payload?.tags || []).join(', '),
+    MATERIAL: payload?.materialAttrs || '',
+    KNOWN_ATTRIBUTES_JSON: JSON.stringify(product?.features || product?.verified_features || []),
+    VARIANT_SUMMARY: variantSummary,
+    CUSTOM_INSTRUCTIONS: customParts.join('\n') || 'None.',
+  };
+
+  const listing = copyPromptPair(copyPrompts, 'listing');
+  let systemText = fillTemplate(listing.system, vars);
+  const userText = fillTemplate(listing.user, vars);
+
+  // §2 gendered brand examples: replace the two example lines with gender-appropriate pool
+  const gender = (payload?.tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t))?.toLowerCase() || product?.gender || 'women';
+  systemText = injectGenderedBrandExamples(systemText, gender);
+
+  return { system: systemText, user: userText };
+}
+
+/**
+ * Replace the Men: / Women: brand example lines in the system prompt with
+ * 8 random names from the matching gender pool. Remove the opposite gender line.
+ */
+function injectGenderedBrandExamples(systemText, gender) {
+  const pool = DEFAULT_BRANDS[gender] || DEFAULT_BRANDS.women;
+  // Pick 8 random names from the pool (deterministic shuffle not needed — just slice)
+  const sample = pool.length <= 8 ? pool : pool.slice().sort(() => Math.random() - 0.5).slice(0, 8);
+  const exampleLine = `  - ${gender === 'men' ? 'Men' : 'Women'}: ${sample.join(', ')} (1–2 words).`;
+
+  // Remove opposite gender line and replace matching line
+  const lines = systemText.split('\n');
+  const result = [];
+  for (const line of lines) {
+    if (gender === 'women' && /^\s+- Men:/.test(line)) continue; // drop men line
+    if (gender === 'men' && /^\s+- Women:/.test(line)) continue; // drop women line
+    if (/^\s+- Women:/.test(line) || /^\s+- Men:/.test(line)) {
+      result.push(exampleLine);
+    } else {
+      result.push(line);
+    }
+  }
+  return result.join('\n');
+}
+
+function variantMap(variants) {
+  const map = {};
+  for (const v of variants || []) {
+    if (v.color) (map.Color ??= []).push(v.color);
+    if (v.size) (map.Size ??= []).push(v.size);
+  }
+  return map;
+}
+
+// ---------------------------------------------------------------------------
+// §2 description body HTML (original layout)
+// ---------------------------------------------------------------------------
+
+/**
+ * Build description HTML from prose + bullets in the original format:
+ * - Paragraphs split on blank lines, <br> for single newlines
+ * - <ul> with <li>, no trailing periods on bullets
+ * - Replace [BRAND] with brand name
+ */
+export function buildDescriptionBodyHtml(description, bullets, brandName) {
+  let prose = String(description || '').replace(/\[BRAND\]/g, brandName || '').trim();
+  const parts = prose.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const paras = parts.map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+
+  const items = (bullets || [])
+    .map((b) => String(b).replace(/\[BRAND\]/g, brandName || '').replace(/\.+$/, '').trim())
+    .filter(Boolean);
+  const list = items.length
+    ? `<div style="text-align: left;"><ul style="display: inline-block; text-align: left;">${items.map((b) => `<li>${b}</li>`).join('')}</ul></div>`
+    : '';
+
+  return `${paras}${list}`;
+}
+
+// ---------------------------------------------------------------------------
+// Parse listing result (original format)
+// ---------------------------------------------------------------------------
+
+/**
+ * Parse the original listing JSON format (6 titles, 6 descriptions, 6 SEO titles).
+ * Picks the preferred description by tone_stats.
+ */
+export function parseListingResult(text, brandName, toneStats = {}) {
+  const jsonMatch = String(text || '').match(/\{[\s\S]*\}/);
+  if (!jsonMatch) throw new Error('No JSON found in listing response');
+  const raw = JSON.parse(jsonMatch[0]);
+
+  // Titles
+  const titles = (raw.product_titles || []).map((t) => clip(String(t || ''), 80)).filter(Boolean);
+  if (!titles.length) throw new Error('Listing JSON has no product_titles');
+  const title = shapeProductTitle(titles[0], brandName);
+
+  // Descriptions (6 options with fixed labels)
+  const descriptions = (raw.descriptions || []).slice(0, 6);
+  const descriptionOptions = descriptions.map((d) => ({
+    label: String(d?.label || ''),
+    description: String(d?.description || ''),
+    bullets: (d?.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6),
+  }));
+
+  // Pick preferred tone
+  const preferredTone = Object.entries(toneStats)
+    .filter(([, c]) => c > 0)
+    .sort(([, a], [, b]) => b - a)
+    .map(([t]) => t)[0] || 'Persuasive';
+  const chosenDesc = descriptions.find((d) => d?.label === preferredTone) || descriptions[0] || {};
+  const descHtml = buildDescriptionBodyHtml(chosenDesc.description, chosenDesc.bullets, brandName);
+
+  // SEO titles
+  const seoTitles = (raw.seo_titles || []).map((t) => clip(String(t || ''), 150)).filter(Boolean);
+  const seoBestIndex = Number(raw.seo_best_index) || 0;
+  const seoTitle = seoTitles[seoBestIndex] || seoTitles[0] || '';
+
+  // Brand suggestions
+  const brandSuggestions = (raw.brand_suggestions || []).map((b) => String(b)).filter(Boolean);
+
+  return {
+    title,
+    description_html: descHtml,
+    description_tone: chosenDesc.label || 'Persuasive',
+    title_options: titles,
+    description_options: descriptionOptions,
+    seo_title: seoTitle,
+    seo_titles: seoTitles,
+    seo_best_index: seoBestIndex,
+    keyword_phrase: String(raw.keyword_phrase || titles[0] || ''),
+    confidence: Math.max(0, Math.min(1, Number(raw.seo_best_score || 0.7) / 100 || 0.7)),
+    brand_name: brandName,
+    brand_suggestions: brandSuggestions,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// §6 — SEO title (separate call + validator)
+// ---------------------------------------------------------------------------
+
+/**
+ * Run the SEO_TITLE_SIMPLE call after the listing call.
+ * Returns the best SEO title string.
+ */
+export async function runSeoTitle({
+  stage1, payload, store, storeRules, brandName, productType,
+  listingResult, vertex, geminiPool, copyPrompts,
+}) {
+  const seo = copyPromptPair(copyPrompts, 'seo');
+  const lang = storeRules?.language || store?.language || 'en';
+  const market = store?.market || 'US';
+
+  // Build title keywords from plugin + CN keyword map
+  const rawKeywords = payload?.titleKeywords || [];
+  const enKeywords = translateKeywords(rawKeywords);
+
+  // Add "Winter" if any variant colour contains 加绒 or fleece
+  const variants = stage1?.variants || [];
+  const hasFleece = variants.some((v) => /加绒|fleece/i.test(v.color || v.rawColor || ''));
+  if (hasFleece && !enKeywords.some((k) => /winter/i.test(k))) {
+    enKeywords.push('Winter');
+  }
+
+  const colours = [...new Set(variants.map((v) => v.color).filter(Boolean))];
+  const sizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+
+  const vars = {
+    STORE_BRAND: store?.name || '',
+    PRODUCT_TITLE: listingResult?.title || stage1?.keyword_phrase || '',
+    RAW_TITLE: payload?.title || '',
+    TITLE_KEYWORDS_JSON: JSON.stringify(enKeywords),
+    CATEGORY_GUESS: productType || stage1?.category || '',
+    SUPPLIER_CATEGORY: stage1?.category || '',
+    KNOWN_ATTRIBUTES_JSON: JSON.stringify(stage1?.features || []),
+    VARIANT_SUMMARY: `Colours: ${colours.join(', ') || 'n/a'}. Sizes: ${sizes.join(', ') || 'n/a'}.`,
+    ECONOMICS_JSON: '{}',
+    IMPORT_BRAIN_JSON: '{}',
+    CUSTOM_INSTRUCTIONS: '',
+  };
+
+  const systemText = fillTemplate(seo.system, vars);
+  const userText = fillTemplate(seo.user, vars);
+
+  const data = await callV2Model({
+    vertex, geminiPool,
+    model: UNDERSTAND_MODEL,
+    systemText,
+    parts: [{ text: userText }],
+    temperature: 0.3,
+  });
+
+  const json = JSON.parse(textFrom(data) || '{}');
+  const candidates = Array.isArray(json.candidates) ? json.candidates : [];
+  const picked = candidates.find((c) => c?.id === json.recommended_candidate_id) || candidates[0] || {};
+  return {
+    seo_title: clip(String(picked.seo_title || ''), 150),
+    candidates,
+    tokens_used: tokensFrom(data),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SEO title validator (code, not AI)
+// ---------------------------------------------------------------------------
+
+// All English colour words we know about (from CN_COLOUR values + EN cleanup)
+const ALL_COLOUR_WORDS = new Set([
+  ...Object.values(CN_COLOUR).map((v) => v.toLowerCase()),
+  'black', 'white', 'red', 'blue', 'green', 'yellow', 'pink', 'purple',
+  'orange', 'brown', 'grey', 'gray', 'beige', 'navy', 'olive', 'cream',
+  'ivory', 'teal', 'coral', 'mint', 'mauve', 'sage', 'gold', 'silver',
+  'champagne', 'nude', 'clear', 'multicolor', 'wine', 'burgundy', 'rose',
+  'blush', 'charcoal', 'camel', 'khaki', 'apricot', 'coffee', 'espresso',
+  'forest', 'sky blue', 'royal blue', 'light grey', 'fleece-lined',
+]);
+
+const SIZE_TOKENS = /\b(XS|S|M|L|XL|XXL|2XL|3XL|4XL|5XL|\d{1,2}(\.\d)?)\b/i;
+
+/**
+ * Validate an SEO title. Returns { valid: true } or { valid: false, reason: string }.
+ */
+export function validateSeoTitle(seoTitle, { gender, brandName, variantColours = [], variantSizes = [] } = {}) {
+  const title = String(seoTitle || '').trim();
+
+  // Length check
+  if (title.length < 90) return { valid: false, reason: `too_short (${title.length} chars, min 90)` };
+  if (title.length > 150) return { valid: false, reason: `too_long (${title.length} chars, max 150)` };
+
+  // Gendered prefix for apparel/shoes
+  const genderPrefix = /^(Women's|Men's|Kids'|Unisex)\b/i;
+  if (gender && !genderPrefix.test(title)) {
+    return { valid: false, reason: 'missing_gender_prefix' };
+  }
+
+  // No colour words from variants
+  const titleLower = title.toLowerCase();
+  for (const colour of variantColours) {
+    const cLower = colour.toLowerCase();
+    if (cLower && titleLower.includes(cLower)) {
+      return { valid: false, reason: `contains_colour: ${colour}` };
+    }
+  }
+  // Also check common colour words
+  for (const cw of ALL_COLOUR_WORDS) {
+    const re = new RegExp(`\\b${cw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (re.test(title)) {
+      return { valid: false, reason: `contains_colour_word: ${cw}` };
+    }
+  }
+
+  // No size tokens
+  for (const size of variantSizes) {
+    const sLower = String(size).toLowerCase();
+    if (sLower && new RegExp(`\\b${sLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(title)) {
+      return { valid: false, reason: `contains_size: ${size}` };
+    }
+  }
+
+  // No brand (use case-insensitive includes since \b fails with accented chars)
+  if (brandName && titleLower.includes(brandName.toLowerCase())) {
+    return { valid: false, reason: 'contains_brand' };
+  }
+
+  // No polyester
+  if (/\bpolyester\b/i.test(title)) {
+    return { valid: false, reason: 'contains_polyester' };
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Parse the v2 copy model response (old single-result format, kept for expandToneV2).
  * @param {string} text — raw model output
  * @param {string} brandName
  * @returns {Object}
