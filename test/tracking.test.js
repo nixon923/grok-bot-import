@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHmac } from 'node:crypto';
 
-import { verifyHmac, recordWebhook } from '../server/tracking/webhooks.js';
+import { verifyHmac, recordWebhook, processRefund } from '../server/tracking/webhooks.js';
 import { parseClickIds, captureFromOrder, hashEmail, hashPhone, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from '../server/tracking/capture.js';
 import { buildConversionPayload, buildAdjustmentPayload, ALLOW_LIST, executeTracking } from '../server/tracking/composio.js';
 import { processQueueRow, queueStats, nextRetryAt } from '../server/tracking/queue.js';
@@ -595,6 +595,110 @@ test('buildConversionPayload: user_identifiers is an array', () => {
 });
 
 // T7.7: capture_by_source in stats
+// T9.1: processRefund with three refunds (100→76→40→10) using real code
+test('processRefund: three sequential refunds via fallback path', async () => {
+  const db = makeDb();
+  const now = new Date().toISOString();
+  const slug = 'adler-house';
+
+  // Seed store
+  db.prepare(`INSERT INTO stores (slug, shopify_domain, market) VALUES (?, ?, ?)`).run(slug, 'test.myshopify.com', 'US');
+  // Seed accepted conversion with value 100
+  db.prepare(
+    `INSERT INTO tracking_upload_queue
+       (store_slug, order_id, order_name, event_type, refund_id, click_id_type, click_id, click_source,
+        conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
+        user_data_hash_json, status, created_at, updated_at)
+     VALUES (?, '1001', '#1001', 'conversion', '', 'gclid', 'g1', 'journey',
+             '2024-01-01 10:00:00+00:00', 100, 'USD', 'UNSPECIFIED', 'UNSPECIFIED', '{}', 'accepted', ?, ?)`,
+  ).run(slug, now, now);
+
+  const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(slug);
+  // fetchImpl that returns null order (forces fallback path)
+  const failFetch = async () => ({ ok: false, json: async () => ({}) });
+
+  // Refund 1: $24 → net should be 76
+  const r1 = await processRefund(db, store, { id: '1001' }, { id: '900001', refund_line_items: [{ subtotal: '24.00' }] }, null, { fetchImpl: failFetch });
+  assert.equal(r1, 'restatement');
+  const row1 = db.prepare(`SELECT value FROM tracking_upload_queue WHERE store_slug = ? AND refund_id = '900001'`).get(slug);
+  assert.ok(row1, 'refund 1 row should exist');
+  assert.equal(row1.value, 76);
+
+  // Refund 2: $36 → net should be 76-36=40
+  const r2 = await processRefund(db, store, { id: '1001' }, { id: '900002', refund_line_items: [{ subtotal: '36.00' }] }, null, { fetchImpl: failFetch });
+  assert.equal(r2, 'restatement');
+  const row2 = db.prepare(`SELECT value FROM tracking_upload_queue WHERE store_slug = ? AND refund_id = '900002'`).get(slug);
+  assert.ok(row2, 'refund 2 row should exist');
+  assert.equal(row2.value, 40);
+
+  // Refund 3: $30 → net should be 40-30=10
+  const r3 = await processRefund(db, store, { id: '1001' }, { id: '900003', refund_line_items: [{ subtotal: '30.00' }] }, null, { fetchImpl: failFetch });
+  assert.equal(r3, 'restatement');
+  const row3 = db.prepare(`SELECT value FROM tracking_upload_queue WHERE store_slug = ? AND refund_id = '900003'`).get(slug);
+  assert.ok(row3, 'refund 3 row should exist');
+  assert.equal(row3.value, 10);
+});
+
+// T9.2: HMAC verification via the actual webhook route handler
+test('webhook route: missing HMAC returns 401 via real handler', async () => {
+  const db = makeDb();
+  const slug = 'adler-house';
+  db.prepare(`INSERT INTO stores (slug, shopify_domain, shopify_client_secret_enc, market) VALUES (?, ?, ?, ?)`).run(slug, 'test.myshopify.com', '', 'US');
+
+  const { mountTrackingWebhooks } = await import('../server/tracking/routes.js');
+  const handlers = {};
+  const mockApp = {
+    post: (path, ...rest) => { handlers[`POST ${path}`] = rest[rest.length - 1]; },
+    options: (path, handler) => { handlers[`OPTIONS ${path}`] = handler; },
+  };
+  mountTrackingWebhooks(mockApp, db);
+  const handler = handlers['POST /webhooks/tracking/orders_paid'];
+  assert.ok(handler, 'orders_paid route should exist');
+
+  // The handler is wrapped in asyncRoute which doesn't return a promise.
+  // Use a promise to wait for the response.
+  const { promise, resolve } = Promise.withResolvers();
+  let statusCode = 0;
+  let body = {};
+  const mockRes = {
+    status: (code) => { statusCode = code; return { json: (b) => { body = b; resolve(); }, send: (s) => { resolve(); } }; },
+    send: (s) => { resolve(); },
+  };
+  const mockNext = (err) => { resolve(); };
+  // Request with valid domain but missing HMAC header
+  handler(
+    { headers: { 'x-shopify-shop-domain': 'test.myshopify.com', 'x-shopify-webhook-id': 'wh1', 'x-shopify-hmac-sha256': '' }, rawBody: '{}' },
+    mockRes,
+    mockNext,
+  );
+  await promise;
+  assert.equal(statusCode, 401, 'missing HMAC should return 401');
+});
+
+// T9.3: Pixel CORS preflight allows X-Pixel-Token
+test('pixel: CORS preflight allows X-Pixel-Token', async () => {
+  const db = makeDb();
+  const { mountTrackingWebhooks } = await import('../server/tracking/routes.js');
+  const handlers = {};
+  const mockApp = {
+    post: (path, ...rest) => { handlers[`POST ${path}`] = rest[rest.length - 1]; },
+    options: (path, handler) => { handlers[`OPTIONS ${path}`] = handler; },
+  };
+  mountTrackingWebhooks(mockApp, db);
+  const handler = handlers['OPTIONS /tracking/pixel'];
+  assert.ok(handler, 'pixel OPTIONS route should exist');
+
+  const headers = {};
+  let statusCode = 0;
+  const mockRes = {
+    set: (k, v) => { headers[k] = v; },
+    status: (code) => { statusCode = code; return { end: () => {} }; },
+  };
+  handler({ headers: { origin: 'https://test.myshopify.com' } }, mockRes);
+  assert.equal(statusCode, 204);
+  assert.ok(headers['Access-Control-Allow-Headers']?.includes('X-Pixel-Token'), 'should allow X-Pixel-Token');
+});
+
 test('queueStats: includes capture_by_source breakdown', () => {
   const db = makeDb();
   const now = new Date().toISOString();

@@ -2,6 +2,9 @@
 // ALLOW_LIST is the ONLY gate: any slug outside it throws immediately (tested).
 // Never import the ads read-client here; keep these two clients separate.
 
+import { composioTransport } from '../ads/composio.js';
+import { mcpCall } from '../ads/composioMcp.js';
+
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
 // Exact slugs permitted for tracking writes + one-time setup.
@@ -56,6 +59,15 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
   if (slug === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS') {
     guardMutateConversionActions(args);
   }
+
+  // Use MCP transport when available (ck_ consumer key).
+  // Skip MCP when a custom fetchImpl is provided (e.g. tests with mock fetch).
+  const transport = composioTransport();
+  if (transport === 'mcp' && fetchImpl === fetch) {
+    const parsed = await mcpCall(slug, args, { fetchImpl });
+    return parsed.data;
+  }
+
   const base = process.env.COMPOSIO_BASE_URL || BASE_DEFAULT;
   const key = (process.env.COMPOSIO_API_KEY || '').trim();
   if (!key) throw trackingError('COMPOSIO_API_KEY is not set on the server.', 'NO_KEY');

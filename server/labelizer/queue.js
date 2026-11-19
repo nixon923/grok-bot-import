@@ -96,7 +96,8 @@ export async function preflightHealthCheck(db, store, account) {
     };
   }
 
-  // Count disapprovals from LIST_PRODUCTS item issues
+  // Count disapprovals from LIST_PRODUCTS item issues.
+  // If this errors, FAIL the health check — we cannot assess disapprovals safely.
   try {
     let cursor;
     let disapproved = 0;
@@ -117,8 +118,12 @@ export async function preflightHealthCheck(db, store, account) {
     } while (cursor);
     freshHealth.disapproved_count = disapproved;
     freshHealth.total_count = total;
-  } catch {
-    // Non-fatal: proceed with account-level check only
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `LIST_PRODUCTS failed — cannot assess disapprovals: ${err.message}`,
+      health: freshHealth,
+    };
   }
 
   // Record the snapshot
@@ -148,15 +153,16 @@ export async function preflightHealthCheck(db, store, account) {
   ).get(store);
 
   if (prev) {
-    const increase = freshHealth.disapproved_count - prev.disapproved_count;
-    const pctOfTotal = freshHealth.total_count > 0
-      ? freshHealth.disapproved_count / freshHealth.total_count
-      : 0;
+    const rise = freshHealth.disapproved_count - prev.disapproved_count;
+    // Relative rise: > 10% compared to LAST count (not total)
+    const relativeRise = prev.disapproved_count > 0
+      ? rise / prev.disapproved_count
+      : (rise > 0 ? 1 : 0);
 
-    if (increase > 5 || pctOfTotal > 0.1) {
+    if (rise > 5 || relativeRise > 0.1) {
       return {
         ok: false,
-        reason: `Disapprovals: ${freshHealth.disapproved_count}/${freshHealth.total_count} (${Math.round(pctOfTotal * 100)}%), rose by ${increase}. Auto-paused.`,
+        reason: `Disapproval RISE: ${prev.disapproved_count} → ${freshHealth.disapproved_count} (+${rise}, +${Math.round(relativeRise * 100)}% relative). Auto-paused.`,
         health: freshHealth,
       };
     }
@@ -445,12 +451,14 @@ export async function undoBatch(db, store, batchId, settings, account) {
 
 /**
  * Get today's push count for the store.
+ * Counts DISTINCT item_ids from label_changes where pushed_at >= today (UTC).
+ * Any item that was pushed today counts, regardless of later status (verified/failed).
  */
 export function todayPushCount(db, store) {
   const today = new Date().toISOString().slice(0, 10);
   const row = db.prepare(
-    `SELECT COUNT(DISTINCT item_id) AS n FROM push_queue
-     WHERE store = ? AND status = 'pushed' AND batch_id != '' AND created_at >= ?`,
+    `SELECT COUNT(DISTINCT item_id) AS n FROM label_changes
+     WHERE store = ? AND pushed_at >= ?`,
   ).get(store, today);
   return row?.n ?? 0;
 }

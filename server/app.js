@@ -157,7 +157,7 @@ export function createApp(db) {
   app.use(cors({
     origin: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password', 'X-Pixel-Token'],
   }));
   // Capture raw body for Shopify webhook HMAC verification before JSON parsing.
   app.use(express.json({

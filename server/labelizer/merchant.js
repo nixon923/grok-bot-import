@@ -8,6 +8,7 @@
 //   - Calls go through the MCP transport (mcpSearch pattern from ads).
 
 import { execute, composioTransport } from '../ads/composio.js';
+import { mcpCall } from '../ads/composioMcp.js';
 
 const READ_SLUGS = new Set([
   'GOOGLE_MERCHANT_LIST_PRODUCTS',
@@ -75,8 +76,8 @@ export async function merchantExecute(slug, args, account = {}, { supplementalDs
   // Use MCP transport (like Ads does for ck_ keys)
   const transport = composioTransport();
   if (transport === 'mcp') {
-    // For merchant tools, use execute directly — mcpSearch is GAQL-specific
-    return execute(slug, args, account, fetchImpl);
+    const parsed = await mcpCall(slug, args, { fetchImpl });
+    return parsed.data;
   }
   return execute(slug, args, account, fetchImpl);
 }

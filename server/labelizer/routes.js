@@ -833,7 +833,7 @@ export function mountLabelizer(api, db) {
 
     const QUERY = `query ($cursor: String) {
       productVariants(first: 250, after: $cursor) {
-        edges { cursor node { id legacyResourceId createdAt product { legacyResourceId } } }
+        edges { cursor node { id legacyResourceId createdAt product { legacyResourceId title featuredMedia { preview { image { url } } } } } }
         pageInfo { hasNextPage }
       }
     }`;
@@ -858,14 +858,31 @@ export function mountLabelizer(api, db) {
           const variantId = node.legacyResourceId || '';
           const createdAt = node.createdAt || '';
           if (!variantId || !createdAt) continue;
-          // Match GMC offerId format: shopify_<country>_<product>_<variant>
+          // Match GMC offerId format: shopify_<country>_<product>_<variant> (lowercase)
           const settings_ = getSettings(db, store);
-          const feedLabel = (settings_?.feed_label || 'GB').toUpperCase();
+          const feedLabel = (settings_?.feed_label || 'GB').toLowerCase();
           const item_id = `shopify_${feedLabel}_${productId}_${variantId}`;
+          // Upsert: create missing rows, update first_seen_at on existing ones
           db.prepare(
-            `UPDATE item_labels SET first_seen_at = ?, updated_at = ?
-             WHERE store = ? AND item_id = ? AND (first_seen_at = '' OR first_seen_at IS NULL)`,
-          ).run(createdAt, now(), store, item_id);
+            `INSERT INTO item_labels (store, item_id, product_id, variant_id, first_seen_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(store, item_id) DO UPDATE SET
+               product_id = excluded.product_id,
+               variant_id = excluded.variant_id,
+               first_seen_at = CASE WHEN item_labels.first_seen_at = '' OR item_labels.first_seen_at IS NULL
+                                THEN excluded.first_seen_at ELSE item_labels.first_seen_at END,
+               updated_at = excluded.updated_at`,
+          ).run(store, item_id, productId, variantId, createdAt, now());
+          // Populate parent_labels title + image_url from Shopify
+          const pTitle = node.product?.title || '';
+          const pImage = node.product?.featuredMedia?.preview?.image?.url || '';
+          db.prepare(
+            `INSERT INTO parent_labels (store, product_id, title, image_url, updated_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(store, product_id) DO UPDATE SET
+               title = CASE WHEN excluded.title != '' THEN excluded.title ELSE parent_labels.title END,
+               image_url = CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE parent_labels.image_url END,
+               updated_at = excluded.updated_at`,
+          ).run(store, productId, pTitle, pImage, now());
           updated++;
         }
         if (!hasNext) break;
@@ -905,12 +922,16 @@ export function mountLabelizer(api, db) {
 
       for (const [item_id, stats] of Object.entries(byItem)) {
         stats.roas = stats.cost > 0 ? stats.value / stats.cost : 0;
-        const existing = db.prepare(`SELECT item_id FROM item_labels WHERE store = ? AND item_id = ?`).get(store, item_id);
-        if (existing) {
-          db.prepare(`UPDATE item_labels SET stats = ?, updated_at = ? WHERE store = ? AND item_id = ?`)
-            .run(JSON.stringify(stats), now(), store, item_id);
-          updated++;
-        }
+        // Normalise item_id to lowercase to match GMC offerId case (shopify_gb_...)
+        const normId = item_id.toLowerCase();
+        db.prepare(
+          `INSERT INTO item_labels (store, item_id, stats, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(store, item_id) DO UPDATE SET stats = excluded.stats, updated_at = excluded.updated_at`,
+        ).run(store, normId, JSON.stringify(stats), now());
+        // Ensure parent_labels row exists
+        db.prepare(`INSERT OR IGNORE INTO parent_labels (store, product_id, updated_at) VALUES (?, '', ?)`).run(store, now());
+        updated++;
       }
       res.json({ updated });
     } catch (err) {
@@ -938,9 +959,11 @@ export function mountLabelizer(api, db) {
 
     for (const row of pushed) {
       try {
+        const feedLabel = settings.feed_label || 'GB';
+        const contentLang = settings.content_language || 'en';
         const data = await merchantExecute(
           'GOOGLE_MERCHANT_GET_PRODUCT',
-          { product_name: `accounts/${settings.merchant_id}/products/${row.item_id}` },
+          { product_name: `accounts/${settings.merchant_id}/products/${contentLang}~${feedLabel}~${row.item_id}` },
           getAccount(settings),
         );
         const product = data?.product ?? data;

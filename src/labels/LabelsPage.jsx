@@ -297,6 +297,7 @@ export function LabelsPage() {
   }
 
   function toggleSelectAll() {
+    // Select-all-filtered: selects only the currently visible (filtered) items
     if (selected.size === parents.length) {
       setSelected(new Set());
     } else {
@@ -343,6 +344,14 @@ export function LabelsPage() {
       </div>
 
       {error ? <div className="banner bad">{error}</div> : null}
+
+      {/* Day-1 rollout notice */}
+      {settings?.rollout_day === 1 && (
+        <div className="labels-day1">
+          <p><strong>Day 1 rollout</strong> — only 1 item will be pushed today.</p>
+          <p>Queue your best item, push it, then verify tomorrow before scaling up.</p>
+        </div>
+      )}
 
       {/* ── Items view ─────────────────────────────────────────────────────── */}
       {view === 'items' && (

@@ -6,7 +6,7 @@ import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { getStore } from '../db.js';
 import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from './capture.js';
 
-const SHOPIFY_API_VERSION = '2025-01';
+const SHOPIFY_API_VERSION = '2025-07';
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
 export const REQUIRED_SCOPES = ['read_orders'];
@@ -215,14 +215,17 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
     newValue = orderRestatementValue(order, originalValue);
     eventType = newValue <= 0 ? 'retraction' : 'restatement';
   } else {
-    // Fallback: subtract all prior refunds from original value
-    const priorRefunds = db.prepare(
-      `SELECT COALESCE(SUM(CASE WHEN event_type = 'restatement' THEN ? - value ELSE ? END), 0) AS total
-       FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type IN ('restatement','retraction')`,
-    ).get(originalValue, originalValue, store.slug, orderId);
+    // Fallback: use the LATEST restatement value as the current net, then subtract this refund.
+    // The latest restatement.value already represents the net after all prior refunds.
+    const latestRestatement = db.prepare(
+      `SELECT value FROM tracking_upload_queue
+       WHERE store_slug = ? AND order_id = ? AND event_type = 'restatement'
+       ORDER BY created_at DESC LIMIT 1`,
+    ).get(store.slug, orderId);
+    const currentNet = latestRestatement ? latestRestatement.value : originalValue;
     const refundLines = refundData?.refund_line_items || [];
     const thisRefund = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
-    newValue = Math.max(0, originalValue - (priorRefunds?.total || 0) - thisRefund);
+    newValue = Math.max(0, currentNet - thisRefund);
     eventType = newValue <= 0 ? 'retraction' : 'restatement';
   }
 
