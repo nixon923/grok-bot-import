@@ -100,27 +100,102 @@ export function calculateSuggestedPricingFromCogsUsd(cogs, options = {}) {
   };
 }
 
-export function yunexpressCny(weightG, market = 'US') {
-  const grams = Number(weightG);
-  const kg = (Number.isFinite(grams) && grams > 0 ? grams : 400) / 1000;
-  const country = String(market || 'US').toUpperCase();
-  // US clothing card. Canada uses the same card. UK and DE cards were not in the reference extracts.
-  if (country === 'UK' || country === 'DE') {
-    if (kg * 1000 <= 300) return 68 * kg + 28;
-    if (kg * 1000 <= 1000) return 72 * kg + 26;
+// ---------------------------------------------------------------------------
+// §8 — Route detection (clothing vs air_cargo)
+// ---------------------------------------------------------------------------
+
+const CLOTHING_TAGS = new Set([
+  'CLOTHING', 'APPAREL', 'TOPS', 'DRESSES', 'BOTTOMS', 'PANTS', 'TROUSERS',
+  'JEANS', 'SHORTS', 'JOGGERS', 'SKIRTS', 'SHIRTS', 'BLOUSES', 'TEES',
+  'KNITS', 'HOODS', 'SETS', 'OUTERWEAR',
+]);
+
+/**
+ * Detect shipping route from product tags.
+ * @param {string[]} tags - e.g. ['WOMEN', 'SHOES']
+ * @returns {'clothing'|'air_cargo'}
+ */
+export function detectShippingRoute(tags) {
+  if (!Array.isArray(tags)) return 'air_cargo';
+  for (const t of tags) {
+    if (CLOTHING_TAGS.has(String(t).toUpperCase())) return 'clothing';
   }
-  if (kg * 1000 <= 600) return 73.5 * kg + 32.75;
-  return 78.75 * kg + 22.6;
+  return 'air_cargo';
+}
+
+/**
+ * YunExpress freight estimate in CNY.
+ * @param {number} weightG - weight in grams
+ * @param {string} market - 'US'|'CA'|'UK'|'DE'
+ * @param {'clothing'|'air_cargo'} route
+ * @param {Object} [dims] - { lengthCm, widthCm, heightCm } for volumetric weight (US air_cargo only)
+ */
+export function yunexpressCny(weightG, market = 'US', route = 'air_cargo', dims = {}) {
+  const grams = Number(weightG);
+  const rawG = Number.isFinite(grams) && grams > 0 ? grams : 400;
+  const country = String(market || 'US').toUpperCase();
+
+  // US / CA air_cargo: use volumetric weight if larger
+  let billableG = rawG;
+  if ((country === 'US' || country === 'CA') && route === 'air_cargo') {
+    const vol = dims.lengthCm && dims.widthCm && dims.heightCm
+      ? dims.lengthCm * dims.widthCm * dims.heightCm
+      : 0;
+    if (vol > 0) {
+      const divisor = vol > 9000 ? 8.4 : 8;
+      billableG = Math.max(rawG, vol / divisor);
+    }
+  }
+
+  const kg = billableG / 1000;
+
+  if (country === 'UK') {
+    if (route === 'clothing') {
+      if (rawG <= 300) return 44.1 * kg + 25.96;
+      if (rawG <= 1000) return 42 * kg + 26.8;
+      return 44.1 * kg + 26.8;
+    } else {
+      if (rawG <= 300) return 45.15 * kg + 25.96;
+      if (rawG <= 1000) return 43.05 * kg + 26.8;
+      return 45.15 * kg + 26.8;
+    }
+  }
+
+  if (country === 'DE') {
+    if (route === 'clothing') {
+      if (rawG <= 300) return 71.2 * kg + 33.1;
+      return 48.3 * kg + 33.1;
+    } else {
+      if (rawG <= 300) return 52.4 * kg + 32.07;
+      return 49.35 * kg + 33.1;
+    }
+  }
+
+  // US / CA
+  if (route === 'clothing') {
+    if (rawG <= 600) return 73.5 * kg + 32.75;
+    return 78.75 * kg + 22.6;
+  } else {
+    if (rawG <= 600) return 103.95 * kg + 34.01;
+    return 110.25 * kg + 22.6;
+  }
 }
 
 export function landedFromSupplier(costCny, store = {}, extras = {}) {
   const product = Math.max(0, Number(costCny) || 0);
-  const domestic = Math.max(0, Number(extras.domesticCny) || 0);
-  const freight = extras.freightCny != null ? Number(extras.freightCny) : yunexpressCny(extras.weightG, store.market);
+  const isFree = extras.isFreeShipping || store.isFreeShipping || false;
+  const domestic = isFree ? 0 : Math.max(0, Number(extras.domesticCny) || 0);
+  const route = extras.route || detectShippingRoute(extras.tags || store.tags || []);
+  const freight = extras.freightCny != null
+    ? Number(extras.freightCny)
+    : yunexpressCny(extras.weightG, store.market, route, {
+        lengthCm: extras.lengthCm,
+        widthCm: extras.widthCm,
+        heightCm: extras.heightCm,
+      });
   const totalRmb = product + domestic + freight + PLATFORM_RMB + VALUE_ADDED_RMB;
-  const rate = Number(store.cny_per_currency);
-  const fx = Number.isFinite(rate) && rate > 0 ? rate : FX_DEFAULT;
-  const converted = totalRmb / fx;
+  // Always use FX_DEFAULT (6.858) — not store.cny_per_currency
+  const converted = totalRmb / FX_DEFAULT;
   const market = String(store.market || 'US').toUpperCase();
   const duty = market === 'DE' ? 3 : 0;
   const raw = market === 'UK' || market === 'DE' ? converted + duty : converted * 1.03 + 0.3 + duty;
