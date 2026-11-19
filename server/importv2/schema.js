@@ -209,7 +209,9 @@ export function seedStoreRules(db) {
       '3:4', 0.85, 25, 1, stamp,
     );
     // Set auto_gmc_collection and size_option_label for adler-house (US store)
-    db.prepare(`UPDATE store_rules SET auto_gmc_collection='GMC', size_option_label='SIZE (US)' WHERE store_slug='adler-house'`).run();
+    // Only when the value is still the default — don't overwrite manual changes.
+    db.prepare(`UPDATE store_rules SET auto_gmc_collection='GMC' WHERE store_slug='adler-house' AND auto_gmc_collection=''`).run();
+    db.prepare(`UPDATE store_rules SET size_option_label='SIZE (US)' WHERE store_slug='adler-house' AND size_option_label='Size'`).run();
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
