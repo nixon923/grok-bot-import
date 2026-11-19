@@ -6,7 +6,7 @@
  * §5  — Collection matching: possessive strip, synonyms, GMC always-on
  */
 
-import { test, describe } from 'node:test';
+import { test, describe, before } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { yunexpressCny, landedFromSupplier, detectShippingRoute, FX_DEFAULT, PLATFORM_RMB, VALUE_ADDED_RMB } from '../server/charmPricing.js';
@@ -460,5 +460,21 @@ describe('§5 addProductToCollections', () => {
     );
     assert.ok(Array.isArray(result.errors) && result.errors.length > 0);
     assert.deepEqual(result.added, []);
+  });
+});
+
+describe('S2r2 box fixes (Tony)', () => {
+  let applyShiftDown, applySizeChartAdditionalInstructions, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT;
+  before(async () => ({ applyShiftDown, applySizeChartAdditionalInstructions, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT } = await import('../server/importv2/sizeChart.js')));
+  test('shift 1 down follows the original map incl. 2XL/XXXL aliases', () => {
+    assert.deepEqual(applyShiftDown(['M', 'L', 'XL', 'XXL', '2XL', '3XL', 'XXXL', '4XL', '5XL'], { sizeShiftDown1: true }),
+      ['S', 'M', 'L', 'XL', 'XL', 'XXL', 'XXL', '3XL', '4XL']);
+    assert.deepEqual(applyShiftDown(['M', 'L', 'XL'], { sizeShiftDown2: true }), ['XS', 'S', 'M']);
+  });
+  test('size chart prompt is the original HTML-table prompt with ADDITIONAL_INSTRUCTIONS', () => {
+    assert.match(GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, /<table class="size-chart">/);
+    const withShift = applySizeChartAdditionalInstructions(GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, { sizeShiftDown1: true });
+    assert.ok(!withShift.includes('{{ADDITIONAL_INSTRUCTIONS}}'));
+    assert.match(withShift, /shifted 1 size down/);
   });
 });

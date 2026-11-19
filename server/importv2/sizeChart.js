@@ -76,7 +76,8 @@ export function sizeChartToHtml(chart) {
 }
 
 // Western clothing size order (small → large)
-export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL', '3XL', '4XL', '5XL'];
+export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL'];
+const SIZE_ALIASES = { '2XL': 'XXL', XXXL: '3XL' };
 
 /**
  * Shift a clothing size label DOWN by `steps` (CN runs large vs Western).
@@ -86,7 +87,7 @@ export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL
 export function shiftSizeDown(label, steps) {
   if (!steps || steps <= 0) return label;
   const upper = String(label).toUpperCase().trim();
-  const idx = SIZE_ORDER.indexOf(upper);
+  const idx = SIZE_ORDER.indexOf(SIZE_ALIASES[upper] || upper);
   if (idx < 0) return label;
   const newIdx = Math.max(idx - steps, 0);
   const shifted = SIZE_ORDER[newIdx];
@@ -123,21 +124,73 @@ export function clothingSizeChartDoubt(tags, sizeChartMissing, sizeChart) {
   return 'no_size_chart_apparel';
 }
 
-export const GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT = `You are reading a clothing size chart from an image.
-Extract the size chart data and return ONLY valid JSON (no markdown).
-Output: { "headers": ["Size", "Bust (cm)", ...], "rows": [["S", "88", ...], ...] }
-Rules:
-- Translate all column headers to English.
-- Size column values: use Western size labels (XS, S, M, L, XL, XXL, 2XL) if present; otherwise keep as-is.
-- Numeric measurements: strip units, keep numbers only in cells.
-- If no size chart is visible in the image, output: { "not_found": true }`;
+// Ported VERBATIM from the original software (server/prompts/listingManager.js:133-204). Do not edit.
+// Size chart from image: convert size chart images (e.g. from Chinese suppliers) to clean HTML table
+export const GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT = `
+This GPT converts size chart images—commonly from Chinese suppliers like the uploaded file—into accurate, clean, copyable HTML tables. It uses OCR to extract measurement data, identifies key dimensions (e.g., shoulder, chest/bust, length for tops; waist, hip, length for pants), converts centimeters to inches (1 inch = 2.54 cm), and formats results in a fixed HTML layout. Only the three most relevant measurements should be included in the table. Ignore extra notes like tolerances or weights. The HTML format must remain consistent, without extra explanations. The GPT is flexible across clothing types and ensures clarity and accuracy in both inch and cm values.
 
-export const SIZE_CHART_SHIFT_DOWN1_INSTRUCTION = `The supplier's sizes run one size large vs Western sizing. The size labels in the chart have already been shifted: a label "M" in this chart corresponds to "S" for a Western buyer. Apply this 1-size shift when labelling variants.`;
+STRICT HTML FORMAT but flexible on measurements:
 
-export const SIZE_CHART_SHIFT_DOWN2_INSTRUCTION = `The supplier's sizes run two sizes large vs Western sizing. The size labels in the chart have already been shifted: a label "L" in this chart corresponds to "S" for a Western buyer. Apply this 2-size shift when labelling variants.`;
+<h3>Size Chart</h3>
+<table class="size-chart">
+<thead>
+<tr>
+<th class="header">SIZE</th>
+<th class="header">SHOULDER<br><span>(in / cm)</span></th>
+<th class="header">CHEST<br><span>(in / cm)</span></th>
+<th class="header">LENGTH<br><span>(in / cm)</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="label">S</td>
+<td>22 / 57</td>
+<td>43 / 108</td>
+<td>24 / 62</td>
+</tr>
+<tr>
+<td class="label">M</td>
+<td>23 / 58</td>
+<td>44 / 112</td>
+<td>25 / 63</td>
+</tr>
+<tr>
+<td class="label">L</td>
+<td>23 / 59</td>
+<td>46 / 116</td>
+<td>25 / 64</td>
+</tr>
+</tbody>
+</table>
 
-export function applySizeChartAdditionalInstructions(shiftDown1, shiftDown2) {
-  if (shiftDown2) return SIZE_CHART_SHIFT_DOWN2_INSTRUCTION;
-  if (shiftDown1) return SIZE_CHART_SHIFT_DOWN1_INSTRUCTION;
-  return '';
+Respond with ONLY the HTML above (adapt column headers to the three most relevant dimensions for the product, e.g. WAIST, HIP, LENGTH for pants). No markdown, no code fence, no explanation—only the raw HTML table.
+
+{{ADDITIONAL_INSTRUCTIONS}}
+`.trim();
+
+/** Extra size-chart instruction when dock “1↓” remapped Asian letter sizes. */
+export const SIZE_CHART_SHIFT_DOWN1_INSTRUCTION = `
+ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 1 size down for US listing. Remap SIZE column only (keep measurements on the same row): M→S, L→M, XL→L, XXL→XL, XXXL/3XL→XXL, 4XL→3XL, 5XL→4XL. Use 3XL not XXXL for remapped labels when applicable.
+`.trim();
+
+/** Extra size-chart instruction when dock “2↓” remapped Asian letter sizes. */
+export const SIZE_CHART_SHIFT_DOWN2_INSTRUCTION = `
+ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 2 sizes down for US listing. Remap SIZE column only (keep measurements on the same row): M→XS, L→S, XL→M, XXL→L, XXXL/3XL→XL, 4XL→XXL, 5XL→3XL. Use 3XL not XXXL for the largest remapped label when applicable.
+`.trim();
+
+/**
+ * Apply optional size-chart ADDITIONAL_INSTRUCTIONS (e.g. sizeShiftDown1 / sizeShiftDown2).
+ * If both are set, prefer 1↓. If the template has no placeholder, append the extra text when present.
+ */
+export function applySizeChartAdditionalInstructions(promptText, { sizeShiftDown1, sizeShiftDown2 } = {}) {
+  const extra = sizeShiftDown1
+    ? SIZE_CHART_SHIFT_DOWN1_INSTRUCTION
+    : sizeShiftDown2
+      ? SIZE_CHART_SHIFT_DOWN2_INSTRUCTION
+      : '';
+  const text = String(promptText || '');
+  if (text.includes('{{ADDITIONAL_INSTRUCTIONS}}')) {
+    return text.replace(/\{\{ADDITIONAL_INSTRUCTIONS\}\}/g, extra).trim();
+  }
+  return extra ? `${text}\n\n${extra}`.trim() : text.trim();
 }
