@@ -433,6 +433,8 @@
         backgrounds,
         unique_images_per_store: uniqueImagesPerStore,
         aspect: ds.aspect || '4:5',
+        shape: ds.shape || null,
+        shape_locked: !!ds.shapeLocked,
       },
       tags,
       note: note || undefined,

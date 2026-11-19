@@ -701,9 +701,35 @@ function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
     setBusy(false);
   }
 
+  async function switchShape(shape) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, {
+        method: 'POST', body: { action: 'shape', shape },
+      });
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setBusy(false);
+  }
+
+  const currentShape = pipeline.shape || '4:5';
+  const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
+
   return (
     <div className="iv2-pipeline-strips">
-      <div className="iv2-strip-header">Kept ({gallery.length})</div>
+      <div className="iv2-strip-header">
+        Kept ({gallery.length})
+        <span className="iv2-shape-picker" style={{ marginLeft: 12 }}>
+          {SHAPES.map((s) => (
+            <button key={s} type="button" disabled={busy}
+              className={`iv2-shape-btn ${s === currentShape ? 'active' : ''}`}
+              onClick={() => switchShape(s)} title={`${s} shape`}>
+              {s}
+            </button>
+          ))}
+          {pipeline.shape_reason && <span className="iv2-shape-reason" title={pipeline.shape_reason}>ℹ</span>}
+        </span>
+      </div>
       <div className="iv2-pipeline-kept">
         {gallery.map((img, i) => (
           <div key={img.id} className="iv2-pipeline-thumb">

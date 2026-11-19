@@ -497,6 +497,54 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         }
         gallery.length = 0;
         gallery.push(...reordered);
+      } else if (action === 'shape' && req.body.shape) {
+        // §2: Re-crop all kept images to a new shape (no AI call)
+        const newShape = req.body.shape;
+        if (!/^[1-4]:[1-5]$/.test(newShape)) {
+          return res.status(400).json({ error: 'Invalid shape' });
+        }
+        const { aspectToDimensions } = await import('./imageCrop.js');
+        const { smartCrop } = await import('./imageCrop.js');
+        const sharp = (await import('sharp')).default;
+        const { width: tw, height: th } = aspectToDimensions(newShape);
+        const outputDir = pipeline.outputDir || '';
+
+        // Re-crop each gallery image from stored originals
+        for (const img of gallery) {
+          if (!img.file) continue;
+          try {
+            // Read the original processed file
+            const fs = await import('node:fs');
+            const buf = fs.readFileSync(img.file);
+            const { buf: croppedBuf } = await smartCrop(buf, sharp, {
+              productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
+              type: img.type || 'product_clean',
+              background: 'clean_white',
+              fullProductVisible: true,
+              targetWidth: tw,
+              targetHeight: th,
+            });
+            if (croppedBuf) {
+              fs.writeFileSync(img.file, croppedBuf);
+            }
+          } catch (cropErr) {
+            console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
+          }
+        }
+
+        // Record the shape choice for learning
+        pipeline.shape = newShape;
+        pipeline.shape_reason = `manual:${newShape}`;
+        try {
+          const storeSlug = job.store_slug || '';
+          const category = (payload.stage1?.category || payload.stage1?.department || '').toLowerCase();
+          db.prepare(`
+            INSERT INTO learned_defaults (store_slug, category, kind, key, value, count, updated_at)
+            VALUES (?, ?, 'shape', 'default', ?, 1, datetime('now'))
+            ON CONFLICT(store_slug, category, kind, key)
+            DO UPDATE SET value=excluded.value, count=count+1, updated_at=datetime('now')
+          `).run(storeSlug, category, newShape);
+        } catch { /* table may not exist */ }
       } else {
         return res.status(400).json({ error: 'Invalid action' });
       }

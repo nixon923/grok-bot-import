@@ -457,7 +457,7 @@ export async function processV2Job(db, jobId, options = {}) {
         colourOptions,
         offerId: String(offerId),
         outputDir: imgOutputDir,
-        aspect: storeRules?.image_aspect || '4:5',
+        aspect: resolveShape(payload, stage1, storeRules, db),
         isShoeOrBag: /shoe|boot|heel|sandal|sneaker|loafer|flat|bag/i.test(department),
         sharpFn: sharp,
         vertex: options.vertex,
@@ -614,6 +614,44 @@ function isApparelCategory(categoryOrTags) {
   }
   const cat = String(categoryOrTags).toLowerCase();
   return /cloth|shoe|apparel|dress|jacket|pant|top|bottom|outerwear|skirt|swim|boot|heel|sandal|sneaker|loafer|flat/i.test(cat);
+}
+
+/**
+ * §2: Resolve the photo shape for a product.
+ * Resolution order: plugin manual pick (locked) → learned default → category default → store fallback.
+ */
+function resolveShape(payload, stage1, storeRules, db) {
+  // 1. Plugin manual pick (locked)
+  if (payload.settings?.shape && payload.settings?.shape_locked) {
+    return payload.settings.shape;
+  }
+
+  const category = (stage1?.category || stage1?.department || '').toLowerCase();
+
+  // 2. Learned default (count ≥ 2)
+  if (db) {
+    try {
+      const storeSlug = storeRules?.store_slug || '';
+      const learned = db.prepare(
+        `SELECT value FROM learned_defaults WHERE store_slug=? AND category=? AND kind='shape' AND count >= 2 ORDER BY count DESC LIMIT 1`,
+      ).get(storeSlug, category);
+      if (learned?.value) return learned.value;
+    } catch { /* table may not exist */ }
+  }
+
+  // 3. Category default from table
+  if (db) {
+    try {
+      // Try exact match, then partial match on category tokens
+      for (const token of [category, ...category.split(/[\s/>-]+/).filter(Boolean)]) {
+        const row = db.prepare('SELECT shape FROM category_shape_defaults WHERE category=?').get(token);
+        if (row?.shape) return row.shape;
+      }
+    } catch { /* table may not exist */ }
+  }
+
+  // 4. Store fallback
+  return storeRules?.default_aspect || '4:5';
 }
 
 /**

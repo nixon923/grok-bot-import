@@ -145,6 +145,25 @@ export function ensureImportV2Schema(db) {
       UNIQUE(store_slug, gender, department)
     );
 
+    CREATE TABLE IF NOT EXISTS category_shape_defaults (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL DEFAULT '',
+      shape TEXT NOT NULL DEFAULT '1:1',
+      UNIQUE(category)
+    );
+
+    CREATE TABLE IF NOT EXISTS learned_defaults (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT '',
+      key TEXT NOT NULL DEFAULT '',
+      value TEXT NOT NULL DEFAULT '',
+      count INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL DEFAULT '',
+      UNIQUE(store_slug, category, kind, key)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_import_doubts_job ON import_doubts(intake_job_id);
     CREATE INDEX IF NOT EXISTS idx_edit_events_job ON edit_events(intake_job_id);
     CREATE INDEX IF NOT EXISTS idx_learn_rules_store ON learn_rules(store_slug, scope, active);
@@ -212,6 +231,16 @@ export function seedStoreRules(db) {
     // Only when the value is still the default — don't overwrite manual changes.
     db.prepare(`UPDATE store_rules SET auto_gmc_collection='GMC' WHERE store_slug='adler-house' AND auto_gmc_collection=''`).run();
     db.prepare(`UPDATE store_rules SET size_option_label='SIZE (US)' WHERE store_slug='adler-house' AND size_option_label='Size'`).run();
+
+    // §2: Seed per-category default-shape table
+    const shapeInsert = db.prepare(`INSERT OR IGNORE INTO category_shape_defaults (category, shape) VALUES (?, ?)`);
+    shapeInsert.run('shoes', '1:1');
+    shapeInsert.run('bags', '1:1');
+    shapeInsert.run('accessories', '1:1');
+    shapeInsert.run('clothing/bottoms', '4:5');
+    shapeInsert.run('long dresses', '2:3');
+    shapeInsert.run('coats', '2:3');
+
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');

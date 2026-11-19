@@ -731,6 +731,8 @@
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
           aspect: importSettings.imageAspectRatio || '4:5',
+          shape: importDock?.getPhotoShape?.() || null,
+          shapeLocked: importDock?.isPhotoShapeLocked?.() || false,
         };
         const v2Payload = buildV2Payload(productData, currentUrl, platform, dockState);
         await queueV2Import(v2Payload);
