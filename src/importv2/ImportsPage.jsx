@@ -676,10 +676,9 @@ function DoubtStack({ store, onAnswered }) {
 // ── Pipeline image strips (kept / dropped) ────────────────────────────────
 
 const REASON_LABELS = {
-  chinese_text: 'Chinese text', watermark: 'Watermark', other_brand_logo: 'Brand logo',
-  low_quality: 'Low quality', text_banner: 'Text banner', collage: 'Collage', packaging: 'Packaging',
-  other: 'Other type', too_small: 'Too small', bad_aspect: 'Bad aspect', blurry: 'Blurry',
-  bad_exposure: 'Bad exposure', flat: 'Flat', fetch_failed: 'Failed to fetch',
+  chinese_text: 'Chinese text', other_text_or_logo: 'Text/Logo', other_brand_logo: 'Brand logo',
+  low_quality: 'Low quality', text_graphic: 'Text graphic', collage: 'Collage', packaging: 'Packaging',
+  other: 'Other type', too_small: 'Too small', fetch_failed: 'Failed to fetch',
   manual_drop: 'Dropped', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
 };
 

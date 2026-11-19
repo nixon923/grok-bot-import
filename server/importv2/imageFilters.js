@@ -1,11 +1,16 @@
 /**
- * Import v2 — Cheap image filters (§3).
+ * Import v2 — Cheap image filters (§1.1 round 2).
  * No AI, no paid calls. Pure sharp + JS.
  *
- * Filters in order: resolution, aspect, blur, exposure, flat, near-dupe.
- * Each returns a reason code or null (pass).
+ * Hard rejects (the ONLY non-AI rejects):
+ *   1. too_small — short side < 500 px
+ *   2. duplicates — exact sha256 + near-dupe (dHash ≤ 5 AND pHash ≤ 6)
+ *
+ * Exposure, aspect-ratio, blur and entropy are computed as *signals*
+ * passed to Gemini / the fallback, but they never drop anything on their own.
  */
 
+import { createHash } from 'node:crypto';
 import { dHash, hammingDistance } from './images.js';
 
 // ---------------------------------------------------------------------------
@@ -42,15 +47,12 @@ export async function pHash(buf, sharpFn) {
 }
 
 // ---------------------------------------------------------------------------
-// Laplacian variance (blur detection)
+// Signal functions (computed but never hard-reject)
 // ---------------------------------------------------------------------------
 
 /**
  * Compute Laplacian variance on a greyscale 512px version.
  * Higher = sharper. Threshold ~60 for blur detection.
- * @param {Buffer} buf
- * @param {Function} sharpFn
- * @returns {Promise<number>}
  */
 export async function laplacianVariance(buf, sharpFn) {
   const size = 512;
@@ -64,7 +66,6 @@ export async function laplacianVariance(buf, sharpFn) {
   const h = info.height;
   if (w < 3 || h < 3) return 0;
 
-  // 3×3 Laplacian kernel: [0,-1,0,-1,4,-1,0,-1,0]
   let sum = 0;
   let sumSq = 0;
   let count = 0;
@@ -88,16 +89,7 @@ export async function laplacianVariance(buf, sharpFn) {
   return (sumSq / count) - (mean * mean);
 }
 
-// ---------------------------------------------------------------------------
-// Exposure stats
-// ---------------------------------------------------------------------------
-
-/**
- * Compute mean luma and clipped-pixel percentage.
- * @param {Buffer} buf
- * @param {Function} sharpFn
- * @returns {Promise<{ meanLuma: number, clippedPct: number }>}
- */
+/** Compute mean luma and clipped-pixel percentage. */
 export async function exposureStats(buf, sharpFn) {
   const { data } = await sharpFn(buf)
     .resize(256, 256, { fit: 'inside' })
@@ -118,17 +110,7 @@ export async function exposureStats(buf, sharpFn) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Entropy
-// ---------------------------------------------------------------------------
-
-/**
- * Shannon entropy of a greyscale image (0–8 bits).
- * < 3.0 → flat/solid tile.
- * @param {Buffer} buf
- * @param {Function} sharpFn
- * @returns {Promise<number>}
- */
+/** Shannon entropy of a greyscale image (0–8 bits). */
 export async function imageEntropy(buf, sharpFn) {
   const { data } = await sharpFn(buf)
     .resize(256, 256, { fit: 'inside' })
@@ -150,17 +132,17 @@ export async function imageEntropy(buf, sharpFn) {
 }
 
 // ---------------------------------------------------------------------------
-// Near-dupe clustering (dHash + pHash)
+// Near-dupe clustering (dHash + pHash) — §1.1 round 2
 // ---------------------------------------------------------------------------
 
-const DHASH_THRESHOLD = 6;
-const PHASH_THRESHOLD = 8;
+/** Tightened: same cluster only if dHash ≤ 5 AND pHash ≤ 6. */
+const DHASH_THRESHOLD = 5;
+const PHASH_THRESHOLD = 6;
 
 /**
  * Cluster images by visual similarity.
- * Same cluster if dHash ≤ 6 OR pHash ≤ 8.
- * Keep the best of each cluster: highest sharpness × min(1, shortEdge/1080).
- * Ties → lower source rank.
+ * Same cluster if dHash ≤ 5 AND pHash ≤ 6 (both must be satisfied).
+ * Keep the best of each cluster: largest/sharpest, ties → gallery > sku > description.
  *
  * @param {{ id: string, dHash: string, pHash: string, sharpness: number, shortEdge: number, sourceRank: number, sourceIndex: number }[]} images
  * @returns {{ kept: Set<string>, dropped: Map<string, string> }}
@@ -168,7 +150,7 @@ const PHASH_THRESHOLD = 8;
 export function clusterDedupe(images) {
   const kept = new Set();
   const dropped = new Map();
-  const clusters = []; // [{ representative, members }]
+  const clusters = [];
 
   function score(img) {
     return img.sharpness * Math.min(1, img.shortEdge / 1080);
@@ -180,8 +162,8 @@ export function clusterDedupe(images) {
       const rep = cluster.representative;
       const dDist = hammingDistance(rep.dHash, img.dHash);
       const pDist = hammingDistance(rep.pHash, img.pHash);
-      if (dDist <= DHASH_THRESHOLD || pDist <= PHASH_THRESHOLD) {
-        // Same cluster — keep the better one
+      // Both thresholds must be met (AND, not OR)
+      if (dDist <= DHASH_THRESHOLD && pDist <= PHASH_THRESHOLD) {
         if (score(img) > score(rep) || (score(img) === score(rep) && img.sourceRank < rep.sourceRank)) {
           dropped.set(rep.id, `duplicate_of:${img.id}`);
           kept.delete(rep.id);
@@ -204,54 +186,42 @@ export function clusterDedupe(images) {
 }
 
 // ---------------------------------------------------------------------------
-// Combined cheap filter pass
+// Combined cheap filter pass — §1.1 round 2
 // ---------------------------------------------------------------------------
 
 /**
- * Run all cheap filters on a single downloaded image.
- * Returns { reason: string|null, stats: Object }.
+ * Run cheap filters on a single downloaded image.
+ * Only too_small is a hard reject (short side < 500 px).
+ * Exposure, blur, entropy, aspect are computed as signals but never drop.
+ *
  * @param {Object} img - { id, buf, source, sourceIndex }
  * @param {Function} sharpFn
- * @param {Object} [opts]
- * @param {number} [opts.blurThreshold=60]
  * @returns {Promise<{ reason: string|null, stats: Object }>}
  */
-export async function cheapFilter(img, sharpFn, opts = {}) {
-  const { blurThreshold = 60 } = opts;
+export async function cheapFilter(img, sharpFn) {
   const meta = await sharpFn(img.buf).metadata();
   const w = meta.width || 0;
   const h = meta.height || 0;
   const shortEdge = Math.min(w, h);
 
-  // Resolution check
-  const minRes = img.source === 'description' ? 750 : 600;
-  if (shortEdge < minRes) {
+  // §1.1: Only hard reject is too_small (short side < 500 px)
+  if (shortEdge < 500) {
     return { reason: 'too_small', stats: { width: w, height: h, shortEdge } };
   }
 
-  // Aspect ratio check
+  // Compute signals for Gemini / fallback (never hard-reject)
   const aspect = w / h;
-  if (aspect > 1.8 || aspect < 0.5) {
-    return { reason: 'bad_aspect', stats: { width: w, height: h, aspect } };
-  }
-
-  // Blur check
   const blur = await laplacianVariance(img.buf, sharpFn);
-  if (blur < blurThreshold) {
-    return { reason: 'blurry', stats: { blur } };
-  }
-
-  // Exposure check
   const { meanLuma, clippedPct } = await exposureStats(img.buf, sharpFn);
-  if (meanLuma < 35 || meanLuma > 235 || clippedPct > 0.4) {
-    return { reason: 'bad_exposure', stats: { meanLuma, clippedPct } };
-  }
-
-  // Entropy check
   const entropy = await imageEntropy(img.buf, sharpFn);
-  if (entropy < 3.0) {
-    return { reason: 'flat', stats: { entropy } };
-  }
 
-  return { reason: null, stats: { width: w, height: h, shortEdge, blur, meanLuma, entropy } };
+  return {
+    reason: null,
+    stats: { width: w, height: h, shortEdge, aspect, blur, meanLuma, clippedPct, entropy },
+  };
+}
+
+/** SHA-256 of a buffer (for exact-dupe detection). */
+export function sha256(buf) {
+  return createHash('sha256').update(buf).digest('hex');
 }

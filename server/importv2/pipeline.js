@@ -444,7 +444,9 @@ export async function processV2Job(db, jobId, options = {}) {
       const imgOutputDir = (await import('node:path')).join(dataDirectory(), 'pipeline-images', String(jobId));
       const department = stage1?.department || '';
       const gender = stage1?.gender || 'unisex';
-      const colourOptions = extractVariantColours(payload.variants);
+      // §1.5: derive from shopifyOptions (not payload.variants)
+      const { deriveColourOptions } = await import('./imagePipeline2.js');
+      const colourOptions = deriveColourOptions(payload);
       const offerId = payload.offer_id || payload.offerId || jobId;
 
       imageResult = await runImagePipeline2({

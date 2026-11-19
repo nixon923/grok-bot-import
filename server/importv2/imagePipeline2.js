@@ -1,22 +1,23 @@
 /**
- * Import v2 — Image pipeline orchestrator (§1-11).
+ * Import v2 — Image pipeline orchestrator (§1 round 2).
  *
- * collect → fetch → cheap filters → cluster/dedupe → vision (1 call) → keep/drop rules
- * → smart crop 4:5 → colour mapping → order + cap → quality gate → write files → report
+ * collect → fetch → cheap filters (only too_small + exact sha256) → cluster/dedupe
+ * → vision (1 call, ≤ 30 thumbnails) → collage split + 2nd call → keep/drop rules
+ * → crop last (around product_box) → colour mapping → order + cap → quality gate
+ * → write files → report
  *
  * Pure and deterministic: same inputs + same mocked vision JSON = identical output.
- * Budget: vision < $0.01, wall time < 10s for ~35 candidates.
+ * Budget: vision < $0.01, wall time < 10 s for ~35 candidates.
  */
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { dHash } from './images.js';
-import { pHash, cheapFilter, clusterDedupe } from './imageFilters.js';
+import { pHash, cheapFilter, clusterDedupe, sha256 } from './imageFilters.js';
 import { smartCrop, aspectToDimensions } from './imageCrop.js';
-import { runVisionTriage, heuristicTriage } from './imageVision.js';
-import { sanitizeSizeChartHtml } from './sizeChart.js';
+import { runVisionTriage, heuristicTriage, splitCollageAndClassify } from './imageVision.js';
+import { translateVariant } from './locale.js';
 
 const DOWNLOAD_CONCURRENCY = 6;
 const DOWNLOAD_TIMEOUT = 8000;
@@ -28,7 +29,6 @@ const MAX_DESCRIPTION_IMAGES = 40;
 
 /**
  * Normalize 1688 image URLs to full size.
- * Ported from extension-brandr/1688-extract.js:122-129.
  */
 export function normalize1688ImageUrl(u) {
   if (!u || typeof u !== 'string') return null;
@@ -36,16 +36,27 @@ export function normalize1688ImageUrl(u) {
   if (!s) return null;
   let out = s.startsWith('//') ? `https:${s}` : s;
   out = out.replace(/_(sum|b|220x220|310x310)\./i, '.').replace(/\?.*$/, '');
-  // Also strip _.webp and .webp suffix for full-size
   out = out.replace(/_.webp$/i, '.jpg').replace(/\.webp$/i, '.jpg');
   return out;
 }
 
 /**
+ * §1.5: Transliterate a string for filenames (NFD + strip diacritics).
+ * "Élise Platform Loafer" → "elise-platform-loafer"
+ */
+function transliterate(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '') // strip combining diacritics
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 60);
+}
+
+/**
  * Collect all candidate image URLs from the payload.
- * Returns sorted candidates with source rank for tie-breaking.
- * @param {Object} payload
- * @returns {{ id: string, url: string, source: string, sourceIndex: number, colourKey?: string }[]}
+ * §1.5 fix: reads v.name || v.value for colourKey (plugin sends v.name as Chinese).
  */
 export function collectCandidates(payload) {
   const seen = new Set();
@@ -71,12 +82,14 @@ export function collectCandidates(payload) {
   }
 
   // SKU/colour images (rank 1)
+  // §1.5: v.name || v.value — the plugin sends v.name (Chinese), then translateVariant
   let skuIdx = 0;
   for (const opt of payload.shopifyOptions || []) {
     if (!/color|colour|颜色/i.test(opt.name || '')) continue;
     for (const v of opt.values || []) {
       if (v.imageUrl) {
-        add(v.imageUrl, 'sku', skuIdx++, v.value);
+        const colourKey = v.name || v.value;
+        add(v.imageUrl, 'sku', skuIdx++, colourKey);
       }
     }
   }
@@ -93,17 +106,32 @@ export function collectCandidates(payload) {
   return candidates;
 }
 
+/**
+ * §1.5: Derive colourOptions from shopifyOptions (not payload.variants).
+ * Translates each colour name to English.
+ */
+export function deriveColourOptions(payload) {
+  const colours = [];
+  const seen = new Set();
+  for (const opt of payload.shopifyOptions || []) {
+    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    for (const v of opt.values || []) {
+      const raw = v.name || v.value || '';
+      if (!raw) continue;
+      const translated = translateVariant(raw, 'en');
+      if (translated && !seen.has(translated.toLowerCase())) {
+        seen.add(translated.toLowerCase());
+        colours.push(translated);
+      }
+    }
+  }
+  return colours;
+}
+
 // ---------------------------------------------------------------------------
 // §2 — Download with concurrency
 // ---------------------------------------------------------------------------
 
-/**
- * Download images with a concurrency limit.
- * @param {{ id: string, url: string }[]} candidates
- * @param {Object} [opts]
- * @param {Function} [opts.fetchImpl] - override fetch for testing
- * @returns {Promise<{ id: string, url: string, buf: Buffer, source: string, sourceIndex: number, colourKey?: string }[]>}
- */
 export async function downloadImages(candidates, opts = {}) {
   const fetchFn = opts.fetchImpl || globalThis.fetch;
   const results = [];
@@ -166,42 +194,38 @@ export async function downloadImages(candidates, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// §5 — Keep/drop rules
+// §1.2 — Keep/drop rules (updated for round 2 types)
 // ---------------------------------------------------------------------------
 
 /** Types to always drop. */
-const DROP_TYPES = new Set(['text_banner', 'collage', 'packaging', 'other']);
+const DROP_TYPES = new Set(['text_graphic', 'packaging', 'other']);
 
 /**
  * Check if a text_box would survive inside the cropped frame.
  * Returns true if text is OUTSIDE the crop → safe to keep.
- * @param {[number,number,number,number]|null} textBox - [x,y,w,h] fractions
- * @param {[number,number,number,number]} productBox - [x,y,w,h] fractions
- * @param {number} padding - fraction of extra padding around product
- * @returns {boolean}
  */
 function textOutsideCrop(textBox, productBox, padding = 0.08) {
-  if (!textBox) return true; // no text → safe
+  if (!textBox) return true;
   const [tx, ty, tw, th] = textBox;
   const [px, py, pw, ph] = productBox;
-  // Crop frame is product box + padding
   const cropX = px - padding;
   const cropY = py - padding;
   const cropW = pw + 2 * padding;
   const cropH = ph + 2 * padding;
-  // Text is outside if it doesn't overlap with the crop
   return (tx + tw <= cropX || tx >= cropX + cropW || ty + th <= cropY || ty >= cropY + cropH);
 }
 
 /**
- * Apply keep/drop rules to vision results.
- * @param {Object[]} visionResults - validated per-image objects
- * @returns {{ kept: Object[], dropped: Object[], sizeCharts: Object[] }}
+ * Apply keep/drop rules to vision results (§1.2).
+ * Drop: size_chart (routed), text_graphic, packaging, other, quality < 3, other_text_or_logo.
+ * Chinese text: drop unless crop around product_box leaves text_box fully outside.
+ * Collage: never a hero as a whole — routed to panel splitting.
  */
 export function applyKeepDropRules(visionResults) {
   const kept = [];
   const dropped = [];
   const sizeCharts = [];
+  const collages = [];
 
   for (const img of visionResults) {
     // Size chart → route, never gallery
@@ -210,17 +234,19 @@ export function applyKeepDropRules(visionResults) {
       continue;
     }
 
+    // Collage → route to panel splitting
+    if (img.type === 'collage') {
+      collages.push(img);
+      continue;
+    }
+
     // Always drop
     if (DROP_TYPES.has(img.type)) {
       dropped.push({ ...img, drop_reason: img.type });
       continue;
     }
-    if (img.watermark) {
-      dropped.push({ ...img, drop_reason: 'watermark' });
-      continue;
-    }
-    if (img.other_brand_logo) {
-      dropped.push({ ...img, drop_reason: 'other_brand_logo' });
+    if (img.other_text_or_logo) {
+      dropped.push({ ...img, drop_reason: 'other_text_or_logo' });
       continue;
     }
     if (img.quality < 3) {
@@ -228,7 +254,7 @@ export function applyKeepDropRules(visionResults) {
       continue;
     }
 
-    // Text-in-crop check: Chinese text that would survive in the crop
+    // Chinese text: drop unless crop leaves text outside
     if (img.chinese_text && img.text_box) {
       const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
       if (!textOutsideCrop(img.text_box, productBox)) {
@@ -237,17 +263,8 @@ export function applyKeepDropRules(visionResults) {
       }
     }
 
-    // Any text (not Chinese) that would survive — keep but flag
-    if (img.any_text && !img.chinese_text && img.text_box) {
-      const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
-      if (!textOutsideCrop(img.text_box, productBox)) {
-        img._textInCrop = true;
-      }
-    }
-
-    // Hero candidate with partial product
-    if ((img.type === 'hero' || img.type === 'flat_lay') && !img.full_product_visible) {
-      // Demote to detail rather than drop
+    // Hero: must have full_product_visible. Demote partial product to detail.
+    if (img.type === 'product_clean' && !img.full_product_visible) {
       img.type = 'detail';
       img.hero_score = Math.min(img.hero_score, 3);
     }
@@ -255,7 +272,7 @@ export function applyKeepDropRules(visionResults) {
     kept.push(img);
   }
 
-  return { kept, dropped, sizeCharts };
+  return { kept, dropped, sizeCharts, collages };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,13 +283,9 @@ const COMPOUND_STRIP_RE = /\s+(Fleece-Lined|Plush|Velvet|Lined|Thick|Warm)$/i;
 
 /**
  * Map each colour option to its best image.
- * @param {Object[]} keptImages - with colour, hero_score
- * @param {string[]} colourOptions - ordered colour names
- * @param {{ [colourKey: string]: string }} skuImageMap - colour value → image id (from SKU images)
- * @returns {{ variantImages: Map<string, string>, flags: string[] }}
  */
 export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
-  const variantImages = new Map(); // colour → image id
+  const variantImages = new Map();
   const flags = [];
 
   for (const colour of colourOptions) {
@@ -302,7 +315,6 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
         flags.push(`variant_image_reused:${colour}`);
         continue;
       }
-      // Try matching by base colour
       const baseMatching = keptImages
         .filter((img) => img.colour && img.colour.toLowerCase() === baseColour.toLowerCase())
         .sort((a, b) => b.hero_score - a.hero_score);
@@ -324,31 +336,25 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
 // §8 — Order and cap
 // ---------------------------------------------------------------------------
 
-const VIEW_ORDER = { front: 0, three_quarter: 1, side: 2, back: 3, top: 4, sole: 5, detail: 6, na: 7 };
-
 /**
- * Order images per §8 rules and cap at 4–10.
- * @param {Object[]} keptImages
- * @param {Map<string,string>} variantImages - colour → image id
- * @param {string[]} colourOptions - ordered colours
- * @returns {{ gallery: Object[], hero: Object|null }}
+ * Order images per §1.2 rules and cap at 4–10.
+ * Hero: highest hero_score product_clean with full_product_visible,
+ * front/3q view, no text, preferring the first colour. Never a collage.
  */
 export function orderAndCap(keptImages, variantImages, colourOptions) {
   const byId = new Map(keptImages.map((img) => [img.id, img]));
   const used = new Set();
   const gallery = [];
 
-  // 1. Hero: highest hero_score among hero/flat_lay with clean bg, full product, front/3q
+  // 1. Hero: highest hero_score product_clean, clean bg, full product, front/3q
   const heroCandidates = keptImages
     .filter((img) =>
-      (img.type === 'hero' || img.type === 'flat_lay') &&
+      img.type === 'product_clean' &&
       !img._textInCrop &&
-      (img.background === 'clean_white' || img.background === 'clean_plain') &&
       img.full_product_visible &&
       (img.view === 'front' || img.view === 'three_quarter'))
     .sort((a, b) => {
       if (b.hero_score !== a.hero_score) return b.hero_score - a.hero_score;
-      // Prefer main colour (first colour option)
       const aMain = a.colour === colourOptions[0] ? 1 : 0;
       const bMain = b.colour === colourOptions[0] ? 1 : 0;
       return bMain - aMain;
@@ -360,7 +366,7 @@ export function orderAndCap(keptImages, variantImages, colourOptions) {
     used.add(hero.id);
   }
 
-  // 2. Angles: side, back, top, sole — one per view, best first (not on_model — those go in step 3)
+  // 2. Angles: side, back, top, sole — not on_model
   for (const view of ['side', 'back', 'top', 'sole']) {
     const img = keptImages
       .filter((i) => i.view === view && i.type !== 'on_model' && !used.has(i.id))
@@ -405,13 +411,6 @@ export function orderAndCap(keptImages, variantImages, colourOptions) {
 // §9 — Quality gate
 // ---------------------------------------------------------------------------
 
-/**
- * Check gallery quality and produce flags/doubts.
- * @param {Object[]} gallery
- * @param {string[]} colourOptions
- * @param {Map<string,string>} variantImages
- * @returns {{ flags: Object[], hardFlags: boolean }}
- */
 export function qualityGate(gallery, colourOptions, variantImages) {
   const flags = [];
 
@@ -433,26 +432,15 @@ export function qualityGate(gallery, colourOptions, variantImages) {
 }
 
 // ---------------------------------------------------------------------------
-// §10 — Write files
+// §1.5 — Write files (transliterated filenames)
 // ---------------------------------------------------------------------------
 
-function slugify(s) {
-  return String(s || '').toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 60);
-}
-
 /**
- * Write processed images as SEO-friendly filenames.
- * @param {Object[]} gallery - with buf (Buffer) attached
- * @param {string} offerId
- * @param {string} title
- * @param {string} outputDir
- * @returns {{ files: { path: string, filename: string, alt: string, imageId: string }[] }}
+ * Write processed images as SEO-friendly transliterated filenames.
+ * §1.5: NFD + strip diacritics: "Élise Platform Loafer" → `733419122555-elise-platform-loafer-1.jpg`.
  */
 export function writeImageFiles(gallery, offerId, title, outputDir) {
-  const slug = slugify(title);
+  const slug = transliterate(title);
   const files = [];
 
   for (let i = 0; i < gallery.length; i++) {
@@ -462,7 +450,6 @@ export function writeImageFiles(gallery, offerId, title, outputDir) {
     const filePath = path.join(outputDir, filename);
     fs.writeFileSync(filePath, img._croppedBuf);
 
-    // Alt text: <Title> – <Colour> – <view>, max 120 chars
     const parts = [title];
     if (img.colour) parts.push(img.colour);
     if (img.view && img.view !== 'na') parts.push(img.view);
@@ -480,23 +467,6 @@ export function writeImageFiles(gallery, offerId, title, outputDir) {
 
 /**
  * Run the full image pipeline.
- *
- * @param {Object} params
- * @param {Object} params.payload - job payload
- * @param {string} params.title - product title
- * @param {string} params.gender - women/men/unisex
- * @param {string} params.department - shoes/clothing/bags
- * @param {string[]} params.colourOptions - English colour names in order
- * @param {string} params.offerId
- * @param {string} params.outputDir - where to write processed JPEGs
- * @param {string} [params.aspect='4:5'] - target aspect ratio
- * @param {boolean} [params.isShoeOrBag=false]
- * @param {Function} params.sharpFn - sharp constructor
- * @param {Object} [params.vertex] - Vertex config
- * @param {Object} [params.geminiPool] - Gemini key pool
- * @param {Function} [params.fetchImpl] - override fetch for testing
- * @param {Object} [params.mockVision] - mock vision result for testing
- * @returns {Promise<Object>}
  */
 export async function runImagePipeline2(params) {
   const {
@@ -535,14 +505,22 @@ export async function runImagePipeline2(params) {
   }
 
   // ---------------------------------------------------------------------------
-  // Stage 3: Cheap filters
+  // Stage 3: Cheap filters (§1.1 — only too_small + exact sha256 + near-dupe)
   // ---------------------------------------------------------------------------
   t = Date.now();
   const survivors = [];
   const droppedFromFilter = [];
 
-  // Run filters (could parallelize with cpus().length but keep deterministic)
+  // Exact sha256 dedupe first
+  const hashSeen = new Map(); // sha256 → first image id
   for (const img of downloaded) {
+    const hash = sha256(img.buf);
+    if (hashSeen.has(hash)) {
+      droppedFromFilter.push({ id: img.id, url: img.url, reason: `exact_dupe_of:${hashSeen.get(hash)}` });
+      continue;
+    }
+    hashSeen.set(hash, img.id);
+
     const { reason, stats } = await cheapFilter(img, sharpFn);
     if (reason) {
       droppedFromFilter.push({ id: img.id, url: img.url, reason, ...stats });
@@ -551,7 +529,7 @@ export async function runImagePipeline2(params) {
     }
   }
 
-  // Compute hashes and cluster/dedupe
+  // Compute hashes and cluster/dedupe (dHash ≤ 5 AND pHash ≤ 6)
   const withHashes = [];
   for (const img of survivors) {
     try {
@@ -583,7 +561,6 @@ export async function runImagePipeline2(params) {
   let costUsd = 0;
 
   if (mockVision) {
-    // Test mode: use provided mock
     visionResults = mockVision.map((v) => ({ ...v }));
     visionMode = 'mock';
   } else if (vertex || geminiPool) {
@@ -598,12 +575,12 @@ export async function runImagePipeline2(params) {
       costUsd = visionOut.costUsd;
     } catch (err) {
       console.warn(`[imagePipeline2] vision failed, using heuristic: ${err.message}`);
-      const h = heuristicTriage(afterCheap);
+      const h = await heuristicTriage(afterCheap, sharpFn);
       visionResults = h.results;
       visionMode = 'heuristic';
     }
   } else {
-    const h = heuristicTriage(afterCheap);
+    const h = await heuristicTriage(afterCheap, sharpFn);
     visionResults = h.results;
     visionMode = 'heuristic';
   }
@@ -613,11 +590,52 @@ export async function runImagePipeline2(params) {
   // Stage 5: Keep/drop rules
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const { kept: keptVision, dropped: droppedVision, sizeCharts } = applyKeepDropRules(visionResults);
+  const { kept: keptVision, dropped: droppedVision, sizeCharts, collages } = applyKeepDropRules(visionResults);
+
+  // §1.2: Collage splitting — cut panels, re-check, classify
+  if (collages.length > 0 && !mockVision) {
+    try {
+      const { panels: panelImages, results: panelResults, tokensUsed: pTokens, costUsd: pCost } =
+        await splitCollageAndClassify({
+          collageImages: collages,
+          allImages: afterCheap,
+          title, gender, department, colours: colourOptions,
+          sharpFn, vertex, geminiPool,
+        });
+      if (pTokens) tokensUsed += pTokens;
+      if (pCost) costUsd += pCost;
+
+      // Add panel images to the afterCheap pool (for crop stage)
+      for (const p of panelImages) {
+        afterCheap.push(p);
+      }
+      // Apply keep/drop to panel results (panels with text/chinese are dropped)
+      for (const r of panelResults) {
+        if (r.chinese_text || r.other_text_or_logo || r.type === 'text_graphic' || r.type === 'packaging' || r.type === 'other' || r.quality < 3) {
+          droppedVision.push({ ...r, drop_reason: r.chinese_text ? 'chinese_text' : (r.other_text_or_logo ? 'other_text_or_logo' : r.type) });
+        } else if (r.type !== 'size_chart') {
+          keptVision.push(r);
+        } else {
+          sizeCharts.push(r);
+        }
+      }
+    } catch (err) {
+      console.warn(`[imagePipeline2] collage split failed: ${err.message}`);
+      // Drop the collages entirely
+      for (const c of collages) {
+        droppedVision.push({ ...c, drop_reason: 'collage' });
+      }
+    }
+  } else {
+    // Collages without vision just get dropped
+    for (const c of collages) {
+      droppedVision.push({ ...c, drop_reason: 'collage' });
+    }
+  }
   timings.keepDrop = Date.now() - t;
 
   // ---------------------------------------------------------------------------
-  // Stage 6: Smart crop
+  // Stage 6: Crop last (§1.4 — around product_box, 1080 px wide)
   // ---------------------------------------------------------------------------
   t = Date.now();
   const { width: targetW, height: targetH } = aspectToDimensions(aspect);
@@ -631,7 +649,7 @@ export async function runImagePipeline2(params) {
       const { buf: croppedBuf, dropped: cropDrop } = await smartCrop(srcImg.buf, sharpFn, {
         productBox: img.product_box,
         type: img.type,
-        background: img.background,
+        background: 'clean_white', // Crop always uses plain background strategy
         fullProductVisible: img.full_product_visible,
         targetWidth: targetW,
         targetHeight: targetH,
@@ -641,7 +659,6 @@ export async function runImagePipeline2(params) {
       if (cropDrop) {
         droppedVision.push({ ...img, drop_reason: cropDrop });
       } else if (croppedBuf) {
-        // Post-crop text check: if text_box was marginal, verify it's outside after crop
         img._croppedBuf = croppedBuf;
         croppedImages.push(img);
       }
@@ -659,7 +676,11 @@ export async function runImagePipeline2(params) {
   const skuImageMap = {};
   for (const img of croppedImages) {
     const src = afterCheap.find((a) => a.id === img.id);
-    if (src?.colourKey) skuImageMap[src.colourKey] = img.id;
+    if (src?.colourKey) {
+      // Translate the colourKey to English for matching
+      const translated = translateVariant(src.colourKey, 'en');
+      skuImageMap[translated] = img.id;
+    }
   }
   const { variantImages, flags: colourFlags } = mapColourImages(croppedImages, colourOptions, skuImageMap);
   timings.colourMap = Date.now() - t;
@@ -764,5 +785,5 @@ function fallbackResult(dropped, reason) {
 export const _test = {
   collectCandidates, downloadImages, applyKeepDropRules,
   mapColourImages, orderAndCap, qualityGate, normalize1688ImageUrl,
-  textOutsideCrop, writeImageFiles,
+  textOutsideCrop, writeImageFiles, deriveColourOptions, transliterate,
 };

@@ -520,6 +520,39 @@ async function attachMedia(db, store, productId, mediaItems, fetchImpl) {
   return (data?.productCreateMedia?.media || []).map((m) => m?.id).filter(Boolean);
 }
 
+// ── Media READY polling (§1.5) ───────────────────────────────────────────────
+
+/**
+ * Poll product.media.status until all are READY (or timeout).
+ * Returns { allReady, failed: string[] }.
+ */
+async function pollMediaReady(db, store, productId, fetchImpl, maxMs = 60_000) {
+  const q = `
+    query mediaStatus($id: ID!) {
+      product(id: $id) {
+        media(first: 50) {
+          nodes { id status ... on MediaImage { id status } }
+        }
+      }
+    }
+  `;
+  const start = Date.now();
+  let backoff = 1000;
+  while (Date.now() - start < maxMs) {
+    try {
+      const { data } = await gqlV2(db, store, q, { id: productId }, fetchImpl);
+      const nodes = data?.product?.media?.nodes || [];
+      if (!nodes.length) return { allReady: true, failed: [] };
+      const pending = nodes.filter((n) => n.status === 'PROCESSING' || n.status === 'UPLOADED');
+      const failed = nodes.filter((n) => n.status === 'FAILED').map((n) => n.id);
+      if (!pending.length) return { allReady: failed.length === 0, failed };
+    } catch { /* retry */ }
+    await sleep(backoff);
+    backoff = Math.min(backoff * 1.5, 5000);
+  }
+  return { allReady: false, failed: ['timeout'] };
+}
+
 // ── Read-back and verify ──────────────────────────────────────────────────────
 
 async function readProductBack(db, store, productId, fetchImpl) {
@@ -833,6 +866,16 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     }
     // No pipeline/Kie images: supplier gallery + colour images were sent in productSet.files,
     // with each colour's photo linked to its variants (variant.file).
+
+    // §1.5 Media READY: poll until all media are READY before verifying
+    if (uploadedMedia.length > 0) {
+      const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
+      if (!allReady) {
+        const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
+        // Flag but don't fail the push entirely — verify will catch it
+        console.warn(`[shopifyPush] ${reason} for product ${productId}`);
+      }
+    }
 
     // Verify (status, SEO title, SKUs, image order by actual IDs)
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
