@@ -1,0 +1,75 @@
+{
+ "stage1": {
+  "gender": "women",
+  "department": "shoes",
+  "category": "women-loafers",
+  "features": [
+   {
+    "name": "Material: Leather",
+    "evidence": "text",
+    "confidence": 1
+   },
+   {
+    "name": "Style: British",
+    "evidence": "text",
+    "confidence": 0.9
+   },
+   {
+    "name": "Sole: Platform",
+    "evidence": "text",
+    "confidence": 1
+   },
+   {
+    "name": "Style: Preppy",
+    "evidence": "text",
+    "confidence": 0.9
+   },
+   {
+    "name": "Closure: Slip-on",
+    "evidence": "text",
+    "confidence": 1
+   },
+   {
+    "name": "Finish: Patent Leather",
+    "evidence": "inferred",
+    "confidence": 0.85
+   }
+  ],
+  "keyword_phrase": "Women's Black Patent Leather Platform Loafers",
+  "variants": [
+   {
+    "color": "Black"
+   }
+  ],
+  "size_chart": null,
+  "size_chart_missing": true,
+  "confidence": 1,
+  "doubts": [],
+  "_images_sent": 2,
+  "tokens_used": 1871
+ },
+ "copy": {
+  "title": "Blake Holloway: The Platform Loafer of Your Dreams",
+  "description_html": "<p>Step into an era where classic charm meets modern edge with the Blake Holloway Platform Loafers, your new essential for effortless sophistication. These aren't just shoes; they're a statement. Crafted from lustrous patent leather, they fuse the timeless appeal of British preppy style with a contemporary platform sole, ensuring you stand tall in both stature and style. Slip them on and instantly elevate any outfit, from tailored trousers to a playful skirt, making every step a confident stride. Prepare for compliments – these loafers are designed to turn heads and anchor your most coveted looks with unparalleled panache.</p><ul><li><b>Material:</b> Premium, high-shine patent leather</li><li><b>Style:</b> Iconic British preppy aesthetic with a modern twist</li><li><b>Sole:</b> Fashion-forward platform for an elevated silhouette</li><li><b>Closure:</b> Convenient slip-on design for effortless wear</li></ul>",
+  "description_tone": "Style",
+  "hooks": [
+   {
+    "tone": "Witty",
+    "hook": "Warning: May cause spontaneous urges to strut. Our platform loafers are that…"
+   },
+   {
+    "tone": "Craftsmanship",
+    "hook": "Experience the meticulous artistry in every stitch of these impeccably crafted…"
+   },
+   {
+    "tone": "Persuasive",
+    "hook": "Transform your look from ordinary to extraordinary with a single slip-on."
+   }
+  ],
+  "seo_title": "Women's Black Patent Leather Platform Slip-On Shoes",
+  "keyword_phrase": "women's black patent leather platform loafers",
+  "confidence": 1,
+  "brand_name": "Blake Holloway",
+  "tokens_used": 2154
+ }
+}
