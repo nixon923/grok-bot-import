@@ -504,7 +504,7 @@ export function SettingsPage() {
       <Banner kind="ok">{notice}</Banner>
       <section className="panel">
         <h2>Plugin tokens</h2>
-        <p className="muted">Load the unpacked extension from <a href="/extension.zip">extension.zip</a>. Unzip it, open chrome://extensions, and choose Load unpacked. Paste the desk URL and a token once in the extension options.</p>
+        <p className="muted">Get the BRANDR import panel from <a href="/extension-brandr.zip">extension-brandr.zip</a>. Unzip it, open chrome://extensions, turn on Developer mode, and choose Load unpacked. Mint a token here, then click the BRANDR icon in Chrome and paste it under Plugin token.</p>
         <form className="sheet-row" onSubmit={async (event) => {
           event.preventDefault();
           const minted = await api('/api/plugin-tokens', { method: 'POST', body: { name: tokenName || 'Teammate' } });

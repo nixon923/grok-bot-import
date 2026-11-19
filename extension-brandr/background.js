@@ -133,79 +133,86 @@ async function injectPanelWithImage(tabId, imageUrl) {
 
 // ── Message handler ───────────────────────────────────────────────────────────
 
-const LOCAL_IMPORT_API = 'http://localhost:3002/api/pipeline/listings/from-extension-product';
-const MOAR_IMPORT_API = 'https://moarbrands.com/bot/v1/intake';
-const LOCAL_V2_IMPORT_API = 'http://localhost:4317/api/v2/import';
-const MOAR_V2_IMPORT_API = 'https://moarbrands.com/api/v2/import';
+importScripts('brandr-config.js');
 
-function readDestination() {
-  return new Promise((resolve) => {
-    try {
-      chrome.storage.local.get(['importDestination', 'pluginToken'], (stored) => {
-        resolve({
-          destination: stored?.importDestination === 'moar' ? 'moar' : 'local',
-          token: stored?.pluginToken || ''
-        });
-      });
-    } catch (_) {
-      resolve({ destination: 'local', token: '' });
-    }
-  });
+// Local mode = the original import app on this PC (the old plugin target). Paths and
+// payloads below are byte-identical to the original plugin.
+const LOCAL_IMPORT_PATH = '/api/pipeline/listings/from-extension-product';
+// Hub mode = moarbrands.com, authenticated with the plugin token from hub Settings.
+const HUB_IMPORT_PATH = '/plugin/v1/import';
+
+const ALLOWED_PATH = /^\/(api|plugin\/v1)\/[A-Za-z0-9_\-./%]*(\?[^#\s]*)?$/;
+
+function friendlyHubError(status, data, base) {
+  const detail = data && data.error ? String(data.error) : '';
+  if (status === 401) {
+    return 'Hub returned 401 — your plugin token is missing or no longer valid. Make a new one in Settings on ' + base + ' and paste it in the extension settings.';
+  }
+  if (status === 413) return 'Hub returned 413 — this product is too large to send (try removing the pasted size chart).';
+  if (status === 404) return 'Hub returned 404 — the hub at ' + base + ' does not know this plugin route. Check the hub URL in the extension settings.';
+  return 'Hub returned ' + status + (detail ? ': ' + detail : '');
 }
 
+function friendlyLocalError(status, data) {
+  const detail = data && data.error ? String(data.error) : '';
+  return 'Local app returned ' + status + (detail ? ': ' + detail : '');
+}
+
+/**
+ * One network call to the hub or the local app.
+ * Resolves { ok, status, data, error, unreachable } and never throws.
+ */
+async function brandrFetch({ target, path, method = 'GET', body, timeoutMs }) {
+  const cfg = await BrandrConfig.read();
+  const local = target === 'local';
+  const base = local ? cfg.localBaseUrl : cfg.hubBaseUrl;
+  if (!ALLOWED_PATH.test(String(path || ''))) {
+    return { ok: false, status: 0, error: 'Blocked path' };
+  }
+  const headers = {};
+  if (body != null) headers['Content-Type'] = 'application/json';
+  if (!local) {
+    if (!cfg.token) {
+      return { ok: false, status: 0, needsToken: true, error: 'Add your plugin token in the extension settings (click the BRANDR icon in the toolbar). Make one in Settings on ' + cfg.hubBaseUrl + '.' };
+    }
+    headers.Authorization = 'Bearer ' + cfg.token;
+  }
+  const init = { method, headers };
+  if (body != null) init.body = typeof body === 'string' ? body : JSON.stringify(body);
+  if (timeoutMs) init.signal = AbortSignal.timeout(timeoutMs);
+  let res;
+  try {
+    res = await fetch(base + path, init);
+  } catch (e) {
+    const error = local
+      ? 'Local app not reachable at ' + base + ' — is it running?'
+      : "Can't reach the hub at " + base + ' — check your internet connection or the hub URL in the extension settings.';
+    return { ok: false, status: 0, unreachable: true, error };
+  }
+  const isJson = /json/i.test(res.headers.get('content-type') || '');
+  const data = isJson ? await res.json().catch(() => ({})) : {};
+  if (res.ok && !isJson) {
+    const where = local ? 'Local app at ' + base : 'The hub at ' + base;
+    return { ok: false, status: res.status, data, error: where + ' answered with a web page instead of data — check the URL in the extension settings (and that the hub is up to date).' };
+  }
+  if (!res.ok) {
+    return { ok: false, status: res.status, data, error: local ? friendlyLocalError(res.status, data) : friendlyHubError(res.status, data, base) };
+  }
+  return { ok: true, status: res.status, data };
+}
+
+// Local mode send: original endpoint, original payload, original headers.
 async function handleSpeedImportQueue(msg) {
-  const { destination, token } = await readDestination();
-  const payload = msg.payload || {};
-  const moar = destination === 'moar';
-  const url = moar ? MOAR_IMPORT_API : LOCAL_IMPORT_API;
-  const headers = { 'Content-Type': 'application/json' };
-  if (moar && token) headers.Authorization = `Bearer ${token}`;
-  const body = moar
-    ? { source: 'brandr-plugin', url: payload.url, store_slug: payload.storeId, brandr: payload }
-    : payload;
-  let res;
-  try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body)
-    });
-  } catch (e) {
-    const detail = String(e?.message || e);
-    if (/failed to fetch|networkerror|econnrefused/i.test(detail)) {
-      throw new Error('Import server not running — start with: npm run server');
-    }
-    throw e;
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
-  }
-  return { ok: true, listingId: data.listing?.id ?? null };
+  const r = await brandrFetch({ target: 'local', path: LOCAL_IMPORT_PATH, method: 'POST', body: JSON.stringify(msg.payload || {}) });
+  if (!r.ok) throw new Error(r.error);
+  return { ok: true, listingId: r.data?.listing?.id ?? null };
 }
 
+// Hub mode send: multi-store import v2 on moarbrands.com.
 async function handleV2Import(msg) {
-  const { destination, token } = await readDestination();
-  const payload = msg.payload || {};
-  const moar = destination === 'moar';
-  const url = moar ? MOAR_V2_IMPORT_API : LOCAL_V2_IMPORT_API;
-  const headers = { 'Content-Type': 'application/json' };
-  if (moar && token) headers.Authorization = `Bearer ${token}`;
-  let res;
-  try {
-    res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload) });
-  } catch (e) {
-    const detail = String(e?.message || e);
-    if (/failed to fetch|networkerror|econnrefused/i.test(detail)) {
-      throw new Error('Import server not running — start with: npm run dev');
-    }
-    throw e;
-  }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || res.statusText || `HTTP ${res.status}`);
-  }
-  return { ok: true, group_id: data.group_id ?? null, jobs: data.jobs ?? [] };
+  const r = await brandrFetch({ target: 'hub', path: HUB_IMPORT_PATH, method: 'POST', body: msg.payload || {} });
+  if (!r.ok) throw new Error(r.error);
+  return { ok: true, group_id: r.data?.group_id ?? null, jobs: r.data?.jobs ?? [] };
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -219,6 +226,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     handleV2Import(msg)
       .then(sendResponse)
       .catch((e) => sendResponse({ ok: false, error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg.type === 'BRANDR_FETCH') {
+    brandrFetch(msg).then(sendResponse);
     return true;
   }
   if (msg.type === 'callGemini') {

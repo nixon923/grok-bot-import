@@ -210,7 +210,7 @@
       }
     } catch (_) {}
     try {
-      const res = await fetch('http://localhost:3002/api/scrape-rules/1688');
+      const res = await globalThis.BrandrApi.localFetch('/api/scrape-rules/1688');
       if (res.ok) {
         const data = await res.json();
         if (data?.rules) {
@@ -229,10 +229,9 @@
     try {
       console.log('🧪 Testing server connection...');
       
-      const response = await fetch('http://localhost:3002/api/health', {
-        method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
-      });
+      const response = (await globalThis.BrandrApi.getMode()) === 'local'
+        ? await globalThis.BrandrApi.localFetch('/api/health')
+        : await globalThis.BrandrApi.hubFetch('/plugin/v1/ping');
       
       if (response.ok) {
         const result = await response.json();
@@ -248,8 +247,9 @@
     }
   }
 
-  const PREVIEW_API = 'http://localhost:3002/api/pipeline/extension-preview';
-  const IMPORT_CHECK_API = 'http://localhost:3002/api/pipeline/extension-import-check';
+  // Local-app only helpers (no-ops in Hub mode).
+  const PREVIEW_API = '/api/pipeline/extension-preview';
+  const IMPORT_CHECK_API = '/api/pipeline/extension-import-check';
   const importCheckCache = new Map();
 
   function spuCodeFromPageUrl(url) {
@@ -269,9 +269,9 @@
 
     try {
       const params = new URLSearchParams({ storeId: resolvedStoreId, spuCode });
-      const res = await fetch(`${IMPORT_CHECK_API}?${params.toString()}`, {
+      const res = await globalThis.BrandrApi.localFetch(`${IMPORT_CHECK_API}?${params.toString()}`, {
         method: 'GET',
-        signal: AbortSignal.timeout(5000)
+        timeoutMs: 5000
       });
       if (!res.ok) return { imported: false };
       const data = await res.json();
@@ -400,9 +400,8 @@
         importSettings,
         extras
       );
-      const res = await fetch(PREVIEW_API, {
+      const res = await globalThis.BrandrApi.localFetch(PREVIEW_API, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
       if (!res.ok) return;
@@ -707,9 +706,18 @@
       await ensureDockTagsForImport(productData);
       if (!guardDockImport(wrap, pill, queuedStoreId)) return;
 
-      // v2 dock: multi-store, POST /api/v2/import
+      // Hub mode: multi-store import v2 on moarbrands.com.
+      // Local mode: the original app's single-store queue, unchanged.
+      const mode = await globalThis.BrandrApi.getMode();
       const selectedStores = importDock?.getSelectedStores?.();
-      if (Array.isArray(selectedStores) && selectedStores.length) {
+      if (mode === 'hub') {
+        const { pluginToken = '' } = await chrome.storage.local.get(['pluginToken']);
+        if (!String(pluginToken).trim()) {
+          throw new Error('Add your plugin token in the extension settings (click the BRANDR icon in the toolbar).');
+        }
+        if (!Array.isArray(selectedStores) || !selectedStores.length) {
+          throw new Error('Pick at least one store in the panel.');
+        }
         const buildV2Payload = globalThis.AgentPayload?.buildV2DockPayload;
         if (!buildV2Payload) throw new Error('AgentPayload module not loaded');
         const extras = buildPayloadExtras(productData);
@@ -1361,41 +1369,34 @@ function showNotification(message, type = 'info') {
   
   const notification = document.createElement('div');
   notification.className = 'ai-employee-notification';
-  notification.innerHTML = message;
-  
-  const bgColor = type === 'success' ? '#10b981' : type === 'error' ? '#ef4444' : '#3b82f6';
-  const textColor = '#ffffff';
-  
+  notification.textContent = String(message ?? ''); // never render server text as HTML
+
+  const bgColor = type === 'success' ? '#30d158' : type === 'error' ? '#ff453a' : '#2c2c2e';
+  const textColor = type === 'success' ? '#04210d' : '#ffffff';
+
   notification.style.cssText = `
     position: fixed;
-    top: 80px;
-    right: 20px;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
     background: ${bgColor};
     color: ${textColor};
     padding: 12px 16px;
     border-radius: 8px;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
+    line-height: 1.35;
     z-index: 1000000;
-    max-width: 300px;
+    max-width: min(420px, calc(100vw - 32px));
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    animation: slideIn 0.3s ease-out;
+    animation: bxToastIn 0.2s ease-out;
   `;
   
   // Add CSS animation
   const style = document.createElement('style');
   style.textContent = `
-    @keyframes slideIn {
-      from {
-        transform: translateX(100%);
-        opacity: 0;
-      }
-      to {
-        transform: translateX(0);
-        opacity: 1;
-      }
-    }
+    @keyframes bxToastIn { from { opacity: 0; } to { opacity: 1; } }
   `;
   document.head.appendChild(style);
   

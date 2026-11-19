@@ -38,7 +38,7 @@ Do not modify the separate legacy v2 import app (its own repo).
 - `test/` — `node --test`
 - `scripts/` — `dev.mjs`, smokes, screenshots
 - `extension/` — MOAR Send Chrome extension
-- `extension-brandr/` — BRANDR plugin with a Local app / moarbrands.com toggle; zip is served at `/extension-brandr.zip`
+- `extension-brandr/` — BRANDR plugin. Hub mode (default) posts to `/plugin/v1/*` on moarbrands.com with a plugin token; Local mode talks to the original local app at `http://localhost:3002` with the original paths and payloads. All network calls go through `background.js` (`BRANDR_FETCH`). Zip is served at `/extension-brandr.zip`
 - `public/` — static assets
 - `.env.example` — environment variable names only. Never commit `.env` or secrets.
 

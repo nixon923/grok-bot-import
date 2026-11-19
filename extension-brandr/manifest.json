@@ -1,9 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AI PRODUCT IMPORT",
-  "version": "1.3",
-  "description": "Import products from AliExpress, Temu, and 1688 to your AI Employee Agent",
-  "permissions": ["activeTab", "scripting", "storage", "contextMenus"],
+  "version": "1.4.0",
+  "description": "Import products from 1688, AliExpress and Temu to the MOAR hub (moarbrands.com) or your local import app.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "contextMenus"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -11,14 +16,19 @@
     "https://*.aliexpress.com/*",
     "https://*.temu.com/*",
     "https://*.1688.com/*",
+    "https://moarbrands.com/*",
     "http://localhost:3002/*",
-    "http://localhost:5174/*",
-    "https://moarbrands.com/*"
+    "http://127.0.0.1:3002/*",
+    "http://localhost:5174/*"
   ],
   "content_scripts": [
     {
-      "matches": ["https://*.1688.com/offer/*"],
-      "js": ["content-start.js"],
+      "matches": [
+        "https://*.1688.com/offer/*"
+      ],
+      "js": [
+        "content-start.js"
+      ],
       "run_at": "document_start"
     },
     {
@@ -34,6 +44,7 @@
         "1688-title-keywords.js",
         "sparkle-icons.js",
         "extension-taxonomy-default.js",
+        "brandr-api.js",
         "import-dock-tags.js",
         "agentPayload.js",
         "extension-image-src.js",
@@ -42,11 +53,21 @@
         "import-dock.js",
         "content.js"
       ],
-      "css": ["styles.css"]
+      "css": [
+        "styles.css"
+      ]
     }
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "AI Employee Importer"
+    "default_title": "BRANDR import \u00b7 settings"
+  },
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "options_ui": {
+    "page": "popup.html?page=1",
+    "open_in_tab": true
   }
 }

@@ -125,7 +125,7 @@ import { applySettings, presentSettings, resolveBotKey, resolveGemini, resolveMo
 import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
-import { createImportV2Router } from './importv2/routes.js';
+import { createImportV2Router, v2ImportHandler, scenesHandler } from './importv2/routes.js';
 import { createBotV2Router } from './importv2/botRoutes.js';
 import { createGeminiPool, createKiePool } from './importv2/keyPool.js';
 
@@ -1016,6 +1016,23 @@ export function createApp(db) {
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
+  // BRANDR Chrome plugin: plugin token (minted in Settings) or the bot key. No admin password.
+  app.get('/plugin/v1/ping', intakeAuth, (req, res) => {
+    res.json({ ok: true, actor: req.actor.kind });
+  });
+  app.get('/plugin/v1/stores', intakeAuth, (_req, res) => {
+    res.json({ stores: listStores(db).map((s) => ({ slug: s.slug, name: s.name, market: s.market, currency: s.currency })) });
+  });
+  app.get('/plugin/v1/prompts/scenes', intakeAuth, scenesHandler(db));
+  const pluginImport = v2ImportHandler(db, { vertex: resolveVertex(db), geminiPool, kiePool, forceSource: 'plugin' });
+  app.post('/plugin/v1/import', intakeAuth, (req, res) => {
+    const stores = Array.isArray(req.body?.stores) ? req.body.stores.map(String) : [];
+    if (!stores.length) return res.status(400).json({ error: 'Pick at least one store.' });
+    const unknown = stores.filter((slug) => !getStore(db, slug));
+    if (unknown.length) return res.status(400).json({ error: `Unknown store: ${unknown.join(', ')}.` });
+    req.body.stores = stores;
+    return pluginImport(req, res);
+  });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
   mountTrackingWebhooks(app, db);
   // Google redirects a plain browser here; the signed state is the auth.

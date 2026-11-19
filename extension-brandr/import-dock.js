@@ -581,15 +581,39 @@
 
     function loadScenesForPath(tagsPath) {
       if (!tagsPath) { scenesRow.hidden = true; return; }
-      const BASE = typeof DESK_API !== 'undefined' ? DESK_API : 'http://localhost:3002';
-      fetch(`${BASE}/api/v2/prompts/scenes?path=${encodeURIComponent(tagsPath)}`)
+      // Scenes come from the hub's prompt library (Hub mode only).
+      global.BrandrApi.hubFetch(`/plugin/v1/prompts/scenes?path=${encodeURIComponent(tagsPath)}`)
         .then((r) => r.ok ? r.json() : null)
         .then((data) => { if (data) renderSceneChips(data.scenes || []); })
         .catch(() => { scenesRow.hidden = true; });
     }
 
-    const STORES_API = 'http://localhost:3002/api/stores';
     const NOTES_KEY = 'storeInstructionNotes';
+    let dockMode = 'hub';
+    const storesCacheKey = () => (dockMode === 'local' ? 'storesCache' : 'storesCacheHub');
+
+    const storeStatus = document.createElement('p');
+    storeStatus.className = 'agent-import-store-status';
+    storeStatus.hidden = true;
+    function setStoreStatus(text) {
+      storeStatus.textContent = text || '';
+      storeStatus.hidden = !text;
+    }
+
+    /** Stores for the current mode: local app /api/stores (array) or hub /plugin/v1/stores. */
+    async function fetchStoresForMode() {
+      dockMode = await global.BrandrApi.getMode();
+      if (dockMode === 'local') {
+        const res = await global.BrandrApi.localFetch('/api/stores');
+        if (!res.ok) throw new Error(res.error || 'Local app not reachable');
+        const list = await res.json();
+        return Array.isArray(list) ? list : [];
+      }
+      const res = await global.BrandrApi.hubFetch('/plugin/v1/stores');
+      if (!res.ok) throw new Error(res.error || `Hub returned ${res.status}`);
+      const body = await res.json();
+      return (body.stores || []).map((st) => ({ id: st.slug, name: st.name || st.slug }));
+    }
 
     function refreshStoreMarket(storeId) {
       if (!storeId) {
@@ -599,6 +623,17 @@
       }
       storeMarket.textContent = '';
       storeMarket.hidden = true;
+      if (dockMode !== 'local') return;
+      // Local app only (same call as the original plugin).
+      global.BrandrApi.localFetch(`/api/pipeline/stores/${encodeURIComponent(storeId)}/publish-defaults`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (activeDockStoreId !== storeId) return;
+          const line = data && data.copySummary ? String(data.copySummary) : '';
+          storeMarket.textContent = line;
+          storeMarket.hidden = !line;
+        })
+        .catch(() => {});
     }
 
     function persistInstructions(storeId) {
@@ -661,8 +696,13 @@
       // Render multi-select chips
       storeChipsHost.replaceChildren();
       if (!stores || !stores.length) return;
-      // Default: select all stores
-      if (!selectedStoreIds.length) {
+      const listed = new Set(stores.map((s) => String(s.id)));
+      selectedStoreIds = selectedStoreIds.filter((id) => listed.has(id));
+      if (dockMode === 'local') {
+        // The original local app imports to one store at a time.
+        selectedStoreIds = [next || String(stores[0].id)];
+      } else if (!selectedStoreIds.length) {
+        // Hub default: send to every store.
         selectedStoreIds = stores.map((s) => String(s.id));
       }
       (stores || []).forEach((s) => {
@@ -676,7 +716,12 @@
         chip.addEventListener('click', (e) => {
           e.stopPropagation();
           const id = String(s.id);
-          if (selectedStoreIds.includes(id)) {
+          if (dockMode === 'local') {
+            selectedStoreIds = [id];
+            storeChipsHost.querySelectorAll('.agent-import-store-chip').forEach((c) => {
+              c.classList.toggle('selected', c.dataset.storeId === id);
+            });
+          } else if (selectedStoreIds.includes(id)) {
             // Don't deselect last store
             if (selectedStoreIds.length > 1) {
               selectedStoreIds = selectedStoreIds.filter((x) => x !== id);
@@ -698,17 +743,23 @@
     }
 
     function loadDockStores() {
-      try {
-        chrome.storage.local.get(['storeId', 'storesCache'], (r) => {
-          const cached = Array.isArray(r?.storesCache) ? r.storesCache : [];
+      global.BrandrApi.getMode().then((mode) => {
+        dockMode = mode;
+        syncModeUi();
+        const key = storesCacheKey();
+        chrome.storage.local.get(['storeId', key], (r) => {
+          const cached = Array.isArray(r?.[key]) ? r[key] : [];
           if (cached.length) fillStoreSelect(cached, r?.storeId);
-          fetch(STORES_API)
-            .then((res) => (res.ok ? res.json() : Promise.reject()))
+          else storeChipsHost.replaceChildren();
+          fetchStoresForMode()
             .then((stores) => {
-              if (!Array.isArray(stores) || !stores.length) return;
-              try {
-                chrome.storage.local.set({ storesCache: stores });
-              } catch (_) {}
+              if (mode !== dockMode) return;
+              if (!stores.length) {
+                setStoreStatus(mode === 'local' ? 'The local app has no stores yet.' : 'No stores on the hub yet.');
+                return;
+              }
+              setStoreStatus('');
+              try { chrome.storage.local.set({ [key]: stores }); } catch (_) {}
               chrome.storage.local.get(['storeId'], (fresh) => {
                 const saved = fresh?.storeId ? String(fresh.storeId) : '';
                 const next = pickStoreId(stores, saved || r?.storeId);
@@ -717,21 +768,17 @@
                 switchDockStore(next, false);
                 const savedIsListed = stores.some((s) => String(s.id) === saved);
                 if (!savedIsListed) {
-                  try {
-                    chrome.storage.local.set({ storeId: next });
-                  } catch (_) {}
+                  try { chrome.storage.local.set({ storeId: next }); } catch (_) {}
                 }
               });
             })
-            .catch(() => {
-              if (!cached.length) {
-                storeSelect.disabled = true;
-              }
+            .catch((err) => {
+              if (mode !== dockMode) return;
+              setStoreStatus(String(err?.message || err));
+              if (!cached.length) storeSelect.disabled = true;
             });
         });
-      } catch (_) {
-        storeSelect.disabled = true;
-      }
+      });
     }
 
     storeSelect.addEventListener('change', () => {
@@ -746,17 +793,24 @@
     try {
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== 'local') return;
-        if (changes.storeId || changes.storesCache) {
+        if (changes.importMode || changes.pluginToken || changes.hubBaseUrl || changes.localBaseUrl) {
+          selectedStoreIds = [];
+          loadDockStores();
+          return;
+        }
+        const cacheChange = changes[storesCacheKey()];
+        if (changes.storeId || cacheChange) {
           const stores =
-            changes.storesCache?.newValue ||
+            cacheChange?.newValue ||
             (storeSelect.options.length
               ? [...storeSelect.options].map((o) => ({ id: o.value, name: o.textContent }))
               : []);
           const sid = changes.storeId?.newValue || storeSelect.value;
-          if (Array.isArray(changes.storesCache?.newValue) || changes.storeId) {
-            chrome.storage.local.get(['storeId', 'storesCache'], (r) => {
+          if (Array.isArray(cacheChange?.newValue) || changes.storeId) {
+            const key = storesCacheKey();
+            chrome.storage.local.get(['storeId', key], (r) => {
               fillStoreSelect(
-                Array.isArray(r?.storesCache) ? r.storesCache : stores,
+                Array.isArray(r?.[key]) ? r[key] : stores,
                 r?.storeId || sid
               );
               if (changes.storeId) switchDockStore(r?.storeId || sid, true);
@@ -812,7 +866,7 @@
 
     function setExpanded(expanded) {
       dockState.expanded = !!expanded;
-      expandedSection.hidden = !dockState.expanded;
+      expandedSection.hidden = false; // sections are always shown; each one collapses on its own
       expandBtn.setAttribute('aria-expanded', dockState.expanded ? 'true' : 'false');
       expandBtn.classList.toggle('is-open', dockState.expanded);
     }
@@ -963,8 +1017,239 @@
       opts.onImport?.();
     }, true);
 
+    // ── Layout: sticky header · scrolling body · sticky Send footer ──────────
     optionsHost.appendChild(optionsPanel);
-    dockRoot.appendChild(optionsHost);
+    dockRoot.classList.add('bx-dock');
+    const SECTIONS_KEY = 'dockSectionsCollapsed';
+    const POS_KEY = 'dockPosition';
+    let collapsedSections = {};
+
+    function makeSection(key, title, children, defaultCollapsed) {
+      const sec = document.createElement('div');
+      sec.className = 'bx-sec is-open';
+      sec.dataset.sec = key;
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'bx-sec-head';
+      const t = document.createElement('span');
+      t.className = 'bx-sec-title';
+      t.textContent = title;
+      const meta = document.createElement('span');
+      meta.className = 'bx-sec-meta';
+      const chev = document.createElement('span');
+      chev.className = 'bx-chev';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.textContent = '▾';
+      head.appendChild(t);
+      head.appendChild(meta);
+      head.appendChild(chev);
+      const secBody = document.createElement('div');
+      secBody.className = 'bx-sec-body';
+      children.forEach((c) => c && secBody.appendChild(c));
+      sec.appendChild(head);
+      sec.appendChild(secBody);
+      function setOpen(open, persist) {
+        sec.classList.toggle('is-open', open);
+        secBody.hidden = !open;
+        head.setAttribute('aria-expanded', String(open));
+        if (persist) {
+          collapsedSections[key] = !open;
+          try { chrome.storage.local.set({ [SECTIONS_KEY]: collapsedSections }); } catch (_) {}
+        }
+      }
+      head.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOpen(!sec.classList.contains('is-open'), true);
+      });
+      setOpen(!defaultCollapsed, false);
+      return { el: sec, body: secBody, meta, setOpen, defaultCollapsed: !!defaultCollapsed };
+    }
+
+    // Header
+    const header = document.createElement('div');
+    header.className = 'bx-header';
+    const grip = document.createElement('span');
+    grip.className = 'bx-grip';
+    grip.setAttribute('aria-hidden', 'true');
+    grip.textContent = '⠿';
+    const title = document.createElement('span');
+    title.className = 'bx-title';
+    title.textContent = 'BRANDR';
+    const modeSeg = document.createElement('div');
+    modeSeg.className = 'bx-seg';
+    modeSeg.setAttribute('role', 'group');
+    modeSeg.setAttribute('aria-label', 'Send to');
+    const modeBtns = {};
+    [['hub', 'Hub', 'Send to moarbrands.com'], ['local', 'Local', 'Send to the app on this PC']].forEach(([val, label, tip]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'bx-seg-btn';
+      b.textContent = label;
+      b.title = tip;
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (dockMode === val) return;
+        dockMode = val;
+        syncModeUi();
+        void global.BrandrApi.setMode(val); // storage listener reloads stores
+      });
+      modeBtns[val] = b;
+      modeSeg.appendChild(b);
+    });
+    const miniBtn = document.createElement('button');
+    miniBtn.type = 'button';
+    miniBtn.className = 'bx-icon-btn';
+    miniBtn.title = 'Minimise';
+    miniBtn.setAttribute('aria-label', 'Minimise panel');
+    miniBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    header.appendChild(grip);
+    header.appendChild(title);
+    header.appendChild(modeSeg);
+    header.appendChild(miniBtn);
+
+    function syncModeUi() {
+      Object.entries(modeBtns).forEach(([val, b]) => {
+        const on = val === dockMode;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      dockRoot.classList.toggle('is-local', dockMode === 'local');
+      uniqueImagesRow.hidden = dockMode === 'local';
+      if (storeSec) storeSec.meta.textContent = dockMode === 'local' ? 'one store' : '';
+    }
+
+    // Options card (toggles), not collapsible
+    const optionsCard = document.createElement('div');
+    optionsCard.className = 'bx-card bx-options';
+    [toggleRow, googleModeRow, aspectRow].forEach((n) => optionsCard.appendChild(n));
+
+    uniqueImagesRow.removeAttribute('style');
+    const storeSec = makeSection('store', 'Store', [storeChipsHost, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
+    const tagsSec = makeSection('tags', 'Tags', [tagsSlotHost, scenesRow], false);
+    keywordsHeader.hidden = true;
+    const keywordsSec = makeSection('keywords', 'Keywords', [keywordsSection], false);
+    // Size chart keeps its own header row; make that header collapse it.
+    sizeChartSection.classList.add('bx-sec', 'is-open');
+    sizeChartHeaderRow.classList.add('bx-sec-head');
+    sizeChartHeaderRow.setAttribute('role', 'button');
+    sizeChartHeaderRow.addEventListener('click', (e) => {
+      if (e.target === sizeChartExpandBtn || sizeChartExpandBtn.contains(e.target)) return;
+      e.stopPropagation();
+      const open = !sizeChartSection.classList.contains('is-open');
+      sizeChartSection.classList.toggle('is-open', open);
+      collapsedSections.sizechart = !open;
+      try { chrome.storage.local.set({ [SECTIONS_KEY]: collapsedSections }); } catch (_) {}
+    });
+    const noteSec = makeSection('note', 'Note', [instructionsRow], false);
+
+    // Rebuild the panel: options · store · tags · keywords · variants · size · size chart · note
+    tagsExpand.hidden = true;
+    expandedSection.hidden = false;
+    optionsPanel.replaceChildren(
+      optionsCard,
+      storeSec.el,
+      tagsSec.el,
+      keywordsSec.el,
+      variantsHost,
+      sizeChartSection,
+      noteSec.el
+    );
+    tagsExpand.appendChild(minimizeBtn);
+    tagsExpand.appendChild(expandBtn);
+
+    const sectionsByKey = { store: storeSec, tags: tagsSec, keywords: keywordsSec, note: noteSec };
+    try {
+      chrome.storage.local.get([SECTIONS_KEY, POS_KEY], (r) => {
+        collapsedSections = { ...(r?.[SECTIONS_KEY] || {}) };
+        Object.entries(sectionsByKey).forEach(([k, sec]) => {
+          if (k in collapsedSections) sec.setOpen(!collapsedSections[k], false);
+        });
+        if (collapsedSections.sizechart) sizeChartSection.classList.remove('is-open');
+        if (r?.[POS_KEY]) applyPosition(r[POS_KEY]);
+      });
+    } catch (_) {}
+
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'bx-body';
+    bodyEl.appendChild(warningsHost);
+    bodyEl.appendChild(optionsHost);
+    const footer = document.createElement('div');
+    footer.className = 'bx-footer';
+    footer.appendChild(wrap);
+    dockRoot.replaceChildren(header, bodyEl, footer);
+
+    // Minimise: collapse to header + Send button.
+    function setMini(on) {
+      dockRoot.classList.toggle('is-mini', on);
+      miniBtn.title = on ? 'Expand' : 'Minimise';
+      miniBtn.setAttribute('aria-label', on ? 'Expand panel' : 'Minimise panel');
+      miniBtn.innerHTML = on
+        ? '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
+        : '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      try { chrome.storage.local.set({ dockMini: on }); } catch (_) {}
+    }
+    miniBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMini(!dockRoot.classList.contains('is-mini'));
+    });
+    try {
+      chrome.storage.local.get(['dockMini'], (r) => { if (r?.dockMini) setMini(true); });
+    } catch (_) {}
+
+    // Drag by the header; double-click the header to dock back to the right.
+    function clampPosition(pos) {
+      const w = dockRoot.offsetWidth || 340;
+      const maxX = Math.max(0, window.innerWidth - w - 8);
+      const maxY = Math.max(0, window.innerHeight - 60);
+      return { x: Math.min(Math.max(8, pos.x), maxX), y: Math.min(Math.max(8, pos.y), maxY) };
+    }
+    function applyPosition(pos) {
+      if (!pos || typeof pos.x !== 'number') {
+        dockRoot.classList.remove('is-floating');
+        dockRoot.style.left = '';
+        dockRoot.style.top = '';
+        return;
+      }
+      const p = clampPosition(pos);
+      dockRoot.classList.add('is-floating');
+      dockRoot.style.left = `${p.x}px`;
+      dockRoot.style.top = `${p.y}px`;
+    }
+    let drag = null;
+    header.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('button')) return;
+      const rect = dockRoot.getBoundingClientRect();
+      drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false };
+      header.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    });
+    header.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      drag.moved = true;
+      applyPosition({ x: e.clientX - drag.dx, y: e.clientY - drag.dy });
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      if (drag.moved) {
+        const rect = dockRoot.getBoundingClientRect();
+        try { chrome.storage.local.set({ [POS_KEY]: { x: Math.round(rect.left), y: Math.round(rect.top) } }); } catch (_) {}
+      }
+      drag = null;
+    };
+    header.addEventListener('pointerup', endDrag);
+    header.addEventListener('pointercancel', endDrag);
+    header.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button')) return;
+      applyPosition(null);
+      try { chrome.storage.local.remove?.(POS_KEY); } catch (_) {}
+    });
+    window.addEventListener('resize', () => {
+      if (dockRoot.classList.contains('is-floating')) {
+        applyPosition({ x: parseFloat(dockRoot.style.left) || 0, y: parseFloat(dockRoot.style.top) || 0 });
+      }
+    });
+    syncModeUi();
+
     document.body.appendChild(dockRoot);
     document.body.appendChild(restoreTab);
 

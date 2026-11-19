@@ -153,7 +153,8 @@
       /** Color valueId whose low-stock SKUs are highlighted on size chips. */
       lowStockFocusColorId: null,
       productKey: '',
-      expanded: false
+      expanded: true,
+      showAll: false
     };
 
     function computeProductKey(pd) {
@@ -172,12 +173,12 @@
     let galleryForValueId = null;
 
     const section = document.createElement('div');
-    section.className = 'agent-import-variants-section';
+    section.className = 'agent-import-variants-section bx-sec is-open';
     section.hidden = true;
 
     const headerRow = document.createElement('button');
     headerRow.type = 'button';
-    headerRow.className = 'agent-import-variants-header';
+    headerRow.className = 'agent-import-variants-header bx-sec-head';
 
     const headerLabel = document.createElement('span');
     headerLabel.className = 'agent-import-variants-header-label';
@@ -196,18 +197,49 @@
     headerRow.appendChild(headerChevron);
 
     const body = document.createElement('div');
-    body.className = 'agent-import-variants-body';
-    body.hidden = true;
+    body.className = 'agent-import-variants-body bx-sec-body';
 
     section.appendChild(headerRow);
     section.appendChild(body);
     host.appendChild(section);
+
+    // Size (and any other non-color option) chips live in their own section.
+    const sizeSection = document.createElement('div');
+    sizeSection.className = 'agent-import-size-section bx-sec is-open';
+    sizeSection.hidden = true;
+    const sizeHead = document.createElement('button');
+    sizeHead.type = 'button';
+    sizeHead.className = 'bx-sec-head';
+    const sizeHeadLabel = document.createElement('span');
+    sizeHeadLabel.className = 'agent-import-variants-header-label';
+    sizeHeadLabel.textContent = 'Size';
+    const sizeHeadSummary = document.createElement('span');
+    sizeHeadSummary.className = 'agent-import-variants-header-summary';
+    const sizeHeadChevron = document.createElement('span');
+    sizeHeadChevron.className = 'agent-import-variants-chevron';
+    sizeHeadChevron.setAttribute('aria-hidden', 'true');
+    sizeHeadChevron.textContent = '▾';
+    sizeHead.appendChild(sizeHeadLabel);
+    sizeHead.appendChild(sizeHeadSummary);
+    sizeHead.appendChild(sizeHeadChevron);
+    const sizeBody = document.createElement('div');
+    sizeBody.className = 'bx-sec-body agent-import-size-body';
+    sizeSection.appendChild(sizeHead);
+    sizeSection.appendChild(sizeBody);
+    host.appendChild(sizeSection);
+    sizeHead.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = !sizeSection.classList.contains('is-open');
+      sizeSection.classList.toggle('is-open', open);
+      sizeBody.hidden = !open;
+    });
 
     headerRow.addEventListener('click', (e) => {
       e.stopPropagation();
       state.expanded = !state.expanded;
       body.hidden = !state.expanded;
       section.classList.toggle('is-expanded', state.expanded);
+      section.classList.toggle('is-open', state.expanded);
       if (!state.expanded) hideGallery();
     });
 
@@ -246,6 +278,11 @@
       const skus = includedSkuCount();
       if (skus > 0) parts.push(`${skus} SKU${skus === 1 ? '' : 's'}`);
       headerSummary.textContent = parts.join(' · ');
+      const colorOptForSize = state.options.find((o) => o.isColor) || state.options[0];
+      const restForSize = state.options.filter((o) => o !== colorOptForSize);
+      sizeHeadSummary.textContent = restForSize
+        .map((o) => `${includedValues(o).length}/${o.values.length}`)
+        .join(' · ');
     }
 
     function notifyChange() {
@@ -910,10 +947,14 @@
       return wrap;
     }
 
+    const COLLAPSED_ROWS = 3;
+
     function render() {
       body.replaceChildren();
+      sizeBody.replaceChildren();
       if (!state.options.length) {
         section.hidden = true;
+        sizeSection.hidden = true;
         return;
       }
       section.hidden = false;
@@ -939,9 +980,31 @@
       bindColorRowDrag(rowsHost, colorOpt);
       body.appendChild(rowsHost);
 
-      for (const opt of rest) {
-        body.appendChild(renderChipRow(opt, lowStockByValueId));
+      const total = colorOpt.values.length;
+      if (total > COLLAPSED_ROWS) {
+        rowsHost.classList.toggle('is-truncated', !state.showAll);
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'agent-import-variants-more';
+        more.textContent = state.showAll ? 'Show less' : `Show all (${total})`;
+        more.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.showAll = !state.showAll;
+          rowsHost.classList.toggle('is-truncated', !state.showAll);
+          more.textContent = state.showAll ? 'Show less' : `Show all (${total})`;
+          if (!state.showAll) hideGallery();
+        });
+        body.appendChild(more);
       }
+
+      for (const opt of rest) {
+        sizeBody.appendChild(renderChipRow(opt, lowStockByValueId));
+      }
+      sizeSection.hidden = rest.length === 0;
+      sizeHeadLabel.textContent = rest.length === 1 ? (rest[0].name || 'Size') : 'Size';
+      sizeHeadSummary.textContent = rest.length
+        ? rest.map((o) => `${includedValues(o).length}/${o.values.length}`).join(' · ')
+        : '';
 
       updateSummary();
     }
@@ -1035,6 +1098,7 @@
           state.lowStockFocusColorId = null;
         }
       } else {
+        state.showAll = false;
         state.excluded = new Set();
         state.renames = new Map();
         state.imageOverrides = new Map();
@@ -1067,11 +1131,14 @@
       state.colorOrderDirty = false;
       state.lowStockFocusColorId = null;
       state.productKey = '';
-      state.expanded = false;
-      body.hidden = true;
-      section.classList.remove('is-expanded');
+      state.expanded = true;
+      state.showAll = false;
+      body.hidden = false;
+      section.classList.add('is-open');
       body.replaceChildren();
+      sizeBody.replaceChildren();
       section.hidden = true;
+      sizeSection.hidden = true;
       headerSummary.textContent = '';
       hideGallery();
     }

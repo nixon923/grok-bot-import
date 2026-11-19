@@ -13,6 +13,59 @@ import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
 import { getLibraryCategory } from '../promptLibrary.js';
 
+/**
+ * POST handler shared by the desk (/api/v2/import, admin password) and the
+ * BRANDR plugin (/plugin/v1/import, plugin token). Returns the group id at once
+ * and processes the jobs in the background.
+ */
+export function v2ImportHandler(db, { vertex = null, geminiPool = null, kiePool = null, forceSource = null } = {}) {
+  return (req, res) => {
+    try {
+      const { url, offer_id, source, stores, settings, scraped, tags, note } = req.body || {};
+      const result = createImportGroup(db, { url, offer_id, source: forceSource || source, stores, settings, scraped, tags, note });
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+
+      const jobsOut = result.jobs.map((job) => ({
+        id: job.id,
+        store_slug: job.store_slug,
+        deduped: job.deduped || false,
+      }));
+      res.json({ group_id: result.group_id, jobs: jobsOut });
+
+      // Fire-and-forget background processing
+      setImmediate(async () => {
+        for (const job of result.jobs) {
+          if (job.deduped) continue;
+          try {
+            await processV2Job(db, job.id, {
+              mock: isMock,
+              vertex: isMock ? null : vertex,
+              geminiPool: isMock ? null : geminiPool,
+              kiePool: isMock ? null : kiePool,
+            });
+          } catch (err) {
+            try {
+              db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+                .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), new Date().toISOString(), job.id);
+            } catch { /* ignore */ }
+          }
+        }
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  };
+}
+
+/** Prompt scenes for a tag path; shared by the desk and the plugin. */
+export function scenesHandler(db) {
+  return (req, res) => {
+    const cat = getLibraryCategory(db, req.query.path || '');
+    const scenes = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
+    res.json({ scenes });
+  };
+}
+
 export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
   const resolvedDataDir = dataDir || dataDirectory();
   const router = Router();
@@ -63,44 +116,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   // ---- Import v2 pipeline ----
 
-  router.post('/v2/import', (req, res) => {
-    try {
-      const { url, offer_id, source, stores, settings, scraped, tags, note } = req.body || {};
-      const result = createImportGroup(db, { url, offer_id, source, stores, settings, scraped, tags, note });
-      const isMock = process.env.IMPORT_V2_MOCK === '1';
-
-      // Return immediately with group_id; process jobs in background
-      const jobsOut = result.jobs.map((job) => ({
-        id: job.id,
-        store_slug: job.store_slug,
-        deduped: job.deduped || false,
-      }));
-      res.json({ group_id: result.group_id, jobs: jobsOut });
-
-      // Fire-and-forget background processing
-      setImmediate(async () => {
-        for (const job of result.jobs) {
-          if (job.deduped) continue;
-          try {
-            await processV2Job(db, job.id, {
-              mock: isMock,
-              vertex: isMock ? null : vertex,
-              geminiPool: isMock ? null : geminiPool,
-              kiePool: isMock ? null : kiePool,
-            });
-          } catch (err) {
-            // Mark as failed
-            try {
-              db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
-                .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), new Date().toISOString(), job.id);
-            } catch { /* ignore */ }
-          }
-        }
-      });
-    } catch (err) {
-      res.status(400).json({ error: err.message });
-    }
-  });
+  router.post('/v2/import', v2ImportHandler(db, { vertex, geminiPool, kiePool }));
 
   router.get('/v2/imports', (req, res) => {
     const { store, lane, limit, offset } = req.query;
@@ -427,12 +443,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   // ---- Prompt scenes ----
 
-  router.get('/v2/prompts/scenes', (req, res) => {
-    const catPath = req.query.path || '';
-    const cat = getLibraryCategory(db, catPath);
-    const scenes = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
-    res.json({ scenes });
-  });
+  router.get('/v2/prompts/scenes', scenesHandler(db));
 
   router.post('/v2/catalog/triage', (req, res) => {
     try {

@@ -8,7 +8,7 @@
 (function (global) {
   'use strict';
 
-  const TAXONOMY_API = 'http://localhost:3002/api/pipeline/extension-taxonomy';
+  const TAXONOMY_API = '/api/pipeline/extension-taxonomy'; // local app only; hub mode uses the built-in default
   const SLOT_KEYS = ['category', 'middle', 'niche'];
   const SLOT_LABELS = { category: 'Category', middle: 'Type', niche: 'Niche' };
 
@@ -223,7 +223,7 @@
 
     taxonomyPromise = (async () => {
       try {
-        const res = await fetch(TAXONOMY_API);
+        const res = await global.BrandrApi.localFetch(TAXONOMY_API);
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data.taxonomy) && data.taxonomy.length) {
