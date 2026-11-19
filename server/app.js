@@ -108,6 +108,8 @@ import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
+import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
+import { mountLabelizer } from './labelizer/routes.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -155,9 +157,13 @@ export function createApp(db) {
   app.use(cors({
     origin: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Admin-Password', 'X-Pixel-Token'],
   }));
-  app.use(express.json({ limit: '1mb' }));
+  // Capture raw body for Shopify webhook HMAC verification before JSON parsing.
+  app.use(express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => { req.rawBody = buf; },
+  }));
 
   app.get('/m/:token', (req, res) => {
     const file = readMediaFile(dataDirectory(), req.params.token);
@@ -1005,9 +1011,13 @@ export function createApp(db) {
   }));
   mountAds(api, db);
   mountCs(api, db);
+  mountTracking(api, db);
+  mountLabelizer(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
+  // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
+  mountTrackingWebhooks(app, db);
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);

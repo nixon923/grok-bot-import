@@ -1824,3 +1824,95 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   .pv2-tree { width: 100%; border-right: none; border-bottom: 1px solid var(--line); flex-direction: row; display: flex; overflow-x: auto; padding: 4px; }
   .pv2-tree-item { flex-direction: row; white-space: nowrap; gap: 6px; padding: 5px 10px; }
 }
+
+/* ── Labels page ────────────────────────────────────────────────────────── */
+.labels-page { padding: 0 4px; }
+.labels-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; flex-wrap: wrap; }
+.labels-header-left { display: flex; align-items: center; gap: 10px; }
+.labels-title { font-size: 16px; font-weight: 600; margin: 0; }
+.labels-store { font-size: 12px; color: var(--soft); }
+
+/* Segmented tab bar — same dark style as .seg, no blue */
+.labels-header-right { display: flex; align-items: center; }
+/* Global `nav` is a vertical sidebar list; force the Labels tab bar horizontal. */
+nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflow-x: auto; }
+.labels-tabs { display: flex; gap: 2px; background: rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 2px; }
+.labels-tab {
+  border: none; background: transparent; color: rgba(180, 180, 186, 0.55);
+  border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: 500;
+  cursor: pointer; transition: background 0.12s, color 0.12s;
+}
+.labels-tab:hover { color: var(--soft); background: rgba(255, 255, 255, 0.04); }
+.labels-tab.active {
+  color: var(--ink); background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.labels-toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 0; flex-wrap: wrap; }
+.labels-toolbar-right { margin-left: auto; display: flex; gap: 6px; }
+.labels-pagination { display: flex; align-items: center; gap: 10px; padding: 8px 0; font-size: 12px; color: var(--soft); }
+
+.labels-table-wrap { overflow-x: auto; }
+.labels-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.labels-table th { text-align: left; padding: 6px 8px; color: var(--soft); font-weight: 500; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.labels-table td { padding: 5px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.04); vertical-align: middle; }
+.labels-table .col-id { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.labels-table .col-num { text-align: right; font-variant-numeric: tabular-nums; }
+.labels-table .col-time { white-space: nowrap; color: var(--soft); }
+
+.parent-row { cursor: pointer; }
+.parent-row.selected { background: rgba(255, 255, 255, 0.04); }
+.parent-row:hover { background: rgba(255, 255, 255, 0.03); }
+.variant-row { background: rgba(255, 255, 255, 0.02); }
+.variant-row .variant-id { padding-left: 24px; font-size: 11px; color: var(--soft); }
+.expand-btn { border: none; background: none; color: var(--soft); cursor: pointer; font-size: 12px; padding: 0 4px; }
+
+.product-row-info { display: flex; align-items: center; gap: 8px; }
+.product-thumb { width: 28px; height: 28px; border-radius: 4px; object-fit: cover; flex-shrink: 0; }
+.product-thumb.empty { background: rgba(255, 255, 255, 0.06); }
+.product-title { display: block; font-weight: 500; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.product-id-sub { display: block; font-size: 10px; color: var(--soft); max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+
+.label-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 600; letter-spacing: 0.02em; color: #111; background: var(--badge-color, #475569); }
+.lock-icon { font-size: 11px; margin-left: 2px; }
+.gmc-label-pill { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; background: rgba(255, 255, 255, 0.08); margin: 1px 2px; }
+
+.filter-chips { display: flex; gap: 4px; flex-wrap: wrap; }
+.chip { border: 1px solid transparent; background: transparent; color: rgba(180, 180, 186, 0.45); border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
+.chip.active { color: var(--ink); background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+
+.bulk-bar { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--bg2); border-top: 1px solid var(--line); font-size: 12px; flex-wrap: wrap; z-index: 10; }
+.bulk-bar select { background: var(--bg2); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; font-size: 11px; }
+
+.queue-summary { display: flex; gap: 14px; font-size: 12px; padding: 4px 0; color: var(--soft); }
+.queue-summary strong { color: var(--ink); }
+
+.labels-empty { text-align: center; padding: 40px; color: var(--soft); }
+.labels-toast { position: fixed; top: 10px; right: 16px; z-index: 100; padding: 8px 14px; border-radius: 8px; font-size: 12px; }
+
+.scan-report { padding: 8px 0; }
+.scan-meta { display: flex; gap: 16px; font-size: 12px; color: var(--soft); padding: 4px 0 12px; }
+.scan-suggestion { display: flex; gap: 16px; font-size: 12px; padding: 4px 0; }
+.scan-dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 12px; padding: 4px 0; }
+.scan-dl dt { color: var(--soft); }
+.scan-confirm { padding: 12px 0; }
+
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.settings-section h3 { font-size: 13px; margin: 0 0 8px; }
+.settings-footer { padding: 12px 0; }
+.ds-create { padding: 16px 0; }
+.ds-create-form { display: flex; align-items: flex-end; gap: 8px; }
+
+/* Day-1 test screen (rollout_day 1, one item) */
+.labels-day1 { text-align: center; padding: 32px 16px; color: var(--soft); font-size: 13px; }
+.labels-day1 strong { color: var(--ink); }
+
+.search-input { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; font-size: 12px; color: var(--ink); min-width: 180px; }
+.search-input::placeholder { color: rgba(180, 180, 186, 0.4); }
+
+.text-muted { color: var(--soft); font-size: 12px; }
+.field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; padding: 2px 0; }
+.field span { color: var(--soft); }
+.field input, .field select { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; color: var(--ink); }
+.field input.readonly { opacity: 0.5; cursor: not-allowed; }
+.field-row { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
