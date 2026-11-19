@@ -57,6 +57,47 @@ export async function mcpCall(name, args, { fetchImpl = fetch, stats } = {}) {
   return parsed;
 }
 
+// Runs ONE named Composio tool through the Connect MCP server. Connect only
+// exposes COMPOSIO_* meta-tools, so app tools (GOOGLE_MERCHANT_*, GOOGLEADS_*)
+// must go through COMPOSIO_MULTI_EXECUTE_TOOL. Callers run their own guards
+// BEFORE calling this. Fails closed on any error, a slug mismatch, or a
+// response that was offloaded to the workbench (inline data may be a preview).
+export function buildMultiExecuteArgs(slug, args, { account, thought } = {}) {
+  const item = { tool_slug: slug, arguments: args || {} };
+  if (account) item.account = String(account);
+  return {
+    tools: [item],
+    sync_response_to_workbench: false,
+    thought: thought || `MOAR server call: ${slug}`,
+    current_step: 'EXECUTING',
+    session_id: sessionId(),
+  };
+}
+
+export async function mcpExecuteTool(slug, args, { fetchImpl = fetch, stats, account, thought } = {}) {
+  const parsed = await mcpCall('COMPOSIO_MULTI_EXECUTE_TOOL', buildMultiExecuteArgs(slug, args, { account, thought }), { fetchImpl, stats });
+  const data = parsed.data || {};
+  const results = Array.isArray(data.results) ? data.results : [];
+  const result = results.find((r) => r && r.index === 0) || results[0];
+  if (!result) throw mcpError(`Composio returned no result for ${slug}.`, 'TOOL_ERROR');
+  if (result.tool_slug && result.tool_slug !== slug) {
+    throw mcpError(`Composio result slug mismatch: expected ${slug}, got ${result.tool_slug}.`, 'TOOL_ERROR');
+  }
+  if (result.error || Number(data.error_count) > 0) {
+    const detail = typeof result.error === 'string' ? result.error : result.error?.message;
+    throw mcpError(detail || `Composio tool ${slug} failed.`, 'TOOL_ERROR');
+  }
+  if (data.remote_file_info) {
+    throw mcpError(`Composio response for ${slug} was too large to return inline.`, 'TOO_LARGE');
+  }
+  const response = result.response ?? {};
+  if (response && response.successful === false) {
+    const detail = typeof response.error === 'string' ? response.error : response.error?.message;
+    throw mcpError(detail || `Composio tool ${slug} failed.`, 'TOOL_ERROR');
+  }
+  return response && Object.prototype.hasOwnProperty.call(response, 'data') ? response.data : response;
+}
+
 // The endpoint answers as SSE ("data: {...}") or plain JSON.
 export function parseRpc(text) {
   const lines = String(text).split(/\r?\n/).filter((line) => line.startsWith('data: '));

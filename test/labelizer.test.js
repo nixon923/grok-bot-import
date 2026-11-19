@@ -473,7 +473,7 @@ test('sync-ads: normalises item_id to lowercase and creates missing rows', async
 
   // Seed ads_daily with MIXED CASE item_id (some stores have uppercase)
   db.exec(`CREATE TABLE IF NOT EXISTS ads_daily (
-    store_slug TEXT, item_id TEXT, date TEXT,
+    store_slug TEXT, item_id TEXT, product_id TEXT NOT NULL DEFAULT '', variant_id TEXT NOT NULL DEFAULT '', date TEXT,
     impressions INTEGER DEFAULT 0, clicks INTEGER DEFAULT 0,
     cost_micros INTEGER DEFAULT 0, conversions REAL DEFAULT 0, conversions_value REAL DEFAULT 0
   )`);
@@ -494,4 +494,5 @@ test('sync-ads: normalises item_id to lowercase and creates missing rows', async
   const stats = JSON.parse(row.stats);
   assert.equal(stats.impr, 100);
   assert.equal(stats.clicks, 10);
+  assert.equal(row.product_id, '123', 'product id derived from the offerId shape');
 });

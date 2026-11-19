@@ -1833,6 +1833,9 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .labels-store { font-size: 12px; color: var(--soft); }
 
 /* Segmented tab bar — same dark style as .seg, no blue */
+.labels-header-right { display: flex; align-items: center; }
+/* Global `nav` is a vertical sidebar list; force the Labels tab bar horizontal. */
+nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflow-x: auto; }
 .labels-tabs { display: flex; gap: 2px; background: rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 2px; }
 .labels-tab {
   border: none; background: transparent; color: rgba(180, 180, 186, 0.55);

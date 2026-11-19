@@ -1,5 +1,6 @@
 import { computePerfLabel, aggregateVariantStats, applySticky, shouldInherit, effectiveSeason } from './engine.js';
 import { merchantExecute } from './merchant.js';
+import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { runScan } from './scan.js';
 import { enqueue, dequeue, pushBatch, undoBatch, buildBatch, todayPushCount, listBatches } from './queue.js';
 
@@ -60,8 +61,8 @@ function publicSettings(row) {
   };
 }
 
-function getParentsWithVariants(db, store, { q = '', season = '', perf = '', locked = '', overridden = '', pending = '', page = 1, limit = 50 } = {}) {
-  const where = ['il.store = ?'];
+function itemFilterClause(store, { q = '', season = '', perf = '', locked = '', overridden = '', pending = '' } = {}) {
+  const where = ['il.store = ?', "il.product_id != ''"];
   const params = [store];
 
   if (q) {
@@ -86,6 +87,22 @@ function getParentsWithVariants(db, store, { q = '', season = '', perf = '', loc
     where.push(`EXISTS (SELECT 1 FROM push_queue pq WHERE pq.store = il.store AND pq.item_id = il.item_id AND pq.status = 'queued')`);
   }
 
+  return { where, params };
+}
+
+// Every product_id matching the filters (no pagination) — used by select-all-filtered.
+export function getFilteredProductIds(db, store, opts = {}) {
+  const { where, params } = itemFilterClause(store, opts);
+  return db.prepare(
+    `SELECT DISTINCT il.product_id FROM item_labels il
+     LEFT JOIN parent_labels pl ON il.store = pl.store AND il.product_id = pl.product_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY il.product_id`,
+  ).all(...params).map((r) => r.product_id);
+}
+
+function getParentsWithVariants(db, store, { page = 1, limit = 50, ...filters } = {}) {
+  const { where, params } = itemFilterClause(store, filters);
   const offset = (Math.max(1, page) - 1) * limit;
 
   // Get distinct product_ids matching filters
@@ -471,6 +488,20 @@ export function mountLabelizer(api, db) {
 
   // ── Items ─────────────────────────────────────────────────────────────────
 
+  // Select-all-filtered: every product_id matching the current filters, across all pages.
+  api.get('/labelizer/items/ids', (req, res) => {
+    const store = String(req.query.store || 'adler-bay');
+    const product_ids = getFilteredProductIds(db, store, {
+      q: req.query.q || '',
+      season: req.query.season || '',
+      perf: req.query.perf || '',
+      locked: req.query.locked || '',
+      overridden: req.query.overridden || '',
+      pending: req.query.pending || '',
+    });
+    res.json({ product_ids, total: product_ids.length });
+  });
+
   api.get('/labelizer/items', (req, res) => {
     const store = String(req.query.store || 'adler-bay');
     const opts = {
@@ -585,8 +616,15 @@ export function mountLabelizer(api, db) {
 
   // Bulk operations
   api.post('/labelizer/bulk', (req, res) => {
-    const { store = 'adler-bay', action, item_ids, product_ids, season, perf_label } = req.body || {};
+    const { store = 'adler-bay', action, item_ids: rawItemIds, product_ids, season, perf_label } = req.body || {};
     const stamp = now();
+    // Selections can span pages (select-all-filtered), so item-level actions may
+    // send product_ids only; expand them to every variant item_id server-side.
+    let item_ids = rawItemIds;
+    if (!Array.isArray(item_ids) && Array.isArray(product_ids)) {
+      const byProduct = db.prepare(`SELECT item_id FROM item_labels WHERE store = ? AND product_id = ?`);
+      item_ids = product_ids.flatMap((pid) => byProduct.all(store, String(pid)).map((r) => r.item_id));
+    }
 
     if (action === 'set_season' && season) {
       if (!['Evergreen', 'Summer', 'Winter'].includes(season)) {
@@ -841,7 +879,7 @@ export function mountLabelizer(api, db) {
     try {
       let updated = 0;
       let cursor = null;
-      const url = `https://${storeRow.shopify_domain}/admin/api/2025-01/graphql.json`;
+      const url = `https://${storeRow.shopify_domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
       do {
         const resp = await shopifyAdminFetch(db, storeRow, url, {
           method: 'POST',
@@ -904,33 +942,47 @@ export function mountLabelizer(api, db) {
     try {
       // ads_daily has per-item rows with item_id and conversions_value
       const rows = db.prepare(
-        `SELECT item_id, impressions, clicks, cost_micros, conversions, conversions_value, date
+        `SELECT item_id, product_id, variant_id, impressions, clicks, cost_micros, conversions, conversions_value, date
          FROM ads_daily WHERE store_slug = ? AND date >= ? AND item_id IS NOT NULL AND item_id != ''`,
       ).all(store, since);
 
       let updated = 0;
       const byItem = {};
       for (const row of rows) {
-        const key = row.item_id;
-        if (!byItem[key]) byItem[key] = { impr: 0, clicks: 0, cost: 0, conv: 0, value: 0 };
-        byItem[key].impr += Number(row.impressions) || 0;
-        byItem[key].clicks += Number(row.clicks) || 0;
-        byItem[key].cost += (Number(row.cost_micros) || 0) / 1e6;
-        byItem[key].conv += Number(row.conversions) || 0;
-        byItem[key].value += Number(row.conversions_value) || 0;
+        // Normalise to lower case to match GMC offerId case (shopify_gb_...)
+        const key = String(row.item_id).trim().toLowerCase();
+        if (!key) continue;
+        if (!byItem[key]) byItem[key] = { stats: { impr: 0, clicks: 0, cost: 0, conv: 0, value: 0 }, product_id: '', variant_id: '' };
+        const entry = byItem[key];
+        entry.stats.impr += Number(row.impressions) || 0;
+        entry.stats.clicks += Number(row.clicks) || 0;
+        entry.stats.cost += (Number(row.cost_micros) || 0) / 1e6;
+        entry.stats.conv += Number(row.conversions) || 0;
+        entry.stats.value += Number(row.conversions_value) || 0;
+        if (!entry.product_id && row.product_id) entry.product_id = String(row.product_id);
+        if (!entry.variant_id && row.variant_id) entry.variant_id = String(row.variant_id);
       }
 
-      for (const [item_id, stats] of Object.entries(byItem)) {
+      const upsertItem = db.prepare(
+        `INSERT INTO item_labels (store, item_id, product_id, variant_id, stats, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(store, item_id) DO UPDATE SET
+           stats = excluded.stats,
+           product_id = CASE WHEN excluded.product_id != '' THEN excluded.product_id ELSE item_labels.product_id END,
+           variant_id = CASE WHEN excluded.variant_id != '' THEN excluded.variant_id ELSE item_labels.variant_id END,
+           updated_at = excluded.updated_at`,
+      );
+      const ensureParent = db.prepare(`INSERT OR IGNORE INTO parent_labels (store, product_id, updated_at) VALUES (?, ?, ?)`);
+      for (const [item_id, entry] of Object.entries(byItem)) {
+        const stats = entry.stats;
         stats.roas = stats.cost > 0 ? stats.value / stats.cost : 0;
-        // Normalise item_id to lowercase to match GMC offerId case (shopify_gb_...)
-        const normId = item_id.toLowerCase();
-        db.prepare(
-          `INSERT INTO item_labels (store, item_id, stats, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(store, item_id) DO UPDATE SET stats = excluded.stats, updated_at = excluded.updated_at`,
-        ).run(store, normId, JSON.stringify(stats), now());
-        // Ensure parent_labels row exists
-        db.prepare(`INSERT OR IGNORE INTO parent_labels (store, product_id, updated_at) VALUES (?, '', ?)`).run(store, now());
+        // Fall back to the Shopify offerId shape shopify_<country>_<productId>_<variantId>.
+        const m = /^shopify_[a-z]{2}_(\d+)_(\d+)$/.exec(item_id);
+        const productId = entry.product_id || (m ? m[1] : '');
+        const variantId = entry.variant_id || (m ? m[2] : '');
+        upsertItem.run(store, item_id, productId, variantId, JSON.stringify(stats), now());
+        // Never create a parent row with an empty product id.
+        if (productId) ensureParent.run(store, productId, now());
         updated++;
       }
       res.json({ updated });

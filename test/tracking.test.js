@@ -484,7 +484,18 @@ test('processQueueRow: partial_failure_error in Composio response marks rejected
     }),
   });
 
-  const outcome = await processQueueRow(db, row, config, mockFetch);
+  // This test exercises the REST (ak_ project key) transport explicitly.
+  const prevKey = process.env.COMPOSIO_API_KEY;
+  const prevTransport = process.env.COMPOSIO_TRANSPORT;
+  process.env.COMPOSIO_API_KEY = 'ak_test_fake_key';
+  process.env.COMPOSIO_TRANSPORT = 'rest';
+  let outcome;
+  try {
+    outcome = await processQueueRow(db, row, config, mockFetch);
+  } finally {
+    if (prevKey === undefined) delete process.env.COMPOSIO_API_KEY; else process.env.COMPOSIO_API_KEY = prevKey;
+    if (prevTransport === undefined) delete process.env.COMPOSIO_TRANSPORT; else process.env.COMPOSIO_TRANSPORT = prevTransport;
+  }
   assert.equal(outcome, 'rejected', `expected rejected, got ${outcome}`);
   const updated = db.prepare('SELECT status FROM tracking_upload_queue WHERE order_id = ?').get('order-pf');
   assert.equal(updated.status, 'rejected');
@@ -675,28 +686,55 @@ test('webhook route: missing HMAC returns 401 via real handler', async () => {
   assert.equal(statusCode, 401, 'missing HMAC should return 401');
 });
 
-// T9.3: Pixel CORS preflight allows X-Pixel-Token
-test('pixel: CORS preflight allows X-Pixel-Token', async () => {
-  const db = makeDb();
-  const { mountTrackingWebhooks } = await import('../server/tracking/routes.js');
-  const handlers = {};
-  const mockApp = {
-    post: (path, ...rest) => { handlers[`POST ${path}`] = rest[rest.length - 1]; },
-    options: (path, handler) => { handlers[`OPTIONS ${path}`] = handler; },
-  };
-  mountTrackingWebhooks(mockApp, db);
-  const handler = handlers['OPTIONS /tracking/pixel'];
-  assert.ok(handler, 'pixel OPTIONS route should exist');
+// T9.3: Pixel CORS preflight + POST through the real app (createApp + global cors()).
+test('pixel: real app preflight allows X-Pixel-Token and POST returns 200', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { createApp } = await import('../server/app.js');
+  const { openDatabase } = await import('../server/db.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-app-'));
+  const db = openDatabase({ dataDir: dir });
+  const domain = 'pixel-test.myshopify.com';
+  db.prepare(`UPDATE stores SET shopify_domain = ? WHERE slug = 'adler-bay'`).run(domain);
+  let pixelKey = db.prepare(`SELECT pixel_key FROM tracking_config WHERE store_slug = 'adler-bay'`).get()?.pixel_key;
+  if (!pixelKey) {
+    pixelKey = 'test-pixel-key';
+    db.prepare(`UPDATE tracking_config SET pixel_key = ? WHERE store_slug = 'adler-bay'`).run(pixelKey);
+  }
+  const app = createApp(db);
+  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const pre = await fetch(`${base}/tracking/pixel`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: `https://${domain}`,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'content-type,x-pixel-token',
+      },
+    });
+    assert.equal(pre.status, 204);
+    assert.match(pre.headers.get('access-control-allow-headers') || '', /x-pixel-token/i);
+    assert.equal(pre.headers.get('access-control-allow-origin'), `https://${domain}`);
 
-  const headers = {};
-  let statusCode = 0;
-  const mockRes = {
-    set: (k, v) => { headers[k] = v; },
-    status: (code) => { statusCode = code; return { end: () => {} }; },
-  };
-  handler({ headers: { origin: 'https://test.myshopify.com' } }, mockRes);
-  assert.equal(statusCode, 204);
-  assert.ok(headers['Access-Control-Allow-Headers']?.includes('X-Pixel-Token'), 'should allow X-Pixel-Token');
+    const post = await fetch(`${base}/tracking/pixel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pixel-token': pixelKey, origin: `https://${domain}` },
+      body: JSON.stringify({ store_slug: 'adler-bay', order_id: '1' }),
+    });
+    assert.equal(post.status, 200);
+
+    const bad = await fetch(`${base}/tracking/pixel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pixel-token': 'wrong', origin: `https://${domain}` },
+      body: JSON.stringify({ store_slug: 'adler-bay', order_id: '2' }),
+    });
+    assert.notEqual(bad.status, 200, 'wrong pixel token must be rejected');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close?.();
+  }
 });
 
 test('queueStats: includes capture_by_source breakdown', () => {

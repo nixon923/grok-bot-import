@@ -238,22 +238,10 @@ export function LabelsPage() {
     const productIds = [...selected];
     if (!productIds.length) return;
 
+    // product_ids may span pages (select-all-filtered); the server expands them to variant item_ids.
     const body = { store: STORE, action, product_ids: productIds };
     if (action === 'set_season') body.season = bulkSeason;
-    if (action === 'set_perf') {
-      body.action = 'set_perf';
-      body.item_ids = parents
-        .filter((p) => selected.has(p.product_id))
-        .flatMap((p) => p.variants.map((v) => v.item_id));
-      body.perf_label = bulkPerf;
-      delete body.product_ids;
-    }
-    if (action === 'lock' || action === 'unlock' || action === 'reset_to_parent') {
-      body.item_ids = parents
-        .filter((p) => selected.has(p.product_id))
-        .flatMap((p) => p.variants.map((v) => v.item_id));
-      delete body.product_ids;
-    }
+    if (action === 'set_perf') body.perf_label = bulkPerf;
 
     try {
       const result = await api(`/api/labelizer/bulk`, { method: 'POST', body });
@@ -296,19 +284,30 @@ export function LabelsPage() {
     }
   }
 
-  function toggleSelectAll() {
-    // Select-all-filtered: selects only the currently visible (filtered) items
-    if (selected.size === parents.length) {
+  async function toggleSelectAll() {
+    // Select-all-filtered: every product matching the current search + filters, across all pages.
+    if (selected.size > 0) {
       setSelected(new Set());
-    } else {
-      setSelected(new Set(parents.map((p) => p.product_id)));
+      return;
+    }
+    try {
+      const params = new URLSearchParams({
+        store: STORE,
+        q: debouncedQ,
+        ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v)),
+      });
+      const { product_ids: ids } = await api(`/api/labelizer/items/ids?${params}`);
+      setSelected(new Set(ids || []));
+      showToast(`Selected ${ids?.length ?? 0} product(s) matching the filters.`);
+    } catch (err) {
+      showToast(err.message, 5000);
     }
   }
 
   function setFilter(key, val) {
     setFilters((prev) => ({ ...prev, [key]: prev[key] === val ? '' : val }));
-    setPage(1);
     setSelected(new Set());
+    setPage(1);
   }
 
   const writesEnabled = Boolean(settings?.preflight?.scan_reviewed);
@@ -361,7 +360,7 @@ export function LabelsPage() {
               className="search-input"
               placeholder="Search products…"
               value={q}
-              onChange={(e) => { setQ(e.target.value); setPage(1); }}
+              onChange={(e) => { setQ(e.target.value); setSelected(new Set()); setPage(1); }}
             />
             <div className="filter-chips">
               {SEASONS.map((s) => (
@@ -421,7 +420,8 @@ export function LabelsPage() {
                     <th>
                       <input
                         type="checkbox"
-                        checked={selected.size === parents.length && parents.length > 0}
+                        checked={parents.length > 0 && parents.every((p) => selected.has(p.product_id))}
+                        title="Select every product matching the filters (all pages)"
                         onChange={toggleSelectAll}
                       />
                     </th>

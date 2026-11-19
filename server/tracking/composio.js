@@ -3,7 +3,7 @@
 // Never import the ads read-client here; keep these two clients separate.
 
 import { composioTransport } from '../ads/composio.js';
-import { mcpCall } from '../ads/composioMcp.js';
+import { mcpExecuteTool } from '../ads/composioMcp.js';
 
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
@@ -60,12 +60,18 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
     guardMutateConversionActions(args);
   }
 
-  // Use MCP transport when available (ck_ consumer key).
-  // Skip MCP when a custom fetchImpl is provided (e.g. tests with mock fetch).
-  const transport = composioTransport();
-  if (transport === 'mcp' && fetchImpl === fetch) {
-    const parsed = await mcpCall(slug, args, { fetchImpl });
-    return parsed.data;
+  // Consumer ck_ keys only work over Composio Connect MCP, which runs app tools
+  // through COMPOSIO_MULTI_EXECUTE_TOOL. Guards above always run first.
+  if (composioTransport() === 'mcp') {
+    try {
+      return await mcpExecuteTool(slug, args, {
+        fetchImpl,
+        account: config.composio_connected_account_id || undefined,
+        thought: 'MOAR server-side conversion tracking call',
+      });
+    } catch (err) {
+      throw trackingError(err.message, err.code || 'TOOL_ERROR');
+    }
   }
 
   const base = process.env.COMPOSIO_BASE_URL || BASE_DEFAULT;

@@ -3,10 +3,10 @@
 // Registers webhooks via Shopify Admin REST API.
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
+import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
 import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from './capture.js';
 
-const SHOPIFY_API_VERSION = '2025-07';
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
 export const REQUIRED_SCOPES = ['read_orders'];
@@ -220,7 +220,7 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
     const latestRestatement = db.prepare(
       `SELECT value FROM tracking_upload_queue
        WHERE store_slug = ? AND order_id = ? AND event_type = 'restatement'
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY id DESC LIMIT 1`,
     ).get(store.slug, orderId);
     const currentNet = latestRestatement ? latestRestatement.value : originalValue;
     const refundLines = refundData?.refund_line_items || [];

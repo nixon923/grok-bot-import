@@ -134,16 +134,7 @@ export function mountTrackingWebhooks(app, db) {
   app.post('/webhooks/tracking/refunds_create', makeWebhookHandler(db, 'refunds/create'));
   app.post('/webhooks/tracking/orders_cancelled', makeWebhookHandler(db, 'orders/cancelled'));
 
-  // Pixel CORS preflight — allow X-Pixel-Token header.
-  app.options('/tracking/pixel', (req, res) => {
-    const origin = req.headers.origin || '';
-    // Allow any Shopify-related origin in preflight; the POST handler does the strict check.
-    res.set('Access-Control-Allow-Origin', origin || '*');
-    res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
-    res.set('Access-Control-Allow-Headers', 'Content-Type, X-Pixel-Token');
-    res.set('Access-Control-Max-Age', '86400');
-    res.status(204).end();
-  });
+  // Pixel CORS preflight is answered by the global cors() in app.js, which allows X-Pixel-Token.
 
   // Pixel event intake (Phase 2).
   // Requires X-Pixel-Token header matching the per-store pixel_key.

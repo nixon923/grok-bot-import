@@ -8,7 +8,7 @@
 //   - Calls go through the MCP transport (mcpSearch pattern from ads).
 
 import { execute, composioTransport } from '../ads/composio.js';
-import { mcpCall } from '../ads/composioMcp.js';
+import { mcpExecuteTool } from '../ads/composioMcp.js';
 
 const READ_SLUGS = new Set([
   'GOOGLE_MERCHANT_LIST_PRODUCTS',
@@ -73,11 +73,14 @@ export async function merchantExecute(slug, args, account = {}, { supplementalDs
   if (slug === 'GOOGLE_MERCHANT_UPSERT_PRODUCT_INPUT') {
     guardUpsertArgs(args, supplementalDsId, occupiedSlots);
   }
-  // Use MCP transport (like Ads does for ck_ keys)
-  const transport = composioTransport();
-  if (transport === 'mcp') {
-    const parsed = await mcpCall(slug, args, { fetchImpl });
-    return parsed.data;
+  // Consumer ck_ keys only work over Composio Connect MCP, which runs app tools
+  // through COMPOSIO_MULTI_EXECUTE_TOOL. Guards above always run first.
+  if (composioTransport() === 'mcp') {
+    return mcpExecuteTool(slug, args, {
+      fetchImpl,
+      account: account.composio_connected_account_id || undefined,
+      thought: 'MOAR Labelizer Merchant Center call',
+    });
   }
   return execute(slug, args, account, fetchImpl);
 }

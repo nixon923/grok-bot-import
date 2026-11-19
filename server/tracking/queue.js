@@ -28,6 +28,15 @@ function adsAccountFor(db, slug) {
   return db.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
 }
 
+// Composio can return `data` as a JSON string; normalise it once so every check
+// (and every error message) sees the same object.
+function asObject(data) {
+  if (typeof data === 'string') {
+    try { return JSON.parse(data); } catch { return { raw: data }; }
+  }
+  return data ?? {};
+}
+
 // Check partial_failure_error in Composio response data.
 // Returns 'rejected' for permanent errors, 'retrying' for transient, or null if no error.
 function checkPartialFailure(data) {
@@ -83,13 +92,13 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       ? buildAdjustmentPayload(row, composioConfig, true)
       : buildConversionPayload(row, composioConfig, true);
 
-    const validateResult = await executeTracking(uploadSlug, validateArgs, composioConfig, fetchImpl);
+    const validateResult = asObject(await executeTracking(uploadSlug, validateArgs, composioConfig, fetchImpl));
 
     // Check for partial_failure_error in validation response.
     const pfOutcome = checkPartialFailure(validateResult);
     if (pfOutcome === 'rejected') {
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-        .run(`partial_failure_error in validate: ${JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError).slice(0, 400)}`, now, row.id);
+        .run(`partial_failure_error in validate: ${String(JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError) || '').slice(0, 400)}`, now, row.id);
       return 'rejected';
     }
     if (pfOutcome === 'retrying') {
@@ -123,12 +132,12 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       ? buildAdjustmentPayload(row, composioConfig, false)
       : buildConversionPayload(row, composioConfig, false);
 
-    const result = await executeTracking(uploadSlug, liveArgs, composioConfig, fetchImpl);
+    const result = asObject(await executeTracking(uploadSlug, liveArgs, composioConfig, fetchImpl));
 
     // Check for partial_failure_error in live response.
     const pfOutcome = checkPartialFailure(result);
     if (pfOutcome === 'rejected') {
-      const pfMsg = JSON.stringify(result?.partial_failure_error || result?.partialFailureError).slice(0, 400);
+      const pfMsg = String(JSON.stringify(result?.partial_failure_error || result?.partialFailureError) || '').slice(0, 400);
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
         .run(`partial_failure_error: ${pfMsg}`, row.retries || 0, now, row.id);
       return 'rejected';
