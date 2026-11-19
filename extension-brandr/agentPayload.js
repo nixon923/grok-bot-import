@@ -409,6 +409,7 @@
 
     return {
       url: url || pd.url || '',
+      offer_id: scraped.spuCode || '',
       source: 'plugin',
       stores,
       settings: {

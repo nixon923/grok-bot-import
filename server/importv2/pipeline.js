@@ -114,12 +114,24 @@ export function createImportGroup(db, params) {
     const jobId = `ij_${randomId()}`;
     const urlKey = canonicalUrlKey(url, offer_id);
 
-    // Check for duplicates (same url_key + store)
+    // Check for duplicates (same url_key + store).
+    // Allow re-import if existing job is in doubt or failed state.
     const existing = db.prepare(
-      'SELECT id FROM intake_jobs WHERE url_key = ? AND store_slug = ?'
+      'SELECT id, lane FROM intake_jobs WHERE url_key = ? AND store_slug = ?'
     ).get(urlKey, storeSlug);
 
     if (existing) {
+      if (existing.lane === 'doubt' || existing.lane === 'failed') {
+        // Reset the existing job for re-processing
+        db.prepare(`
+          UPDATE intake_jobs SET stage = 'queued', lane = '', group_id = ?,
+            payload_json = ?, shopify_push_error = '', updated_at = ? WHERE id = ?
+        `).run(groupId, JSON.stringify(buildJobPayload({ scraped, settings, tags, note })), stamp, existing.id);
+        // Clear any open doubts for the job
+        db.prepare("DELETE FROM import_doubts WHERE intake_job_id = ? AND status = 'open'").run(existing.id);
+        jobs.push({ id: existing.id, store_slug: storeSlug, deduped: false, rerun: true });
+        continue;
+      }
       jobs.push({ id: existing.id, store_slug: storeSlug, deduped: true });
       continue;
     }
@@ -202,7 +214,9 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Build context for confidence
   const isApparel = isApparelCategory(payload.category || payload.tags);
-  const hasCost = Number(payload.cost_cny || payload.price_cny || 0) > 0;
+  const needsSizeChart = isApparel && !isFootwearOrBags(payload.category || payload.tags);
+  const hasCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0
+    || (Array.isArray(payload.variants) && payload.variants.some((v) => Number(v.price) > 0));
   const hasSizeChart = Boolean(payload.size_chart || payload.size_chart_paste);
   const variants = extractVariantColours(payload.variants);
 
@@ -341,7 +355,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const { confidence, penalties } = computeConfidence(modelConfidence, {
     hasCost,
     hasSizeChart: effectiveHasSizeChart,
-    isApparel,
+    isApparel: needsSizeChart,
     keywordOverlapWeak: false,
     variantImageMismatch,
     priceOutsideBand: false,
@@ -351,7 +365,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const allFlags = [
     ...imageFlags,
     ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
-    ...(isApparel && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
   ];
 
@@ -397,8 +411,8 @@ export async function processV2Job(db, jobId, options = {}) {
       ...payload,
       stage1,
       copy: copyResult,
-      images: options.imageResult || null,
       generated_images: generatedImages,
+      tokens_used: (stage1?.tokens_used || 0) + (copyResult?.tokens_used || 0),
     }),
     stamp,
     jobId,
@@ -424,6 +438,19 @@ export async function processV2Job(db, jobId, options = {}) {
     stage1,
     generated_images: generatedImages,
   };
+}
+
+/**
+ * Check if a category is footwear or bags (EU sizes are enough — no size chart needed).
+ */
+function isFootwearOrBags(categoryOrTags) {
+  if (!categoryOrTags) return false;
+  if (Array.isArray(categoryOrTags)) {
+    const tags = categoryOrTags.map((t) => String(t).toLowerCase());
+    return tags.some((t) => ['shoes', 'boots', 'heels', 'sandals', 'sneakers', 'loafers', 'flats', 'bags'].includes(t));
+  }
+  const cat = String(categoryOrTags).toLowerCase();
+  return /shoe|boot|heel|sandal|sneaker|loafer|flat|bags?-/i.test(cat);
 }
 
 /**
@@ -496,3 +523,6 @@ export function laneCountsV2(db, store) {
   }
   return counts;
 }
+
+// Test-only exports
+export const _test = { isFootwearOrBags, isApparelCategory };

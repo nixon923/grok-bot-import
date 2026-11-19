@@ -166,12 +166,31 @@ export function deleteLearnRule(db, ruleId) {
  * List open doubts, optionally by store.
  */
 export function listOpenDoubts(db, { store, limit = 20 } = {}) {
-  const where = ["status = 'open'"];
+  const where = ["d.status = 'open'"];
   const params = [];
   if (store) {
-    where.push('store_slug = ?');
+    where.push('d.store_slug = ?');
     params.push(store);
   }
   params.push(limit);
-  return db.prepare(`SELECT * FROM import_doubts WHERE ${where.join(' AND ')} ORDER BY created_at ASC LIMIT ?`).all(...params);
+  const rows = db.prepare(`
+    SELECT d.*, j.payload_json AS _job_payload
+    FROM import_doubts d
+    LEFT JOIN intake_jobs j ON j.id = d.intake_job_id
+    WHERE ${where.join(' AND ')}
+    ORDER BY d.created_at ASC LIMIT ?
+  `).all(...params);
+  return rows.map((r) => {
+    let title = '';
+    let image = '';
+    try {
+      const p = JSON.parse(r._job_payload || '{}');
+      const copy = p.copy || {};
+      title = copy.title || p.title_en || p.title || '';
+      const imgs = p.images || [];
+      image = (imgs[0]?.url || (typeof imgs[0] === 'string' ? imgs[0] : ''));
+    } catch {}
+    const { _job_payload, ...rest } = r;
+    return { ...rest, product_title: title, product_image: image };
+  });
 }

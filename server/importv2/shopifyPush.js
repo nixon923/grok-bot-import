@@ -10,6 +10,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { dataDirectory, mediaDir } from '../media.js';
+import { translateVariant } from './locale.js';
+import { quoteFromCogs, landedCogs } from '../pricing.js';
+import { landedFromSupplier } from '../charmPricing.js';
 
 const API_VERSION = '2025-01';
 
@@ -104,7 +107,41 @@ async function gqlV2(db, store, query, variables, fetchImpl) {
 
 // ── Variant parsing ───────────────────────────────────────────────────────────
 
-function parseVariants(payload, stage1) {
+function parseVariants(payload, stage1, lang = 'en') {
+  // Prefer the plugin's real SKU list (shopifyOptions + variantCombinations)
+  const combos = payload?.variantCombinations;
+  const opts = payload?.shopifyOptions;
+  const priceStock = payload?.variantPricesStock || {};
+
+  if (Array.isArray(combos) && combos.length && Array.isArray(opts) && opts.length) {
+    // Identify color vs size option indices
+    const colorIdx = opts.findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
+    const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    // Build image map: colour value → imageUrl
+    const colorImageMap = {};
+    if (colorIdx >= 0) {
+      for (const v of opts[colorIdx].values || []) {
+        if (v.imageUrl) colorImageMap[String(v.value || '').trim()] = v.imageUrl;
+      }
+    }
+
+    return combos.map((combo, i) => {
+      const parts = combo.optionValues || [];
+      const rawColor = colorIdx >= 0 ? String(parts[colorIdx] || '').trim() : '';
+      const rawSize = sizeIdx >= 0 ? String(parts[sizeIdx] || '').trim() : '';
+      const color = rawColor ? translateVariant(rawColor, lang) : 'Default';
+      const size = rawSize || '';
+      const key = combo.label || parts.join(' / ');
+      const ps = priceStock[key] || {};
+      const skuId = String(combo.skuId || ps.skuId || '').trim();
+      const costCny = Number(ps.price) || Number(ps.costCny) || 0;
+      const stock = ps.stock != null ? Number(ps.stock) : null;
+      const imageUrl = colorImageMap[String(parts[colorIdx] || '').trim()] || combo.imageUrl || '';
+      return { color, size, sku_id: skuId || String(i + 1), price: null, costCny, stock, imageUrl, rawColor: rawColor };
+    });
+  }
+
+  // Fallback: stage1 or payload.variants
   const src = (Array.isArray(stage1?.variants) && stage1.variants.length > 0)
     ? stage1.variants
     : (Array.isArray(payload?.variants) ? payload.variants : []);
@@ -119,11 +156,40 @@ function parseVariants(payload, stage1) {
       size = parts[1]?.trim() || '';
     }
 
+    color = color ? translateVariant(color, lang) : 'Default';
+
     const sku_id = String(v.sku_id || v.supplier_sku_id || v.variant_id || '').trim();
     const price = v.price != null ? String(v.price) : null;
 
-    return { color: color || 'Default', size, sku_id, price };
+    return { color, size, sku_id, price, imageUrl: '' };
   });
+}
+
+// ── Supplier image collection ─────────────────────────────────────────────────
+
+/**
+ * Collect supplier gallery + variant image URLs, deduped, in order.
+ * Main gallery first, then variant-specific images not already in the gallery.
+ */
+function collectSupplierImageUrls(payload) {
+  const seen = new Set();
+  const urls = [];
+  function add(url) {
+    const u = String(url || '').trim();
+    if (u && isRealUrl(u) && !seen.has(u)) { seen.add(u); urls.push(u); }
+  }
+  // Main gallery
+  const images = payload.images || [];
+  for (const img of images) {
+    add(typeof img === 'string' ? img : img?.url);
+  }
+  // Variant images (colour swatches from shopifyOptions)
+  for (const opt of payload.shopifyOptions || []) {
+    for (const v of opt.values || []) {
+      add(v.imageUrl);
+    }
+  }
+  return urls;
 }
 
 // ── productSet input builder ──────────────────────────────────────────────────
@@ -134,8 +200,9 @@ function parseVariants(payload, stage1) {
  * Uses descriptionHtml (not bodyHtml). Includes seo.title.
  * supplier_url metafield only added when value is a valid HTTP URL.
  */
-function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel) {
-  const variants = parseVariants(payload, stage1);
+function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, store) {
+  const lang = store?._lang || 'en';
+  const variants = parseVariants(payload, stage1, lang);
 
   const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
   const sizeValues = [...new Set(variants.map((v) => v.size).filter(Boolean))];
@@ -152,11 +219,31 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  const basePrice = String(copy.price || payload.price || '29.99');
+  // Pricing: use real charm pricing from cost, not a placeholder.
+  // Determine the cost in CNY from the best available source.
+  const costCny = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0);
+  const domesticCny = Number(payload.domesticShippingRMB || 0);
+  let basePrice = null;
+  if (costCny > 0 && store) {
+    const landed = landedFromSupplier(costCny, store, { domesticCny });
+    const quote = quoteFromCogs(landed, store);
+    if (quote.price) basePrice = String(quote.price);
+  }
+  if (!basePrice && copy.price) basePrice = String(copy.price);
+  // If still no price, fail — never push a placeholder.
+
   const variantInputs = variants.length
     ? variants.map((v, i) => {
         const sku = v.sku_id ? `${offerId}-${v.sku_id}` : `${offerId}-${i + 1}`;
-        const price = v.price ?? basePrice;
+        // Per-SKU pricing: if variant has its own cost, price from that.
+        let price = basePrice;
+        if (v.costCny > 0 && store) {
+          const vLanded = landedFromSupplier(v.costCny, store, { domesticCny });
+          const vQuote = quoteFromCogs(vLanded, store);
+          if (vQuote.price) price = String(vQuote.price);
+        } else if (v.price != null) {
+          price = String(v.price);
+        }
         const optionValues = [];
         if (productOptions.some((o) => o.name === colorLabel)) {
           optionValues.push({ optionName: colorLabel, name: v.color });
@@ -164,7 +251,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         if (productOptions.some((o) => o.name === sizeLabel) && v.size) {
           optionValues.push({ optionName: sizeLabel, name: v.size });
         }
-        return { price: String(price), sku, ...(optionValues.length ? { optionValues } : {}) };
+        return { price: price || basePrice, sku, ...(optionValues.length ? { optionValues } : {}) };
       })
     : [{ price: basePrice, sku: `${offerId}-1` }];
 
@@ -421,7 +508,8 @@ async function fixAndVerify(db, storeRow, {
   const colorLabel = storeRules.color_option_label || 'Color';
   const sizeLabel = storeRules.size_option_label || 'Size';
 
-  const { input: baseInput, variantInputs } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel);
+  const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
+  const { input: baseInput, variantInputs } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
 
   // Use productSet with the existing product id to fix any mismatches
   try {
@@ -522,7 +610,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
   const copy = payload.copy || {};
   const stage1 = payload.stage1 || {};
   const generatedImages = payload.generated_images || [];
-  const offerId = String(payload.offer_id || payload.id || jobId);
+  const offerId = String(payload.spuCode || payload.offer_id || payload.id || jobId);
 
   // ── Mock ───────────────────────────────────────────────────────────────────
   if (isMock) {
@@ -560,9 +648,15 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const colorLabel = storeRules.color_option_label || 'Color';
     const sizeLabel = storeRules.size_option_label || 'Size';
 
+    const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
     const { input: productSetInput, variantInputs } = buildProductSetInput(
-      payload, stage1, copy, offerId, colorLabel, sizeLabel,
+      payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing,
     );
+
+    // If no variant has a price, pricing failed — go to failed lane.
+    if (variantInputs.some((v) => !v.price)) {
+      throw new Error('Pricing failed: no cost or price could be determined for one or more variants.');
+    }
 
     // Create product via productSet
     const { data: setData } = await gqlV2(db, storeRow, SET_MUTATION, {
@@ -591,6 +685,21 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
         const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
         for (let i = 0; i < uploaded.length; i++) {
           uploadedMedia.push({ token: uploaded[i].token, mediaId: mediaIds[i] || null });
+        }
+      }
+    } else {
+      // No AI images — upload supplier gallery images from URLs (deduped, sequential).
+      const supplierImages = collectSupplierImageUrls(payload);
+      if (supplierImages.length > 0) {
+        for (const imgUrl of supplierImages) {
+          try {
+            const mediaItems = [{ originalSource: imgUrl, mediaContentType: 'IMAGE', alt: copy.title || '' }];
+            const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
+            uploadedMedia.push({ token: null, mediaId: mediaIds[0] || null, url: imgUrl });
+            await sleep(300); // gentle rate limit per image
+          } catch (imgErr) {
+            console.warn(`[shopifyPush] supplier image skipped: ${imgErr.message}`);
+          }
         }
       }
     }
@@ -624,3 +733,6 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     throw err;
   }
 }
+
+// Test-only exports
+export const _test = { parseVariants, buildProductSetInput, collectSupplierImageUrls };

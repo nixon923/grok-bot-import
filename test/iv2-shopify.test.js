@@ -319,6 +319,7 @@ describe('pushV2Job GraphQL input shape', () => {
       id: 'ij_gql1',
       payload: {
         offer_id: 'off_gql1',
+        cost_cny: 50,
         copy: { title: 'GQL Product', seo_title: 'GQL SEO Title', brand_name: 'Lumae', description_html: '<p>desc</p>' },
         stage1: { category: 'women-dresses', keyword_phrase: 'Women Dress', variants: [{ color: 'Black', size: 'S', sku_id: 'sku1' }] },
         generated_images: [],
@@ -365,6 +366,8 @@ describe('pushV2Job GraphQL input shape', () => {
       slug: 'adler-house',
       shopify_domain: 'adler-house.myshopify.com',
       access_token: 'shpat_test_token',
+      cny_per_currency: 7.1, market: 'US', currency: 'USD',
+      shipping_local: 0, duty_pct: 0, vat_pct: 0,
     };
 
     await pushV2Job(db, 'ij_gql1', storeRow, { mock: false, fetchImpl: captureFetch });
@@ -402,6 +405,7 @@ describe('pushV2Job verify-fail keeps media', () => {
       id: 'ij_keepmedia',
       payload: {
         offer_id: 'off_keep',
+        cost_cny: 50,
         copy: { title: 'Keep Media', seo_title: 'Keep SEO Title', brand_name: 'Elara', description_html: '' },
         stage1: { category: 'women-dresses', variants: [{ color: 'Blue', size: 'M', sku_id: 'sku1' }] },
         generated_images: [{ token: tokenToKeep, url: 'http://example.com/img.jpg' }],
@@ -460,6 +464,8 @@ describe('pushV2Job verify-fail keeps media', () => {
       slug: 'adler-house',
       shopify_domain: 'adler-house.myshopify.com',
       access_token: 'shpat_test_token',
+      cny_per_currency: 7.1, market: 'US', currency: 'USD',
+      shipping_local: 0, duty_pct: 0, vat_pct: 0,
     };
 
     // Should NOT throw even though verify fails
@@ -499,6 +505,7 @@ describe('pushV2Job image order by actual media IDs', () => {
       id: 'ij_imgorder',
       payload: {
         offer_id: 'off_imgorder',
+        cost_cny: 50,
         copy: { title: 'Image Order', seo_title: 'Image Order SEO', brand_name: 'Elara', description_html: '' },
         stage1: { category: 'women-tops', variants: [] },
         generated_images: [
@@ -576,6 +583,8 @@ describe('pushV2Job image order by actual media IDs', () => {
       slug: 'adler-house',
       shopify_domain: 'adler-house.myshopify.com',
       access_token: 'shpat_test_token',
+      cny_per_currency: 7.1, market: 'US', currency: 'USD',
+      shipping_local: 0, duty_pct: 0, vat_pct: 0,
     };
 
     const result = await pushV2Job(db, 'ij_imgorder', storeRow, { mock: false, fetchImpl: mockFetch, dataDir: dir });

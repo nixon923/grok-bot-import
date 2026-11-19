@@ -525,14 +525,14 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
               onChoose={(id) => chooseVersion('seo_title', id)}
             />
 
-            {/* Retry on failed */}
-            {job.lane === 'failed' ? (
+            {/* Retry on failed / Re-run on doubt */}
+            {(job.lane === 'failed' || job.lane === 'doubt') ? (
               <div className="iv2-retry-row">
                 {job.shopify_push_error ? (
                   <p className="iv2-push-error">{job.shopify_push_error}</p>
                 ) : null}
                 <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
-                  {retrying ? 'Retrying…' : 'Retry → Shopify'}
+                  {retrying ? 'Re-running…' : job.lane === 'failed' ? 'Retry → Shopify' : 'Re-run pipeline'}
                 </button>
               </div>
             ) : null}
@@ -631,6 +631,12 @@ function DoubtStack({ store, onAnswered }) {
   return (
     <div className="iv2-doubt-stack">
       <div className="iv2-doubt-card">
+        {current.product_image ? (
+          <img className="iv2-doubt-img" src={current.product_image} alt="" />
+        ) : null}
+        {current.product_title ? (
+          <p className="iv2-doubt-title">{current.product_title}</p>
+        ) : null}
         <p className="iv2-doubt-store">{current.store_slug}</p>
         <h3 className="iv2-doubt-q">{current.question}</h3>
         <div className="iv2-doubt-options">
