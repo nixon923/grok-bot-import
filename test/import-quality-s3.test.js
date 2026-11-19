@@ -672,3 +672,29 @@ describe('§1.2 vision validation', () => {
     assert.match(_visionTest.IMAGE_TRIAGE_PROMPT, /other_text_or_logo/);
   });
 });
+
+describe('S3r2 box fixes (Tony)', () => {
+  test('SKU colour link survives when the SKU photo URL is also in the gallery', async () => {
+    const { collectCandidates } = await import('../server/importv2/imagePipeline2.js');
+    const u = 'https://cbu01.alicdn.com/img/ibank/O1CN01abc.jpg';
+    const c = collectCandidates({ images: [u], shopifyOptions: [{ name: '颜色', values: [{ name: '亮面黑', imageUrl: u }] }] });
+    assert.equal(c.length, 1);
+    assert.equal(c[0].colourKey, '亮面黑');
+  });
+  test('near-dupes linked to different colours are never merged', async () => {
+    const { clusterDedupe } = await import('../server/importv2/imageFilters.js');
+    const h = '0'.repeat(16);
+    const base = { dHash: h, pHash: h, sharpness: 50, shortEdge: 800, sourceRank: 0 };
+    const out = clusterDedupe([{ ...base, id: 'a', colourKey: '亮面黑' }, { ...base, id: 'b', colourKey: '哑光黑' }]);
+    const dropped = out.dropped instanceof Map ? out.dropped : new Map(Object.entries(out.dropped || {}));
+    assert.equal(dropped.size, 0);
+  });
+  test('untyped fallback images fill the gallery up to 10 (no extra lifestyle)', async () => {
+    const { orderAndCap } = await import('../server/importv2/imagePipeline2.js');
+    const imgs = Array.from({ length: 12 }, (_, i) => ({ id: `img_${i}`, type: i === 11 ? 'lifestyle' : 'product_clean', view: i === 0 ? 'front' : 'na', hero_score: 5, full_product_visible: true, source: 'gallery' }));
+    imgs.push({ id: 'img_12', type: 'lifestyle', view: 'na', hero_score: 4, source: 'gallery' });
+    const { gallery } = orderAndCap(imgs, new Map(), []);
+    assert.equal(gallery.length, 10);
+    assert.ok(gallery.filter((g) => g.type === 'lifestyle').length <= 1);
+  });
+});

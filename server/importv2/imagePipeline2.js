@@ -65,7 +65,16 @@ export function collectCandidates(payload) {
 
   function add(url, source, sourceIndex, colourKey) {
     const norm = normalize1688ImageUrl(url) || url;
-    if (!norm || seen.has(norm) || !/^https?:\/\/.{4,}/.test(norm)) return;
+    if (!norm || !/^https?:\/\/.{4,}/.test(norm)) return;
+    if (seen.has(norm)) {
+      // Same photo already collected (e.g. a SKU colour image that is also in the gallery):
+      // keep the colour link instead of losing it.
+      if (colourKey) {
+        const existing = candidates.find((c) => c.url === norm);
+        if (existing && !existing.colourKey) existing.colourKey = colourKey;
+      }
+      return;
+    }
     seen.add(norm);
     candidates.push({ id: `img_${nextId++}`, url: norm, source, sourceIndex, colourKey });
   }
@@ -401,6 +410,17 @@ export function orderAndCap(keptImages, variantImages, colourOptions) {
       const img = byId.get(imgId);
       if (img) { gallery.push(img); used.add(imgId); }
     }
+  }
+
+  // 7. Fill remaining slots with the best leftovers (no extra lifestyle), so
+  // untyped fallback images are not silently discarded. Gallery/SKU first.
+  const rank = (i) => (i.source === 'gallery' ? 0 : i.source === 'sku' ? 1 : 2);
+  const leftovers = keptImages
+    .filter((i) => !used.has(i.id) && i.type === 'product_clean')
+    .sort((a, b) => (rank(a) - rank(b)) || (b.hero_score - a.hero_score) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+  for (const img of leftovers) {
+    if (gallery.length >= 10) break;
+    gallery.push(img); used.add(img.id);
   }
 
   // Cap at 10

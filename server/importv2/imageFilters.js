@@ -160,6 +160,8 @@ export function clusterDedupe(images) {
     let merged = false;
     for (const cluster of clusters) {
       const rep = cluster.representative;
+      // Never merge photos linked to different colour options (e.g. Glossy vs Matte Black).
+      if (rep.colourKey && img.colourKey && rep.colourKey !== img.colourKey) continue;
       const dDist = hammingDistance(rep.dHash, img.dHash);
       const pDist = hammingDistance(rep.pHash, img.pHash);
       // Both thresholds must be met (AND, not OR)
