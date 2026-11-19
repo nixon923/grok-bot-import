@@ -178,7 +178,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   router.post('/v2/retry/:id', (req, res) => {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
-    if (job.lane !== 'failed') return res.status(400).json({ error: 'Job is not in failed state' });
+    if (job.lane !== 'failed' && job.lane !== 'doubt') return res.status(400).json({ error: 'Job must be in failed or doubt state' });
 
     const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
     const isMock = process.env.IMPORT_V2_MOCK === '1';

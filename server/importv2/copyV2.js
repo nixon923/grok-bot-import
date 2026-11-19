@@ -140,6 +140,12 @@ function textFrom(data) {
   return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
 }
 
+function tokensFrom(data) {
+  const u = data?.usageMetadata;
+  if (!u) return 0;
+  return Number(u.totalTokenCount || 0) || (Number(u.promptTokenCount || 0) + Number(u.candidatesTokenCount || 0));
+}
+
 async function fetchImageBase64(url) {
   try {
     const response = await fetch(url, {
@@ -233,6 +239,7 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0.7)),
     doubts,
     _images_sent: imageParts.length,
+    tokens_used: tokensFrom(data),
   };
 }
 
@@ -279,7 +286,9 @@ export async function runWrite({ stage1, store, storeRules, brandName, learnRule
     }
   }
 
-  return parseV2CopyResult(textFrom(data), brandName);
+  const result = parseV2CopyResult(textFrom(data), brandName);
+  result.tokens_used = tokensFrom(data);
+  return result;
 }
 
 /**

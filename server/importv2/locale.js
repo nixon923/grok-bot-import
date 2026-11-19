@@ -19,6 +19,29 @@ export function optionLabels(storeRules) {
 // Colour / variant dictionaries
 // ---------------------------------------------------------------------------
 
+// Chinese → English colour translation (common 1688 / AliExpress names).
+const CN_COLOUR = {
+  '黑色': 'Black', '黑': 'Black', '亮面黑': 'Glossy Black', '哑光黑': 'Matte Black',
+  '白色': 'White', '白': 'White', '米白': 'Ivory', '奶白': 'Cream',
+  '红色': 'Red', '红': 'Red', '酒红': 'Wine', '枣红': 'Burgundy', '玫红': 'Rose',
+  '蓝色': 'Blue', '蓝': 'Blue', '深蓝': 'Navy', '浅蓝': 'Sky Blue', '宝蓝': 'Royal Blue', '湖蓝': 'Teal',
+  '绿色': 'Green', '绿': 'Green', '军绿': 'Olive', '墨绿': 'Forest', '浅绿': 'Sage', '草绿': 'Green',
+  '黄色': 'Yellow', '黄': 'Yellow',
+  '粉色': 'Pink', '粉': 'Pink', '浅粉': 'Blush', '粉红': 'Pink',
+  '紫色': 'Purple', '紫': 'Purple',
+  '橙色': 'Orange', '橙': 'Orange',
+  '棕色': 'Brown', '棕': 'Brown', '咖啡色': 'Coffee', '咖啡': 'Coffee', '深咖': 'Espresso',
+  '灰色': 'Grey', '灰': 'Grey', '深灰': 'Charcoal', '浅灰': 'Light Grey',
+  '米色': 'Beige', '杏色': 'Apricot', '卡其': 'Khaki', '卡其色': 'Khaki',
+  '驼色': 'Camel', '焦糖色': 'Caramel', '焦糖': 'Caramel',
+  '银色': 'Silver', '金色': 'Gold', '香槟': 'Champagne', '香槟色': 'Champagne',
+  '藏青': 'Navy', '藏蓝': 'Navy', '天蓝': 'Sky Blue',
+  '豆沙': 'Mauve', '豆沙色': 'Mauve',
+  '裸色': 'Nude', '裸粉': 'Nude Pink',
+  '透明': 'Clear', '彩色': 'Multicolor',
+  '加绒': 'Fleece-Lined', '加绒黑': 'Fleece-Lined Black', '加绒棕': 'Fleece-Lined Brown',
+};
+
 const EN_COLOUR_CLEANUP = {
   'army green': 'Olive',
   'dark green': 'Forest',
@@ -107,6 +130,41 @@ const SIZE_LABELS = {
  * @param {Object[]} learnedAliases - [{before, after}] from learn_rules
  * @returns {string}
  */
+const CN_MODIFIERS = new Set(['Fleece-Lined']);
+const CN_KEYS_BY_LENGTH = Object.keys(CN_COLOUR).sort((a, b) => b.length - a.length);
+
+/** Strip brackets / separators so 亮面黑（加绒） and 亮面黑加绒 compare equal. */
+export function normalizeCnVariant(name) {
+  return String(name || '').replace(/[（）()【】\[\]{}「」\s+＋/、,，\-_·]/g, '').trim();
+}
+
+/**
+ * Translate a Chinese colour made of known pieces (longest match first).
+ * Returns null unless every Chinese character is covered, so nothing half-translated slips through.
+ */
+export function translateCnCompound(name) {
+  const s = normalizeCnVariant(name);
+  if (!s) return null;
+  const colours = [];
+  const modifiers = [];
+  let i = 0;
+  while (i < s.length) {
+    const key = CN_KEYS_BY_LENGTH.find((k) => s.startsWith(k, i));
+    if (key) {
+      const en = CN_COLOUR[key];
+      (CN_MODIFIERS.has(en) ? modifiers : colours).push(en);
+      i += key.length;
+      continue;
+    }
+    // Keep ASCII letters/digits (e.g. model codes) as-is
+    const m = /^[A-Za-z0-9.]+/.exec(s.slice(i));
+    if (m) { colours.push(m[0]); i += m[0].length; continue; }
+    return null;
+  }
+  const parts = [...new Set([...colours, ...modifiers])];
+  return parts.length ? parts.join(' ') : null;
+}
+
 export function translateVariant(name, lang = 'en', learnedAliases = []) {
   if (!name) return name;
   const trimmed = String(name).trim();
@@ -116,6 +174,28 @@ export function translateVariant(name, lang = 'en', learnedAliases = []) {
   for (const alias of learnedAliases) {
     if (alias.before && lower === alias.before.toLowerCase()) {
       return alias.after;
+    }
+  }
+
+  // Chinese → English (any target language starts from English)
+  const cnMatch = CN_COLOUR[trimmed];
+  if (cnMatch) {
+    if (lang === 'de') {
+      const deColour = DE_COLOUR[cnMatch.toLowerCase()];
+      if (deColour) return deColour;
+    }
+    return cnMatch;
+  }
+
+  // Compound Chinese colour names, e.g. 亮面黑（加绒） → Glossy Black Fleece-Lined
+  if (/[\u3400-\u9fff]/.test(trimmed)) {
+    const compound = translateCnCompound(trimmed);
+    if (compound) {
+      if (lang === 'de') {
+        const deColour = DE_COLOUR[compound.toLowerCase()];
+        if (deColour) return deColour;
+      }
+      return compound;
     }
   }
 

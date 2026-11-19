@@ -525,14 +525,14 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
               onChoose={(id) => chooseVersion('seo_title', id)}
             />
 
-            {/* Retry on failed */}
-            {job.lane === 'failed' ? (
+            {/* Retry on failed / Re-run on doubt */}
+            {(job.lane === 'failed' || job.lane === 'doubt') ? (
               <div className="iv2-retry-row">
                 {job.shopify_push_error ? (
                   <p className="iv2-push-error">{job.shopify_push_error}</p>
                 ) : null}
                 <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
-                  {retrying ? 'Retrying…' : 'Retry → Shopify'}
+                  {retrying ? 'Re-running…' : job.lane === 'failed' ? 'Retry → Shopify' : 'Re-run pipeline'}
                 </button>
               </div>
             ) : null}
@@ -604,6 +604,7 @@ function DoubtStack({ store, onAnswered }) {
   const [doubts, setDoubts] = useState([]);
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [typed, setTyped] = useState('');
 
   useEffect(() => {
     const params = store ? `?store=${store}` : '';
@@ -623,6 +624,7 @@ function DoubtStack({ store, onAnswered }) {
         body: { answer: text, remember },
       });
       setDoubts((d) => d.slice(1));
+      setTyped('');
       onAnswered?.();
     } catch {}
     setBusy(false);
@@ -631,6 +633,12 @@ function DoubtStack({ store, onAnswered }) {
   return (
     <div className="iv2-doubt-stack">
       <div className="iv2-doubt-card">
+        {current.product_image ? (
+          <img className="iv2-doubt-img" src={current.product_image} alt="" />
+        ) : null}
+        {current.product_title ? (
+          <p className="iv2-doubt-title">{current.product_title}</p>
+        ) : null}
         <p className="iv2-doubt-store">{current.store_slug}</p>
         <h3 className="iv2-doubt-q">{current.question}</h3>
         <div className="iv2-doubt-options">
@@ -640,6 +648,19 @@ function DoubtStack({ store, onAnswered }) {
             </button>
           ))}
         </div>
+        <form
+          className="iv2-doubt-answer"
+          onSubmit={(e) => { e.preventDefault(); if (typed.trim()) answer(typed.trim()); }}
+        >
+          <input
+            className="iv2-doubt-input"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder="Or type your answer"
+            disabled={busy}
+          />
+          <button type="submit" className="iv2-doubt-send" disabled={busy || !typed.trim()}>Send</button>
+        </form>
         <label className="iv2-doubt-remember">
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           Remember this answer
