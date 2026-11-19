@@ -149,7 +149,7 @@ export function charmPrice(price, ending) {
 
 // Suggested price for Finds and AI Picks. Does not call priceFor.
 export function quoteOffer(costCny, store = {}, now = new Date(), extra = {}) {
-  const landed = landedFromSupplier(costCny, store);
+  const landed = landedFromSupplier(costCny, store, { route: 'clothing' });
   return quoteFromCogs(landed, store, now, extra);
 }
 

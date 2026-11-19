@@ -1,9 +1,9 @@
 /**
- * Import Quality S2 tests.
+ * Import Quality S2 tests (round 2 — updated for spec-accurate shoe chart).
  * §8  — YunExpress freight, landedFromSupplier, quoteFromCogsV2
- * §4a — Shoe size expansion (US + UK), detectShoeListing, parseCnSize
- * §4b — Clothing size chart HTML, shiftSizeUp, applyShiftDown
- * §5  — Collection matching, addProductToCollections (GMC + strict)
+ * §4a — Shoe size expansion: 2 half-sizes per EU, 48-variant loafer, UK/US
+ * §4b — Clothing size chart HTML, shiftSizeDown (DOWN not up), applyShiftDown
+ * §5  — Collection matching: possessive strip, synonyms, GMC always-on
  */
 
 import { test, describe } from 'node:test';
@@ -12,8 +12,11 @@ import assert from 'node:assert/strict';
 import { yunexpressCny, landedFromSupplier, detectShippingRoute, FX_DEFAULT, PLATFORM_RMB, VALUE_ADDED_RMB } from '../server/charmPricing.js';
 import { quoteFromCogsV2 } from '../server/pricing.js';
 import {
+  SHOE_SIZE_CHART_WOMEN,
+  SHOE_SIZE_CHART_MEN,
   detectShoeListing,
   parseCnSize,
+  expandShoeVariants,
   expandShoeVariantsToUs,
   tryExpandShoeVariants,
 } from '../server/importv2/shoeSizes.js';
@@ -23,10 +26,12 @@ import {
 } from '../server/importv2/shoeSizeChartHtml.js';
 import {
   isClothingProduct,
+  shiftSizeDown,
   shiftSizeUp,
   applyShiftDown,
   sizeChartToHtml,
   sanitizeSizeChartHtml,
+  GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
 } from '../server/importv2/sizeChart.js';
 import {
   addProductToCollections,
@@ -46,34 +51,29 @@ describe('§8 yunexpressCny', () => {
     assert.ok(Math.abs(f - 75.59) < 0.01, `got ${f}`);
   });
 
-  test('400g US clothing = 62.14', () => {
-    // 73.5 * 0.4 + 32.75 = 29.4 + 32.75 = 62.15 (rounding)
+  test('400g US clothing = 62.15', () => {
+    // 73.5 * 0.4 + 32.75 = 29.4 + 32.75 = 62.15
     const f = yunexpressCny(400, 'US', 'clothing', {});
     assert.ok(Math.abs(f - 62.15) < 0.01, `got ${f}`);
   });
 
   test('500g UK air_cargo ≤1000g tier', () => {
-    // 43.05 * 0.5 + 26.8 = 21.525 + 26.8 = 48.325
     const f = yunexpressCny(500, 'UK', 'air_cargo', {});
     assert.ok(Math.abs(f - 48.325) < 0.01, `got ${f}`);
   });
 
   test('200g UK clothing ≤300g tier', () => {
-    // 44.1 * 0.2 + 25.96 = 8.82 + 25.96 = 34.78
     const f = yunexpressCny(200, 'UK', 'clothing', {});
     assert.ok(Math.abs(f - 34.78) < 0.01, `got ${f}`);
   });
 
   test('400g DE clothing >300g tier', () => {
-    // 48.3 * 0.4 + 33.1 = 19.32 + 33.1 = 52.42
     const f = yunexpressCny(400, 'DE', 'clothing', {});
     assert.ok(Math.abs(f - 52.42) < 0.01, `got ${f}`);
   });
 });
 
 describe('§8 landedFromSupplier (loafer fixture)', () => {
-  // Spec fixture: 115 CNY product, free shipping, 1200g US air_cargo
-  // freight = 154.90, totalRMB = 115 + 0 + 154.90 + 5.5 + 1.5 = 276.90
   const store = { market: 'US' };
   const extras = { weightG: 1200, isFreeShipping: true, route: 'air_cargo' };
 
@@ -90,9 +90,7 @@ describe('§8 landedFromSupplier (loafer fixture)', () => {
 
   test('always uses FX_DEFAULT=6.858, not store.cny_per_currency', () => {
     const storeWithFx = { market: 'US', cny_per_currency: 7.5 };
-    const landedDefault = landedFromSupplier(115, store, extras);
-    const landedIgnored = landedFromSupplier(115, storeWithFx, extras);
-    assert.equal(landedDefault, landedIgnored, 'should ignore store FX rate');
+    assert.equal(landedFromSupplier(115, store, extras), landedFromSupplier(115, storeWithFx, extras));
   });
 });
 
@@ -106,177 +104,230 @@ describe('§8 quoteFromCogsV2', () => {
   });
 
   test('floor: landed < $12 → $29.99', () => {
-    const q = quoteFromCogsV2(10, store);
-    assert.equal(q.price, 29.99);
+    assert.equal(quoteFromCogsV2(10, store).price, 29.99);
   });
 
   test('respects explicit store cogs_target_pct', () => {
-    const s = { market: 'US', cogs_target_pct: 50 };
-    const q = quoteFromCogsV2(41.89, s);
-    // 41.89 / 0.50 = 83.78 → next charm ≥ 83.78 → 84.99
+    const q = quoteFromCogsV2(41.89, { market: 'US', cogs_target_pct: 50 });
     assert.equal(q.price, 84.99);
   });
 
-  test('defaulted to 34% not 45% (no store override)', () => {
-    // Without a store override, should use 34%, not the derived marginPct value
+  test('defaults to 34% not derived marginPct (45%)', () => {
     const q = quoteFromCogsV2(34, store);
-    // 34/0.34 = 100 → next charm ≥ 100 = 104.99
-    assert.equal(q.price, 104.99);
+    assert.equal(q.price, 104.99); // 34/0.34 = 100 → 104.99
   });
 });
 
 describe('§8 detectShippingRoute', () => {
-  test('CLOTHING tag → clothing route', () => {
-    assert.equal(detectShippingRoute(['WOMEN', 'CLOTHING']), 'clothing');
-  });
-
-  test('SHOES tag → air_cargo route', () => {
-    assert.equal(detectShippingRoute(['WOMEN', 'SHOES']), 'air_cargo');
-  });
-
-  test('no tags → air_cargo', () => {
-    assert.equal(detectShippingRoute([]), 'air_cargo');
-  });
+  test('CLOTHING tag → clothing', () => assert.equal(detectShippingRoute(['WOMEN', 'CLOTHING']), 'clothing'));
+  test('SHOES tag → air_cargo', () => assert.equal(detectShippingRoute(['WOMEN', 'SHOES']), 'air_cargo'));
+  test('no tags → air_cargo', () => assert.equal(detectShippingRoute([]), 'air_cargo'));
 });
 
-// ── §4a Shoe sizes ─────────────────────────────────────────────────────────────
+// ── §4a Shoe sizes (spec-accurate: 2 half-sizes per EU) ───────────────────────
+
+describe('§4a SHOE_SIZE_CHART constants', () => {
+  test('Women EU35 → [4, 4.5]', () => assert.deepEqual(SHOE_SIZE_CHART_WOMEN[35], [4, 4.5]));
+  test('Women EU40 → [9, 9.5]', () => assert.deepEqual(SHOE_SIZE_CHART_WOMEN[40], [9, 9.5]));
+  test('Women EU43 → [12, 12.5]', () => assert.deepEqual(SHOE_SIZE_CHART_WOMEN[43], [12, 12.5]));
+  test('Men EU40 → [6, 6.5]', () => assert.deepEqual(SHOE_SIZE_CHART_MEN[40], [6, 6.5]));
+  test('Men EU48 → [14] (single)', () => assert.deepEqual(SHOE_SIZE_CHART_MEN[48], [14]));
+});
 
 describe('§4a detectShoeListing', () => {
-  test('SHOES tag detected', () => {
-    assert.equal(detectShoeListing(['WOMEN', 'SHOES']), true);
-  });
-
-  test('LOAFERS tag detected', () => {
-    assert.equal(detectShoeListing(['LOAFERS']), true);
-  });
-
-  test('CLOTHING is not shoes', () => {
-    assert.equal(detectShoeListing(['CLOTHING', 'TOPS']), false);
-  });
-
-  test('empty array → false', () => {
-    assert.equal(detectShoeListing([]), false);
-  });
+  test('SHOES tag', () => assert.equal(detectShoeListing(['WOMEN', 'SHOES']), true));
+  test('LOAFERS tag', () => assert.equal(detectShoeListing(['LOAFERS']), true));
+  test('CLOTHING is not shoes', () => assert.equal(detectShoeListing(['CLOTHING', 'TOPS']), false));
+  test('empty → false', () => assert.equal(detectShoeListing([]), false));
 });
 
 describe('§4a parseCnSize', () => {
-  test('plain number "36" → 36', () => assert.equal(parseCnSize('36'), 36));
+  test('"36" → 36', () => assert.equal(parseCnSize('36'), 36));
   test('"EU37" → 37', () => assert.equal(parseCnSize('EU37'), 37));
   test('"38码" → 38', () => assert.equal(parseCnSize('38码'), 38));
   test('"38.5" → 38.5', () => assert.equal(parseCnSize('38.5'), 38.5));
   test('"CN39" → 39', () => assert.equal(parseCnSize('CN39'), 39));
+  test('"35 yards" → 35 (1688 machine translation)', () => assert.equal(parseCnSize('35 yards'), 35));
   test('"XL" → null', () => assert.equal(parseCnSize('XL'), null));
-  test('out of range "15" → null', () => assert.equal(parseCnSize('15'), null));
+  test('"15" → null (out of range)', () => assert.equal(parseCnSize('15'), null));
 });
 
-describe('§4a expandShoeVariantsToUs (loafer: 4 colours × 6 EU sizes = 24 US variants)', () => {
+describe('§4a expandShoeVariants — loafer adler-house (US, 48 variants)', () => {
+  // 4 colours × 6 EU sizes × 2 half-sizes = 48
+  const colours = ['Glossy Black', 'Matte Black', 'Glossy Black Fleece-Lined', 'Matte Black Fleece-Lined'];
+  const euSizes = ['35', '36', '37', '38', '39', '40'];
+  const variants = [];
+  for (const color of colours) {
+    for (const size of euSizes) {
+      variants.push({ color, size, sku_id: `sku-${color.replace(/\s/g,'-')}-${size}`, costCny: 115, weightG: 1200, imageUrl: '' });
+    }
+  }
+
+  test('US market: 48 variants', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    assert.equal(result.length, 48, `got ${result.length}`);
+  });
+
+  test('US sizes range 4–9.5', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    const sizes = [...new Set(result.map((v) => v.size))].map(Number).sort((a, b) => a - b);
+    assert.equal(sizes[0], 4);
+    assert.equal(sizes[sizes.length - 1], 9.5);
+    assert.equal(sizes.length, 12); // 4,4.5,5,5.5,6,6.5,7,7.5,8,8.5,9,9.5
+  });
+
+  test('UK (adler-bay): sizes 2–7.5', () => {
+    const result = expandShoeVariants(variants, 'UK', 'women', 'offer123');
+    assert.equal(result.length, 48);
+    const sizes = [...new Set(result.map((v) => v.size))].map(Number).sort((a, b) => a - b);
+    assert.equal(sizes[0], 2);
+    assert.equal(sizes[sizes.length - 1], 7.5);
+  });
+
+  test('plain labels — no "US" or "UK" suffix in value', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    assert.ok(result.every((v) => !v.size.includes('US') && !v.size.includes('UK')));
+  });
+
+  test('SKU includes market+size suffix', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    assert.ok(result.every((v) => v.sku_id.includes('US')));
+  });
+
+  test('sorted: colour then numeric size', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    // All Glossy Black come before Matte Black
+    const gb = result.filter((v) => v.color === 'Glossy Black');
+    const mb = result.filter((v) => v.color === 'Matte Black');
+    assert.ok(result.indexOf(gb[0]) < result.indexOf(mb[0]));
+    // Within a colour, sizes are sorted
+    const gbSizes = gb.map((v) => Number(v.size));
+    assert.deepEqual(gbSizes, [...gbSizes].sort((a, b) => a - b));
+  });
+
+  test('no duplicates', () => {
+    const result = expandShoeVariants(variants, 'US', 'women', 'offer123');
+    const keys = result.map((v) => `${v.color}|${v.size}`);
+    assert.equal(new Set(keys).size, keys.length);
+  });
+});
+
+describe('§4a expandShoeVariantsToUs (compat wrapper — now 2 entries per EU)', () => {
   const rawSizes = ['35', '36', '37', '38', '39', '40'];
 
-  test('US market women: EU 35→"5 US", EU 38→"8 US"', () => {
+  test('US: EU35 first entry = "4 US", EU35 second = "4.5 US"', () => {
     const result = expandShoeVariantsToUs(rawSizes, 'US', 'women');
-    assert.equal(result.find((r) => r.eu === 35)?.label, '5 US');
-    assert.equal(result.find((r) => r.eu === 38)?.label, '8 US');
+    const eu35 = result.filter((r) => r.eu === 35);
+    assert.equal(eu35[0].label, '4 US');
+    assert.equal(eu35[1].label, '4.5 US');
   });
 
-  test('UK market women: EU 35→"3.5 UK", EU 38→"6.5 UK"', () => {
-    // usToUkWomen(5) = Math.round((5-1.5)*2)/2 = 3.5; usToUkWomen(8) = 6.5
+  test('UK: EU35 → "2 UK" and "2.5 UK"', () => {
+    // US4-2=UK2, US4.5-2=UK2.5
     const result = expandShoeVariantsToUs(rawSizes, 'UK', 'women');
-    assert.equal(result.find((r) => r.eu === 35)?.label, '3.5 UK');
-    assert.equal(result.find((r) => r.eu === 38)?.label, '6.5 UK');
+    const eu35 = result.filter((r) => r.eu === 35);
+    assert.equal(eu35[0].label, '2 UK');
+    assert.equal(eu35[1].label, '2.5 UK');
   });
 
-  test('DE market: EU 36→"36 EU"', () => {
+  test('DE: EU36 → "36 EU"', () => {
     const result = expandShoeVariantsToUs(rawSizes, 'DE', 'women');
-    assert.equal(result.find((r) => r.eu === 36)?.label, '36 EU');
+    assert.ok(result.some((r) => r.label === '36 EU'));
   });
 
-  test('returns 6 entries for 6 input sizes', () => {
+  test('returns 12 entries for 6 input EU sizes (6 × 2 half-sizes)', () => {
     const result = expandShoeVariantsToUs(rawSizes, 'US', 'women');
-    assert.equal(result.length, 6);
+    assert.equal(result.length, 12);
   });
 });
 
 describe('§4a tryExpandShoeVariants', () => {
   const variants = ['35', '36', '37', '38', '39', '40'].map((s) => ({ size: s }));
 
-  test('expands EU sizes to US labels', () => {
+  test('expands EU sizes (first entry EU35 → "4 US")', () => {
     const result = tryExpandShoeVariants(variants, 'US', 'women');
     assert.ok(result !== null);
-    assert.equal(result[0].label, '5 US');
-    assert.equal(result.length, 6);
+    assert.equal(result[0].label, '4 US'); // first entry per EU size
   });
 
-  test('returns null for non-numeric sizes (clothing)', () => {
+  test('returns null for clothing sizes', () => {
     const clothing = ['S', 'M', 'L', 'XL'].map((s) => ({ size: s }));
-    const result = tryExpandShoeVariants(clothing, 'US', 'women');
-    assert.equal(result, null);
+    assert.equal(tryExpandShoeVariants(clothing, 'US', 'women'), null);
   });
 
-  test('UK market labels: EU35 → "3.5 UK"', () => {
-    // usToUkWomen(5) = Math.round((5-1.5)*2)/2 = 3.5
+  test('UK: EU35 first → "2 UK"', () => {
     const result = tryExpandShoeVariants(variants, 'UK', 'women');
     assert.ok(result !== null);
-    assert.equal(result[0].label, '3.5 UK');
+    assert.equal(result[0].label, '2 UK');
   });
 });
 
 describe('§4a shoe chart HTML', () => {
-  test('women chart contains EU 35 → US 5', () => {
-    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('35'), 'missing EU35');
-    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('>5<'), 'missing US5');
+  test('women chart has h3 heading', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes("Women's Size Chart"), 'missing h3');
   });
 
-  test('men chart contains EU 44 → US 11', () => {
-    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('44'), 'missing EU44');
-    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('>11<'), 'missing US11');
+  test('women chart has EU 35 row', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('>35<'), 'missing EU35');
   });
 
-  test('charts are non-empty strings', () => {
-    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.length > 100);
-    assert.ok(MEN_SHOE_SIZE_CHART_HTML.length > 100);
+  test('women chart EU35 row shows US range 4–4.5', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('4 – 4.5'), 'missing 4–4.5 range');
+  });
+
+  test('men chart has EU 44 row with US 10–10.5', () => {
+    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('>44<'), 'missing EU44');
+    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('10 – 10.5'), 'missing 10–10.5');
+  });
+
+  test('charts have UK column', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('UK'), 'missing UK column');
+    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('UK'), 'missing UK column');
   });
 });
 
 // ── §4b Clothing size chart ────────────────────────────────────────────────────
 
 describe('§4b isClothingProduct', () => {
-  test('CLOTHING tag → true', () => assert.equal(isClothingProduct(['CLOTHING']), true));
+  test('CLOTHING → true', () => assert.equal(isClothingProduct(['CLOTHING']), true));
   test('DRESSES → true', () => assert.equal(isClothingProduct(['WOMEN', 'DRESSES']), true));
   test('SHOES → false', () => assert.equal(isClothingProduct(['SHOES']), false));
   test('empty → false', () => assert.equal(isClothingProduct([]), false));
 });
 
-describe('§4b shiftSizeUp', () => {
-  test('S + 1 = M', () => assert.equal(shiftSizeUp('S', 1), 'M'));
-  test('M + 2 = XL', () => assert.equal(shiftSizeUp('M', 2), 'XL'));
-  test('XS + 1 = S', () => assert.equal(shiftSizeUp('XS', 1), 'S'));
-  test('no match returns original', () => assert.equal(shiftSizeUp('EU36', 1), 'EU36'));
-  test('0 steps returns original', () => assert.equal(shiftSizeUp('L', 0), 'L'));
-  test('cap at 5XL', () => assert.equal(shiftSizeUp('5XL', 2), '5XL'));
+describe('§4b shiftSizeDown (CN runs large → shift label DOWN)', () => {
+  test('M − 1 = S', () => assert.equal(shiftSizeDown('M', 1), 'S'));
+  test('L − 1 = M', () => assert.equal(shiftSizeDown('L', 1), 'M'));
+  test('XL − 2 = M', () => assert.equal(shiftSizeDown('XL', 2), 'M')); // XXS=0,XS=1,S=2,M=3,L=4,XL=5 → 5-2=3=M
+  test('no match → original', () => assert.equal(shiftSizeDown('EU36', 1), 'EU36'));
+  test('0 steps → original', () => assert.equal(shiftSizeDown('L', 0), 'L'));
+  test('floor at XXS', () => assert.equal(shiftSizeDown('XXS', 2), 'XXS'));
 });
 
-describe('§4b applyShiftDown (sizeShiftDown1)', () => {
-  const sizes = ['XS', 'S', 'M', 'L'];
+describe('§4b shiftSizeUp alias (equals shiftSizeDown — direction is down)', () => {
+  // shiftSizeUp is now an alias for shiftSizeDown (the name was misleading)
+  test('S − 1 = XS', () => assert.equal(shiftSizeUp('S', 1), 'XS'));
+  test('M − 1 = S', () => assert.equal(shiftSizeUp('M', 1), 'S'));
+});
 
-  test('sizeShiftDown1=true shifts all labels +1', () => {
-    const result = applyShiftDown(sizes, { sizeShiftDown1: true });
-    assert.deepEqual(result, ['S', 'M', 'L', 'XL']);
+describe('§4b applyShiftDown shifts labels DOWN (CN runs large)', () => {
+  const sizes = ['M', 'L', 'XL', 'XXL'];
+
+  test('sizeShiftDown1=true: M→S, L→M, XL→L, XXL→XL', () => {
+    assert.deepEqual(applyShiftDown(sizes, { sizeShiftDown1: true }), ['S', 'M', 'L', 'XL']);
   });
 
-  test('sizeShiftDown2=true shifts all labels +2', () => {
-    const result = applyShiftDown(sizes, { sizeShiftDown2: true });
-    assert.deepEqual(result, ['M', 'L', 'XL', 'XXL']);
+  test('sizeShiftDown2=true: M→XS, L→S, XL→M, XXL→L', () => {
+    assert.deepEqual(applyShiftDown(sizes, { sizeShiftDown2: true }), ['XS', 'S', 'M', 'L']);
   });
 
-  test('no flags returns original', () => {
-    const result = applyShiftDown(sizes, {});
-    assert.deepEqual(result, sizes);
+  test('no flags → original', () => {
+    assert.deepEqual(applyShiftDown(sizes, {}), sizes);
   });
 
-  test('sizeShiftDown2 takes precedence over sizeShiftDown1', () => {
-    // shift=2: S→L, M→XL
-    const result = applyShiftDown(['S', 'M'], { sizeShiftDown1: true, sizeShiftDown2: true });
-    assert.deepEqual(result, ['L', 'XL']);
+  test('sizeShiftDown2 takes priority over sizeShiftDown1', () => {
+    // shift=2: L→S, XL→M
+    assert.deepEqual(applyShiftDown(['L', 'XL'], { sizeShiftDown1: true, sizeShiftDown2: true }), ['S', 'M']);
   });
 });
 
@@ -286,40 +337,37 @@ describe('§4b sizeChartToHtml', () => {
     rows: [['S', '88', '72'], ['M', '92', '76'], ['L', '96', '80']],
   };
 
-  test('generates a table with headers', () => {
+  test('generates table with headers', () => {
     const html = sizeChartToHtml(chart);
-    assert.ok(html.includes('<table'), 'missing table tag');
-    assert.ok(html.includes('Bust (cm)'), 'missing header');
-    assert.ok(html.includes('88'), 'missing data');
+    assert.ok(html.includes('<table'));
+    assert.ok(html.includes('Bust (cm)'));
+    assert.ok(html.includes('88'));
   });
 
-  test('returns empty string for null chart', () => {
-    assert.equal(sizeChartToHtml(null), '');
-  });
-
-  test('returns empty string for empty rows', () => {
-    assert.equal(sizeChartToHtml({ headers: ['Size'], rows: [] }), '');
-  });
+  test('null → empty string', () => assert.equal(sizeChartToHtml(null), ''));
+  test('empty rows → empty string', () => assert.equal(sizeChartToHtml({ headers: ['Size'], rows: [] }), ''));
 });
 
 describe('§4b sanitizeSizeChartHtml', () => {
-  test('strips script tags', () => {
-    const html = '<table><tr><td>S</td></tr></table><script>alert(1)</script>';
-    const out = sanitizeSizeChartHtml(html);
-    assert.ok(!out.includes('<script'), 'script not stripped');
-    assert.ok(out.includes('<table'), 'table removed');
+  test('strips script', () => {
+    const out = sanitizeSizeChartHtml('<table><tr><td>S</td></tr></table><script>alert(1)</script>');
+    assert.ok(!out.includes('<script'));
+    assert.ok(out.includes('<table'));
   });
 
-  test('strips onclick handlers', () => {
-    const html = '<td onclick="evil()">S</td>';
-    const out = sanitizeSizeChartHtml(html);
-    assert.ok(!out.includes('onclick'), 'onclick not stripped');
+  test('strips onclick', () => {
+    assert.ok(!sanitizeSizeChartHtml('<td onclick="x()">S</td>').includes('onclick'));
   });
 
-  test('preserves style attributes', () => {
-    const html = '<td style="text-align:center">M</td>';
-    const out = sanitizeSizeChartHtml(html);
-    assert.ok(out.includes('style='), 'style attribute stripped');
+  test('preserves style', () => {
+    assert.ok(sanitizeSizeChartHtml('<td style="text-align:center">M</td>').includes('style='));
+  });
+});
+
+describe('§4b GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT', () => {
+  test('is a non-empty string', () => {
+    assert.ok(typeof GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT === 'string');
+    assert.ok(GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT.length > 20);
   });
 });
 
@@ -346,83 +394,71 @@ describe('§5 addProductToCollections', () => {
   }
 
   const collections = [
-    { id: 'gid://shopify/Collection/1', title: 'Women Shoes', handle: 'women-shoes' },
-    { id: 'gid://shopify/Collection/2', title: 'Women Loafers', handle: 'women-loafers' },
-    { id: 'gid://shopify/Collection/3', title: 'Men Shoes', handle: 'men-shoes' },
-    { id: 'gid://shopify/Collection/4', title: 'Google Shopping', handle: 'google-shopping' },
+    { id: 'gid://shopify/Collection/1', title: "Women's Shoes", handle: 'womens-shoes' },
+    { id: 'gid://shopify/Collection/2', title: "Women's Loafers", handle: 'womens-loafers' },
+    { id: 'gid://shopify/Collection/3', title: "Men's Shoes", handle: 'mens-shoes' },
+    { id: 'gid://shopify/Collection/4', title: 'GMC', handle: 'gmc' },
     { id: 'gid://shopify/Collection/5', title: 'Sale', handle: 'sale' },
   ];
 
-  test('strict match: "Women Shoes" matches tokens [women, shoes, loafers]', async () => {
+  test('"Women\'s Shoes" matches tokens [women, shoes, loafers] after possessive strip', async () => {
     clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
       categoryTokens: ['women', 'shoes', 'loafers'],
-      autoGmcCollection: '',
-      gmcEligible: false,
     });
-    assert.ok(added.includes('gid://shopify/Collection/1'), 'Women Shoes not added');
+    assert.ok(added.includes('gid://shopify/Collection/1'), "Women's Shoes not added");
   });
 
-  test('strict match: "Women Loafers" matches tokens [women, shoes, loafers]', async () => {
+  test('"Women\'s Loafers" matches via synonym (loafers→shoes in product tokens)', async () => {
     clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
-      categoryTokens: ['women', 'shoes', 'loafers'],
-      autoGmcCollection: '',
-      gmcEligible: false,
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
+      categoryTokens: ['women', 'loafers'],
     });
-    assert.ok(added.includes('gid://shopify/Collection/2'), 'Women Loafers not added');
+    // loafers token matches "Women's Loafers" directly
+    assert.ok(added.includes('gid://shopify/Collection/2'), "Women's Loafers not added");
   });
 
-  test('strict match: "Men Shoes" does NOT match tokens [women, shoes]', async () => {
+  test('"Men\'s Shoes" does NOT match tokens [women, shoes]', async () => {
     clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
+      categoryTokens: ['women', 'shoes'],
+    });
+    assert.ok(!added.includes('gid://shopify/Collection/3'), "Men's Shoes wrongly added");
+  });
+
+  test('GMC added when autoGmcCollection="GMC" (no gmcEligible gate)', async () => {
+    clearCollectionCache();
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
+      categoryTokens: ['women', 'shoes'],
+      autoGmcCollection: 'GMC',
+    });
+    assert.ok(added.includes('gid://shopify/Collection/4'), 'GMC not added');
+  });
+
+  test('GMC not added when autoGmcCollection is empty', async () => {
+    clearCollectionCache();
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
       categoryTokens: ['women', 'shoes'],
       autoGmcCollection: '',
-      gmcEligible: false,
     });
-    assert.ok(!added.includes('gid://shopify/Collection/3'), 'Men Shoes wrongly added');
+    assert.ok(!added.includes('gid://shopify/Collection/4'), 'GMC wrongly added without setting');
   });
 
-  test('GMC collection added when gmcEligible=true', async () => {
+  test('"Sale" not added for shoe tokens', async () => {
     clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
-      categoryTokens: ['women', 'shoes'],
-      autoGmcCollection: 'Google Shopping',
-      gmcEligible: true,
-    });
-    assert.ok(added.includes('gid://shopify/Collection/4'), 'GMC collection not added');
-  });
-
-  test('GMC collection NOT added when gmcEligible=false', async () => {
-    clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
-      categoryTokens: ['women', 'shoes'],
-      autoGmcCollection: 'Google Shopping',
-      gmcEligible: false,
-    });
-    assert.ok(!added.includes('gid://shopify/Collection/4'), 'GMC collection wrongly added');
-  });
-
-  test('"Sale" collection not added when tokens do not include "sale"', async () => {
-    clearCollectionCache();
-    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://shopify/Product/1', {
+    const { added } = await addProductToCollections(makeGql(collections), 'adler-house', 'gid://1', {
       categoryTokens: ['women', 'shoes', 'loafers'],
-      autoGmcCollection: '',
-      gmcEligible: false,
     });
     assert.ok(!added.includes('gid://shopify/Collection/5'), 'Sale wrongly added');
   });
 
-  test('soft errors returned, not thrown', async () => {
+  test('soft errors: fetch throws → returns empty added, errors array', async () => {
     clearCollectionCache();
-    const errorGql = async () => { throw new Error('network error'); };
-    const result = await addProductToCollections(errorGql, 'adler-house', 'gid://shopify/Product/1', {
-      categoryTokens: ['women'],
-      autoGmcCollection: '',
-      gmcEligible: false,
-    });
-    assert.ok(Array.isArray(result.errors));
-    assert.ok(result.errors.length > 0);
+    const result = await addProductToCollections(
+      async () => { throw new Error('network error'); },
+      'adler-house', 'gid://1', { categoryTokens: ['women'] },
+    );
+    assert.ok(Array.isArray(result.errors) && result.errors.length > 0);
     assert.deepEqual(result.added, []);
   });
 });

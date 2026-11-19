@@ -62,11 +62,13 @@ export async function fetchStoreCollections(gqlFn, slug) {
 
 /**
  * Tokenize a string into lowercase words (letters/numbers only).
+ * Strips possessive 's so "Women's Shoes" → {women, shoes} not {women, s, shoes}.
  * @param {string} s
  * @returns {Set<string>}
  */
 function tokenize(s) {
-  return new Set(String(s || '').toLowerCase().match(/[a-z0-9]+/g) || []);
+  const cleaned = String(s || '').replace(/'s\b/gi, '').replace(/`s\b/gi, '');
+  return new Set(cleaned.toLowerCase().match(/[a-z0-9]+/g) || []);
 }
 
 /**
@@ -95,21 +97,37 @@ const ADD_PRODUCTS_MUTATION = `
   }
 `;
 
+const DEPT_SYNONYMS = {
+  footwear: 'shoes', loafers: 'shoes', heels: 'shoes', sandals: 'shoes',
+  boots: 'shoes', flats: 'shoes', sneakers: 'shoes', pumps: 'shoes',
+  mules: 'shoes', wedges: 'shoes', platforms: 'shoes',
+  apparel: 'clothing', tops: 'clothing', dresses: 'clothing', bottoms: 'clothing',
+  outerwear: 'clothing', coats: 'clothing', jackets: 'clothing',
+  pants: 'bottoms', jeans: 'bottoms', trousers: 'bottoms',
+};
+
 /**
  * Add a product to all matching custom collections, then to the GMC collection
- * if applicable. Soft errors — log and continue.
+ * if set. Soft errors — log and continue.
  *
  * @param {Function} gqlFn - async (query, vars) => { data }
  * @param {string} slug - store slug
  * @param {string} productId - Shopify product GID
  * @param {Object} opts
  * @param {string[]} opts.categoryTokens - e.g. ['women', 'shoes', 'loafers']
- * @param {string} [opts.autoGmcCollection] - collection title to always add when gmcEligible
- * @param {boolean} [opts.gmcEligible] - true when product has a taxonomyGid
+ * @param {string} [opts.autoGmcCollection] - collection title to always add when set
+ * @param {string} [opts.gender] - optional gender hint
  */
 export async function addProductToCollections(gqlFn, slug, productId, opts = {}) {
-  const { categoryTokens = [], autoGmcCollection = '', gmcEligible = false } = opts;
-  const productTokens = new Set(categoryTokens.map((t) => t.toLowerCase()));
+  const { categoryTokens = [], autoGmcCollection = '' } = opts;
+
+  // Build expanded product token set (with synonym expansion)
+  const rawTokens = new Set(categoryTokens.map((t) => t.toLowerCase()));
+  const productTokens = new Set(rawTokens);
+  for (const t of rawTokens) {
+    const syn = DEPT_SYNONYMS[t];
+    if (syn) productTokens.add(syn);
+  }
 
   let collections;
   try {
@@ -121,15 +139,15 @@ export async function addProductToCollections(gqlFn, slug, productId, opts = {})
 
   const toAdd = new Set();
 
-  // Strict token matching
+  // Strict token matching (with possessive-strip tokenizer)
   for (const col of collections) {
     if (strictMatch(col.title, productTokens)) {
       toAdd.add(col.id);
     }
   }
 
-  // GMC collection
-  if (autoGmcCollection && gmcEligible) {
+  // GMC collection — always add when autoGmcCollection is set
+  if (autoGmcCollection) {
     const gmcCol = collections.find(
       (c) => c.title.toLowerCase() === autoGmcCollection.toLowerCase()
         || c.handle === autoGmcCollection.toLowerCase().replace(/\s+/g, '-'),

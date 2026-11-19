@@ -87,6 +87,8 @@ export const CN_KEYWORD_MAP = {
   '漆皮': 'Patent Leather',
   '绒面': 'Suede',
   '磨砂': 'Suede',
+  '绒毛': 'Fleece-Lined',
+  '毛绒': 'Fleece-Lined',
 };
 
 /**
@@ -144,7 +146,53 @@ const EN_COLOUR_CLEANUP = {
   'fluorescent green': 'Lime',
   'lake blue': 'Teal',
   'bean paste': 'Mauve',
+  'plus velvet': 'Fleece-Lined',
+  'velvet': 'Fleece-Lined',
+  'plush': 'Fleece-Lined',
+  'fleece lined': 'Fleece-Lined',
+  'fleece-lined': 'Fleece-Lined',
+  'with fleece': 'Fleece-Lined',
+  'lined': 'Lined',
 };
+
+const EN_COMPOUND_MODIFIER_MAP = {
+  'plus velvet': 'Fleece-Lined',
+  'with velvet': 'Fleece-Lined',
+  'velvet': 'Fleece-Lined',
+  'plush': 'Fleece-Lined',
+  'fleece lined': 'Fleece-Lined',
+  'fleece-lined': 'Fleece-Lined',
+  'with fleece': 'Fleece-Lined',
+  'padded': 'Padded',
+  'quilted': 'Quilted',
+  'lined': 'Lined',
+};
+
+function titleCase(s) {
+  return String(s || '').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Normalize an English colour string that may contain parenthetical modifiers,
+ * e.g. "Bright black (plus velvet)" → "Glossy Black Fleece-Lined"
+ * "Matte black" → "Matte Black"
+ */
+function normalizeEnCompound(name) {
+  let s = String(name || '').trim();
+  // Extract parenthetical modifier
+  const parenMatch = s.match(/^(.+?)\s*\(([^)]+)\)\s*$/);
+  if (parenMatch) {
+    const base = parenMatch[1].trim();
+    const modifier = parenMatch[2].trim().toLowerCase();
+    const mappedMod = EN_COMPOUND_MODIFIER_MAP[modifier];
+    const baseClean = EN_COLOUR_CLEANUP[base.toLowerCase()] || titleCase(base);
+    return mappedMod ? `${baseClean} ${mappedMod}` : `${baseClean} ${titleCase(modifier)}`;
+  }
+  // Plain cleanup
+  const lower = s.toLowerCase();
+  if (EN_COLOUR_CLEANUP[lower]) return EN_COLOUR_CLEANUP[lower];
+  return titleCase(s);
+}
 
 const DE_COLOUR = {
   black: 'Schwarz',
@@ -264,6 +312,11 @@ export function translateVariant(name, lang = 'en', learnedAliases = []) {
       }
       return compound;
     }
+  }
+
+  // English compound normalizer (parenthetical modifiers from 1688 machine translate)
+  if ((lang === 'en' || lang === 'en-GB') && /\(/.test(trimmed)) {
+    return normalizeEnCompound(trimmed);
   }
 
   // English cleanup (applies to en, en-GB)

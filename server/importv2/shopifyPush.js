@@ -14,7 +14,7 @@ import { translateVariant } from './locale.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
-import { detectShoeListing, tryExpandShoeVariants } from './shoeSizes.js';
+import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
@@ -216,12 +216,18 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   // Shoe size expansion: EU/CN → US or UK labels per market
   let extraChartHtml = '';
   if (detectShoeListing(tags)) {
-    const shoeGender = tags.some((t) => /^MEN$/i.test(t)) && !tags.some((t) => /^WOMEN$/i.test(t)) ? 'men' : 'women';
-    const expanded = tryExpandShoeVariants(variants, market, shoeGender);
-    if (expanded) {
-      variants = variants.map((v, i) => ({ ...v, size: expanded[i]?.label ?? v.size }));
+    const hasWomen = tags.some((t) => /^WOMEN$/i.test(t));
+    const hasMen = tags.some((t) => /^MEN$/i.test(t));
+    const shoeGender = hasMen && !hasWomen ? 'men' : hasWomen ? 'women' : null;
+    if (!shoeGender) {
+      // Cannot expand without knowing gender — will be surfaced as a doubt upstream
+      // Still append the women chart as a fallback
+      extraChartHtml = WOMEN_SHOE_SIZE_CHART_HTML;
+    } else {
+      const expandedVariants = expandShoeVariants(variants, market, shoeGender, offerId);
+      if (expandedVariants.length) variants = expandedVariants;
+      extraChartHtml = shoeGender === 'men' ? MEN_SHOE_SIZE_CHART_HTML : WOMEN_SHOE_SIZE_CHART_HTML;
     }
-    extraChartHtml = shoeGender === 'men' ? MEN_SHOE_SIZE_CHART_HTML : WOMEN_SHOE_SIZE_CHART_HTML;
   } else if (isClothingProduct(tags)) {
     // Apply sizeShiftDown1/2 — CN runs small, shift labels up in Western sizing
     const rawSizes = variants.map((v) => v.size);
@@ -770,19 +776,24 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       // Add to matching collections (soft — errors don't fail the push)
       const storeRulesFull = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
       const categoryTokens = [
-        ...(stage1?.category ? stage1.category.split(/[-\s]+/) : []),
+        ...(stage1?.category ? stage1.category.split(/[-\s>]+/) : []),
         ...(stage1?.gender ? [stage1.gender] : []),
         ...(stage1?.department ? [stage1.department] : []),
-        ...(copy.product_type ? copy.product_type.split(/[\s/]+/) : []),
+        ...(copy.product_type ? copy.product_type.split(/[\s/>]+/) : []),
       ].filter(Boolean);
       const gqlForCollections = (q, v) => gqlV2(db, storeRow, q, v, fetchImpl);
-      setTimeout(() => {
-        addProductToCollections(gqlForCollections, job.store_slug, productId, {
+      try {
+        const { added: colAdded } = await addProductToCollections(gqlForCollections, job.store_slug, productId, {
           categoryTokens,
           autoGmcCollection: storeRulesFull.auto_gmc_collection || '',
-          gmcEligible: Boolean(job.suggested_taxonomy_gid),
-        }).catch((err) => console.warn('[collections] error:', err.message));
-      }, 100);
+        });
+        if (colAdded.length > 0) {
+          db.prepare(`UPDATE intake_jobs SET collections_added_json=?, updated_at=? WHERE id=?`)
+            .run(JSON.stringify(colAdded), stamp(), jobId);
+        }
+      } catch (err) {
+        console.warn('[collections] error:', err.message);
+      }
     } else {
       db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
         .run(productId, verifyErrors.join('; '), stamp(), jobId);

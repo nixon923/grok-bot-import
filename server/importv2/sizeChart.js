@@ -76,32 +76,30 @@ export function sizeChartToHtml(chart) {
 }
 
 // Western clothing size order (small → large)
-const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL', '3XL', '4XL', '5XL'];
+export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '2XL', 'XXXL', '3XL', '4XL', '5XL'];
 
 /**
- * Shift a clothing size label up by `steps` in the Western size order.
- * e.g. shiftSizeUp('S', 1) → 'M', shiftSizeUp('M', 2) → 'XXL'
- * Returns the original label unchanged if it's not found in the order.
- * @param {string} label
- * @param {number} steps
- * @returns {string}
+ * Shift a clothing size label DOWN by `steps` (CN runs large vs Western).
+ * M + 1 down = S, L + 2 down = XS, etc.
+ * Returns the original label if not found in the order.
  */
-export function shiftSizeUp(label, steps) {
+export function shiftSizeDown(label, steps) {
   if (!steps || steps <= 0) return label;
   const upper = String(label).toUpperCase().trim();
   const idx = SIZE_ORDER.indexOf(upper);
   if (idx < 0) return label;
-  const newIdx = Math.min(idx + steps, SIZE_ORDER.length - 1);
-  // Preserve original casing style
+  const newIdx = Math.max(idx - steps, 0);
   const shifted = SIZE_ORDER[newIdx];
   return label === upper ? shifted : shifted.toLowerCase();
 }
 
+// Keep shiftSizeUp as an alias to avoid breaking any other callers
+export { shiftSizeDown as shiftSizeUp };
+
 /**
  * Apply sizeShiftDown flags from the plugin payload to a list of variant size labels.
- * sizeShiftDown1 = shift 1 step up (CN S → US M)
- * sizeShiftDown2 = shift 2 steps up (CN S → US L)
- * Note: "shift down" from the CN supplier's perspective means shifting UP in Western sizing.
+ * sizeShiftDown1 = shift 1 step down (CN M → US S)
+ * sizeShiftDown2 = shift 2 steps down (CN L → US S)
  * @param {string[]} sizeLabels
  * @param {{ sizeShiftDown1?: boolean, sizeShiftDown2?: boolean }} payload
  * @returns {string[]}
@@ -109,7 +107,7 @@ export function shiftSizeUp(label, steps) {
 export function applyShiftDown(sizeLabels, payload = {}) {
   const steps = payload.sizeShiftDown2 ? 2 : payload.sizeShiftDown1 ? 1 : 0;
   if (!steps) return sizeLabels;
-  return sizeLabels.map((s) => shiftSizeUp(s, steps));
+  return sizeLabels.map((s) => shiftSizeDown(s, steps));
 }
 
 /**
@@ -122,6 +120,24 @@ export function applyShiftDown(sizeLabels, payload = {}) {
 export function clothingSizeChartDoubt(tags, sizeChartMissing, sizeChart) {
   if (!isClothingProduct(tags)) return null;
   if (sizeChart?.headers?.length && sizeChart?.rows?.length) return null;
-  if (sizeChartMissing) return 'Size chart not found — add measurements manually?';
-  return null;
+  return 'no_size_chart_apparel';
+}
+
+export const GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT = `You are reading a clothing size chart from an image.
+Extract the size chart data and return ONLY valid JSON (no markdown).
+Output: { "headers": ["Size", "Bust (cm)", ...], "rows": [["S", "88", ...], ...] }
+Rules:
+- Translate all column headers to English.
+- Size column values: use Western size labels (XS, S, M, L, XL, XXL, 2XL) if present; otherwise keep as-is.
+- Numeric measurements: strip units, keep numbers only in cells.
+- If no size chart is visible in the image, output: { "not_found": true }`;
+
+export const SIZE_CHART_SHIFT_DOWN1_INSTRUCTION = `The supplier's sizes run one size large vs Western sizing. The size labels in the chart have already been shifted: a label "M" in this chart corresponds to "S" for a Western buyer. Apply this 1-size shift when labelling variants.`;
+
+export const SIZE_CHART_SHIFT_DOWN2_INSTRUCTION = `The supplier's sizes run two sizes large vs Western sizing. The size labels in the chart have already been shifted: a label "L" in this chart corresponds to "S" for a Western buyer. Apply this 2-size shift when labelling variants.`;
+
+export function applySizeChartAdditionalInstructions(shiftDown1, shiftDown2) {
+  if (shiftDown2) return SIZE_CHART_SHIFT_DOWN2_INSTRUCTION;
+  if (shiftDown1) return SIZE_CHART_SHIFT_DOWN1_INSTRUCTION;
+  return '';
 }

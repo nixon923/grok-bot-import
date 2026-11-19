@@ -165,6 +165,9 @@ export function ensureImportV2Schema(db) {
   // --- Additive columns on store_rules ---
   ensureColumn(db, 'store_rules', 'auto_gmc_collection', "TEXT NOT NULL DEFAULT ''");
 
+  // --- Additive columns on intake_jobs (collections tracking) ---
+  ensureColumn(db, 'intake_jobs', 'collections_added_json', "TEXT NOT NULL DEFAULT '[]'");
+
   // --- BOTTOM → BOTTOMS migration (image library paths) ---
   try {
     db.exec(`UPDATE image_library SET path = REPLACE(path, '>BOTTOM', '>BOTTOMS') WHERE path LIKE '%>BOTTOM' AND path NOT LIKE '%>BOTTOMS'`);
@@ -205,8 +208,8 @@ export function seedStoreRules(db) {
       'adler-bay', 'en-GB', 'UK', 'SIZE (UK)', 'Colour',
       '3:4', 0.85, 25, 1, stamp,
     );
-    // Set auto_gmc_collection for adler-house (US store uses GMC)
-    db.prepare(`UPDATE store_rules SET auto_gmc_collection='Google Shopping' WHERE store_slug='adler-house' AND auto_gmc_collection=''`).run();
+    // Set auto_gmc_collection and size_option_label for adler-house (US store)
+    db.prepare(`UPDATE store_rules SET auto_gmc_collection='GMC', size_option_label='SIZE (US)' WHERE store_slug='adler-house'`).run();
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
