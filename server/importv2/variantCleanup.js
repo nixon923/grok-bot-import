@@ -1,0 +1,206 @@
+/**
+ * Import v2 — Smart variant cleanup (§3 round 2).
+ * Title-cases English colours, replaces supplier codes with Gemini colour,
+ * normalises near-duplicates, strips Chinese/emoji/promo, checks size sanity.
+ */
+
+import { translateVariant } from './locale.js';
+
+// ---------------------------------------------------------------------------
+// §3.1 — Colour cleanup
+// ---------------------------------------------------------------------------
+
+/** Supplier code patterns. */
+const SUPPLIER_CODE_RE = /^(Color|Colour)\s*\d+$|^A款$|^A-style$|^Style\s*\d+$|^#\d+$|^款式[一二三四五六七八九十]+$/i;
+
+/** Chinese characters or partial Chinese. */
+const HAS_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
+
+/** Emoji regex (most common ranges + variation selectors). */
+const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}\u{E0020}-\u{E007F}]/gu;
+
+/** Promo/stock words to strip. */
+const PROMO_WORDS_RE = /\b(free shipping|hot|new|sale|限时|包邮|爆款|热销|新款|特价|清仓)\b/gi;
+
+/** Long digit sequences or SKU-like tokens. */
+const STOCK_CODE_RE = /\b[A-Z0-9]{6,}\b|\b\d{5,}\b/gi;
+
+/** Fleece/lining modifiers to normalize. */
+const FLEECE_RE = /加绒|plus velvet|velvet[- ]?lined|fleece[- ]?lined|plush|厚绒|薄绒/gi;
+
+/**
+ * Clean up a single colour option name.
+ * @param {string} raw
+ * @param {Object} [opts]
+ * @param {string} [opts.geminiColour] - colour name from Gemini vision for this option's SKU photo
+ * @param {Object[]} [opts.doubts] - push Doubt objects here
+ * @returns {string} cleaned colour name
+ */
+export function cleanColourName(raw, opts = {}) {
+  const { geminiColour, doubts } = opts;
+  let name = String(raw || '').trim();
+
+  // If it's a supplier code, replace with Gemini colour if available
+  if (SUPPLIER_CODE_RE.test(name) || /^[A-Z]款$/.test(name)) {
+    if (geminiColour) {
+      return geminiColour;
+    }
+    if (doubts) {
+      doubts.push({ code: 'variant_name_unclear', message: `Colour option "${name}" is a supplier code`, raw: name });
+    }
+    return name; // keep as-is, Doubt raised
+  }
+
+  // Normalize fleece/lining modifiers
+  const hasFleece = FLEECE_RE.test(name);
+  name = name.replace(FLEECE_RE, '').trim();
+
+  // Strip promo words
+  name = name.replace(PROMO_WORDS_RE, '').trim();
+
+  // Strip stock codes
+  name = name.replace(STOCK_CODE_RE, '').trim();
+
+  // Strip emoji
+  name = name.replace(EMOJI_RE, '').trim();
+
+  // Translate Chinese to English (translateVariant does this + Title Case)
+  if (HAS_CJK_RE.test(name)) {
+    name = translateVariant(name, 'en');
+  }
+
+  // Strip leftover Chinese after translation
+  name = name.replace(/[\u4e00-\u9fff\u3400-\u4dbf]+/g, '').trim();
+
+  // If nothing meaningful remains after stripping, use Gemini colour or raise Doubt
+  if (!name || name.length < 2) {
+    if (geminiColour) return geminiColour;
+    if (doubts) {
+      doubts.push({ code: 'variant_name_unclear', message: `Colour option "${raw}" has no meaningful name`, raw });
+    }
+    return String(raw).trim();
+  }
+
+  // Title Case
+  name = titleCase(name);
+
+  // Re-add fleece-lined modifier
+  if (hasFleece) {
+    name = `${name} Fleece-Lined`;
+  }
+
+  return name;
+}
+
+function titleCase(s) {
+  return s.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Clean up all colour option names for a product.
+ * Dedupes case-insensitive, normalises near-duplicates.
+ * @param {string[]} rawColours
+ * @param {Object} [opts]
+ * @param {{ [rawColour: string]: string }} [opts.geminiColourMap] - raw → Gemini colour
+ * @returns {{ cleaned: string[], renames: Map<string, string>, doubts: Object[] }}
+ */
+export function cleanColourOptions(rawColours, opts = {}) {
+  const { geminiColourMap = {} } = opts;
+  const doubts = [];
+  const renames = new Map();
+  const seen = new Map(); // lowercase → canonical
+  const cleaned = [];
+
+  for (const raw of rawColours) {
+    const geminiColour = geminiColourMap[raw] || null;
+    let name = cleanColourName(raw, { geminiColour, doubts });
+
+    // Dedupe: "Black" and "BLACK" → keep the first
+    const key = name.toLowerCase();
+    if (seen.has(key)) {
+      name = seen.get(key);
+    } else {
+      seen.set(key, name);
+    }
+
+    // Handle near-duplicates like "Black" and "Black (thin)"
+    // "Black" and "Black Lightweight" are distinct — keep both
+    // But "Black" and "black " are the same
+    if (!cleaned.includes(name)) {
+      cleaned.push(name);
+    }
+
+    if (name !== raw) {
+      renames.set(raw, name);
+    }
+  }
+
+  return { cleaned, renames, doubts };
+}
+
+// ---------------------------------------------------------------------------
+// §3.2 — Size sanity
+// ---------------------------------------------------------------------------
+
+/**
+ * Check size options for sanity issues.
+ * Returns an array of Doubt-like objects.
+ * @param {string[]} sizes - size option values
+ * @param {Object} [opts]
+ * @param {string[]} [opts.sizeChartSizes] - sizes from the original chart
+ * @param {string} [opts.gender] - women/men/unisex
+ * @returns {Object[]} doubts
+ */
+export function checkSizeSanity(sizes, opts = {}) {
+  const { sizeChartSizes = [], gender } = opts;
+  const doubts = [];
+  if (!sizes.length) return doubts;
+
+  // Extract numeric sizes
+  const numericSizes = sizes.map((s) => Number(s)).filter((n) => !isNaN(n) && n > 0);
+
+  // Check if shoe sizes are in the original chart
+  if (sizeChartSizes.length && numericSizes.length) {
+    const chartNums = new Set(sizeChartSizes.map((s) => Number(s)).filter((n) => !isNaN(n)));
+    for (const n of numericSizes) {
+      if (chartNums.size > 0 && !chartNums.has(n)) {
+        doubts.push({ code: 'size_sanity', message: `Size ${n} is not in the original chart` });
+      }
+    }
+  }
+
+  // Check for gaps in consecutive runs (shoe sizes)
+  if (numericSizes.length >= 3) {
+    const sorted = [...numericSizes].sort((a, b) => a - b);
+    const step = sorted[1] - sorted[0];
+    if (step === 1 || step === 0.5) {
+      for (let i = 1; i < sorted.length; i++) {
+        const gap = sorted[i] - sorted[i - 1];
+        if (gap > step && gap <= step * 2) {
+          doubts.push({ code: 'size_sanity', message: `Gap in size run: ${sorted[i - 1]} → ${sorted[i]} (expected step ${step})` });
+        }
+      }
+    }
+  }
+
+  // Check for mixed men's and women's sizing
+  if (numericSizes.length && !gender) {
+    const hasSmall = numericSizes.some((n) => n >= 34 && n <= 39);
+    const hasLarge = numericSizes.some((n) => n >= 40 && n <= 48);
+    if (hasSmall && hasLarge) {
+      doubts.push({ code: 'size_sanity', message: 'Sizes span both typical women\'s (34-39) and men\'s (40-48) ranges — mixed listing?' });
+    }
+  }
+
+  // Check for mixed label types (S/M/L plus numeric)
+  const hasLetterSizes = sizes.some((s) => /^(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL|4XL|5XL|ONE SIZE)$/i.test(s.trim()));
+  const hasNumericSizes = numericSizes.length > 0;
+  if (hasLetterSizes && hasNumericSizes && !sizeChartSizes.length) {
+    doubts.push({ code: 'size_sanity', message: 'Mixed letter (S/M/L) and numeric sizes with no chart to reconcile them' });
+  }
+
+  return doubts;
+}
+
+// Test exports
+export const _test = { cleanColourName, cleanColourOptions, checkSizeSanity, SUPPLIER_CODE_RE, FLEECE_RE };

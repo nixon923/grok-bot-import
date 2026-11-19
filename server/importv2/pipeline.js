@@ -435,6 +435,34 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
+  // §3: Smart variant cleanup — clean colours, check size sanity
+  let variantCleanupDoubts = [];
+  try {
+    const { cleanColourOptions, checkSizeSanity } = await import('./variantCleanup.js');
+    const { deriveColourOptions } = await import('./imagePipeline2.js');
+    const rawColours = deriveColourOptions(payload);
+    if (rawColours.length) {
+      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours);
+      variantCleanupDoubts.push(...colourDoubts);
+      if (renames.size) {
+        payload._colourRenames = Object.fromEntries(renames);
+        payload._cleanedColours = cleaned;
+      }
+    }
+    // Size sanity
+    const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    if (sizeOpt) {
+      const sizes = (sizeOpt.values || []).map((v) => v.name || v.value || '');
+      const sizeDoubts = checkSizeSanity(sizes, {
+        sizeChartSizes: stage1?.size_chart?.sizes || [],
+        gender: stage1?.gender,
+      });
+      variantCleanupDoubts.push(...sizeDoubts);
+    }
+  } catch (err) {
+    console.warn(`[pipeline] variant cleanup failed: ${err.message}`);
+  }
+
   // Image pipeline (§1-11): collect, filter, vision, crop, colour-map, order
   let imageResult = options.imageResult || null;
   if (!imageResult && !useMock) {
@@ -515,6 +543,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'hard', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
+    ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
   ];
 
   // Assign lane
