@@ -424,10 +424,22 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         newToken = newUrl.replace('/m/', '');
       }
 
-      // Update job payload: prepend new image to gallery, keep existing order
+      // Replace image in place (same slot), delete old file
       const gallery = payload.images?.gallery || [];
       const newEntry = { id: newToken, url: newUrl };
-      const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
+      const slotIndex = typeof req.body?.slot === 'number' ? req.body.slot : 0;
+      const updatedGallery = [...gallery];
+      if (slotIndex >= 0 && slotIndex < updatedGallery.length) {
+        const old = updatedGallery[slotIndex];
+        updatedGallery[slotIndex] = newEntry;
+        // Delete old file if it exists
+        if (old?.id) {
+          const oldPath = `${mediaDir(resolvedDataDir)}/${old.id}.jpg`;
+          try { fs.unlinkSync(oldPath); } catch { /* ok */ }
+        }
+      } else {
+        updatedGallery.unshift(newEntry);
+      }
       const updatedPayload = {
         ...payload,
         images: { ...(payload.images || {}), gallery: updatedGallery },

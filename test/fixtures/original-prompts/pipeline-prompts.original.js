@@ -1,6 +1,6 @@
 /**
- * Verbatim copy of the original Product-Import-Employee-v2 pipeline prompts.
- * Source: Product-Import-Employee-v2/server/prompts/pipeline-prompts.js
+ * Verbatim copy of the original pipeline prompts from the upstream repo.
+ * Source: upstream server/prompts/pipeline-prompts.js
  * The `export … from './listingManager.js'` re-export line is stripped so this loads standalone.
  *
  * sha256 of each constant (computed at fixture creation time):

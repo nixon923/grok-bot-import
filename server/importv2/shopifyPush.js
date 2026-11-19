@@ -18,8 +18,9 @@ import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
+import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 
-const API_VERSION = '2025-01';
+const API_VERSION = SHOPIFY_API_VERSION;
 
 // Per-store promise queues for sequential push (different stores run in parallel)
 const _storeQueues = new Map();
@@ -353,7 +354,7 @@ const SET_MUTATION = `
         id handle
         variants(first: 50) { nodes { id sku } }
       }
-      productSetUserErrors { field message code }
+      userErrors { field message code }
     }
   }
 `;
@@ -792,7 +793,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       input: productSetInput,
     }, fetchImpl);
 
-    const setErrors = setData?.productSet?.productSetUserErrors || [];
+    const setErrors = setData?.productSet?.userErrors || [];
     if (setErrors.length) {
       throw new Error(`productSet errors: ${setErrors.map((e) => `${e.field}: ${e.message}`).join('; ')}`);
     }
