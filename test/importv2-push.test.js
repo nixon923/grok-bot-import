@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { _test as pushTest } from '../server/importv2/shopifyPush.js';
 import { _test as pipelineTest } from '../server/importv2/pipeline.js';
 import { translateVariant } from '../server/importv2/locale.js';
-import { quoteFromCogs } from '../server/pricing.js';
+import { quoteFromCogs, quoteFromCogsV2 } from '../server/pricing.js';
 import { landedFromSupplier } from '../server/charmPricing.js';
 
 const { parseVariants, buildProductSetInput, collectSupplierImageUrls } = pushTest;
@@ -257,7 +257,7 @@ describe('real 1688 shoe shape (733419122555)', () => {
     const { variantInputs } = buildProductSetInput(realShoePayload({ fleecePrice: '129.00' }), {}, copy, '733419122555', 'Color', 'Size', usStore);
     const plain = variantInputs.find((v) => v.optionValues[0].name === 'Glossy Black');
     const fleece = variantInputs.find((v) => v.optionValues[0].name === 'Glossy Black Fleece-Lined');
-    const exp = (cny) => String(quoteFromCogs(landedFromSupplier(cny, usStore, { domesticCny: 6, weightG: 1200 }), usStore).price);
+    const exp = (cny) => String(quoteFromCogsV2(landedFromSupplier(cny, usStore, { domesticCny: 6, weightG: 1200 }), usStore).price);
     assert.equal(plain.price, exp(109));
     assert.equal(fleece.price, exp(129));
     assert.ok(Number(fleece.price) > Number(plain.price));

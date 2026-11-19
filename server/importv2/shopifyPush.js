@@ -11,9 +11,13 @@ import fs from 'node:fs';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import { translateVariant } from './locale.js';
-import { quoteFromCogs, landedCogs } from '../pricing.js';
-import { landedFromSupplier } from '../charmPricing.js';
+import { quoteFromCogsV2 } from '../pricing.js';
+import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
+import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
+import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSizeChartHtml.js';
+import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
+import { addProductToCollections } from './shopifyCollections.js';
 
 const API_VERSION = '2025-01';
 
@@ -205,7 +209,34 @@ function collectSupplierImageUrls(payload) {
  */
 function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, store, opts = {}) {
   const lang = store?._lang || 'en';
-  const variants = parseVariants(payload, stage1, lang);
+  const market = String(store?.market || 'US').toUpperCase();
+  const tags = payload?.tags || stage1?.tags || [];
+  let variants = parseVariants(payload, stage1, lang);
+
+  // Shoe size expansion: EU/CN → US or UK labels per market
+  let extraChartHtml = '';
+  if (detectShoeListing(tags)) {
+    const hasWomen = tags.some((t) => /^WOMEN$/i.test(t));
+    const hasMen = tags.some((t) => /^MEN$/i.test(t));
+    const shoeGender = hasMen && !hasWomen ? 'men' : hasWomen ? 'women' : null;
+    if (!shoeGender) {
+      // Cannot expand without knowing gender — will be surfaced as a doubt upstream
+      // Still append the women chart as a fallback
+      extraChartHtml = WOMEN_SHOE_SIZE_CHART_HTML;
+    } else {
+      const expandedVariants = expandShoeVariants(variants, market, shoeGender, offerId);
+      if (expandedVariants.length) variants = expandedVariants;
+      extraChartHtml = shoeGender === 'men' ? MEN_SHOE_SIZE_CHART_HTML : WOMEN_SHOE_SIZE_CHART_HTML;
+    }
+  } else if (isClothingProduct(tags)) {
+    // Apply sizeShiftDown1/2 — CN runs small, shift labels up in Western sizing
+    const rawSizes = variants.map((v) => v.size);
+    const shifted = applyShiftDown(rawSizes, payload);
+    variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
+    // Append AI-extracted size chart if available
+    const aiChart = sizeChartToHtml(stage1?.size_chart);
+    if (aiChart) extraChartHtml = aiChart;
+  }
 
   const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
   const sizeValues = [...new Set(variants.map((v) => v.size).filter(Boolean))];
@@ -227,10 +258,12 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const costCny = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0);
   const domesticCny = Number(payload.domesticShippingRMB || 0);
   const baseWeightG = Number(payload.weightG || payload.weight_g || 0) || (variants.find((v) => v.weightG > 0)?.weightG || 0);
+  const route = detectShippingRoute(payload.tags || []);
   let basePrice = null;
+  let baseLanded = 0;
   if (costCny > 0 && store) {
-    const landed = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined });
-    const quote = quoteFromCogs(landed, store);
+    baseLanded = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined, route });
+    const quote = quoteFromCogsV2(baseLanded, store);
     if (quote.price) basePrice = String(quote.price);
   }
   if (!basePrice && copy.price) basePrice = String(copy.price);
@@ -241,9 +274,10 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const sku = v.sku_id ? `${offerId}-${v.sku_id}` : `${offerId}-${i + 1}`;
         // Per-SKU pricing: if variant has its own cost, price from that.
         let price = basePrice;
+        let vLandedCost = baseLanded;
         if (v.costCny > 0 && store) {
-          const vLanded = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined });
-          const vQuote = quoteFromCogs(vLanded, store);
+          vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
+          const vQuote = quoteFromCogsV2(vLandedCost, store);
           if (vQuote.price) price = String(vQuote.price);
         } else if (v.price != null) {
           price = String(v.price);
@@ -258,9 +292,16 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const file = opts.withFiles && v.imageUrl && isRealUrl(v.imageUrl)
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
-        return { price: price || basePrice, sku, ...(optionValues.length ? { optionValues } : {}), ...(file ? { file } : {}) };
+        const inventoryItem = vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : undefined;
+        return {
+          price: price || basePrice,
+          sku,
+          ...(optionValues.length ? { optionValues } : {}),
+          ...(file ? { file } : {}),
+          ...(inventoryItem ? { inventoryItem } : {}),
+        };
       })
-    : [{ price: basePrice, sku: `${offerId}-1` }];
+    : [{ price: basePrice, sku: `${offerId}-1`, ...(baseLanded > 0 ? { inventoryItem: { cost: baseLanded.toFixed(2) } } : {}) }];
 
   const metafields = [
     { namespace: 'moar', key: 'offer_id', value: offerId, type: 'single_line_text_field' },
@@ -270,9 +311,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     metafields.push({ namespace: 'moar', key: 'supplier_url', value: supplierUrl, type: 'url' });
   }
 
+  const descriptionHtml = (copy.description_html || '') + (extraChartHtml ? `\n${extraChartHtml}` : '');
+
   const input = {
     title: copy.title || stage1?.keyword_phrase || 'Product',
-    descriptionHtml: copy.description_html || '',
+    descriptionHtml,
     status: 'DRAFT',
     // Vendor = the store's own name (the invented brand stays in the title).
     vendor: store?.name || copy.brand_name || '',
@@ -728,6 +771,28 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       // Delete local media only after a verified push
       if (mediaTokensToDelete.length > 0) {
         deleteMediaTokens(dataDir, mediaTokensToDelete);
+      }
+
+      // Add to matching collections (soft — errors don't fail the push)
+      const storeRulesFull = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+      const categoryTokens = [
+        ...(stage1?.category ? stage1.category.split(/[-\s>]+/) : []),
+        ...(stage1?.gender ? [stage1.gender] : []),
+        ...(stage1?.department ? [stage1.department] : []),
+        ...(copy.product_type ? copy.product_type.split(/[\s/>]+/) : []),
+      ].filter(Boolean);
+      const gqlForCollections = (q, v) => gqlV2(db, storeRow, q, v, fetchImpl);
+      try {
+        const { added: colAdded } = await addProductToCollections(gqlForCollections, job.store_slug, productId, {
+          categoryTokens,
+          autoGmcCollection: storeRulesFull.auto_gmc_collection || '',
+        });
+        if (colAdded.length > 0) {
+          db.prepare(`UPDATE intake_jobs SET collections_added_json=?, updated_at=? WHERE id=?`)
+            .run(JSON.stringify(colAdded), stamp(), jobId);
+        }
+      } catch (err) {
+        console.warn('[collections] error:', err.message);
       }
     } else {
       db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)

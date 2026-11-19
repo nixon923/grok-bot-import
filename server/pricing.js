@@ -5,6 +5,7 @@ import {
   snapUpToCharmPrice,
   landedFromSupplier,
   SUGGESTION_SHIPPING,
+  detectShippingRoute,
 } from './charmPricing.js';
 import { compareForTier } from './compareTiers.js';
 
@@ -148,7 +149,7 @@ export function charmPrice(price, ending) {
 
 // Suggested price for Finds and AI Picks. Does not call priceFor.
 export function quoteOffer(costCny, store = {}, now = new Date(), extra = {}) {
-  const landed = landedFromSupplier(costCny, store);
+  const landed = landedFromSupplier(costCny, store, { route: 'clothing' });
   return quoteFromCogs(landed, store, now, extra);
 }
 
@@ -189,6 +190,53 @@ export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
     actual_cogs_pct: Math.round(cogsPctOfGrossOrder(price, landed) * 10) / 10,
     launch: active.launch,
     shipping_suggestion: SUGGESTION_SHIPPING,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// §8 — Import v2 pricing (34% rule, shipping=0, per-variant)
+// ---------------------------------------------------------------------------
+
+/**
+ * Price from landed cost using the v2 rule: price = smallest charm ≥ landed / 0.34.
+ * COGS% = landed / price (stores have free shipping).
+ * Floor: $29.99 when landed < $12.
+ * Respects store-level COGS overrides and launch overrides.
+ */
+export function quoteFromCogsV2(landed, store = {}, now = new Date()) {
+  const cogs = Number(landed);
+  if (!(cogs > 0)) return { cogs: 0, price: null, actual_cogs_pct: null };
+
+  // Only override default 34% when a launch or explicit store target is set.
+  // activeCogsPct() derives a value from marginPct even when nothing is set,
+  // so we check the explicit keys directly.
+  const explicitPct = explicitCogsTarget(store);
+  const launchActive = activeCogsPct(store, now);
+  const launchPct = launchActive.launch ? launchActive.pct : null;
+  const launch = launchActive.launch;
+  const targetPct = launchPct || explicitPct || 34;
+
+  let price;
+  if (cogs < 12 && !launchPct && !explicitPct) {
+    price = 29.99;
+  } else {
+    price = snapUpToCharmPrice(cogs / (targetPct / 100));
+  }
+
+  if (store.price_floor && price < Number(store.price_floor)) {
+    price = snapUpToCharmPrice(Number(store.price_floor));
+  }
+
+  const actual_cogs_pct = price > 0 ? Math.round((cogs / price) * 1000) / 10 : null;
+
+  return {
+    cogs,
+    price,
+    compare_at: null,
+    cogs_pct: actual_cogs_pct,
+    actual_cogs_pct,
+    launch: !!launch,
+    shipping_suggestion: 0,
   };
 }
 

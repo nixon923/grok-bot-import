@@ -1,3 +1,4 @@
+import { detectShoeListing } from './shoeSizes.js';
 /**
  * Import v2 — Unified pipeline.
  *
@@ -434,6 +435,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...imageFlags,
     ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
     ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
   ];
 
@@ -596,3 +598,9 @@ export function laneCountsV2(db, store) {
 
 // Test-only exports
 export const _test = { isFootwearOrBags, isApparelCategory };
+
+function shoeGenderUnknown(payload, stage1) {
+  const tags = (payload?.tags || stage1?.tags || []).map((t) => String(t).toUpperCase());
+  if (!detectShoeListing(tags)) return false;
+  return !tags.includes('WOMEN') && !tags.includes('MEN');
+}
