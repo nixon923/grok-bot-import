@@ -82,6 +82,20 @@ test('BRANDR plugin routes: token auth, stores, scenes, multi-store import', asy
     const group = db.prepare('SELECT source FROM import_groups WHERE id = ?').get(ok.data.group_id);
     assert.equal(group.source, 'plugin');
 
+    // import-check: the imported product should be found
+    const check = await call(`${base}/plugin/v1/import-check?storeId=${slug}&offerId=7001234567`, { token: minted.token });
+    assert.equal(check.status, 200);
+    assert.equal(check.data.imported, false); // it's queued, not yet processed
+    assert.ok('status' in check.data);
+
+    // import-check: unknown offer → not imported
+    const checkNone = await call(`${base}/plugin/v1/import-check?storeId=${slug}&offerId=9999999999`, { token: minted.token });
+    assert.equal(checkNone.status, 200);
+    assert.equal(checkNone.data.imported, false);
+
+    // import-check: no auth → 401
+    assert.equal((await call(`${base}/plugin/v1/import-check?storeId=${slug}&offerId=7001234567`)).status, 401);
+
     revokePluginToken(db, minted.id);
     assert.equal((await call(`${base}/plugin/v1/ping`, { token: minted.token })).status, 401);
     await new Promise((r) => setTimeout(r, 50));

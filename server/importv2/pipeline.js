@@ -10,6 +10,7 @@ import { detectShoeListing } from './shoeSizes.js';
 import { randomBytes } from 'node:crypto';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
 import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model } from './copyV2.js';
+import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
@@ -74,9 +75,13 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
   }
   const sizeChart = scraped.size_chart
     || (sizeChartUrl ? { image_url: sizeChartUrl } : null);
+  // Hero thumbnail for queue/background UI (first gallery image)
+  const heroUrl = images.find((i) => i.type === 'gallery')?.url || images[0]?.url || null;
+
   return {
     ...scraped,
     images,
+    thumbnail_url: heroUrl,
     settings: settings || {},
     tags: Array.isArray(tags) ? tags : (Array.isArray(scraped.tags) ? scraped.tags : []),
     note: note || scraped.note || '',
@@ -399,12 +404,42 @@ export async function processV2Job(db, jobId, options = {}) {
       const variantColours = [...new Set(variants.map((v) => v.color).filter(Boolean))];
       const variantSizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
       const gender = brandGender === 'women' ? 'women' : brandGender === 'men' ? 'men' : null;
+      const evidence = (stage1?.features || []).map((f) => f.name);
 
-      let chosenSeo = seoResult.seo_title;
-      let validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
+      const lintOpts = { gender, brandName, variantColours, variantSizes, evidence, storeName: store?.name };
 
-      // Retry once on failure
-      if (!validation.valid) {
+      // Lint all candidates — take recommended if it passes, else best passing one
+      const candidates = seoResult.candidates || [];
+      const recommended = candidates.find((c) => c?.id === seoResult._recommended_id) || candidates[0];
+      let chosenSeo = null;
+      let chosenLint = null;
+
+      // Check recommended first
+      if (recommended?.seo_title) {
+        const lint = lintSeoTitle(recommended.seo_title, lintOpts);
+        if (lint.valid) {
+          chosenSeo = recommended.seo_title;
+          chosenLint = lint;
+        }
+      }
+
+      // If recommended didn't pass, find best passing candidate
+      if (!chosenSeo) {
+        for (const c of candidates) {
+          if (!c?.seo_title) continue;
+          const lint = lintSeoTitle(c.seo_title, lintOpts);
+          if (lint.valid) {
+            chosenSeo = c.seo_title;
+            chosenLint = lint;
+            break;
+          }
+        }
+      }
+
+      // If none pass, retry once with failed rules as a note
+      if (!chosenSeo) {
+        const failedRules = lintSeoTitle(seoResult.seo_title || '', lintOpts).rules.filter((r) => !r.pass);
+        const failedNote = failedRules.map((r) => `${r.rule}: ${r.detail}`).join('; ');
         try {
           const retry = await runSeoTitle({
             stage1, payload, productType,
@@ -414,19 +449,24 @@ export async function processV2Job(db, jobId, options = {}) {
             vertex: options.vertex,
             geminiPool: options.geminiPool,
             copyPrompts: copyPrompts || {},
+            failedNote,
           });
-          chosenSeo = retry.seo_title;
-          validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
           seoResult.tokens_used += retry.tokens_used;
-        } catch { /* keep first attempt */ }
+          const retryCandidates = retry.candidates || [];
+          for (const c of retryCandidates) {
+            if (!c?.seo_title) continue;
+            const lint = lintSeoTitle(c.seo_title, lintOpts);
+            if (lint.valid) { chosenSeo = c.seo_title; chosenLint = lint; break; }
+          }
+        } catch { /* keep best from first attempt */ }
       }
 
-      if (validation.valid) {
+      if (chosenSeo) {
         copyResult.seo_title = chosenSeo;
       } else {
-        // Fall back to listing SEO title
+        // Fall back to listing SEO title, raise hard Doubt
         copyResult.seo_title = copyResult.seo_titles?.[copyResult.seo_best_index] || copyResult.seo_title;
-        copyResult.seo_validation_failed = validation.reason;
+        copyResult.seo_lint_failed = true;
       }
 
       copyResult.tokens_used = (copyResult.tokens_used || 0) + (seoResult.tokens_used || 0);
@@ -544,6 +584,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
     ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
+    ...(copyResult?.seo_lint_failed ? [{ type: 'hard', code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
   ];
 
   // Assign lane

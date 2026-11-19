@@ -259,24 +259,36 @@
 
   async function checkKnownImportStatus(storeId, fields = {}) {
     const spuCode = fields.spuCode || spuCodeFromPageUrl(fields.url || window.location.href);
-    if (!spuCode) return { imported: false };
+    const offerId = fields.offerId || spuCode;
+    if (!spuCode && !offerId) return { imported: false };
 
     const resolvedStoreId = storeId || 'adler-house';
-    const cacheKey = `${resolvedStoreId}:${spuCode}`;
+    const cacheKey = `${resolvedStoreId}:${spuCode || offerId}`;
     if (importCheckCache.has(cacheKey)) {
       return importCheckCache.get(cacheKey);
     }
 
     try {
-      const params = new URLSearchParams({ storeId: resolvedStoreId, spuCode });
-      const res = await globalThis.BrandrApi.localFetch(`${IMPORT_CHECK_API}?${params.toString()}`, {
-        method: 'GET',
-        timeoutMs: 5000
-      });
-      if (!res.ok) return { imported: false };
-      const data = await res.json();
+      const mode = await globalThis.BrandrApi.getMode();
+      let data;
+      if (mode === 'hub') {
+        const params = new URLSearchParams({ storeId: resolvedStoreId });
+        if (offerId) params.set('offerId', offerId);
+        if (spuCode) params.set('spuCode', spuCode);
+        const res = await globalThis.BrandrApi.hubFetch(`/plugin/v1/import-check?${params.toString()}`);
+        if (!res.ok) return { imported: false };
+        data = res.data || res;
+      } else {
+        const params = new URLSearchParams({ storeId: resolvedStoreId, spuCode: spuCode || offerId });
+        const res = await globalThis.BrandrApi.localFetch(`${IMPORT_CHECK_API}?${params.toString()}`, {
+          method: 'GET',
+          timeoutMs: 5000
+        });
+        if (!res.ok) return { imported: false };
+        data = await res.json();
+      }
       const result = data?.imported
-        ? { imported: true, listingId: data.listingId, status: data.status }
+        ? { imported: true, listingId: data.listingId || data.shopifyProductId, status: data.status }
         : { imported: false };
       importCheckCache.set(cacheKey, result);
       return result;

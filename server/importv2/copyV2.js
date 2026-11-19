@@ -587,7 +587,7 @@ export function parseListingResult(text, brandName, toneStats = {}) {
  */
 export async function runSeoTitle({
   stage1, payload, store, storeRules, brandName, productType,
-  listingResult, vertex, geminiPool, copyPrompts,
+  listingResult, vertex, geminiPool, copyPrompts, failedNote,
 }) {
   const seo = copyPromptPair(copyPrompts, 'seo');
   const lang = storeRules?.language || store?.language || 'en';
@@ -622,7 +622,10 @@ export async function runSeoTitle({
   };
 
   const systemText = fillTemplate(seo.system, vars);
-  const userText = fillTemplate(seo.user, vars);
+  let userText = fillTemplate(seo.user, vars);
+  if (failedNote) {
+    userText += `\n\nPrevious attempt failed these lint rules — please fix: ${failedNote}`;
+  }
 
   const data = await callV2Model({
     vertex, geminiPool,
@@ -638,6 +641,7 @@ export async function runSeoTitle({
   return {
     seo_title: clip(String(picked.seo_title || ''), 150),
     candidates,
+    _recommended_id: json.recommended_candidate_id,
     tokens_used: tokensFrom(data),
   };
 }
