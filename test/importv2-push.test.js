@@ -178,3 +178,100 @@ describe('Import v2 push fixes', () => {
     );
   });
 });
+
+// ── Real-shape regression: offer 733419122555 (fleece variants, bracketed names) ──
+
+function realShoePayload({ fleecePrice = '109.00' } = {}) {
+  const optionValues = ['亮面黑', '哑光黑', '亮面黑加绒', '哑光黑加绒'];
+  const comboColours = ['亮面黑', '哑光黑', '亮面黑（加绒）', '哑光黑（加绒）'];
+  const sizes = ['35', '36', '37', '38', '39', '40'];
+  const variantCombinations = [];
+  const variantPricesStock = {};
+  let sku = 5247783103976;
+  comboColours.forEach((c) => {
+    for (const s of sizes) {
+      const label = `${c} / ${s}`;
+      const price = c.includes('加绒') ? fleecePrice : '109.00';
+      variantCombinations.push({ label, optionValues: [c, s], skuId: String(sku++), price, inventory: 400, weight: 1200 });
+      variantPricesStock[label] = { price: null, stock: 400 };
+    }
+  });
+  return {
+    spuCode: '733419122555',
+    url: 'https://detail.1688.com/offer/733419122555.html',
+    unitPriceRMB: 109,
+    domesticShippingRMB: 6,
+    images: ['https://cbu01.alicdn.com/main1.jpg', 'https://cbu01.alicdn.com/main2.jpg'],
+    shopifyOptions: [
+      { name: '颜色', values: optionValues.map((v, i) => ({ id: `0-${i}-${v}`, value: v, imageUrl: `https://cbu01.alicdn.com/colour${i}.jpg` })) },
+      { name: '尺码', values: sizes.map((v) => ({ value: v })) },
+    ],
+    variantCombinations,
+    variantPricesStock,
+  };
+}
+
+const usStore = { name: 'Adler House', market: 'US', currency: 'USD', cny_per_currency: 7.2, _lang: 'en' };
+const copy = { title: 'Blake Holloway: The Regent Loafer', seo_title: 'Women Loafers', description_html: '<p>x</p>', brand_name: 'Blake Holloway' };
+const CJK = /[\u3400-\u9fff\uff08\uff09]/;
+
+describe('real 1688 shoe shape (733419122555)', () => {
+  it('translates compound/bracketed colours; no variant name contains Chinese', () => {
+    const { input, variantInputs } = buildProductSetInput(realShoePayload(), {}, copy, '733419122555', 'Color', 'Size', usStore, { withFiles: true });
+    assert.equal(variantInputs.length, 24);
+    const colours = input.productOptions[0].values.map((v) => v.name);
+    assert.deepEqual(colours, ['Glossy Black', 'Matte Black', 'Glossy Black Fleece-Lined', 'Matte Black Fleece-Lined']);
+    for (const v of variantInputs) {
+      for (const ov of v.optionValues) assert.ok(!CJK.test(ov.name), `Chinese left in variant name: ${ov.name}`);
+    }
+  });
+
+  it('translateVariant handles brackets and joined forms the same way', () => {
+    assert.equal(translateVariant('亮面黑（加绒）'), 'Glossy Black Fleece-Lined');
+    assert.equal(translateVariant('哑光黑加绒'), 'Matte Black Fleece-Lined');
+    assert.equal(translateVariant('黑色(加绒)'), 'Black Fleece-Lined');
+    // Unknown pieces are left untouched rather than half-translated
+    assert.equal(translateVariant('星空蓝'), '星空蓝');
+  });
+
+  it('links each colour photo to its variants and includes it in product files', () => {
+    const { input, variantInputs } = buildProductSetInput(realShoePayload(), {}, copy, '733419122555', 'Color', 'Size', usStore, { withFiles: true });
+    const files = input.files.map((f) => f.originalSource);
+    assert.ok(files.includes('https://cbu01.alicdn.com/main1.jpg'));
+    for (const v of variantInputs) {
+      assert.ok(v.file, `variant ${v.sku} has no image`);
+      assert.ok(files.includes(v.file.originalSource));
+    }
+    const fleece = variantInputs.find((v) => v.optionValues[0].name === 'Glossy Black Fleece-Lined');
+    assert.equal(fleece.file.originalSource, 'https://cbu01.alicdn.com/colour2.jpg');
+    assert.equal(new Set(files).size, files.length, 'files deduped');
+  });
+
+  it('no files / variant images unless withFiles (fix path never replaces media)', () => {
+    const { input, variantInputs } = buildProductSetInput(realShoePayload(), {}, copy, '733419122555', 'Color', 'Size', usStore);
+    assert.equal(input.files, undefined);
+    assert.ok(variantInputs.every((v) => !v.file));
+  });
+
+  it('prices each variant from its own supplier price and its weight', () => {
+    const { variantInputs } = buildProductSetInput(realShoePayload({ fleecePrice: '129.00' }), {}, copy, '733419122555', 'Color', 'Size', usStore);
+    const plain = variantInputs.find((v) => v.optionValues[0].name === 'Glossy Black');
+    const fleece = variantInputs.find((v) => v.optionValues[0].name === 'Glossy Black Fleece-Lined');
+    const exp = (cny) => String(quoteFromCogs(landedFromSupplier(cny, usStore, { domesticCny: 6, weightG: 1200 }), usStore).price);
+    assert.equal(plain.price, exp(109));
+    assert.equal(fleece.price, exp(129));
+    assert.ok(Number(fleece.price) > Number(plain.price));
+    assert.notEqual(plain.price, '29.99');
+    // weight raises landed cost vs the 400 g default
+    assert.ok(landedFromSupplier(109, usStore, { domesticCny: 6, weightG: 1200 }) > landedFromSupplier(109, usStore, { domesticCny: 6 }));
+  });
+
+  it('vendor is the store name, DRAFT, no tags, no category, offer metafield', () => {
+    const { input } = buildProductSetInput(realShoePayload(), {}, copy, '733419122555', 'Color', 'Size', usStore, { withFiles: true });
+    assert.equal(input.vendor, 'Adler House');
+    assert.equal(input.status, 'DRAFT');
+    assert.ok(!('tags' in input));
+    assert.ok(!('category' in input));
+    assert.equal(input.metafields.find((m) => m.key === 'offer_id').value, '733419122555');
+  });
+});

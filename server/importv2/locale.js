@@ -130,6 +130,41 @@ const SIZE_LABELS = {
  * @param {Object[]} learnedAliases - [{before, after}] from learn_rules
  * @returns {string}
  */
+const CN_MODIFIERS = new Set(['Fleece-Lined']);
+const CN_KEYS_BY_LENGTH = Object.keys(CN_COLOUR).sort((a, b) => b.length - a.length);
+
+/** Strip brackets / separators so 亮面黑（加绒） and 亮面黑加绒 compare equal. */
+export function normalizeCnVariant(name) {
+  return String(name || '').replace(/[（）()【】\[\]{}「」\s+＋/、,，\-_·]/g, '').trim();
+}
+
+/**
+ * Translate a Chinese colour made of known pieces (longest match first).
+ * Returns null unless every Chinese character is covered, so nothing half-translated slips through.
+ */
+export function translateCnCompound(name) {
+  const s = normalizeCnVariant(name);
+  if (!s) return null;
+  const colours = [];
+  const modifiers = [];
+  let i = 0;
+  while (i < s.length) {
+    const key = CN_KEYS_BY_LENGTH.find((k) => s.startsWith(k, i));
+    if (key) {
+      const en = CN_COLOUR[key];
+      (CN_MODIFIERS.has(en) ? modifiers : colours).push(en);
+      i += key.length;
+      continue;
+    }
+    // Keep ASCII letters/digits (e.g. model codes) as-is
+    const m = /^[A-Za-z0-9.]+/.exec(s.slice(i));
+    if (m) { colours.push(m[0]); i += m[0].length; continue; }
+    return null;
+  }
+  const parts = [...new Set([...colours, ...modifiers])];
+  return parts.length ? parts.join(' ') : null;
+}
+
 export function translateVariant(name, lang = 'en', learnedAliases = []) {
   if (!name) return name;
   const trimmed = String(name).trim();
@@ -150,6 +185,18 @@ export function translateVariant(name, lang = 'en', learnedAliases = []) {
       if (deColour) return deColour;
     }
     return cnMatch;
+  }
+
+  // Compound Chinese colour names, e.g. 亮面黑（加绒） → Glossy Black Fleece-Lined
+  if (/[\u3400-\u9fff]/.test(trimmed)) {
+    const compound = translateCnCompound(trimmed);
+    if (compound) {
+      if (lang === 'de') {
+        const deColour = DE_COLOUR[compound.toLowerCase()];
+        if (deColour) return deColour;
+      }
+      return compound;
+    }
   }
 
   // English cleanup (applies to en, en-GB)

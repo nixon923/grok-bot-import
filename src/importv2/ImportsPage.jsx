@@ -604,6 +604,7 @@ function DoubtStack({ store, onAnswered }) {
   const [doubts, setDoubts] = useState([]);
   const [busy, setBusy] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [typed, setTyped] = useState('');
 
   useEffect(() => {
     const params = store ? `?store=${store}` : '';
@@ -623,6 +624,7 @@ function DoubtStack({ store, onAnswered }) {
         body: { answer: text, remember },
       });
       setDoubts((d) => d.slice(1));
+      setTyped('');
       onAnswered?.();
     } catch {}
     setBusy(false);
@@ -646,6 +648,19 @@ function DoubtStack({ store, onAnswered }) {
             </button>
           ))}
         </div>
+        <form
+          className="iv2-doubt-answer"
+          onSubmit={(e) => { e.preventDefault(); if (typed.trim()) answer(typed.trim()); }}
+        >
+          <input
+            className="iv2-doubt-input"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder="Or type your answer"
+            disabled={busy}
+          />
+          <button type="submit" className="iv2-doubt-send" disabled={busy || !typed.trim()}>Send</button>
+        </form>
         <label className="iv2-doubt-remember">
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           Remember this answer

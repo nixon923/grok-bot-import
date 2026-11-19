@@ -13,6 +13,7 @@ import { dataDirectory, mediaDir } from '../media.js';
 import { translateVariant } from './locale.js';
 import { quoteFromCogs, landedCogs } from '../pricing.js';
 import { landedFromSupplier } from '../charmPricing.js';
+import { normalizeCnVariant } from './locale.js';
 
 const API_VERSION = '2025-01';
 
@@ -121,7 +122,7 @@ function parseVariants(payload, stage1, lang = 'en') {
     const colorImageMap = {};
     if (colorIdx >= 0) {
       for (const v of opts[colorIdx].values || []) {
-        if (v.imageUrl) colorImageMap[String(v.value || '').trim()] = v.imageUrl;
+        if (v.imageUrl) colorImageMap[normalizeCnVariant(v.value)] = v.imageUrl;
       }
     }
 
@@ -134,10 +135,12 @@ function parseVariants(payload, stage1, lang = 'en') {
       const key = combo.label || parts.join(' / ');
       const ps = priceStock[key] || {};
       const skuId = String(combo.skuId || ps.skuId || '').trim();
-      const costCny = Number(ps.price) || Number(ps.costCny) || 0;
-      const stock = ps.stock != null ? Number(ps.stock) : null;
-      const imageUrl = colorImageMap[String(parts[colorIdx] || '').trim()] || combo.imageUrl || '';
-      return { color, size, sku_id: skuId || String(i + 1), price: null, costCny, stock, imageUrl, rawColor: rawColor };
+      // Per-SKU supplier price first (the combo's own price), then the price/stock table.
+      const costCny = Number(combo.price) || Number(ps.price) || Number(ps.costCny) || 0;
+      const weightG = Number(combo.weight) || Number(ps.weight) || 0;
+      const stock = combo.inventory != null ? Number(combo.inventory) : (ps.stock != null ? Number(ps.stock) : null);
+      const imageUrl = combo.imageUrl || colorImageMap[normalizeCnVariant(rawColor)] || '';
+      return { color, size, sku_id: skuId || String(i + 1), price: null, costCny, weightG, stock, imageUrl, rawColor };
     });
   }
 
@@ -200,7 +203,7 @@ function collectSupplierImageUrls(payload) {
  * Uses descriptionHtml (not bodyHtml). Includes seo.title.
  * supplier_url metafield only added when value is a valid HTTP URL.
  */
-function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, store) {
+function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, store, opts = {}) {
   const lang = store?._lang || 'en';
   const variants = parseVariants(payload, stage1, lang);
 
@@ -223,9 +226,10 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   // Determine the cost in CNY from the best available source.
   const costCny = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0);
   const domesticCny = Number(payload.domesticShippingRMB || 0);
+  const baseWeightG = Number(payload.weightG || payload.weight_g || 0) || (variants.find((v) => v.weightG > 0)?.weightG || 0);
   let basePrice = null;
   if (costCny > 0 && store) {
-    const landed = landedFromSupplier(costCny, store, { domesticCny });
+    const landed = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined });
     const quote = quoteFromCogs(landed, store);
     if (quote.price) basePrice = String(quote.price);
   }
@@ -238,7 +242,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         // Per-SKU pricing: if variant has its own cost, price from that.
         let price = basePrice;
         if (v.costCny > 0 && store) {
-          const vLanded = landedFromSupplier(v.costCny, store, { domesticCny });
+          const vLanded = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined });
           const vQuote = quoteFromCogs(vLanded, store);
           if (vQuote.price) price = String(vQuote.price);
         } else if (v.price != null) {
@@ -251,7 +255,10 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         if (productOptions.some((o) => o.name === sizeLabel) && v.size) {
           optionValues.push({ optionName: sizeLabel, name: v.size });
         }
-        return { price: price || basePrice, sku, ...(optionValues.length ? { optionValues } : {}) };
+        const file = opts.withFiles && v.imageUrl && isRealUrl(v.imageUrl)
+          ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
+          : null;
+        return { price: price || basePrice, sku, ...(optionValues.length ? { optionValues } : {}), ...(file ? { file } : {}) };
       })
     : [{ price: basePrice, sku: `${offerId}-1` }];
 
@@ -267,7 +274,8 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     title: copy.title || stage1?.keyword_phrase || 'Product',
     descriptionHtml: copy.description_html || '',
     status: 'DRAFT',
-    vendor: copy.brand_name || '',
+    // Vendor = the store's own name (the invented brand stays in the title).
+    vendor: store?.name || copy.brand_name || '',
     productType: stage1?.department || '',
     seo: { title: copy.seo_title || copy.title || '' },
     metafields,
@@ -275,6 +283,18 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     ...(productOptions.length ? { productOptions } : {}),
     variants: variantInputs,
   };
+
+  // Supplier images (gallery + colour images) go in with the product so each colour's
+  // photo can be linked to its variants. Only on create, when no AI images exist.
+  if (opts.withFiles) {
+    const urls = collectSupplierImageUrls(payload);
+    for (const v of variantInputs) {
+      if (v.file && !urls.includes(v.file.originalSource)) urls.push(v.file.originalSource);
+    }
+    if (urls.length) {
+      input.files = urls.map((u) => ({ originalSource: u, contentType: 'IMAGE', alt: input.title }));
+    }
+  }
 
   return { input, variantInputs };
 }
@@ -436,7 +456,7 @@ async function reorderMedia(db, store, productId, moves, fetchImpl) {
  * Returns { verified, verifyErrors, mediaTokensToDelete }.
  * Caller must delete tokens ONLY on verified===true.
  */
-async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia }, fetchImpl) {
+async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia, expectFiles = 0 }, fetchImpl) {
   const verifyErrors = [];
 
   const product = await readProductBack(db, store, productId, fetchImpl);
@@ -458,6 +478,10 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
     if (v.sku && !returnedSkus.has(v.sku)) {
       verifyErrors.push(`SKU missing: ${v.sku}`);
     }
+  }
+
+  if (expectFiles > 0 && !(product.media?.nodes || []).length) {
+    verifyErrors.push(`No images on product (expected ${expectFiles} supplier images)`);
   }
 
   // Image order: compare actual returned media IDs in sequence (not just count)
@@ -649,8 +673,9 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const sizeLabel = storeRules.size_option_label || 'Size';
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
+    const useSupplierFiles = generatedImages.length === 0;
     const { input: productSetInput, variantInputs } = buildProductSetInput(
-      payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing,
+      payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { withFiles: useSupplierFiles },
     );
 
     // If no variant has a price, pricing failed — go to failed lane.
@@ -687,26 +712,13 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
           uploadedMedia.push({ token: uploaded[i].token, mediaId: mediaIds[i] || null });
         }
       }
-    } else {
-      // No AI images — upload supplier gallery images from URLs (deduped, sequential).
-      const supplierImages = collectSupplierImageUrls(payload);
-      if (supplierImages.length > 0) {
-        for (const imgUrl of supplierImages) {
-          try {
-            const mediaItems = [{ originalSource: imgUrl, mediaContentType: 'IMAGE', alt: copy.title || '' }];
-            const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
-            uploadedMedia.push({ token: null, mediaId: mediaIds[0] || null, url: imgUrl });
-            await sleep(300); // gentle rate limit per image
-          } catch (imgErr) {
-            console.warn(`[shopifyPush] supplier image skipped: ${imgErr.message}`);
-          }
-        }
-      }
     }
+    // No AI images: supplier gallery + colour images were sent in productSet.files,
+    // with each colour's photo linked to its variants (variant.file).
 
     // Verify (status, SEO title, SKUs, image order by actual IDs)
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
-      db, storeRow, productId, { copy, variantInputs, uploadedMedia }, fetchImpl,
+      db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length }, fetchImpl,
     );
 
     // Write DB — lane=done ONLY when verified, else lane=failed; always save product_id for retry
