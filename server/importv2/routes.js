@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
+import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
@@ -467,26 +468,52 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       const dropped = pipeline.dropped || [];
 
       const { action, imageId, order } = req.body || {};
+      const learn = (kind, key, value) => {
+        try {
+          recordLearnedDefault(db, {
+            storeSlug: job.store_slug,
+            category: learnedCategory(payload.stage1),
+            kind, key, value,
+          });
+        } catch { /* table may not exist yet */ }
+      };
 
       if (action === 'keep' && imageId) {
         // Move from dropped to gallery (re-crop server-side would go here)
         const idx = dropped.findIndex((d) => d.id === imageId);
         if (idx >= 0) {
           const restored = dropped.splice(idx, 1)[0];
-          gallery.push({ id: restored.id, url: restored.url, type: 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+          gallery.push({ id: restored.id, url: restored.url, type: restored.type || 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+          learn('photo_swap', 'keep', restored.type || restored.id || 'detail');
         }
       } else if (action === 'drop' && imageId) {
         const idx = gallery.findIndex((g) => g.id === imageId);
         if (idx >= 0) {
           const removed = gallery.splice(idx, 1)[0];
           dropped.push({ id: removed.id, url: '', reason: 'manual_drop' });
+          learn('photo_drop_reason', removed.type || 'unknown', 'drop');
         }
       } else if (action === 'hero' && imageId) {
         const idx = gallery.findIndex((g) => g.id === imageId);
         if (idx > 0) {
           const [item] = gallery.splice(idx, 1);
           gallery.unshift(item);
+          learn('photo_swap', 'hero', `prefer ${item.type || 'detail'} hero`);
         }
+      } else if (action === 'rename_variant') {
+        const before = String(req.body.before || '').trim();
+        const after = String(req.body.after || '').trim();
+        if (!before || !after || before === after) {
+          return res.status(400).json({ error: 'before and after required' });
+        }
+        const colours = Array.isArray(payload._cleanedColours) ? payload._cleanedColours : [];
+        payload._cleanedColours = colours.map((name) => (name === before ? after : name));
+        payload.learned_chips = [
+          ...(payload.learned_chips || []).filter((c) => c.from !== before),
+          { kind: 'variant_rename', from: before, to: after, label: 'learned' },
+        ];
+        learn('variant_rename', before, after);
+        learnVariantAlias(db, job.store_slug, before, after);
       } else if (action === 'reorder' && Array.isArray(order)) {
         // Reorder gallery by provided ID order
         const byId = new Map(gallery.map((g) => [g.id, g]));

@@ -1,30 +1,273 @@
 #!/usr/bin/env node
 /**
- * image-contact-sheet.mjs
- * Renders a contact sheet from the image pipeline output for visual QA.
+ * Run the real image pipeline on the loafer fixtures and draw a contact sheet.
  *
- * Usage:
- *   npm run golden:images          — runs both AI-mocked and fallback modes
+ *   npm run golden:images
  *   node scripts/image-contact-sheet.mjs --mode ai --out tmp/contact-733419122555-ai.png
  *   node scripts/image-contact-sheet.mjs --mode fallback --out tmp/contact-733419122555-fallback.png
  *
- * Reads the loafer fixture (733419122555), runs the pipeline with mocked
- * vision results, and renders:
- *   - Kept images in order (index, type, view, colour, score, red frame on hero)
- *   - Dropped thumbnails with reason chips
- *   - Colour → photo mapping rows
- *   - Shape + shape_reason label
+ * --mode ai uses the hand-written vision.json / panels.json (no network, no model).
+ * --mode fallback uses the no-AI detector. Exits non-zero when acceptance fails
+ * or when vision.json is missing.
  */
 
-import { readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync, readdirSync, copyFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const OFFER_ID = '733419122555';
 const FIXTURE_DIR = `test/fixtures/images/${OFFER_ID}`;
-const THUMB_SIZE = 160;
-const COLS = 6;
-const PAD = 8;
+const VISION_PATH = `${FIXTURE_DIR}/vision.json`;
+const PANELS_PATH = `${FIXTURE_DIR}/panels.json`;
+const SCRAPED_PATH = `test/fixtures/offer-${OFFER_ID}.scraped.json`;
+const HERO_KEY = 'O1CN01VdjPlT1P7F0rifCZZ';
+const CLEAN_STUDIO_KEYS = new Set([
+  'O1CN01tVPPKH1P7F0hxfFwR',
+  'O1CN01Rw42eV1P7F0hxh02D',
+  HERO_KEY,
+  'O1CN01hyclXN1P7F0u2xc8t',
+]);
+const TEXT_OR_BAD_WHOLE = new Set([
+  'O1CN01IHctV81P7F2zq3wg9',
+  'O1CN01de4aqw1P7F34iUo7t',
+  'O1CN01CJh33x1P7F0meYdnK',
+  'O1CN01QkZF651P7F0wVOw8v',
+]);
+
+export function assessGolden(result, mode) {
+  const failures = [];
+  const gallery = result.gallery || [];
+  const colours = ['Glossy Black', 'Matte Black', 'Glossy Black Fleece-Lined', 'Matte Black Fleece-Lined'];
+  const minKept = mode === 'ai' ? 8 : 6;
+  if (gallery.length < minKept) failures.push(`kept ${gallery.length} < ${minKept}`);
+  if (gallery.length > 10) failures.push(`kept ${gallery.length} > 10`);
+
+  const hero = gallery[0];
+  if (!hero || hero.type !== 'product_clean') failures.push(`hero is ${hero?.type || 'missing'}, want product_clean`);
+  if (hero && (hero.panel_index == null) && TEXT_OR_BAD_WHOLE.has(hero.origin_key)) {
+    failures.push(`hero is a banned whole frame (${hero.origin_key})`);
+  }
+  if (mode === 'ai' && hero?.origin_key !== HERO_KEY) {
+    failures.push(`AI hero key ${hero?.origin_key} is not the glossy 3/4`);
+  }
+  if (mode === 'fallback' && hero && !CLEAN_STUDIO_KEYS.has(hero.origin_key)) {
+    failures.push(`fallback hero ${hero.origin_key} is not a clean studio shoe`);
+  }
+
+  const lifestyle = gallery.filter((g) => g.type === 'lifestyle' || g.type === 'on_model');
+  if (lifestyle.length > 1) failures.push(`${lifestyle.length} on-model/lifestyle shots`);
+
+  for (const g of gallery) {
+    if (g.chinese_text) failures.push(`${g.id} has chinese_text in the kept set`);
+    if (g.other_text_or_logo) failures.push(`${g.id} has other text in the kept set`);
+    if (g.frameContainsProduct === false) failures.push(`${g.id} cuts the product`);
+    if (g.panel_index == null && TEXT_OR_BAD_WHOLE.has(g.origin_key)) {
+      failures.push(`kept whole banned frame ${g.origin_key}`);
+    }
+  }
+
+  for (const colour of colours) {
+    if (!result.variantImages?.[colour]) failures.push(`no photo for ${colour}`);
+  }
+  const fleeceG = result.variantImages?.['Glossy Black Fleece-Lined'];
+  const fleeceM = result.variantImages?.['Matte Black Fleece-Lined'];
+  if (fleeceG && fleeceG !== result.variantImages?.['Glossy Black']) {
+    failures.push('Glossy fleece did not reuse the glossy photo');
+  }
+  if (fleeceM && fleeceM !== result.variantImages?.['Matte Black']) {
+    failures.push('Matte fleece did not reuse the matte photo');
+  }
+  if ((result.timings?.total || 0) >= 10_000) failures.push(`took ${result.timings.total}ms`);
+  if ((result.cost_usd || 0) > 0) failures.push(`cost ${result.cost_usd} (paid call)`);
+  return failures;
+}
+
+function localFetchFactory(files) {
+  return async function localFetch(url) {
+    const key = String(url).match(/O1CN[0-9A-Za-z]+/)?.[0] || '';
+    const file = files.find((f) => f.includes(key));
+    if (!file) {
+      return { ok: false, status: 404, headers: { get: () => '' }, arrayBuffer: async () => Buffer.alloc(0) };
+    }
+    const buf = readFileSync(join(FIXTURE_DIR, file));
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'image/jpeg' : '') },
+      arrayBuffer: async () => buf,
+    };
+  };
+}
+
+function fileForKey(files, key) {
+  if (!key) return null;
+  return files.find((f) => f.includes(key)) || null;
+}
+
+async function drawSheet(sharp, { mode, result, files, outPath }) {
+  const THUMB = 150;
+  const PAD = 8;
+  const COLS = 5;
+  const gallery = result.gallery || [];
+  const dropped = (result.dropped || []).filter((d) => d.reason !== 'fetch_failed' || d.url);
+  const keptN = gallery.length;
+  const dropN = Math.min(dropped.length, 15);
+  const colourEntries = Object.entries(result.variantImages || {});
+  const headerH = 78;
+  const rowH = THUMB + 46;
+  const keptRows = Math.max(1, Math.ceil(keptN / COLS));
+  const dropRows = Math.max(1, Math.ceil(dropN / COLS));
+  const colourH = 22 + colourEntries.length * 18;
+  const width = COLS * (THUMB + PAD) + PAD;
+  const height = headerH + 22 + keptRows * rowH + 28 + dropRows * rowH + colourH + 16;
+
+  const composites = [];
+  const svg = (w, h, body) => Buffer.from(`<svg width="${w}" height="${h}" xmlns="http://www.w3.org/2000/svg">${body}</svg>`);
+  const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+  const header = svg(width, headerH, `
+    <rect width="100%" height="100%" fill="#1c1c1e"/>
+    <text x="12" y="22" fill="#f5f5f7" font-family="ui-monospace,monospace" font-size="15">${esc(OFFER_ID)} · ${esc(mode)} · ${keptN} kept</text>
+    <text x="12" y="42" fill="#c7c7cc" font-family="ui-monospace,monospace" font-size="12">${esc(result.shape || '')} ${esc(result.shape_reason || '')}</text>
+    <text x="12" y="62" fill="#c7c7cc" font-family="ui-monospace,monospace" font-size="12">${result.timings?.total || 0} ms · $${Number(result.cost_usd || 0).toFixed(4)} · hero ${esc(gallery[0]?.origin_key || gallery[0]?.id || '')}</text>
+  `);
+  composites.push({ input: header, top: 0, left: 0 });
+
+  async function place(items, top0, labelFor) {
+    for (let i = 0; i < items.length; i++) {
+      const col = i % COLS;
+      const row = Math.floor(i / COLS);
+      const x = PAD + col * (THUMB + PAD);
+      const y = top0 + row * rowH;
+      const cropped = items[i].file && existsSync(items[i].file) ? items[i].file : null;
+      const source = fileForKey(files, items[i].origin_key || urlKey(items[i].url));
+      const srcPath = cropped || (source ? join(FIXTURE_DIR, source) : null);
+      if (srcPath) {
+        const isHero = i === 0 && items === gallery;
+        const buf = readFileSync(srcPath);
+        let img = await sharp(buf).resize(THUMB, THUMB, { fit: 'contain', background: { r: 28, g: 28, b: 30 } }).png().toBuffer();
+        if (isHero) {
+          img = await sharp(img).composite([{
+            input: svg(THUMB, THUMB, `<rect x="2" y="2" width="${THUMB - 4}" height="${THUMB - 4}" fill="none" stroke="#ff453a" stroke-width="4"/>`),
+            top: 0, left: 0,
+          }]).png().toBuffer();
+        }
+        composites.push({ input: img, top: y, left: x });
+      }
+      const caption = labelFor(items[i], i);
+      composites.push({
+        input: svg(THUMB, 42, `<text x="2" y="14" fill="#f5f5f7" font-family="ui-monospace,monospace" font-size="10">${esc(caption[0])}</text><text x="2" y="28" fill="#aeaeb2" font-family="ui-monospace,monospace" font-size="10">${esc(caption[1])}</text>`),
+        top: y + THUMB + 2,
+        left: x,
+      });
+    }
+  }
+
+  const keptTop = headerH + 8;
+  await place(gallery, keptTop, (img, i) => [
+    `${i} ${img.type || ''} ${img.view || ''}`.slice(0, 28),
+    `${img.colour || '—'} · ${img.hero_score ?? ''} ${img.panel_index != null ? 'panel' : ''}`.slice(0, 28),
+  ]);
+
+  const dropTop = keptTop + keptRows * rowH + 8;
+  composites.push({
+    input: svg(width, 18, `<text x="12" y="14" fill="#ffd60a" font-family="ui-monospace,monospace" font-size="12">Dropped ${dropped.length}</text>`),
+    top: dropTop,
+    left: 0,
+  });
+  await place(dropped.slice(0, dropN), dropTop + 20, (img) => [
+    String(img.reason || 'dropped').slice(0, 28),
+    String(img.origin_key || img.id || '').slice(0, 22),
+  ]);
+
+  const colourTop = dropTop + 20 + dropRows * rowH;
+  const lines = colourEntries.map(([colour, id], i) => {
+    const g = gallery.find((item) => item.id === id);
+    return `<text x="12" y="${16 + i * 18}" fill="#f5f5f7" font-family="ui-monospace,monospace" font-size="12">${esc(colour)} → ${esc(g?.origin_key || id)}</text>`;
+  }).join('');
+  composites.push({ input: svg(width, colourH, lines), top: colourTop, left: 0 });
+
+  const sheet = await sharp({
+    create: { width, height, channels: 3, background: { r: 28, g: 28, b: 30 } },
+  }).composite(composites).png().toBuffer();
+
+  mkdirSync(dirname(outPath), { recursive: true });
+  await writeFile(outPath, sheet);
+  const artifactDir = '/opt/cursor/artifacts';
+  if (existsSync(artifactDir) || process.env.WRITE_ARTIFACTS === '1') {
+    try {
+      mkdirSync(artifactDir, { recursive: true });
+      const artifactPath = join(artifactDir, `contact-${OFFER_ID}-${mode}.png`);
+      await writeFile(artifactPath, sheet);
+    } catch { /* artifact dir is optional */ }
+  }
+  return sheet;
+}
+
+function urlKey(url) {
+  return String(url || '').match(/O1CN[0-9A-Za-z]+/)?.[0] || '';
+}
+
+export async function runGolden({ mode = 'ai', outPath } = {}) {
+  if (!existsSync(FIXTURE_DIR)) {
+    throw new Error(`No fixture images at ${FIXTURE_DIR}`);
+  }
+  if (!existsSync(VISION_PATH)) {
+    throw new Error(`No vision.json at ${VISION_PATH}`);
+  }
+  if (!existsSync(PANELS_PATH)) {
+    throw new Error(`No panels.json at ${PANELS_PATH}`);
+  }
+  const sharp = (await import('sharp')).default;
+  const { runImagePipeline2, deriveColourOptions } = await import('../server/importv2/imagePipeline2.js');
+  const files = readdirSync(FIXTURE_DIR).filter((f) => /\.(jpe?g|gif|png)$/i.test(f));
+  const payload = JSON.parse(readFileSync(SCRAPED_PATH, 'utf8'));
+  const visionDoc = JSON.parse(readFileSync(VISION_PATH, 'utf8'));
+  const panelDoc = JSON.parse(readFileSync(PANELS_PATH, 'utf8'));
+  const colourOptions = deriveColourOptions(payload);
+  const outputDir = `tmp/golden-${OFFER_ID}-${mode}`;
+  mkdirSync(outputDir, { recursive: true });
+
+  const result = await runImagePipeline2({
+    payload,
+    title: 'Elise Platform Loafer',
+    gender: 'women',
+    department: 'shoes',
+    colourOptions,
+    offerId: OFFER_ID,
+    outputDir,
+    aspect: '1:1',
+    isShoeOrBag: true,
+    sharpFn: sharp,
+    fetchImpl: localFetchFactory(files),
+    mockVision: mode === 'ai' ? visionDoc.images : null,
+    mockPanels: mode === 'ai' ? panelDoc : null,
+    shapeReason: 'Shoes: category default 1:1',
+  });
+
+  const sheetPath = outPath || `tmp/contact-${OFFER_ID}-${mode}.png`;
+  await drawSheet(sharp, { mode, result, files, outPath: sheetPath });
+  const failures = assessGolden(result, mode);
+  const counts = {};
+  for (const d of result.dropped || []) counts[d.reason || 'unknown'] = (counts[d.reason || 'unknown'] || 0) + 1;
+  const summary = {
+    mode,
+    kept: result.gallery.length,
+    hero: result.gallery[0] ? { id: result.gallery[0].id, file: result.gallery[0].filename, key: result.gallery[0].origin_key, type: result.gallery[0].type, view: result.gallery[0].view } : null,
+    colours: result.variantImages,
+    droppedByReason: counts,
+    ms: result.timings?.total || 0,
+    cost: result.cost_usd || 0,
+    shape: result.shape,
+    shape_reason: result.shape_reason,
+    sheet: sheetPath,
+    failures,
+    gallery: result.gallery.map((g) => ({ id: g.id, type: g.type, view: g.view, colour: g.colour, key: g.origin_key, score: g.hero_score, panel: g.panel_index })),
+  };
+  return { result, summary, failures };
+}
 
 async function main() {
   const args = process.argv.slice(2);
@@ -32,114 +275,24 @@ async function main() {
   const mode = modeIdx >= 0 ? args[modeIdx + 1] : 'ai';
   const outIdx = args.indexOf('--out');
   const outPath = outIdx >= 0 ? args[outIdx + 1] : `tmp/contact-${OFFER_ID}-${mode}.png`;
-
-  let sharp;
-  try {
-    sharp = (await import('sharp')).default;
-  } catch {
-    console.error('sharp not installed');
+  const { summary, failures } = await runGolden({ mode, outPath });
+  console.log(JSON.stringify({ ...summary, sha256: createHash('sha256').update(JSON.stringify(summary.gallery)).digest('hex').slice(0, 12) }, null, 2));
+  if (failures.length) {
+    console.error(`Acceptance failed (${mode}):`);
+    for (const f of failures) console.error(`  - ${f}`);
     process.exit(1);
   }
-
-  if (!existsSync(FIXTURE_DIR)) {
-    console.error(`No fixture images at ${FIXTURE_DIR} — run: node scripts/fetch-fixture-images.mjs`);
-    process.exit(1);
+  const artifact = `/opt/cursor/artifacts/contact-${OFFER_ID}-${mode}.png`;
+  if (existsSync(outPath) && existsSync('/opt/cursor/artifacts')) {
+    try { copyFileSync(outPath, artifact); } catch { /* already written by drawSheet */ }
   }
-
-  mkdirSync(join(outPath, '..'), { recursive: true });
-
-  // Load vision fixture (mocked)
-  const visionPath = `test/fixtures/images/${OFFER_ID}/vision.json`;
-  const panelsPath = `test/fixtures/images/${OFFER_ID}/panels.json`;
-
-  if (!existsSync(visionPath)) {
-    console.error(`No vision.json fixture at ${visionPath} — create it first`);
-    console.log('Generating a stub vision.json...');
-    // Generate a stub
-    const { readdirSync } = await import('node:fs');
-    const files = readdirSync(FIXTURE_DIR).filter((f) => f.endsWith('.jpg') || f.endsWith('.jpeg'));
-    const stub = files.map((f, i) => ({
-      i,
-      type: i < 3 ? 'product_clean' : i < 6 ? 'detail' : 'lifestyle',
-      view: 'front',
-      quality: 4,
-      hero_score: i === 0 ? 9 : 5,
-      full_product_visible: true,
-      product_box: [0.1, 0.1, 0.9, 0.9],
-      text_box: null,
-      other_text_or_logo: false,
-      colour: null,
-    }));
-    await writeFile(visionPath, JSON.stringify(stub, null, 2));
-    console.log(`Wrote stub ${visionPath} — edit to match real images.`);
-  }
-
-  // Build a simple contact sheet from fixture images
-  const { readdirSync } = await import('node:fs');
-  const files = readdirSync(FIXTURE_DIR)
-    .filter((f) => /\.(jpg|jpeg|png)$/i.test(f))
-    .sort();
-
-  if (!files.length) {
-    console.error('No images found in fixture dir');
-    process.exit(1);
-  }
-
-  // Create thumbnails
-  const thumbs = [];
-  for (const f of files) {
-    try {
-      const buf = await sharp(join(FIXTURE_DIR, f))
-        .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover' })
-        .jpeg({ quality: 80 })
-        .toBuffer();
-      thumbs.push({ file: f, buf });
-    } catch {
-      // skip corrupt
-    }
-  }
-
-  // Layout: grid of thumbnails
-  const rows = Math.ceil(thumbs.length / COLS);
-  const width = COLS * (THUMB_SIZE + PAD) + PAD;
-  const height = rows * (THUMB_SIZE + PAD + 20) + PAD + 40; // 20 for label, 40 for header
-
-  // Create canvas
-  const composites = [];
-
-  // Add header text via SVG
-  const headerSvg = `<svg width="${width}" height="30">
-    <text x="10" y="22" font-size="16" fill="white" font-family="monospace">
-      Contact Sheet: ${OFFER_ID} (${mode} mode) — ${thumbs.length} images
-    </text>
-  </svg>`;
-  composites.push({ input: Buffer.from(headerSvg), top: 5, left: 0 });
-
-  for (let i = 0; i < thumbs.length; i++) {
-    const col = i % COLS;
-    const row = Math.floor(i / COLS);
-    const x = PAD + col * (THUMB_SIZE + PAD);
-    const y = 40 + row * (THUMB_SIZE + PAD + 20);
-
-    composites.push({ input: thumbs[i].buf, top: y, left: x });
-
-    // Label
-    const label = `${i}: ${thumbs[i].file.split('-').slice(0, 2).join('-')}`;
-    const labelSvg = `<svg width="${THUMB_SIZE}" height="18">
-      <text x="2" y="13" font-size="10" fill="white" font-family="monospace">${label.slice(0, 24)}</text>
-    </svg>`;
-    composites.push({ input: Buffer.from(labelSvg), top: y + THUMB_SIZE + 1, left: x });
-  }
-
-  const sheet = await sharp({
-    create: { width, height, channels: 3, background: { r: 30, g: 30, b: 30 } },
-  })
-    .composite(composites)
-    .png()
-    .toBuffer();
-
-  await writeFile(outPath, sheet);
-  console.log(`Contact sheet: ${outPath} (${thumbs.length} images, ${(sheet.length / 1024).toFixed(0)} KB)`);
+  console.log(`Contact sheet: ${outPath}`);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+const invoked = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
+if (invoked) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

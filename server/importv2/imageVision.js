@@ -6,6 +6,7 @@
  */
 
 import { callV2Model } from './copyV2.js';
+import { translateVariant } from './locale.js';
 
 const VISION_MODEL = 'gemini-2.5-flash-lite';
 const MAX_VISION_IMAGES = 30;
@@ -146,7 +147,7 @@ export async function runVisionTriage({ images, title, gender, department, colou
  * Cut each panel out as its own candidate, then classify with a second batched call.
  * Returns the new panel images and their vision results.
  */
-export async function splitCollageAndClassify({ collageImages, allImages, title, gender, department, colours, sharpFn, vertex, geminiPool }) {
+export async function splitCollageAndClassify({ collageImages, allImages, title, gender, department, colours, sharpFn, vertex, geminiPool, classifyPanel }) {
   const panelCandidates = [];
 
   for (const img of collageImages) {
@@ -166,8 +167,9 @@ export async function splitCollageAndClassify({ collageImages, allImages, title,
       const pw = Math.max(1, Math.round(fw * srcW));
       const ph = Math.max(1, Math.round(fh * srcH));
 
-      // Skip tiny panels
-      if (Math.min(pw, ph) < 500) continue;
+      // Skip panels that are still tiny after the split. 400px keeps a
+      // half of a 900px collage; the 1.6× crop gate drops the soft ones.
+      if (Math.min(pw, ph) < 400) continue;
 
       try {
         const panelBuf = await sharpFn(src.buf)
@@ -179,7 +181,10 @@ export async function splitCollageAndClassify({ collageImages, allImages, title,
           source: src.source,
           sourceIndex: src.sourceIndex,
           colourKey: src.colourKey,
+          url: src.url,
           _parentId: img.id,
+          _parentUrl: src.url,
+          panel_index: p,
         });
       } catch {
         // skip bad extract
@@ -188,6 +193,25 @@ export async function splitCollageAndClassify({ collageImages, allImages, title,
   }
 
   if (!panelCandidates.length) return { panels: [], results: [] };
+
+  if (typeof classifyPanel === 'function') {
+    const results = [];
+    for (let i = 0; i < panelCandidates.length; i++) {
+      const p = panelCandidates[i];
+      const spec = classifyPanel(p);
+      if (!spec) continue;
+      results.push({
+        ...spec,
+        i,
+        id: p.id,
+        url: p.url,
+        source: p.source,
+        panel_index: p.panel_index,
+        origin_key: spec.origin_key,
+      });
+    }
+    return { panels: panelCandidates, results, tokensUsed: 0, costUsd: 0 };
+  }
 
   // If we have vision available, classify panels with a second batched call
   if ((vertex || geminiPool) && panelCandidates.length > 0) {
@@ -203,22 +227,29 @@ export async function splitCollageAndClassify({ collageImages, allImages, title,
     }
   }
 
-  // Heuristic: treat all panels as product_clean
-  const results = panelCandidates.map((p, i) => ({
-    id: p.id,
-    i,
-    type: 'product_clean',
-    chinese_text: false,
-    other_text_or_logo: false,
-    text_box: null,
-    quality: 3,
-    hero_score: 4,
-    full_product_visible: true,
-    view: 'na',
-    colour: null,
-    product_box: [0.05, 0.05, 0.9, 0.9],
-    panels: null,
-  }));
+  // No vision key: each panel has to pass the same text and clean checks.
+  const results = [];
+  for (let i = 0; i < panelCandidates.length; i++) {
+    const p = panelCandidates[i];
+    const judged = await judgeFallbackBuffer(p.buf, sharpFn, {
+      id: p.id,
+      source: p.source,
+      colourKey: p.colourKey,
+    });
+    const stamped = {
+      ...judged,
+      i,
+      id: p.id,
+      url: p.url,
+      panel_index: p.panel_index,
+      source: p.source,
+    };
+    if (!judged || judged.type === 'text_graphic' || judged.type === 'collage' || judged.type === 'other') {
+      if (judged?.type === 'text_graphic') results.push(stamped);
+      continue;
+    }
+    results.push(stamped);
+  }
 
   return { panels: panelCandidates, results, tokensUsed: 0, costUsd: 0 };
 }
@@ -266,16 +297,16 @@ function clamp(v, min, max) {
 // ---------------------------------------------------------------------------
 
 /**
- * Check if an image has a uniform light edge strip (clean background).
- * Returns { isClean, edgeVariance, bboxCoverage, edgeDensity }.
+ * Check if an image has a uniform light or neutral studio edge.
+ * White, grey and neutral backgrounds pass. Brightness alone never fails.
+ * Returns the measured product box (fractions), not a fixed frame.
  */
 export async function cleanProductTest(buf, sharpFn) {
   const meta = await sharpFn(buf).metadata();
   const w = meta.width || 1;
   const h = meta.height || 1;
-  const strip = 8;
+  const strip = Math.max(6, Math.round(Math.min(w, h) * 0.012));
 
-  // 1. Edge variance: uniform light background?
   const { data: greyData } = await sharpFn(buf)
     .greyscale()
     .raw()
@@ -294,12 +325,13 @@ export async function cleanProductTest(buf, sharpFn) {
   }
   const edgeMean = edgeCount > 0 ? edgeSum / edgeCount : 128;
   const edgeVariance = edgeCount > 0 ? (edgeSumSq / edgeCount - edgeMean * edgeMean) : 999;
-  const isLightEdge = edgeMean > 180 && edgeVariance < 500;
+  // White studio (bright, even) or neutral grey studio. A busy edge fails.
+  const isLightEdge = edgeMean > 175 && edgeVariance < 500;
+  const isNeutralEdge = edgeMean > 115 && edgeMean <= 175 && edgeVariance < 280;
+  const isEvenBackground = isLightEdge || isNeutralEdge;
 
-  // 2. Trimmed content bbox coverage (25-90% of area)
-  // Find non-background pixels (> 30 difference from edge mean)
   let minX = w, maxX = 0, minY = h, maxY = 0;
-  const threshold = 30;
+  const threshold = 28;
   for (let y = strip; y < h - strip; y++) {
     for (let x = strip; x < w - strip; x++) {
       if (Math.abs(greyData[y * w + x] - edgeMean) > threshold) {
@@ -310,186 +342,469 @@ export async function cleanProductTest(buf, sharpFn) {
       }
     }
   }
-  const bboxW = maxX - minX;
-  const bboxH = maxY - minY;
-  const bboxArea = bboxW * bboxH;
+  const bboxW = Math.max(0, maxX - minX);
+  const bboxH = Math.max(0, maxY - minY);
   const totalArea = w * h;
-  const bboxCoverage = totalArea > 0 ? bboxArea / totalArea : 0;
+  const bboxCoverage = totalArea > 0 ? (bboxW * bboxH) / totalArea : 0;
+  const productBox = bboxW > 4 && bboxH > 4
+    ? [minX / w, minY / h, bboxW / w, bboxH / h].map((n) => Math.min(1, Math.max(0, n)))
+    : [0.08, 0.08, 0.84, 0.84];
 
-  // 3. Edge density in horizontal bands (text detection proxy)
-  // High horizontal edge density suggests text
+  // Sample edge density on a small grid so the check stays cheap.
+  const step = Math.max(1, Math.round(Math.min(w, h) / 180));
   let edgeDensityCount = 0;
   let totalInner = 0;
-  for (let y = 1; y < h - 1; y++) {
-    for (let x = 1; x < w - 1; x++) {
+  for (let y = step; y < h - step; y += step) {
+    for (let x = step; x < w - step; x += step) {
       totalInner++;
-      const dx = Math.abs(greyData[y * w + (x + 1)] - greyData[y * w + (x - 1)]);
+      const dx = Math.abs(greyData[y * w + Math.min(w - 1, x + step)] - greyData[y * w + Math.max(0, x - step)]);
       if (dx > 40) edgeDensityCount++;
     }
   }
   const edgeDensity = totalInner > 0 ? edgeDensityCount / totalInner : 0;
 
-  const isClean = isLightEdge && bboxCoverage >= 0.25 && bboxCoverage <= 0.90 && edgeDensity < 0.15;
+  const isClean = isEvenBackground && bboxCoverage >= 0.22 && bboxCoverage <= 0.90 && edgeDensity < 0.18;
 
-  return { isClean, edgeVariance, edgeMean, bboxCoverage, edgeDensity };
+  return { isClean, edgeVariance, edgeMean, bboxCoverage, edgeDensity, productBox };
 }
 
 /**
- * Detect composite images by looking for strong full-width or full-height seams.
- * Returns array of panel boxes [x, y, w, h] as fractions, or null if not composite.
+ * Text, banner and sticker marks. Tuned on the loafer fixtures:
+ * short dark strokes on a light ground, glyphs outside the product blob,
+ * and a text sheet with no product-sized blob. A plain shoe does not fire.
+ * @returns {Promise<{ hasText: boolean, textBox: number[]|null }>}
+ */
+export async function detectTextMarks(buf, sharpFn) {
+  const meta = await sharpFn(buf).metadata();
+  const srcW = meta.width || 1;
+  const srcH = meta.height || 1;
+  const rw = 200;
+  const rh = Math.max(32, Math.round(rw * srcH / srcW));
+  const { data, info } = await sharpFn(buf)
+    .greyscale()
+    .resize(rw, rh, { fit: 'fill' })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
+  const thresh = 140;
+
+  const seen = new Uint8Array(w * h);
+  const blobs = [];
+  const qx = new Int16Array(w * h);
+  const qy = new Int16Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (seen[i] || data[i] >= thresh) continue;
+      let qs = 0;
+      let qe = 0;
+      qx[qe] = x;
+      qy[qe] = y;
+      qe++;
+      seen[i] = 1;
+      let minX = x, maxX = x, minY = y, maxY = y, n = 0;
+      while (qs < qe) {
+        const cx = qx[qs];
+        const cy = qy[qs];
+        qs++;
+        n++;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const ni = ny * w + nx;
+          if (seen[ni] || data[ni] >= thresh) continue;
+          seen[ni] = 1;
+          qx[qe] = nx;
+          qy[qe] = ny;
+          qe++;
+        }
+      }
+      blobs.push({ n, minX, maxX, minY, maxY, a: n / (w * h) });
+    }
+  }
+  blobs.sort((a, b) => b.n - a.n);
+  const biggest = blobs[0]?.a || 0;
+  const small = blobs.filter((c) => c.n >= 4 && c.a < 0.012);
+  let outside = 0;
+  let outsideBox = null;
+  const host = blobs[0];
+  if (host && host.a > 0.04) {
+    for (const c of small) {
+      const out = c.maxX < host.minX - w * 0.02 || c.minX > host.maxX + w * 0.02
+        || c.maxY < host.minY - h * 0.02 || c.minY > host.maxY + h * 0.02;
+      if (!out) continue;
+      outside++;
+      const wide = (c.maxX - c.minX) > Math.max(8, (c.maxY - c.minY) * 2.2);
+      if (wide) outsideBox = c;
+    }
+  } else {
+    outside = small.length;
+  }
+
+  // Header caption: a short run of text-like rows in the top fifth.
+  let run = 0;
+  let bestRun = 0;
+  let bandTop = 0;
+  let bandBot = 0;
+  let curTop = 0;
+  for (let y = 0; y < Math.round(h * 0.22); y++) {
+    let runs = 0;
+    let inRun = false;
+    let len = 0;
+    let dark = 0;
+    for (let x = 0; x < w; x++) {
+      if (data[y * w + x] < 120) {
+        dark++;
+        if (!inRun) { inRun = true; len = 1; }
+        else len++;
+      } else if (inRun) {
+        if (len >= 1 && len <= 12) runs++;
+        inRun = false;
+        len = 0;
+      }
+    }
+    const hit = runs >= 3 && dark / w < 0.3;
+    if (hit) {
+      if (run === 0) curTop = y;
+      run++;
+      if (run > bestRun) { bestRun = run; bandTop = curTop; bandBot = y; }
+    } else {
+      run = 0;
+    }
+  }
+  const header = bestRun >= 3 && bestRun <= 12;
+
+  // Full-width text band (banners such as COMFORTABLE AND WARM + side captions).
+  let band = 0;
+  let bestBand = 0;
+  for (let y = 1; y < h - 1; y++) {
+    let runs = 0;
+    let inRun = false;
+    let len = 0;
+    let dark = 0;
+    const vals = [];
+    for (let x = 0; x < w; x++) {
+      const v = data[y * w + x];
+      vals.push(v);
+      if (v < 80) {
+        dark++;
+        if (!inRun) { inRun = true; len = 1; }
+        else len++;
+      } else if (inRun) {
+        if (len >= 2 && len <= 12) runs++;
+        inRun = false;
+        len = 0;
+      }
+    }
+    vals.sort((a, b) => a - b);
+    const med = vals[vals.length >> 1];
+    const hit = runs >= 4 && med > 190 && dark / w < 0.28 && dark / w > 0.01;
+    if (hit) band++;
+    else band = 0;
+    if (band > bestBand) bestBand = band;
+  }
+
+  // Captions that disappear at 200px (鞋高 callout, the poem above desc-20).
+  // A short run of dark strokes in the top or bottom margin. Shoe tread is
+  // not in that margin on a studio shot; a long run is a foot, not a caption.
+  let marginBest = 0;
+  {
+    const mw = 320;
+    const mh = Math.max(40, Math.round(mw * srcH / srcW));
+    const margin = await sharpFn(buf).greyscale().resize(mw, mh, { fit: 'fill' }).raw().toBuffer();
+    const bands = [[0, Math.round(mh * 0.2)], [Math.round(mh * 0.78), mh]];
+    for (const [y0, y1] of bands) {
+      let run = 0;
+      for (let y = y0; y < y1; y++) {
+        let runs = 0;
+        let inRun = false;
+        let len = 0;
+        let dark = 0;
+        for (let x = 0; x < mw; x++) {
+          if (margin[y * mw + x] < 150) {
+            dark++;
+            if (!inRun) { inRun = true; len = 1; }
+            else len++;
+          } else if (inRun) {
+            if (len >= 1 && len <= 18) runs++;
+            inRun = false;
+            len = 0;
+          }
+        }
+        if (runs >= 2 && dark / mw < 0.22) {
+          run++;
+          if (run > marginBest) marginBest = run;
+        } else run = 0;
+      }
+    }
+  }
+  const marginCaption = marginBest >= 3 && marginBest <= 30;
+
+  const textSheet = biggest < 0.03 && small.length >= 10;
+  const manyGlyphs = small.length >= 15;
+  const strayLabel = outside >= 2 || Boolean(outsideBox);
+  const hasText = textSheet || manyGlyphs || strayLabel || header || bestBand >= 12 || marginCaption;
+
+  let textBox = null;
+  if (hasText) {
+    if (header) textBox = [0.04, bandTop / h, 0.92, Math.max(0.04, (bandBot - bandTop + 1) / h)];
+    else if (outsideBox) {
+      textBox = [outsideBox.minX / w, outsideBox.minY / h, (outsideBox.maxX - outsideBox.minX) / w, (outsideBox.maxY - outsideBox.minY) / h];
+    } else textBox = [0.02, 0.02, 0.96, 0.2];
+  }
+  return { hasText, textBox };
+}
+
+function contentFraction(data, w, h, x0, y0, x1, y1) {
+  let n = 0;
+  let dark = 0;
+  const xa = Math.max(0, x0);
+  const ya = Math.max(0, y0);
+  const xb = Math.min(w, x1);
+  const yb = Math.min(h, y1);
+  for (let y = ya; y < yb; y++) {
+    for (let x = xa; x < xb; x++) {
+      n++;
+      if (data[y * w + x] < 190) dark++;
+    }
+  }
+  return n ? dark / n : 0;
+}
+
+/**
+ * Collage gutters. A horizontal white seam with a real subject on both
+ * sides, or a vertical full-bleed photo butted against a studio shot.
+ * Returns panel boxes [x, y, w, h] as fractions, or null.
  */
 export async function detectCompositeSeams(buf, sharpFn) {
   const meta = await sharpFn(buf).metadata();
-  const w = meta.width || 1;
-  const h = meta.height || 1;
-
-  const { data: greyData } = await sharpFn(buf)
+  const srcW = meta.width || 1;
+  const srcH = meta.height || 1;
+  const rw = 160;
+  const rh = Math.max(48, Math.round(rw * srcH / srcW));
+  const { data, info } = await sharpFn(buf)
     .greyscale()
-    .resize(Math.min(w, 512), Math.min(h, 512), { fit: 'fill' })
+    .resize(rw, rh, { fit: 'fill' })
     .raw()
     .toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = info.height;
 
-  const rw = Math.min(w, 512);
-  const rh = Math.min(h, 512);
-
-  // Check for horizontal seams (full-width dividers → stacked panels)
-  const hSeams = [];
-  for (let y = Math.round(rh * 0.15); y < Math.round(rh * 0.85); y++) {
-    let rowVar = 0;
-    let rowSum = 0;
-    for (let x = 0; x < rw; x++) {
-      rowSum += greyData[y * rw + x];
+  const gutters = [];
+  for (let y = Math.round(h * 0.22); y < Math.round(h * 0.78); y++) {
+    let s = 0;
+    let ss = 0;
+    for (let x = 0; x < w; x++) {
+      const v = data[y * w + x];
+      s += v;
+      ss += v * v;
     }
-    const rowMean = rowSum / rw;
-    for (let x = 0; x < rw; x++) {
-      const d = greyData[y * rw + x] - rowMean;
-      rowVar += d * d;
-    }
-    rowVar /= rw;
-    // Low-variance, light row = seam
-    if (rowVar < 100 && rowMean > 200) {
-      hSeams.push(y);
-    }
+    const mean = s / w;
+    const variance = ss / w - mean * mean;
+    if (variance < 250 && mean > 210) gutters.push(y);
   }
-
-  // Group consecutive seam rows and pick midpoints
-  const seamMids = [];
-  if (hSeams.length >= 3) {
-    let start = hSeams[0];
-    for (let i = 1; i <= hSeams.length; i++) {
-      if (i < hSeams.length && hSeams[i] - hSeams[i - 1] <= 2) continue;
-      const end = hSeams[i - 1];
-      if (end - start >= 2) {
-        seamMids.push(Math.round((start + end) / 2));
+  const groups = [];
+  if (gutters.length) {
+    let a = gutters[0];
+    let b = a;
+    let n = 1;
+    for (let i = 1; i <= gutters.length; i++) {
+      if (i < gutters.length && gutters[i] - gutters[i - 1] <= 2) {
+        b = gutters[i];
+        n++;
+        continue;
       }
-      if (i < hSeams.length) start = hSeams[i];
-    }
-  }
-
-  if (seamMids.length >= 1) {
-    // Split into panels
-    const panels = [];
-    const yPoints = [0, ...seamMids.map((s) => s / rh), 1];
-    for (let i = 0; i < yPoints.length - 1; i++) {
-      const py = yPoints[i];
-      const ph = yPoints[i + 1] - py;
-      if (ph > 0.1) {
-        panels.push([0, py, 1, ph]);
+      if (n >= 3) groups.push(Math.round((a + b) / 2));
+      if (i < gutters.length) {
+        a = gutters[i];
+        b = a;
+        n = 1;
       }
     }
-    if (panels.length >= 2) return panels;
+  }
+  // One gutter is a two-panel stack. Ignore a second seam a few rows away.
+  const yCut = groups.find((y) => {
+    if (y < h * 0.28 || y > h * 0.72) return false;
+    const top = contentFraction(data, w, h, 0, 0, w, y - 2);
+    const bot = contentFraction(data, w, h, 0, y + 2, w, h);
+    return top > 0.08 && bot > 0.08;
+  });
+  if (yCut) {
+    const y = yCut / h;
+    const pad = 0.012;
+    return [
+      [0, 0, 1, Math.max(0.18, y - pad)],
+      [0, Math.min(0.8, y + pad), 1, Math.max(0.18, 1 - (y + pad))],
+    ];
+  }
+
+  // Side-by-side: studio (white top and bottom) against a full-bleed photo.
+  const topN = Math.max(4, Math.round(h * 0.12));
+  let splitX = -1;
+  for (let x = Math.round(w * 0.4); x < Math.round(w * 0.78); x++) {
+    let topDark = 0;
+    let botDark = 0;
+    let prevTop = 0;
+    for (let y = 0; y < topN; y++) if (data[y * w + x] < 210) topDark++;
+    for (let y = h - topN; y < h; y++) if (data[y * w + x] < 210) botDark++;
+    for (let y = 0; y < topN; y++) if (data[y * w + Math.max(0, x - 3)] < 210) prevTop++;
+    const full = topDark / topN > 0.8 && botDark / topN > 0.8;
+    const prevStudio = prevTop / topN < 0.25;
+    if (full && prevStudio) {
+      let stay = 0;
+      const need = Math.round(w * 0.12);
+      for (let k = 0; k < need && x + k < w; k++) {
+        let td = 0;
+        for (let y = 0; y < topN; y++) if (data[y * w + (x + k)] < 210) td++;
+        if (td / topN > 0.7) stay++;
+      }
+      if (stay >= need * 0.7) {
+        splitX = x;
+        break;
+      }
+    }
+  }
+  if (splitX > 0) {
+    const x = splitX / w;
+    const pad = 0.006;
+    const leftW = Math.max(0.2, x - pad);
+    const rightX = Math.min(0.78, x + pad);
+    return [
+      [0, 0, leftW, 1],
+      [rightX, 0, Math.max(0.18, 1 - rightX), 1],
+    ];
   }
 
   return null;
 }
 
+function viewFromBox(box) {
+  if (!box) return 'na';
+  const aspect = box[2] / Math.max(0.05, box[3]);
+  if (aspect > 1.75) return 'side';
+  if (box[2] * box[3] >= 0.25) return 'three_quarter';
+  return 'na';
+}
+
 /**
- * Heuristic fallback when vision is unavailable (§1.3).
- * Keeps gallery and SKU images. Description images only if they pass cleanProductTest.
- * Runs composite detection on surviving images.
- * Target: ≥ 6 kept on the loafer, every colour has a photo, hero = clean shoe.
+ * Classify one buffer with the no-AI rubric.
+ * Text and collages are flagged. A clean studio shot gets the measured box.
+ */
+async function judgeFallbackBuffer(buf, sharpFn, img) {
+  const [text, seams, clean] = await Promise.all([
+    detectTextMarks(buf, sharpFn),
+    detectCompositeSeams(buf, sharpFn),
+    cleanProductTest(buf, sharpFn),
+  ]);
+  const colour = img.colourKey ? translateVariant(img.colourKey, 'en') : null;
+  const base = {
+    id: img.id,
+    source: img.source,
+    url: img.url,
+    colour,
+    text_box: text.textBox,
+    product_box: clean.productBox,
+    panels: null,
+    full_product_visible: true,
+    chinese_text: false,
+    other_text_or_logo: false,
+  };
+
+  // A real gutter wins over glyph noise from the neighbouring panel.
+  if (seams && seams.length >= 2) {
+    return {
+      ...base,
+      type: 'collage',
+      quality: 3,
+      hero_score: 0,
+      view: 'na',
+      full_product_visible: false,
+      panels: seams,
+      product_box: [0, 0, 1, 1],
+    };
+  }
+
+  if (text.hasText) {
+    return {
+      ...base,
+      type: 'text_graphic',
+      chinese_text: true,
+      other_text_or_logo: true,
+      quality: 2,
+      hero_score: 0,
+      view: 'na',
+      full_product_visible: false,
+    };
+  }
+
+  if (clean.isClean) {
+    const view = viewFromBox(clean.productBox);
+    const galleryBonus = img.source === 'gallery' ? 4 : img.source === 'sku' ? 3 : 2;
+    const viewBonus = view === 'three_quarter' ? 4 : view === 'side' ? 2 : 1;
+    const swatchBonus = img.colourKey ? 1 : 0;
+    return {
+      ...base,
+      type: 'product_clean',
+      quality: 4,
+      hero_score: galleryBonus + viewBonus + swatchBonus,
+      view,
+    };
+  }
+
+  return {
+    ...base,
+    type: 'other',
+    quality: 2,
+    hero_score: 0,
+    view: 'na',
+    full_product_visible: false,
+  };
+}
+
+/**
+ * Heuristic fallback when vision is unavailable (§1.3, tightened in round 3).
+ * Gallery, SKU and description images all face the same checks: text/banner,
+ * collage gutter, then a clean studio test. The product box is measured.
+ * Unknowns are kept only when there is no clean alternative, and never as hero.
  */
 export async function heuristicTriage(images, sharpFn) {
-  const results = [];
-
-  // Separate by source
-  const galleryAndSku = images.filter((img) => img.source === 'gallery' || img.source === 'sku');
-  const descImages = images.filter((img) => img.source === 'description');
-
-  // Always keep gallery and SKU images
-  for (const img of galleryAndSku) {
-    const isFirst = img.source === 'gallery' && img.sourceIndex === 0;
-    const isSku = img.source === 'sku';
-
-    // Determine if it's a clean product shot for scoring
-    let heroScore = isFirst ? 7 : isSku ? 3 : 5;
-    let bgType = 'clean_white';
-
-    if (sharpFn && img.buf) {
-      try {
-        const { isClean, edgeVariance } = await cleanProductTest(img.buf, sharpFn);
-        if (isClean) {
-          heroScore = isFirst ? 8 : 6;
-        } else {
-          bgType = edgeVariance > 500 ? 'busy' : 'clean_plain';
-          heroScore = isFirst ? 5 : 3;
-        }
-      } catch { /* keep defaults */ }
-    }
-
-    results.push({
-      id: img.id,
-      i: 0,
-      type: isFirst ? 'product_clean' : isSku ? 'product_clean' : 'product_clean',
-      chinese_text: false,
-      other_text_or_logo: false,
-      text_box: null,
-      quality: 3,
-      hero_score: heroScore,
-      full_product_visible: true,
-      view: isFirst ? 'front' : isSku ? 'na' : 'na',
-      colour: img.colourKey || null,
-      product_box: [0.05, 0.05, 0.9, 0.9],
-      panels: null,
-    });
-  }
-
-  // Description images: keep only those that pass the clean product test
-  for (const img of descImages) {
+  const judged = [];
+  for (const img of images) {
     if (!sharpFn || !img.buf) continue;
     try {
-      const { isClean } = await cleanProductTest(img.buf, sharpFn);
-      if (isClean) {
-        results.push({
-          id: img.id,
-          i: 0,
-          type: 'product_clean',
-          chinese_text: false,
-          other_text_or_logo: false,
-          text_box: null,
-          quality: 3,
-          hero_score: 4,
-          full_product_visible: true,
-          view: 'na',
-          colour: null,
-          product_box: [0.05, 0.05, 0.9, 0.9],
-          panels: null,
-        });
-      }
-    } catch { /* skip bad images */ }
+      judged.push(await judgeFallbackBuffer(img.buf, sharpFn, img));
+    } catch { /* skip unreadable */ }
   }
 
-  // Find best hero: SKU or gallery with cleanest score
+  const cleanCount = judged.filter((r) => r.type === 'product_clean').length;
+  const results = [];
+  for (const row of judged) {
+    if (row.type === 'other') {
+      if (cleanCount > 0) continue;
+      results.push({ ...row, type: 'detail', hero_score: 0, view: 'na', quality: 2, _unknown: true });
+      continue;
+    }
+    results.push(row);
+  }
+
   const heroCandidate = results
     .filter((r) => r.type === 'product_clean' && r.full_product_visible)
     .sort((a, b) => b.hero_score - a.hero_score)[0];
   if (heroCandidate) {
-    heroCandidate.hero_score = Math.max(heroCandidate.hero_score, 7);
-    heroCandidate.view = 'front';
+    heroCandidate.hero_score = Math.max(heroCandidate.hero_score, 8);
+    if (heroCandidate.view === 'na' || heroCandidate.view === 'three_quarter') {
+      heroCandidate.view = 'front';
+    }
   }
 
   return { results, mode: 'heuristic' };
 }
 
 // Test-only exports
-export const _test = { validateVisionResult, clampBox, IMAGE_TRIAGE_PROMPT };
+export const _test = { validateVisionResult, clampBox, IMAGE_TRIAGE_PROMPT, detectTextMarks, judgeFallbackBuffer };

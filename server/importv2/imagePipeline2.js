@@ -255,18 +255,22 @@ export function applyKeepDropRules(visionResults) {
       continue;
     }
     if (img.other_text_or_logo) {
-      dropped.push({ ...img, drop_reason: 'other_text_or_logo' });
-      continue;
+      const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
+      // A caption that sits fully outside the product crop can be framed out.
+      if (!img.text_box || !textOutsideCrop(img.text_box, productBox)) {
+        dropped.push({ ...img, drop_reason: 'other_text_or_logo' });
+        continue;
+      }
     }
     if (img.quality < 3) {
       dropped.push({ ...img, drop_reason: 'low_quality' });
       continue;
     }
 
-    // Chinese text: drop unless crop leaves text outside
-    if (img.chinese_text && img.text_box) {
+    // Chinese or other text: drop unless the crop leaves the text box outside the frame.
+    if (img.chinese_text) {
       const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
-      if (!textOutsideCrop(img.text_box, productBox)) {
+      if (!img.text_box || !textOutsideCrop(img.text_box, productBox)) {
         dropped.push({ ...img, drop_reason: 'chinese_text' });
         continue;
       }
@@ -350,26 +354,35 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
  * Hero: highest hero_score product_clean with full_product_visible,
  * front/3q view, no text, preferring the first colour. Never a collage.
  */
-export function orderAndCap(keptImages, variantImages, colourOptions) {
+export function orderAndCap(keptImages, variantImages, colourOptions, opts = {}) {
   const byId = new Map(keptImages.map((img) => [img.id, img]));
   const used = new Set();
   const gallery = [];
+  const heroPreference = opts?.heroPreference || null;
 
-  // 1. Hero: highest hero_score product_clean, clean bg, full product, front/3q
-  const heroCandidates = keptImages
-    .filter((img) =>
-      img.type === 'product_clean' &&
-      !img._textInCrop &&
-      img.full_product_visible &&
-      (img.view === 'front' || img.view === 'three_quarter'))
-    .sort((a, b) => {
-      if (b.hero_score !== a.hero_score) return b.hero_score - a.hero_score;
-      const aMain = a.colour === colourOptions[0] ? 1 : 0;
-      const bMain = b.colour === colourOptions[0] ? 1 : 0;
-      return bMain - aMain;
-    });
-
-  const hero = heroCandidates[0] || keptImages.sort((a, b) => b.hero_score - a.hero_score)[0] || null;
+  // 1. Hero: learned on-model preference, else the cleanest full product shot.
+  let hero = null;
+  if (heroPreference === 'on_model') {
+    hero = keptImages
+      .filter((img) => img.type === 'on_model' && !img._textInCrop)
+      .sort((a, b) => b.hero_score - a.hero_score)[0] || null;
+  }
+  if (!hero) {
+    const heroCandidates = keptImages
+      .filter((img) =>
+        img.type === 'product_clean' &&
+        !img._textInCrop &&
+        img.full_product_visible &&
+        (img.view === 'front' || img.view === 'three_quarter'))
+      .sort((a, b) => {
+        if (b.hero_score !== a.hero_score) return b.hero_score - a.hero_score;
+        const aMain = a.colour === colourOptions[0] ? 1 : 0;
+        const bMain = b.colour === colourOptions[0] ? 1 : 0;
+        return bMain - aMain;
+      });
+    const fallbackPool = keptImages.filter((img) => !img._unknown && img.type !== 'collage');
+    hero = heroCandidates[0] || [...fallbackPool].sort((a, b) => b.hero_score - a.hero_score)[0] || null;
+  }
   if (hero) {
     gallery.push(hero);
     used.add(hero.id);
@@ -383,25 +396,12 @@ export function orderAndCap(keptImages, variantImages, colourOptions) {
     if (img) { gallery.push(img); used.add(img.id); }
   }
 
-  // 3. On-model: at most 2
-  const onModel = keptImages
-    .filter((i) => i.type === 'on_model' && !used.has(i.id))
-    .sort((a, b) => b.hero_score - a.hero_score)
-    .slice(0, 2);
-  for (const img of onModel) { gallery.push(img); used.add(img.id); }
-
-  // 4. Detail: at most 2
+  // 3. Detail: at most 2
   const detail = keptImages
     .filter((i) => i.type === 'detail' && !used.has(i.id))
     .sort((a, b) => b.hero_score - a.hero_score)
     .slice(0, 2);
   for (const img of detail) { gallery.push(img); used.add(img.id); }
-
-  // 5. Lifestyle: at most 1
-  const lifestyle = keptImages
-    .filter((i) => i.type === 'lifestyle' && !used.has(i.id))
-    .sort((a, b) => b.hero_score - a.hero_score)[0];
-  if (lifestyle) { gallery.push(lifestyle); used.add(lifestyle.id); }
 
   // 6. Colour images, one per colour, in option order
   for (const colour of colourOptions) {
@@ -421,6 +421,14 @@ export function orderAndCap(keptImages, variantImages, colourOptions) {
   for (const img of leftovers) {
     if (gallery.length >= 10) break;
     gallery.push(img); used.add(img.id);
+  }
+
+  // At most one on-model or lifestyle, after the product shots.
+  if (gallery.length < 10) {
+    const lived = keptImages
+      .filter((i) => (i.type === 'on_model' || i.type === 'lifestyle') && !used.has(i.id))
+      .sort((a, b) => b.hero_score - a.hero_score)[0];
+    if (lived) { gallery.push(lived); used.add(lived.id); }
   }
 
   // Cap at 10
@@ -492,7 +500,9 @@ export async function runImagePipeline2(params) {
   const {
     payload, title, gender, department, colourOptions = [],
     offerId, outputDir, aspect = '4:5', isShoeOrBag = false,
-    sharpFn, vertex, geminiPool, fetchImpl, mockVision,
+    sharpFn, vertex, geminiPool, fetchImpl, mockVision, mockPanels,
+    heroPreference = null, colourRenames = null,
+    shapeReason = null,
   } = params;
 
   const timings = {};
@@ -581,7 +591,27 @@ export async function runImagePipeline2(params) {
   let costUsd = 0;
 
   if (mockVision) {
-    visionResults = mockVision.map((v) => ({ ...v }));
+    const list = Array.isArray(mockVision) ? mockVision : (mockVision.images || []);
+    visionResults = afterCheap.map((img, i) => {
+      const key = urlKeyOf(img.url);
+      const spec = list.find((v) => v.key === key || (v.url && img.url.includes(v.url))) || null;
+      if (!spec) {
+        return {
+          id: img.id, i, type: 'other', quality: 1, hero_score: 0,
+          url: img.url, origin_key: key, source: img.source,
+          chinese_text: false, other_text_or_logo: false, view: 'na',
+          product_box: [0.08, 0.08, 0.84, 0.84], full_product_visible: false,
+        };
+      }
+      return {
+        ...spec,
+        id: img.id,
+        i,
+        source: img.source,
+        url: img.url,
+        origin_key: key,
+      };
+    }).filter(Boolean);
     visionMode = 'mock';
   } else if (vertex || geminiPool) {
     try {
@@ -612,15 +642,25 @@ export async function runImagePipeline2(params) {
   t = Date.now();
   const { kept: keptVision, dropped: droppedVision, sizeCharts, collages } = applyKeepDropRules(visionResults);
 
-  // §1.2: Collage splitting — cut panels, re-check, classify
-  if (collages.length > 0 && !mockVision) {
+  // §1.2: Collage splitting — cut panels, re-check, classify.
+  // Mock mode uses the hand-written panels.json instead of a second model call.
+  if (collages.length > 0) {
     try {
+      const panelLookup = mockPanels || null;
       const { panels: panelImages, results: panelResults, tokensUsed: pTokens, costUsd: pCost } =
         await splitCollageAndClassify({
-          collageImages: collages,
+          collageImages: collages.map((c) => ({
+            ...c,
+            url: c.url || afterCheap.find((a) => a.id === c.id)?.url,
+          })),
           allImages: afterCheap,
           title, gender, department, colours: colourOptions,
-          sharpFn, vertex, geminiPool,
+          sharpFn,
+          vertex: panelLookup ? null : vertex,
+          geminiPool: panelLookup ? null : geminiPool,
+          classifyPanel: panelLookup
+            ? (panel) => lookupMockPanel(panel, panelLookup)
+            : null,
         });
       if (pTokens) tokensUsed += pTokens;
       if (pCost) costUsd += pCost;
@@ -638,6 +678,9 @@ export async function runImagePipeline2(params) {
         } else {
           sizeCharts.push(r);
         }
+      }
+      for (const c of collages) {
+        droppedVision.push({ ...c, drop_reason: 'collage' });
       }
     } catch (err) {
       console.warn(`[imagePipeline2] collage split failed: ${err.message}`);
@@ -678,8 +721,9 @@ export async function runImagePipeline2(params) {
 
       if (cropDrop) {
         droppedVision.push({ ...img, drop_reason: cropDrop });
-      } else if (croppedBuf) {
+      } else       if (croppedBuf) {
         img._croppedBuf = croppedBuf;
+        img.frameContainsProduct = true;
         croppedImages.push(img);
       }
     } catch (err) {
@@ -700,7 +744,10 @@ export async function runImagePipeline2(params) {
       // Translate the colourKey to English for matching
       const translated = translateVariant(src.colourKey, 'en');
       skuImageMap[translated] = img.id;
+      const renamed = colourRenames?.[translated];
+      if (renamed) skuImageMap[renamed] = img.id;
     }
+    if (img.colour && colourRenames?.[img.colour]) img.colour = colourRenames[img.colour];
   }
   const { variantImages, flags: colourFlags } = mapColourImages(croppedImages, colourOptions, skuImageMap);
   timings.colourMap = Date.now() - t;
@@ -709,7 +756,7 @@ export async function runImagePipeline2(params) {
   // Stage 8: Order and cap
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const { gallery, hero } = orderAndCap(croppedImages, variantImages, colourOptions);
+  const { gallery, hero } = orderAndCap(croppedImages, variantImages, colourOptions, { heroPreference });
   timings.order = Date.now() - t;
 
   // ---------------------------------------------------------------------------
@@ -740,12 +787,19 @@ export async function runImagePipeline2(params) {
     ...droppedFromFetch,
     ...droppedFromFilter,
     ...droppedFromDedupe,
-    ...droppedVision.map((d) => ({ id: d.id, url: d.url || '', reason: d.drop_reason })),
+    ...droppedVision.map((d) => ({
+      id: d.id,
+      url: d.url || afterCheap.find((a) => a.id === d.id || a.id === d._parentId)?.url || '',
+      reason: d.drop_reason,
+      origin_key: d.origin_key || urlKeyOf(d.url || ''),
+      panel_index: d.panel_index ?? null,
+    })),
   ];
 
   return {
     gallery: gallery.map((img, i) => ({
       id: img.id,
+      url: img.url || afterCheap.find((a) => a.id === img.id)?.url || '',
       file: files[i]?.path || null,
       filename: files[i]?.filename || null,
       alt: files[i]?.alt || '',
@@ -754,6 +808,13 @@ export async function runImagePipeline2(params) {
       hero_score: img.hero_score,
       colour: img.colour,
       quality: img.quality,
+      product_box: img.product_box || null,
+      chinese_text: Boolean(img.chinese_text),
+      other_text_or_logo: Boolean(img.other_text_or_logo),
+      origin_key: img.origin_key || urlKeyOf(img.url || afterCheap.find((a) => a.id === img.id)?.url),
+      panel_index: img.panel_index ?? null,
+      frameContainsProduct: img.frameContainsProduct !== false,
+      source: img.source || null,
     })),
     variantImages: Object.fromEntries(variantImages),
     hero: hero ? { id: hero.id, type: hero.type, view: hero.view, score: hero.hero_score } : null,
@@ -766,6 +827,8 @@ export async function runImagePipeline2(params) {
     tokens_used: tokensUsed,
     cost_usd: costUsd,
     mode: visionMode,
+    shape: aspect,
+    shape_reason: shapeReason || null,
     stats: {
       candidates: candidates.length,
       downloaded: downloaded.length,
@@ -775,6 +838,20 @@ export async function runImagePipeline2(params) {
       gallery: gallery.length,
     },
   };
+}
+
+function urlKeyOf(url) {
+  const m = String(url || '').match(/O1CN[0-9A-Za-z]+/);
+  return m ? m[0] : '';
+}
+
+function lookupMockPanel(panel, lookup) {
+  const parent = urlKeyOf(panel.url || panel._parentUrl);
+  const key = `${parent}_p${panel.panel_index}`;
+  const table = lookup.panels || lookup;
+  const spec = table[key] || null;
+  if (!spec) return null;
+  return { ...spec, origin_key: parent, panel_index: panel.panel_index, url: panel.url };
 }
 
 function sourceRank(source) {

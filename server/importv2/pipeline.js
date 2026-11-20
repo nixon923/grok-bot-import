@@ -475,19 +475,25 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
-  // §3: Smart variant cleanup — clean colours, check size sanity
+  // §3: Smart variant cleanup — clean colours, check size sanity, apply learned renames
   let variantCleanupDoubts = [];
+  let colourOptionsForImages = [];
+  let learnedHero = null;
   try {
     const { cleanColourOptions, checkSizeSanity } = await import('./variantCleanup.js');
     const { deriveColourOptions } = await import('./imagePipeline2.js');
+    const { loadLearnedDefaults, applyLearnedRenames, learnedCategory, learnedHeroPreference } = await import('./learnedDefaults.js');
+    const learnedRows = loadLearnedDefaults(db, storeSlug, learnedCategory(stage1));
+    learnedHero = learnedHeroPreference(learnedRows);
     const rawColours = deriveColourOptions(payload);
     if (rawColours.length) {
       const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours);
       variantCleanupDoubts.push(...colourDoubts);
-      if (renames.size) {
-        payload._colourRenames = Object.fromEntries(renames);
-        payload._cleanedColours = cleaned;
-      }
+      const applied = applyLearnedRenames(cleaned, learnedRows);
+      colourOptionsForImages = applied.colours;
+      payload._cleanedColours = applied.colours;
+      payload._colourRenames = { ...Object.fromEntries(renames), ...applied.renames };
+      payload.learned_chips = applied.chips;
     }
     // Size sanity
     const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
@@ -514,8 +520,9 @@ export async function processV2Job(db, jobId, options = {}) {
       const gender = stage1?.gender || 'unisex';
       // §1.5: derive from shopifyOptions (not payload.variants)
       const { deriveColourOptions } = await import('./imagePipeline2.js');
-      const colourOptions = deriveColourOptions(payload);
+      const colourOptions = colourOptionsForImages.length ? colourOptionsForImages : deriveColourOptions(payload);
       const offerId = payload.offer_id || payload.offerId || jobId;
+      const shape = resolveShape(payload, stage1, storeRules, db);
 
       imageResult = await runImagePipeline2({
         payload,
@@ -525,7 +532,10 @@ export async function processV2Job(db, jobId, options = {}) {
         colourOptions,
         offerId: String(offerId),
         outputDir: imgOutputDir,
-        aspect: resolveShape(payload, stage1, storeRules, db),
+        aspect: shape,
+        shapeReason: payload.settings?.shape_locked ? `locked:${shape}` : null,
+        heroPreference: learnedHero,
+        colourRenames: payload._colourRenames || null,
         isShoeOrBag: /shoe|boot|heel|sandal|sneaker|loafer|flat|bag/i.test(department),
         sharpFn: sharp,
         vertex: options.vertex,
@@ -783,7 +793,7 @@ export function laneCountsV2(db, store) {
 }
 
 // Test-only exports
-export const _test = { isFootwearOrBags, isApparelCategory };
+export const _test = { isFootwearOrBags, isApparelCategory, resolveShape };
 
 function shoeGenderUnknown(payload, stage1) {
   const tags = (payload?.tags || stage1?.tags || []).map((t) => String(t).toUpperCase());

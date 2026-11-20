@@ -1685,6 +1685,10 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 
 /* Copy tools */
 .iv2-copy-tools { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.iv2-colours { display: flex; flex-direction: column; gap: 4px; }
+.iv2-colour-row { display: flex; align-items: center; gap: 6px; }
+.iv2-colour-row input { flex: 1; min-width: 0; background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 5px; color: var(--ink); font-size: 12px; padding: 3px 8px; }
+.iv2-learned-chip { font-size: 10px; padding: 1px 6px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--soft); }
 .iv2-brand-row { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .iv2-brand-name { flex: 1; }
 .iv2-copy-label { font-size: 10px; color: var(--soft); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; min-width: 60px; }

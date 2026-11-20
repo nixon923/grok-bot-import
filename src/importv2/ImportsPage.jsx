@@ -469,6 +469,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
             <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
             {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
           </dl>
+          <ColourRenames job={job} payload={payload} onRefresh={onRefresh} />
 
           {/* Copy tools */}
           <div className="iv2-copy-tools">
@@ -554,6 +555,47 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
         </div>
       </div>
     </aside>
+  );
+}
+
+function ColourRenames({ job, payload, onRefresh }) {
+  const colours = payload._cleanedColours || [];
+  const chips = payload.learned_chips || [];
+  const [drafts, setDrafts] = useState(colours);
+  useEffect(() => { setDrafts(colours); }, [job.id, colours.join('|')]);
+  if (!colours.length) return null;
+
+  async function commit(index, raw) {
+    const before = colours[index];
+    const after = String(raw ?? drafts[index] ?? '').trim();
+    if (!before || !after || before === after) return;
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, {
+        method: 'POST',
+        body: { action: 'rename_variant', before, after },
+      });
+      onRefresh?.();
+    } catch { /* keep the draft */ }
+  }
+
+  return (
+    <div className="iv2-colours">
+      <span className="iv2-copy-label">Colours</span>
+      {colours.map((name, i) => {
+        const learned = chips.some((c) => c.kind === 'variant_rename' && (c.to === name || c.from === name));
+        return (
+          <label key={`${name}-${i}`} className="iv2-colour-row">
+            <input
+              value={drafts[i] ?? name}
+              onChange={(e) => setDrafts((rows) => rows.map((row, j) => (j === i ? e.target.value : row)))}
+              onBlur={(e) => commit(i, e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            />
+            {learned ? <span className="iv2-learned-chip">learned</span> : null}
+          </label>
+        );
+      })}
+    </div>
   );
 }
 
