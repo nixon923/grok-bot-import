@@ -174,6 +174,47 @@ export function createApp(db) {
     res.sendFile(file);
   });
 
+  function safePipelineName(name) {
+    const base = path.basename(String(name || ''));
+    if (!base || base.includes('..') || /[^a-zA-Z0-9._-]/.test(base)) return null;
+    return base;
+  }
+
+  const pipelineImagesRoot = () => path.join(dataDirectory(), 'pipeline-images');
+
+  app.get('/m/pipeline/:jobId/:filename', (req, res) => {
+    const jobId = safePipelineName(req.params.jobId);
+    const filename = safePipelineName(req.params.filename);
+    if (!jobId || !filename) return res.status(400).json({ error: 'Invalid path.' });
+    const root = pipelineImagesRoot();
+    const file = path.join(root, jobId, filename);
+    if (!file.startsWith(root)) return res.status(400).json({ error: 'Invalid path.' });
+    if (!fs.existsSync(file)) return res.status(404).json({ error: 'Image not found.' });
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.type('image/jpeg');
+    res.sendFile(file);
+  });
+
+  app.get('/m/pipeline/:filename', (req, res) => {
+    const filename = safePipelineName(req.params.filename);
+    if (!filename) return res.status(400).json({ error: 'Invalid path.' });
+    const root = pipelineImagesRoot();
+    let found = null;
+    try {
+      for (const dir of fs.readdirSync(root)) {
+        const candidate = path.join(root, dir, filename);
+        if (fs.existsSync(candidate)) {
+          found = candidate;
+          break;
+        }
+      }
+    } catch { /* missing root */ }
+    if (!found) return res.status(404).json({ error: 'Image not found.' });
+    res.set('Cache-Control', 'public, max-age=86400');
+    res.type('image/jpeg');
+    res.sendFile(found);
+  });
+
   app.get('/spy-img/:token', (req, res) => {
     const file = spyThumbPath(req.params.token);
     if (!file) return res.status(404).json({ error: 'Thumbnail not found.' });

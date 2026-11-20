@@ -114,6 +114,12 @@ async function gqlV2(db, store, query, variables, fetchImpl) {
 // ── Variant parsing ───────────────────────────────────────────────────────────
 
 function parseVariants(payload, stage1, lang = 'en') {
+  const colourRenames = payload?._colourRenames || {};
+  const renameColour = (raw) => {
+    const key = String(raw || '').trim();
+    if (!key) return key;
+    return colourRenames[key] || colourRenames[normalizeCnVariant(key)] || key;
+  };
   // Prefer the plugin's real SKU list (shopifyOptions + variantCombinations)
   const combos = payload?.variantCombinations;
   const opts = payload?.shopifyOptions;
@@ -135,7 +141,7 @@ function parseVariants(payload, stage1, lang = 'en') {
       const parts = combo.optionValues || [];
       const rawColor = colorIdx >= 0 ? String(parts[colorIdx] || '').trim() : '';
       const rawSize = sizeIdx >= 0 ? String(parts[sizeIdx] || '').trim() : '';
-      const color = rawColor ? translateVariant(rawColor, lang) : 'Default';
+      const color = rawColor ? translateVariant(renameColour(rawColor), lang) : 'Default';
       const size = rawSize || '';
       const key = combo.label || parts.join(' / ');
       const ps = priceStock[key] || {};
@@ -164,7 +170,7 @@ function parseVariants(payload, stage1, lang = 'en') {
       size = parts[1]?.trim() || '';
     }
 
-    color = color ? translateVariant(color, lang) : 'Default';
+    color = color ? translateVariant(renameColour(color), lang) : 'Default';
 
     const sku_id = String(v.sku_id || v.supplier_sku_id || v.variant_id || '').trim();
     const price = v.price != null ? String(v.price) : null;
