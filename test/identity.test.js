@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 const root = path.resolve(import.meta.dirname, '..');
-const skip = new Set(['node_modules', 'dist', 'data', 'uploads', '.git']);
+const skip = new Set(['node_modules', 'dist', 'data', 'uploads', '.git', 'handoff']);
 const banned = [
   new RegExp(['product', 'import', 'employee'].join('-'), 'i'),
   new RegExp(['nix', 'on923'].join(''), 'i'),

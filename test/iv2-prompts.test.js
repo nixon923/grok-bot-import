@@ -288,8 +288,8 @@ describe('iv2 regen image writes file and updates job', () => {
       const payloadAfter = JSON.parse(jobAfter.payload_json);
       const galleryAfter = payloadAfter.images?.gallery || [];
       assert.ok(galleryAfter.length > 0, 'gallery must not be empty');
-      assert.equal(galleryAfter[0].url, body.url, 'new image must be first in gallery');
-      assert.ok(galleryAfter.some((img) => img.url === '/m/old_tok'), 'old image must still exist');
+      assert.equal(galleryAfter[0].url, body.url, 'new image must replace at slot 0');
+      assert.equal(galleryAfter.length, 1, 'gallery length unchanged (replace, not prepend)');
     } finally {
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));

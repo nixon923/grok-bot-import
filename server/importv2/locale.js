@@ -323,9 +323,9 @@ export function translateVariant(name, lang = 'en', learnedAliases = []) {
   if (lang === 'en' || lang === 'en-GB') {
     const cleaned = EN_COLOUR_CLEANUP[lower];
     if (cleaned) return cleaned;
-    // Title-case if all lower
+    // Title-case if all lower (e.g. "matte black" → "Matte Black")
     if (trimmed === lower && /^[a-z]/.test(trimmed)) {
-      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+      return titleCase(trimmed);
     }
     return trimmed;
   }

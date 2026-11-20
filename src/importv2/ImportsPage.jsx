@@ -456,6 +456,8 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
               ))}
             </div>
           ) : null}
+          {/* Pipeline image review: kept + dropped strips */}
+          <PipelineImageStrips jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} />
         </div>
 
         {/* Details */}
@@ -467,6 +469,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
             <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
             {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
           </dl>
+          <ColourRenames job={job} payload={payload} onRefresh={onRefresh} />
 
           {/* Copy tools */}
           <div className="iv2-copy-tools">
@@ -552,6 +555,47 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
         </div>
       </div>
     </aside>
+  );
+}
+
+function ColourRenames({ job, payload, onRefresh }) {
+  const colours = payload._cleanedColours || [];
+  const chips = payload.learned_chips || [];
+  const [drafts, setDrafts] = useState(colours);
+  useEffect(() => { setDrafts(colours); }, [job.id, colours.join('|')]);
+  if (!colours.length) return null;
+
+  async function commit(index, raw) {
+    const before = colours[index];
+    const after = String(raw ?? drafts[index] ?? '').trim();
+    if (!before || !after || before === after) return;
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, {
+        method: 'POST',
+        body: { action: 'rename_variant', before, after },
+      });
+      onRefresh?.();
+    } catch { /* keep the draft */ }
+  }
+
+  return (
+    <div className="iv2-colours">
+      <span className="iv2-copy-label">Colours</span>
+      {colours.map((name, i) => {
+        const learned = chips.some((c) => c.kind === 'variant_rename' && (c.to === name || c.from === name));
+        return (
+          <label key={`${name}-${i}`} className="iv2-colour-row">
+            <input
+              value={drafts[i] ?? name}
+              onChange={(e) => setDrafts((rows) => rows.map((row, j) => (j === i ? e.target.value : row)))}
+              onBlur={(e) => commit(i, e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            />
+            {learned ? <span className="iv2-learned-chip">learned</span> : null}
+          </label>
+        );
+      })}
+    </div>
   );
 }
 
@@ -667,6 +711,101 @@ function DoubtStack({ store, onAnswered }) {
         </label>
         <p className="iv2-doubt-remain">{doubts.length} remaining</p>
       </div>
+    </div>
+  );
+}
+
+// ── Pipeline image strips (kept / dropped) ────────────────────────────────
+
+const REASON_LABELS = {
+  chinese_text: 'Chinese text', other_text_or_logo: 'Text/Logo', other_brand_logo: 'Brand logo',
+  low_quality: 'Low quality', text_graphic: 'Text graphic', collage: 'Collage', packaging: 'Packaging',
+  other: 'Other type', too_small: 'Too small', fetch_failed: 'Failed to fetch',
+  manual_drop: 'Dropped', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
+};
+
+function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
+  const [showDropped, setShowDropped] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!pipeline || !pipeline.gallery?.length) return null;
+
+  const gallery = pipeline.gallery || [];
+  const dropped = pipeline.dropped || [];
+
+  async function imageAction(action, imageId) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, {
+        method: 'POST', body: { action, imageId },
+      });
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setBusy(false);
+  }
+
+  async function switchShape(shape) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, {
+        method: 'POST', body: { action: 'shape', shape },
+      });
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setBusy(false);
+  }
+
+  const currentShape = pipeline.shape || '4:5';
+  const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
+
+  return (
+    <div className="iv2-pipeline-strips">
+      <div className="iv2-strip-header">
+        Kept ({gallery.length})
+        <span className="iv2-shape-picker" style={{ marginLeft: 12 }}>
+          {SHAPES.map((s) => (
+            <button key={s} type="button" disabled={busy}
+              className={`iv2-shape-btn ${s === currentShape ? 'active' : ''}`}
+              onClick={() => switchShape(s)} title={`${s} shape`}>
+              {s}
+            </button>
+          ))}
+          {pipeline.shape_reason && <span className="iv2-shape-reason" title={pipeline.shape_reason}>ℹ</span>}
+        </span>
+      </div>
+      <div className="iv2-pipeline-kept">
+        {gallery.map((img, i) => (
+          <div key={img.id} className="iv2-pipeline-thumb">
+            {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt={img.alt || ''} loading="lazy" /> : <div className="iv2-pipeline-ph" />}
+            <div className="iv2-pipeline-meta">
+              {i === 0 && <span className="iv2-hero-star" title="Hero">★</span>}
+              <span className="iv2-type-chip">{img.type}</span>
+              {img.view && img.view !== 'na' && <span className="iv2-view-chip">{img.view}</span>}
+            </div>
+            <div className="iv2-pipeline-actions">
+              {i > 0 && <button type="button" disabled={busy} onClick={() => imageAction('hero', img.id)} title="Make hero">★</button>}
+              <button type="button" disabled={busy} onClick={() => imageAction('drop', img.id)} title="Drop">✕</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {dropped.length > 0 && (
+        <>
+          <button type="button" className="iv2-strip-toggle" onClick={() => setShowDropped(!showDropped)}>
+            {showDropped ? '▾' : '▸'} Dropped ({dropped.length})
+          </button>
+          {showDropped && (
+            <div className="iv2-pipeline-dropped">
+              {dropped.map((img) => (
+                <div key={img.id} className="iv2-pipeline-thumb dropped">
+                  <div className="iv2-pipeline-ph" />
+                  <span className="iv2-reason-chip">{REASON_LABELS[img.reason] || img.reason || 'Dropped'}</span>
+                  <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)} title="Keep">+</button>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

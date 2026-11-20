@@ -9,12 +9,15 @@ import { detectShoeListing } from './shoeSizes.js';
 
 import { randomBytes } from 'node:crypto';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle } from './copyV2.js';
+import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model } from './copyV2.js';
+import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
 import { pickBrand } from './brands.js';
+import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
+import { runImagePipeline2 } from './imagePipeline2.js';
 
 function hashString(str) {
   let h = 2166136261;
@@ -72,9 +75,13 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
   }
   const sizeChart = scraped.size_chart
     || (sizeChartUrl ? { image_url: sizeChartUrl } : null);
+  // Hero thumbnail for queue/background UI (first gallery image)
+  const heroUrl = images.find((i) => i.type === 'gallery')?.url || images[0]?.url || null;
+
   return {
     ...scraped,
     images,
+    thumbnail_url: heroUrl,
     settings: settings || {},
     tags: Array.isArray(tags) ? tags : (Array.isArray(scraped.tags) ? scraped.tags : []),
     note: note || scraped.note || '',
@@ -223,9 +230,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const hasSizeChart = Boolean(payload.size_chart || payload.size_chart_paste);
   const variants = extractVariantColours(payload.variants);
 
-  // Image flags (from pre-computed result or empty)
-  const imageFlags = options.imageResult?.flags || [];
-  const variantImageMismatch = imageFlags.some((f) => f.code === 'variant_no_image');
+  // Image flags are computed after the image pipeline runs (see below)
 
   const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
   const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
@@ -276,6 +281,44 @@ export async function processV2Job(db, jobId, options = {}) {
       confidence: 0.85,
       doubts: [],
     };
+  }
+
+  // §14.1 — Clothing size chart from image (one cheap Gemini call)
+  // If clothing + has a size chart image URL but no parsed chart yet, call AI to extract it.
+  const clothingTags = payload.tags || stage1?.tags || [];
+  const sizeChartImageUrl = payload.size_chart_image_url || payload.sizeChartImageUrl || null;
+  if (hasRealKeys && isClothingProduct(clothingTags) && sizeChartImageUrl && !stage1?.size_chart?.rows?.length) {
+    try {
+      const chartPrompt = applySizeChartAdditionalInstructions(
+        GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
+        { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2 },
+      );
+      const imgParts = [];
+      // Fetch the size chart image for inline data
+      try {
+        const imgResp = await fetch(sizeChartImageUrl, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+        if (imgResp.ok) {
+          const buf = Buffer.from(await imgResp.arrayBuffer());
+          const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+          imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
+        }
+      } catch { /* image fetch failed — skip chart extraction */ }
+      if (imgParts.length) {
+        const chartData = await callV2Model({
+          vertex: options.vertex, geminiPool: options.geminiPool,
+          model: 'gemini-2.5-flash-lite', systemText: chartPrompt,
+          parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
+          temperature: 0,
+        });
+        const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+        const cleanHtml = sanitizeSizeChartHtml(rawHtml);
+        if (cleanHtml && cleanHtml.includes('<t')) {
+          payload.ai_size_chart_html = cleanHtml;
+        }
+      }
+    } catch (err) {
+      console.warn(`[pipeline] size chart AI extraction failed: ${err.message}`);
+    }
   }
 
   // Derive product type and suggested taxonomy GID
@@ -361,12 +404,42 @@ export async function processV2Job(db, jobId, options = {}) {
       const variantColours = [...new Set(variants.map((v) => v.color).filter(Boolean))];
       const variantSizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
       const gender = brandGender === 'women' ? 'women' : brandGender === 'men' ? 'men' : null;
+      const evidence = (stage1?.features || []).map((f) => f.name);
 
-      let chosenSeo = seoResult.seo_title;
-      let validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
+      const lintOpts = { gender, brandName, variantColours, variantSizes, evidence, storeName: store?.name };
 
-      // Retry once on failure
-      if (!validation.valid) {
+      // Lint all candidates — take recommended if it passes, else best passing one
+      const candidates = seoResult.candidates || [];
+      const recommended = candidates.find((c) => c?.id === seoResult._recommended_id) || candidates[0];
+      let chosenSeo = null;
+      let chosenLint = null;
+
+      // Check recommended first
+      if (recommended?.seo_title) {
+        const lint = lintSeoTitle(recommended.seo_title, lintOpts);
+        if (lint.valid) {
+          chosenSeo = recommended.seo_title;
+          chosenLint = lint;
+        }
+      }
+
+      // If recommended didn't pass, find best passing candidate
+      if (!chosenSeo) {
+        for (const c of candidates) {
+          if (!c?.seo_title) continue;
+          const lint = lintSeoTitle(c.seo_title, lintOpts);
+          if (lint.valid) {
+            chosenSeo = c.seo_title;
+            chosenLint = lint;
+            break;
+          }
+        }
+      }
+
+      // If none pass, retry once with failed rules as a note
+      if (!chosenSeo) {
+        const failedRules = lintSeoTitle(seoResult.seo_title || '', lintOpts).rules.filter((r) => !r.pass);
+        const failedNote = failedRules.map((r) => `${r.rule}: ${r.detail}`).join('; ');
         try {
           const retry = await runSeoTitle({
             stage1, payload, productType,
@@ -376,19 +449,24 @@ export async function processV2Job(db, jobId, options = {}) {
             vertex: options.vertex,
             geminiPool: options.geminiPool,
             copyPrompts: copyPrompts || {},
+            failedNote,
           });
-          chosenSeo = retry.seo_title;
-          validation = validateSeoTitle(chosenSeo, { gender, brandName, variantColours, variantSizes });
           seoResult.tokens_used += retry.tokens_used;
-        } catch { /* keep first attempt */ }
+          const retryCandidates = retry.candidates || [];
+          for (const c of retryCandidates) {
+            if (!c?.seo_title) continue;
+            const lint = lintSeoTitle(c.seo_title, lintOpts);
+            if (lint.valid) { chosenSeo = c.seo_title; chosenLint = lint; break; }
+          }
+        } catch { /* keep best from first attempt */ }
       }
 
-      if (validation.valid) {
+      if (chosenSeo) {
         copyResult.seo_title = chosenSeo;
       } else {
-        // Fall back to listing SEO title
+        // Fall back to listing SEO title, raise hard Doubt
         copyResult.seo_title = copyResult.seo_titles?.[copyResult.seo_best_index] || copyResult.seo_title;
-        copyResult.seo_validation_failed = validation.reason;
+        copyResult.seo_lint_failed = true;
       }
 
       copyResult.tokens_used = (copyResult.tokens_used || 0) + (seoResult.tokens_used || 0);
@@ -396,6 +474,83 @@ export async function processV2Job(db, jobId, options = {}) {
       // SEO call failed entirely — keep listing SEO title
     }
   }
+
+  // §3: Smart variant cleanup — clean colours, check size sanity, apply learned renames
+  let variantCleanupDoubts = [];
+  let colourOptionsForImages = [];
+  let learnedHero = null;
+  try {
+    const { cleanColourOptions, checkSizeSanity } = await import('./variantCleanup.js');
+    const { deriveColourOptions } = await import('./imagePipeline2.js');
+    const { loadLearnedDefaults, applyLearnedRenames, learnedCategory, learnedHeroPreference } = await import('./learnedDefaults.js');
+    const learnedRows = loadLearnedDefaults(db, storeSlug, learnedCategory(stage1));
+    learnedHero = learnedHeroPreference(learnedRows);
+    const rawColours = deriveColourOptions(payload);
+    if (rawColours.length) {
+      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours);
+      variantCleanupDoubts.push(...colourDoubts);
+      const applied = applyLearnedRenames(cleaned, learnedRows);
+      colourOptionsForImages = applied.colours;
+      payload._cleanedColours = applied.colours;
+      payload._colourRenames = { ...Object.fromEntries(renames), ...applied.renames };
+      payload.learned_chips = applied.chips;
+    }
+    // Size sanity
+    const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    if (sizeOpt) {
+      const sizes = (sizeOpt.values || []).map((v) => v.name || v.value || '');
+      const sizeDoubts = checkSizeSanity(sizes, {
+        sizeChartSizes: stage1?.size_chart?.sizes || [],
+        gender: stage1?.gender,
+      });
+      variantCleanupDoubts.push(...sizeDoubts);
+    }
+  } catch (err) {
+    console.warn(`[pipeline] variant cleanup failed: ${err.message}`);
+  }
+
+  // Image pipeline (§1-11): collect, filter, vision, crop, colour-map, order
+  let imageResult = options.imageResult || null;
+  if (!imageResult && !useMock) {
+    try {
+      const sharp = (await import('sharp')).default;
+      const { dataDirectory } = await import('../media.js');
+      const imgOutputDir = (await import('node:path')).join(dataDirectory(), 'pipeline-images', String(jobId));
+      const department = stage1?.department || '';
+      const gender = stage1?.gender || 'unisex';
+      // §1.5: derive from shopifyOptions (not payload.variants)
+      const { deriveColourOptions } = await import('./imagePipeline2.js');
+      const colourOptions = colourOptionsForImages.length ? colourOptionsForImages : deriveColourOptions(payload);
+      const offerId = payload.offer_id || payload.offerId || jobId;
+      const shape = resolveShape(payload, stage1, storeRules, db);
+
+      imageResult = await runImagePipeline2({
+        payload,
+        title: copyResult?.title || stage1?.keyword_phrase || 'Product',
+        gender,
+        department,
+        colourOptions,
+        offerId: String(offerId),
+        outputDir: imgOutputDir,
+        aspect: shape,
+        shapeReason: payload.settings?.shape_locked ? `locked:${shape}` : null,
+        heroPreference: learnedHero,
+        colourRenames: payload._colourRenames || null,
+        isShoeOrBag: /shoe|boot|heel|sandal|sneaker|loafer|flat|bag/i.test(department),
+        sharpFn: sharp,
+        vertex: options.vertex,
+        geminiPool: options.geminiPool,
+      });
+      payload.image_pipeline = imageResult;
+    } catch (err) {
+      console.warn(`[pipeline] image pipeline failed: ${err.message}`);
+      imageResult = { flags: [{ type: 'soft', code: 'image_pipeline_failed', message: err.message }], gallery: [] };
+      payload.image_pipeline = imageResult;
+    }
+  }
+
+  // Image flags (from pipeline or pre-computed)
+  const pipelineImageFlags = imageResult?.flags || [];
 
   // Kie image generation (only when explicitly enabled in settings)
   let kieImages = null;
@@ -414,13 +569,14 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
-  // Use stage1 size_chart info if available
-  const effectiveSizeChart = stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
+  // Use stage1 size_chart info or AI-extracted HTML chart
+  const effectiveSizeChart = payload.ai_size_chart_html || stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
   const effectiveHasSizeChart = Boolean(effectiveSizeChart) && !stage1?.size_chart_missing;
 
   // Compute confidence (blend model confidence from Stage 1 + copy)
   const stage1Confidence = stage1?.confidence || 0.7;
   const modelConfidence = (stage1Confidence + (copyResult.confidence || 0.7)) / 2;
+  const variantImageMismatch = pipelineImageFlags.some((f) => f.code === 'variant_no_image');
   const { confidence, penalties } = computeConfidence(modelConfidence, {
     hasCost,
     hasSizeChart: effectiveHasSizeChart,
@@ -432,11 +588,13 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Merge flags
   const allFlags = [
-    ...imageFlags,
+    ...pipelineImageFlags,
     ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
-    ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'soft', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'hard', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
+    ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
+    ...(copyResult?.seo_lint_failed ? [{ type: 'hard', code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
   ];
 
   // Assign lane
@@ -491,7 +649,7 @@ export async function processV2Job(db, jobId, options = {}) {
   );
 
   // Update the group with shared images if available
-  const groupImages = [...generatedImages, ...(options.imageResult?.gallery || [])];
+  const groupImages = [...generatedImages, ...(imageResult?.gallery || [])];
   if (group && groupImages.length) {
     db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
       .run(JSON.stringify(groupImages), stamp, group.id);
@@ -536,6 +694,44 @@ function isApparelCategory(categoryOrTags) {
   }
   const cat = String(categoryOrTags).toLowerCase();
   return /cloth|shoe|apparel|dress|jacket|pant|top|bottom|outerwear|skirt|swim|boot|heel|sandal|sneaker|loafer|flat/i.test(cat);
+}
+
+/**
+ * §2: Resolve the photo shape for a product.
+ * Resolution order: plugin manual pick (locked) → learned default → category default → store fallback.
+ */
+function resolveShape(payload, stage1, storeRules, db) {
+  // 1. Plugin manual pick (locked)
+  if (payload.settings?.shape && payload.settings?.shape_locked) {
+    return payload.settings.shape;
+  }
+
+  const category = (stage1?.category || stage1?.department || '').toLowerCase();
+
+  // 2. Learned default (count ≥ 2)
+  if (db) {
+    try {
+      const storeSlug = storeRules?.store_slug || '';
+      const learned = db.prepare(
+        `SELECT value FROM learned_defaults WHERE store_slug=? AND category=? AND kind='shape' AND count >= 2 ORDER BY count DESC LIMIT 1`,
+      ).get(storeSlug, category);
+      if (learned?.value) return learned.value;
+    } catch { /* table may not exist */ }
+  }
+
+  // 3. Category default from table
+  if (db) {
+    try {
+      // Try exact match, then partial match on category tokens
+      for (const token of [category, ...category.split(/[\s/>-]+/).filter(Boolean)]) {
+        const row = db.prepare('SELECT shape FROM category_shape_defaults WHERE category=?').get(token);
+        if (row?.shape) return row.shape;
+      }
+    } catch { /* table may not exist */ }
+  }
+
+  // 4. Store fallback
+  return storeRules?.default_aspect || '4:5';
 }
 
 /**
@@ -597,7 +793,7 @@ export function laneCountsV2(db, store) {
 }
 
 // Test-only exports
-export const _test = { isFootwearOrBags, isApparelCategory };
+export const _test = { isFootwearOrBags, isApparelCategory, resolveShape };
 
 function shoeGenderUnknown(payload, stage1) {
   const tags = (payload?.tags || stage1?.tags || []).map((t) => String(t).toUpperCase());

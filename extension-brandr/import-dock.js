@@ -490,6 +490,56 @@
     aspectRow.appendChild(aspectBtns);
     optionsPanel.appendChild(aspectRow);
 
+    // §2: Photo shape picker (pipeline crop shape)
+    const shapeRow = document.createElement('div');
+    shapeRow.className = 'agent-import-aspect-row';
+
+    const shapeLabel = document.createElement('span');
+    shapeLabel.className = 'agent-import-options-label';
+    shapeLabel.textContent = 'Photo shape';
+
+    const shapeBtns = document.createElement('div');
+    shapeBtns.className = 'agent-import-aspect-btns';
+    shapeBtns.setAttribute('role', 'group');
+    shapeBtns.setAttribute('aria-label', 'Photo shape');
+
+    function syncShapeButtons() {
+      shapeBtns.querySelectorAll('.agent-import-aspect-btn').forEach((btn) => {
+        const val = btn.dataset.shape || '';
+        const active = val === (dockState.photoShape || '');
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+    }
+
+    [
+      { value: '', label: 'Auto', title: 'Auto shape (default)' },
+      { value: '1:1', label: '1:1', title: 'Square' },
+      { value: '4:5', label: '4:5', title: 'Feed 4:5' },
+      { value: '2:3', label: '2:3', title: 'Tall 2:3' },
+      { value: '3:4', label: '3:4', title: 'Portrait 3:4' },
+    ].forEach(({ value, label, title }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agent-import-aspect-btn';
+      btn.dataset.shape = value;
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dockState.photoShape = value;
+        dockState.photoShapeLocked = !!value;
+        syncShapeButtons();
+      });
+      shapeBtns.appendChild(btn);
+    });
+    syncShapeButtons();
+
+    shapeRow.appendChild(shapeLabel);
+    shapeRow.appendChild(shapeBtns);
+    optionsPanel.appendChild(shapeRow);
+
     // Store multi-select chips
     const storeRow = document.createElement('div');
     storeRow.className = 'agent-import-store-row';
@@ -1121,7 +1171,7 @@
     // Options card (toggles), not collapsible
     const optionsCard = document.createElement('div');
     optionsCard.className = 'bx-card bx-options';
-    [toggleRow, googleModeRow, aspectRow].forEach((n) => optionsCard.appendChild(n));
+    [toggleRow, googleModeRow, aspectRow, shapeRow].forEach((n) => optionsCard.appendChild(n));
 
     uniqueImagesRow.removeAttribute('style');
     const storeSec = makeSection('store', 'Store', [storeChipsHost, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
@@ -2171,6 +2221,8 @@
       getSelectedStores: () => selectedStoreIds.slice(),
       getBackgrounds: () => selectedBackgrounds.slice(),
       getUniqueImagesPerStore: () => uniqueImagesInput.checked,
+      getPhotoShape: () => dockState.photoShape || null,
+      isPhotoShapeLocked: () => !!dockState.photoShapeLocked,
       resetPillForStoreSwitch: restoreActionablePill,
       setExtractReady,
       setToggleChecked,

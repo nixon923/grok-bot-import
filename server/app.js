@@ -1033,6 +1033,26 @@ export function createApp(db) {
     req.body.stores = stores;
     return pluginImport(req, res);
   });
+  // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
+  app.get('/plugin/v1/import-check', intakeAuth, (req, res) => {
+    const { storeId, offerId, spuCode } = req.query;
+    const slug = String(storeId || 'adler-house');
+    const code = String(spuCode || offerId || '');
+    if (!code) return res.json({ imported: false });
+    // Look up by url LIKE %/offer/<code>% or url_key = offer:<code>
+    const row = db.prepare(`
+      SELECT id, lane, shopify_product_id FROM intake_jobs
+      WHERE store_slug = ? AND (url LIKE ? OR url_key = ?)
+      ORDER BY created_at DESC LIMIT 1
+    `).get(slug, `%/offer/${code}%`, `offer:${code}`);
+    if (!row) return res.json({ imported: false });
+    const inReviewOrPushed = ['processed', 'pushed'].includes(row.lane) || row.shopify_product_id;
+    return res.json({
+      imported: !!inReviewOrPushed,
+      status: row.lane,
+      shopifyProductId: row.shopify_product_id || null,
+    });
+  });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
   mountTrackingWebhooks(app, db);
   // Google redirects a plain browser here; the signed state is the auth.

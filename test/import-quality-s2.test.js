@@ -478,3 +478,16 @@ describe('S2r2 box fixes (Tony)', () => {
     assert.match(withShift, /shifted 1 size down/);
   });
 });
+
+// §14 S2 leftovers
+describe('§14 S2 leftovers', () => {
+  test('§14.2 English Title Case: "matte black" → "Matte Black"', async () => {
+    const { translateVariant } = await import('../server/importv2/locale.js');
+    assert.equal(translateVariant('matte black'), 'Matte Black');
+    assert.equal(translateVariant('glossy black'), 'Glossy Black');
+    assert.equal(translateVariant('dark navy blue'), 'Dark Navy Blue');
+    // Already-cased or single-word unchanged
+    assert.equal(translateVariant('Black'), 'Black');
+    assert.equal(translateVariant('Matte Black'), 'Matte Black');
+  });
+});

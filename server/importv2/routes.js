@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
+import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
@@ -424,10 +425,22 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         newToken = newUrl.replace('/m/', '');
       }
 
-      // Update job payload: prepend new image to gallery, keep existing order
+      // Replace image in place (same slot), delete old file
       const gallery = payload.images?.gallery || [];
       const newEntry = { id: newToken, url: newUrl };
-      const updatedGallery = [newEntry, ...gallery.filter((img) => img.url !== newUrl)];
+      const slotIndex = typeof req.body?.slot === 'number' ? req.body.slot : 0;
+      const updatedGallery = [...gallery];
+      if (slotIndex >= 0 && slotIndex < updatedGallery.length) {
+        const old = updatedGallery[slotIndex];
+        updatedGallery[slotIndex] = newEntry;
+        // Delete old file if it exists
+        if (old?.id) {
+          const oldPath = `${mediaDir(resolvedDataDir)}/${old.id}.jpg`;
+          try { fs.unlinkSync(oldPath); } catch { /* ok */ }
+        }
+      } else {
+        updatedGallery.unshift(newEntry);
+      }
       const updatedPayload = {
         ...payload,
         images: { ...(payload.images || {}), gallery: updatedGallery },
@@ -438,6 +451,141 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       res.json({ token: newToken, url: newUrl, mock: isMock });
     } catch (err) {
       res.status(400).json({ error: err.message });
+    }
+  });
+
+  // ---- Image pipeline overrides ----
+
+  router.post('/v2/jobs/:id/images', async (req, res) => {
+    try {
+      const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(req.params.id);
+      if (!job) return res.status(404).json({ error: 'Job not found' });
+
+      let payload;
+      try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+      const pipeline = payload.image_pipeline || {};
+      const gallery = pipeline.gallery || [];
+      const dropped = pipeline.dropped || [];
+
+      const { action, imageId, order } = req.body || {};
+      const learn = (kind, key, value) => {
+        try {
+          recordLearnedDefault(db, {
+            storeSlug: job.store_slug,
+            category: learnedCategory(payload.stage1),
+            kind, key, value,
+          });
+        } catch { /* table may not exist yet */ }
+      };
+
+      if (action === 'keep' && imageId) {
+        // Move from dropped to gallery (re-crop server-side would go here)
+        const idx = dropped.findIndex((d) => d.id === imageId);
+        if (idx >= 0) {
+          const restored = dropped.splice(idx, 1)[0];
+          gallery.push({ id: restored.id, url: restored.url, type: restored.type || 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+          learn('photo_swap', 'keep', restored.type || restored.id || 'detail');
+        }
+      } else if (action === 'drop' && imageId) {
+        const idx = gallery.findIndex((g) => g.id === imageId);
+        if (idx >= 0) {
+          const removed = gallery.splice(idx, 1)[0];
+          dropped.push({ id: removed.id, url: '', reason: 'manual_drop' });
+          learn('photo_drop_reason', removed.type || 'unknown', 'drop');
+        }
+      } else if (action === 'hero' && imageId) {
+        const idx = gallery.findIndex((g) => g.id === imageId);
+        if (idx > 0) {
+          const [item] = gallery.splice(idx, 1);
+          gallery.unshift(item);
+          learn('photo_swap', 'hero', `prefer ${item.type || 'detail'} hero`);
+        }
+      } else if (action === 'rename_variant') {
+        const before = String(req.body.before || '').trim();
+        const after = String(req.body.after || '').trim();
+        if (!before || !after || before === after) {
+          return res.status(400).json({ error: 'before and after required' });
+        }
+        const colours = Array.isArray(payload._cleanedColours) ? payload._cleanedColours : [];
+        payload._cleanedColours = colours.map((name) => (name === before ? after : name));
+        payload.learned_chips = [
+          ...(payload.learned_chips || []).filter((c) => c.from !== before),
+          { kind: 'variant_rename', from: before, to: after, label: 'learned' },
+        ];
+        learn('variant_rename', before, after);
+        learnVariantAlias(db, job.store_slug, before, after);
+      } else if (action === 'reorder' && Array.isArray(order)) {
+        // Reorder gallery by provided ID order
+        const byId = new Map(gallery.map((g) => [g.id, g]));
+        const reordered = order.map((id) => byId.get(id)).filter(Boolean);
+        // Append any not in the new order
+        for (const g of gallery) {
+          if (!order.includes(g.id)) reordered.push(g);
+        }
+        gallery.length = 0;
+        gallery.push(...reordered);
+      } else if (action === 'shape' && req.body.shape) {
+        // §2: Re-crop all kept images to a new shape (no AI call)
+        const newShape = req.body.shape;
+        if (!/^[1-4]:[1-5]$/.test(newShape)) {
+          return res.status(400).json({ error: 'Invalid shape' });
+        }
+        const { aspectToDimensions } = await import('./imageCrop.js');
+        const { smartCrop } = await import('./imageCrop.js');
+        const sharp = (await import('sharp')).default;
+        const { width: tw, height: th } = aspectToDimensions(newShape);
+        const outputDir = pipeline.outputDir || '';
+
+        // Re-crop each gallery image from stored originals
+        for (const img of gallery) {
+          if (!img.file) continue;
+          try {
+            // Read the original processed file
+            const fs = await import('node:fs');
+            const buf = fs.readFileSync(img.file);
+            const { buf: croppedBuf } = await smartCrop(buf, sharp, {
+              productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
+              type: img.type || 'product_clean',
+              background: 'clean_white',
+              fullProductVisible: true,
+              targetWidth: tw,
+              targetHeight: th,
+            });
+            if (croppedBuf) {
+              fs.writeFileSync(img.file, croppedBuf);
+            }
+          } catch (cropErr) {
+            console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
+          }
+        }
+
+        // Record the shape choice for learning
+        pipeline.shape = newShape;
+        pipeline.shape_reason = `manual:${newShape}`;
+        try {
+          const storeSlug = job.store_slug || '';
+          const category = (payload.stage1?.category || payload.stage1?.department || '').toLowerCase();
+          db.prepare(`
+            INSERT INTO learned_defaults (store_slug, category, kind, key, value, count, updated_at)
+            VALUES (?, ?, 'shape', 'default', ?, 1, datetime('now'))
+            ON CONFLICT(store_slug, category, kind, key)
+            DO UPDATE SET value=excluded.value, count=count+1, updated_at=datetime('now')
+          `).run(storeSlug, category, newShape);
+        } catch { /* table may not exist */ }
+      } else {
+        return res.status(400).json({ error: 'Invalid action' });
+      }
+
+      pipeline.gallery = gallery;
+      pipeline.dropped = dropped;
+      payload.image_pipeline = pipeline;
+
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(payload), new Date().toISOString(), job.id);
+
+      res.json({ ok: true, gallery, dropped });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
     }
   });
 

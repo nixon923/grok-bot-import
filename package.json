@@ -11,7 +11,8 @@
     "dev": "node scripts/dev.mjs",
     "start": "node server/index.js",
     "build": "vite build",
-    "test": "node --test"
+    "test": "node --import ./test/paid-guard.js --test",
+    "golden:images": "node scripts/image-contact-sheet.mjs --mode ai --out tmp/contact-733419122555-ai.png && node scripts/image-contact-sheet.mjs --mode fallback --out tmp/contact-733419122555-fallback.png"
   },
   "dependencies": {
     "cors": "^2.8.5",

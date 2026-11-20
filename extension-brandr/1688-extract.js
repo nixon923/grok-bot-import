@@ -593,8 +593,8 @@
         if (/超级工厂|源头工厂|factory/i.test(t)) isFactory = true;
       });
       if (!isVerifiedSupplier) {
-        document.querySelectorAll('[class*="slsj"],[class*="实力商家"]').forEach((el) => {
-          if (/实力商家|实力厂家/i.test(el.textContent || '')) isVerifiedSupplier = true;
+        document.querySelectorAll('[class*="slsj"],[class*="实力商家"],[class*="verified"],[class*="supplier"]').forEach((el) => {
+          if (/实力商家|实力厂家|verified supplier|top supplier/i.test(el.textContent || '')) isVerifiedSupplier = true;
         });
       }
     } catch (_) {}
@@ -885,7 +885,7 @@
       const tabs = root.querySelectorAll('[role="tab"], button[class*="tab"], .tab-item, [data-tab-key]');
       for (const tab of tabs) {
         const text = (tab.textContent || '').trim();
-        if (/详情|商品详情|产品详情/.test(text) && text.length < 24 && isSafeDescriptionTab(tab)) {
+        if (/详情|商品详情|产品详情|description|details|product details/i.test(text) && text.length < 24 && isSafeDescriptionTab(tab)) {
           tab.click();
           await waitForElement(document, '#desc-lazyload-container img', descTimeout);
           return true;

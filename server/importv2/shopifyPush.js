@@ -18,8 +18,9 @@ import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
+import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 
-const API_VERSION = '2025-01';
+const API_VERSION = SHOPIFY_API_VERSION;
 
 // Per-store promise queues for sequential push (different stores run in parallel)
 const _storeQueues = new Map();
@@ -233,9 +234,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const rawSizes = variants.map((v) => v.size);
     const shifted = applyShiftDown(rawSizes, payload);
     variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
-    // Append AI-extracted size chart if available
-    const aiChart = sizeChartToHtml(stage1?.size_chart);
-    if (aiChart) extraChartHtml = aiChart;
+    // Prefer AI-extracted size chart HTML (from Gemini image parsing) over JSON-to-HTML
+    const aiChartHtml = payload?.ai_size_chart_html;
+    const jsonChart = sizeChartToHtml(stage1?.size_chart);
+    if (aiChartHtml) extraChartHtml = aiChartHtml;
+    else if (jsonChart) extraChartHtml = jsonChart;
   }
 
   const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
@@ -351,7 +354,7 @@ const SET_MUTATION = `
         id handle
         variants(first: 50) { nodes { id sku } }
       }
-      productSetUserErrors { field message code }
+      userErrors { field message code }
     }
   }
 `;
@@ -447,6 +450,61 @@ async function uploadImages(db, store, images, dataDir, fetchImpl) {
   return uploaded;
 }
 
+/**
+ * Upload pipeline-processed images via staged uploads.
+ * Each gallery entry must have a `file` path to a local JPEG.
+ */
+async function uploadPipelineImages(db, store, gallery, fetchImpl) {
+  const uploaded = [];
+  for (const img of gallery) {
+    if (!img.file || !fs.existsSync(img.file)) continue;
+    let bytes;
+    try { bytes = fs.readFileSync(img.file); } catch { continue; }
+    const filename = img.filename || path.basename(img.file);
+
+    try {
+      const stageMut = `
+        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+          stagedUploadsCreate(input: $input) {
+            stagedTargets { url resourceUrl parameters { name value } }
+            userErrors { field message }
+          }
+        }
+      `;
+      const { data: stageData } = await gqlV2(db, store, stageMut, {
+        input: [{
+          filename,
+          mimeType: 'image/jpeg',
+          fileSize: String(bytes.length),
+          resource: 'IMAGE',
+          httpMethod: 'POST',
+        }],
+      }, fetchImpl);
+      const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
+      if (stageErrors.length) throw new Error(stageErrors[0].message);
+
+      const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
+      if (!target) throw new Error('No staged target returned');
+
+      const form = new FormData();
+      for (const p of target.parameters) form.append(p.name, p.value);
+      form.append('file', new Blob([bytes], { type: 'image/jpeg' }), filename);
+      const uploadResp = await fetchImpl(target.url, {
+        method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
+      });
+      if (!uploadResp.ok) {
+        const txt = await uploadResp.text().catch(() => '');
+        throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
+      }
+
+      uploaded.push({ resourceUrl: target.resourceUrl, alt: img.alt || '', imageId: img.id });
+    } catch (imgErr) {
+      console.warn(`[shopifyPush] pipeline image upload skipped for ${filename}: ${imgErr.message}`);
+    }
+  }
+  return uploaded;
+}
+
 async function attachMedia(db, store, productId, mediaItems, fetchImpl) {
   const mutation = `
     mutation productCreateMedia($productId: ID!, $media: [CreateMediaInput!]!) {
@@ -460,6 +518,39 @@ async function attachMedia(db, store, productId, mediaItems, fetchImpl) {
   const errors = data?.productCreateMedia?.mediaUserErrors || [];
   if (errors.length) throw new Error(`productCreateMedia: ${errors[0].message}`);
   return (data?.productCreateMedia?.media || []).map((m) => m?.id).filter(Boolean);
+}
+
+// ── Media READY polling (§1.5) ───────────────────────────────────────────────
+
+/**
+ * Poll product.media.status until all are READY (or timeout).
+ * Returns { allReady, failed: string[] }.
+ */
+async function pollMediaReady(db, store, productId, fetchImpl, maxMs = 60_000) {
+  const q = `
+    query mediaStatus($id: ID!) {
+      product(id: $id) {
+        media(first: 50) {
+          nodes { id status ... on MediaImage { id status } }
+        }
+      }
+    }
+  `;
+  const start = Date.now();
+  let backoff = 1000;
+  while (Date.now() - start < maxMs) {
+    try {
+      const { data } = await gqlV2(db, store, q, { id: productId }, fetchImpl);
+      const nodes = data?.product?.media?.nodes || [];
+      if (!nodes.length) return { allReady: true, failed: [] };
+      const pending = nodes.filter((n) => n.status === 'PROCESSING' || n.status === 'UPLOADED');
+      const failed = nodes.filter((n) => n.status === 'FAILED').map((n) => n.id);
+      if (!pending.length) return { allReady: failed.length === 0, failed };
+    } catch { /* retry */ }
+    await sleep(backoff);
+    backoff = Math.min(backoff * 1.5, 5000);
+  }
+  return { allReady: false, failed: ['timeout'] };
 }
 
 // ── Read-back and verify ──────────────────────────────────────────────────────
@@ -716,7 +807,10 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const sizeLabel = storeRules.size_option_label || 'Size';
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-    const useSupplierFiles = generatedImages.length === 0;
+    const pipelineGallery = payload.image_pipeline?.gallery || [];
+    const hasPipelineImages = pipelineGallery.some((g) => g.file);
+    // Only fall back to raw supplier URLs when no Kie AND no pipeline images
+    const useSupplierFiles = generatedImages.length === 0 && !hasPipelineImages;
     const { input: productSetInput, variantInputs } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { withFiles: useSupplierFiles },
     );
@@ -732,7 +826,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       input: productSetInput,
     }, fetchImpl);
 
-    const setErrors = setData?.productSet?.productSetUserErrors || [];
+    const setErrors = setData?.productSet?.userErrors || [];
     if (setErrors.length) {
       throw new Error(`productSet errors: ${setErrors.map((e) => `${e.field}: ${e.message}`).join('; ')}`);
     }
@@ -742,7 +836,21 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     // Upload images in order and track { mediaId, token } pairs
     const uploadedMedia = [];
-    if (generatedImages.length > 0) {
+    if (hasPipelineImages) {
+      // Pipeline-processed images: upload via staged upload
+      const uploaded = await uploadPipelineImages(db, storeRow, pipelineGallery, fetchImpl);
+      if (uploaded.length > 0) {
+        const mediaItems = uploaded.map((u) => ({
+          originalSource: u.resourceUrl,
+          mediaContentType: 'IMAGE',
+          alt: u.alt,
+        }));
+        const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
+        for (let i = 0; i < uploaded.length; i++) {
+          uploadedMedia.push({ token: uploaded[i].imageId, mediaId: mediaIds[i] || null });
+        }
+      }
+    } else if (generatedImages.length > 0) {
       const uploaded = await uploadImages(db, storeRow, generatedImages, dataDir, fetchImpl);
       if (uploaded.length > 0) {
         const mediaItems = uploaded.map((u) => ({
@@ -756,8 +864,18 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
         }
       }
     }
-    // No AI images: supplier gallery + colour images were sent in productSet.files,
+    // No pipeline/Kie images: supplier gallery + colour images were sent in productSet.files,
     // with each colour's photo linked to its variants (variant.file).
+
+    // §1.5 Media READY: poll until all media are READY before verifying
+    if (uploadedMedia.length > 0) {
+      const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
+      if (!allReady) {
+        const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
+        // Flag but don't fail the push entirely — verify will catch it
+        console.warn(`[shopifyPush] ${reason} for product ${productId}`);
+      }
+    }
 
     // Verify (status, SEO title, SKUs, image order by actual IDs)
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
