@@ -1,15 +1,13 @@
 /**
- * 3-slot tag editor for Import Dock — [CATEGORY][SUB or TYPE][NICHE].
- * Storage is 4-tier (category, subcategory, productType, modifier); the
- * middle slot collapses sub/type (TYPE replaces SUBCATEGORY when set) and
- * NICHE (modifier) is the only violet slot. Mirrors the app's
- * ListingTagInput / buildThreeEditorSlots logic.
+ * Import Dock tags — click-to-select chips from the fixed category list
+ * (WOMEN/MEN > CLOTHING, BOTTOMS, SHOES, BAGS, ACCESSORIES, plus HOME, MISC).
+ * No typing, no niche slot. Style/background is the scene chip row in import-dock.js.
+ * Older 3-slot helpers below are kept only for tag-label conversions.
  */
 (function (global) {
   'use strict';
 
-  const TAXONOMY_API = '/api/pipeline/extension-taxonomy'; // local app only; hub mode uses the built-in default
-  const SLOT_KEYS = ['category', 'middle', 'niche'];
+    const SLOT_KEYS = ['category', 'middle', 'niche'];
   const SLOT_LABELS = { category: 'Category', middle: 'Type', niche: 'Niche' };
 
   let cachedTaxonomy = null;
@@ -217,209 +215,154 @@
     menu.hidden = false;
   }
 
+  // Fixed category list (mirrors server/importv2/categories.js FIXED_CATEGORIES).
+  const FIXED_CATEGORIES = [
+    'WOMEN>CLOTHING', 'WOMEN>BOTTOMS', 'WOMEN>SHOES', 'WOMEN>BAGS', 'WOMEN>ACCESSORIES',
+    'MEN>CLOTHING', 'MEN>BOTTOMS', 'MEN>SHOES', 'MEN>BAGS', 'MEN>ACCESSORIES',
+    'HOME', 'MISC'
+  ];
+  const DEPT_ALIASES = {
+    CLOTHING: 'CLOTHING', APPAREL: 'CLOTHING', TOPS: 'CLOTHING', DRESSES: 'CLOTHING', OUTERWEAR: 'CLOTHING',
+    SWIMWEAR: 'CLOTHING', SHIRTS: 'CLOTHING', BLOUSES: 'CLOTHING', TEES: 'CLOTHING', KNITS: 'CLOTHING',
+    HOODS: 'CLOTHING', SETS: 'CLOTHING',
+    BOTTOMS: 'BOTTOMS', BOTTOM: 'BOTTOMS', PANTS: 'BOTTOMS', TROUSERS: 'BOTTOMS', JEANS: 'BOTTOMS',
+    SHORTS: 'BOTTOMS', JOGGERS: 'BOTTOMS', SKIRTS: 'BOTTOMS',
+    SHOES: 'SHOES', FOOTWEAR: 'SHOES', HEELS: 'SHOES', SANDALS: 'SHOES', FLATS: 'SHOES', SNEAKERS: 'SHOES',
+    BOOTS: 'SHOES', LOAFERS: 'SHOES',
+    BAGS: 'BAGS', HANDBAGS: 'BAGS',
+    ACCESSORIES: 'ACCESSORIES', JEWELLERY: 'ACCESSORIES', JEWELRY: 'ACCESSORIES', WATCHES: 'ACCESSORIES',
+    BELTS: 'ACCESSORIES', HATS: 'ACCESSORIES', SCARVES: 'ACCESSORIES'
+  };
+
+  /** Map any tags (classifier / legacy / stored) to one fixed category path, or ''. */
+  function toFixedCategory(tags) {
+    const up = (tags || []).map((t) => String(t).trim().toUpperCase()).filter(Boolean);
+    if (!up.length) return '';
+    const joined = up.join('>');
+    if (FIXED_CATEGORIES.includes(joined)) return joined;
+    if (up.includes('HOME')) return 'HOME';
+    const gender = up.find((t) => t === 'WOMEN' || t === 'MEN') || '';
+    const dept = up.map((t) => DEPT_ALIASES[t]).find(Boolean) || '';
+    if (gender && dept) return `${gender}>${dept}`;
+    if (gender) return `${gender}>CLOTHING`;
+    return dept ? `WOMEN>${dept}` : '';
+  }
+
+  function categoryToTags(cat) {
+    return cat ? cat.split('>') : [];
+  }
+
+  function chipLabel(cat) {
+    const parts = cat.split('>');
+    return parts.length > 1 ? parts[1] : parts[0];
+  }
+
+  /** Hub taxonomy = fixed categories only (GET /plugin/v1/taxonomy). */
   async function loadTaxonomy() {
     if (cachedTaxonomy) return cachedTaxonomy;
     if (taxonomyPromise) return taxonomyPromise;
-
     taxonomyPromise = (async () => {
       try {
-        const res = await global.BrandrApi.localFetch(TAXONOMY_API);
+        const res = await global.BrandrApi.hubFetch('/plugin/v1/taxonomy');
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.taxonomy) && data.taxonomy.length) {
-            cachedTaxonomy = data.taxonomy;
+          const cats = (data.categories || []).filter((c) => FIXED_CATEGORIES.includes(c));
+          if (cats.length) {
+            cachedTaxonomy = cats;
             return cachedTaxonomy;
           }
         }
       } catch (_) {}
-      cachedTaxonomy = global.ExtensionTaxonomyDefault || [];
+      cachedTaxonomy = FIXED_CATEGORIES.slice();
       return cachedTaxonomy;
     })();
-
     return taxonomyPromise;
   }
 
-  function createThreeTagEditor(container, options) {
+  /**
+   * Click-to-select category chips (no typing). Rows: WOMEN · MEN · OTHER.
+   * Tags emitted: ['WOMEN','SHOES'] / ['HOME'] / ['MISC'].
+   */
+  function createChipTagEditor(container, options) {
     const opts = options || {};
-    let taxonomy = opts.taxonomy || [];
-    let labels = opts.labels || listingTagsToLabels(opts.tags || []);
-    let activeSlot = null;
-    let draft = '';
-    let onChange = opts.onChange || (() => {});
+    let categories = Array.isArray(opts.taxonomy) && opts.taxonomy.length && typeof opts.taxonomy[0] === 'string'
+      ? opts.taxonomy : FIXED_CATEGORIES.slice();
+    let selected = toFixedCategory(opts.tags || []);
+    const onChange = opts.onChange || (() => {});
 
-    const slotsRow = document.createElement('div');
-    slotsRow.className = 'agent-import-tag-slots';
-    container.appendChild(slotsRow);
-
-    document.addEventListener('mousedown', (e) => {
-      if (bodySuggestEl && !bodySuggestEl.contains(e.target) && !slotsRow.contains(e.target)) {
-        hideBodySuggest();
-      }
-    });
+    const root = document.createElement('div');
+    root.className = 'agent-import-cat-chips';
+    container.appendChild(root);
 
     function emit() {
-      onChange(labelsToListingTags(labels), labels);
-    }
-
-    function refreshSuggest(anchorEl) {
-      const suggestions = getTagSuggestions(
-        taxonomy,
-        activeSlot,
-        labels.groupLabel,
-        labels.childLabel,
-        draft
-      );
-      showBodySuggest(anchorEl, suggestions, (picked) => commitValue(picked));
-    }
-
-    function commitValue(value) {
-      if (activeSlot === null) return;
-      const trimmed = String(value || '').trim();
-      if (!trimmed && activeSlot !== 'niche') return;
-
-      if (activeSlot === 'category') {
-        const g = findGroupByLabel(taxonomy, trimmed);
-        labels = {
-          groupLabel: trimmed,
-          childLabel: g?.children?.[0]?.label || '',
-          productTypeLabel: 'General',
-          modifierLabel: 'General'
-        };
-      } else if (activeSlot === 'middle') {
-        const group = findGroupByLabel(taxonomy, labels.groupLabel);
-        const ownerChild = group?.children?.find((c) =>
-          childProductTypes(c).some((t) => norm(String(t)) === norm(trimmed))
-        );
-        const matchedChild = findChildByLabel(group, trimmed);
-        if (ownerChild) {
-          // Known product type → set its subcategory + type.
-          labels = { ...labels, childLabel: ownerChild.label, productTypeLabel: trimmed };
-        } else if (matchedChild) {
-          // Known subcategory → set it, clear type.
-          labels = { ...labels, childLabel: matchedChild.label, productTypeLabel: 'General' };
-        } else {
-          // New value → treat as a type under the current subcategory.
-          labels = { ...labels, productTypeLabel: trimmed };
-        }
-      } else {
-        labels = { ...labels, modifierLabel: trimmed || 'General' };
-      }
-
-      activeSlot = null;
-      draft = '';
-      hideBodySuggest();
-      render();
-      emit();
-    }
-
-    function openSlot(slotKey, anchorEl, initialDraft) {
-      activeSlot = slotKey;
-      draft = initialDraft || '';
-      render();
-      const input = slotsRow.querySelector('input.agent-import-tag-slot');
-      if (input) {
-        setTimeout(() => {
-          input.focus();
-          refreshSuggest(input);
-        }, 0);
-      } else if (anchorEl) {
-        refreshSuggest(anchorEl);
-      }
+      onChange(categoryToTags(selected), { category: selected });
     }
 
     function render() {
-      slotsRow.replaceChildren();
-      const editorSlots = buildThreeSlots(labels);
-
-      editorSlots.forEach((slot) => {
-        const wrap = document.createElement('div');
-        wrap.className = 'agent-import-tag-slot-wrap';
-
-        if (activeSlot === slot.key) {
-          const input = document.createElement('input');
-          input.type = 'text';
-          input.className = slotClass(slot);
-          input.value = draft;
-          input.placeholder = SLOT_LABELS[slot.key];
-          input.addEventListener('input', () => {
-            draft = input.value;
-            refreshSuggest(input);
-          });
-          input.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ',') {
-              e.preventDefault();
-              commitValue(draft);
-            } else if (e.key === 'Escape') {
-              activeSlot = null;
-              draft = '';
-              hideBodySuggest();
-              render();
-            } else if (e.key === 'Backspace' && !draft && slot.key === 'niche') {
-              commitValue('');
-            }
-          });
-          input.addEventListener('blur', () => {
-            setTimeout(() => {
-              if (activeSlot !== slot.key) return;
-              if (slot.key === 'niche' && !draft.trim()) {
-                activeSlot = null;
-                hideBodySuggest();
-                render();
-                return;
-              }
-              if (draft.trim()) commitValue(draft);
-              else {
-                activeSlot = null;
-                hideBodySuggest();
-                render();
-              }
-            }, 150);
-          });
-          wrap.appendChild(input);
-        } else {
+      root.replaceChildren();
+      const groups = [
+        ['Women', categories.filter((c) => c.startsWith('WOMEN>'))],
+        ['Men', categories.filter((c) => c.startsWith('MEN>'))],
+        ['Other', categories.filter((c) => !c.includes('>'))]
+      ];
+      for (const [label, cats] of groups) {
+        if (!cats.length) continue;
+        const row = document.createElement('div');
+        row.className = 'agent-import-cat-row';
+        const lab = document.createElement('span');
+        lab.className = 'agent-import-cat-row-label';
+        lab.textContent = label;
+        row.appendChild(lab);
+        for (const cat of cats) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = slotClass(slot);
-          btn.textContent = slot.empty ? SLOT_LABELS[slot.key] : slot.label.toUpperCase();
+          btn.className = 'agent-import-scene-chip agent-import-cat-chip' + (cat === selected ? ' selected' : '');
+          btn.textContent = chipLabel(cat);
+          btn.title = cat;
+          btn.setAttribute('aria-pressed', String(cat === selected));
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
-            openSlot(slot.key, btn, slot.empty ? '' : slot.label);
+            if (selected === cat) return;
+            selected = cat;
+            render();
+            emit();
           });
-          wrap.appendChild(btn);
+          row.appendChild(btn);
         }
-
-        slotsRow.appendChild(wrap);
-      });
+        root.appendChild(row);
+      }
     }
 
     render();
 
     return {
       setTaxonomy(next) {
-        taxonomy = next || [];
+        if (Array.isArray(next) && next.length && typeof next[0] === 'string') categories = next;
         render();
       },
       setTagsFromClassifier(tags) {
-        labels = classifierTagsToLabels(tags, taxonomy);
+        selected = toFixedCategory(tags);
         render();
         emit();
       },
       getTags() {
-        return labelsToListingTags(labels);
+        return categoryToTags(selected);
       },
       getLabels() {
-        return { ...labels };
+        return { category: selected };
       },
       destroy() {
-        hideBodySuggest();
+        root.remove();
       }
     };
   }
 
   global.ImportDockTags = {
     loadTaxonomy,
-    createTagSlotEditor: createThreeTagEditor,
-    createThreeTagEditor,
+    createTagSlotEditor: createChipTagEditor,
+    createChipTagEditor,
+    toFixedCategory,
+    FIXED_CATEGORIES,
     listingTagsToLabels,
     labelsToListingTags,
     classifierTagsToLabels

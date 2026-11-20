@@ -17,7 +17,7 @@ const WOMEN_NAMES = [
   'Isolde', 'Josette', 'Kalina', 'Léonie', 'Mireille', 'Noémi', 'Orlane',
   'Paloma', 'Rosine', 'Sabine', 'Thérèse', 'Valérie', 'Ysolde', 'Zélie',
   'Adèle', 'Blanche', 'Colette', 'Daphné', 'Eulalie', 'Faustine', 'Garance',
-  'Honoré', 'Inès', 'Joviane', 'Karine', 'Lucienne', 'Margaux', 'Nadège',
+  'Inès', 'Joviane', 'Karine', 'Lucienne', 'Margaux', 'Nadège',
   'Océane', 'Pénélope', 'Romane', 'Sidonie', 'Viviane', 'Apolline', 'Bérénice',
   'Capucine', 'Domitille', 'Églantine', 'Flavie', 'Gwenaëlle', 'Héloïse',
   'Iseult', 'Jacinthe', 'Lisbeth', 'Mélisande', 'Nolwenn', 'Odile',
@@ -25,8 +25,8 @@ const WOMEN_NAMES = [
   'Agathe', 'Bertille', 'Célestine', 'Desiree', 'Éliane', 'Fanchon',
   'Ghislaine', 'Hortense', 'Ilana', 'Juliette', 'Liane', 'Manon',
   'Ninon', 'Odette', 'Pascale', 'Rosalind', 'Sylviane', 'Tatienne',
-  'Véronique', 'Aliénor', 'Brunhilde', 'Clémence', 'Diane', 'Ernestine',
-  'Florine', 'Gervaise', 'Hildegard', 'Ivette', 'Josiane', 'Lisette',
+  'Véronique', 'Aliénor', 'Clémence', 'Diane', 'Ernestine',
+  'Florine', 'Gervaise', 'Ivette', 'Josiane', 'Lisette',
   'Mathilde', 'Noémie', 'Ondine', 'Perrine', 'Renée', 'Simonne',
   'Toinette', 'Angeline', 'Béatrice', 'Clarisse', 'Edmée', 'Fernande',
   'Geneviève', 'Henriette', 'Irène', 'Janine', 'Lorette', 'Mélanie',
@@ -44,7 +44,7 @@ const WOMEN_NAMES = [
   'Hedy', 'Ione', 'Jessa', 'Kyla', 'Lila', 'Mira', 'Nell',
   'Olive', 'Pearl', 'Remi', 'Seren', 'Thora', 'Vail', 'Zelda',
   'Ashby', 'Bronte', 'Cielle', 'Dione', 'Elise', 'Flore', 'Gracia',
-  'Helios', 'Ilse', 'Jolene', 'Larsa', 'Maeve', 'Niamh', 'Oriel',
+  'Ilse', 'Jolene', 'Larsa', 'Maeve', 'Niamh', 'Oriel',
   'Priya', 'Runa', 'Svea', 'Tilda', 'Vivi', 'Wynn',
   'Alais', 'Britt', 'Cosima', 'Dagny', 'Enya', 'Frida', 'Gala',
   'Halle', 'Inga', 'Jette', 'Kersa', 'Lotte', 'Mette', 'Neva',
@@ -105,6 +105,7 @@ const UNISEX_NAMES = [
 // ---------------------------------------------------------------------------
 
 const BRAND_DENYLIST_SET = new Set([
+  'abercrombie', 'aboutyou', 'accessorize', 'acne', 'adidas', 'aerie', 'agnes', 'aime', 'alaia', 'aldo', 'alo', 'ami', 'anthropologie', 'anya', 'apc', 'arcteryx', 'aritzia', 'arket', 'armani', 'asics', 'asos', 'aspinal', 'astrid', 'athleta', 'autry', 'balance', 'balmain', 'banana', 'barbour', 'barneys', 'baum', 'bear', 'bellerose', 'berluti', 'bershka', 'betty', 'birger', 'birkenstock', 'bloomingdales', 'bocage', 'boden', 'bonobo', 'boohoo', 'boss', 'bottega', 'boucheron', 'brooks', 'bruno', 'bulgari', 'burch', 'burton', 'bvlgari', 'cache', 'calvin', 'camaieu', 'canada', 'caroll', 'cartier', 'carven', 'casio', 'catbird', 'celine', 'celio', 'chanel', 'charles', 'chloe', 'chopard', 'clarks', 'claudie', 'cluse', 'coach', 'columbia', 'converse', 'cos', 'courreges', 'crocs', 'daniel', 'darel', 'delvaux', 'diesel', 'dior', 'dolce', 'dore', 'dutti', 'ecco', 'edelman', 'envii', 'eram', 'etam', 'etro', 'everlane', 'fabletics', 'farfetch', 'fendi', 'fenty', 'ferragamo', 'fila', 'filippa', 'fossil', 'fred', 'free', 'furla', 'gabbana', 'gal', 'ganni', 'gap', 'gerard', 'ghost', 'golden', 'goose', 'gorjana', 'goyard', 'gucci', 'guess', 'gymshark', 'h', 'harrods', 'havaianas', 'heimstone', 'hermes', 'hindmarch', 'hm', 'hobbs', 'hoka', 'hollister', 'hugo', 'hunter', 'hush', 'ines', 'isabel', 'jacobs', 'jacquemus', 'jane', 'jessica', 'jigsaw', 'jonak', 'joules', 'jules', 'karen', 'kate', 'keith', 'kendra', 'kenzo', 'khaite', 'kiabi', 'kitsune', 'kooples', 'kors', 'lacoste', 'lancel', 'lanvin', 'laurent', 'lee', 'lefties', 'lemaire', 'leon', 'levi', 'liberty', 'loewe', 'longchamp', 'longines', 'lorna', 'lululemon', 'm', 'macys', 'madden', 'maison', 'maje', 'mango', 'manon', 'marant', 'marc', 'margiela', 'marimekko', 'marni', 'massimo', 'matches', 'mejuri', 'michael', 'minelli', 'missguided', 'missoma', 'missoni', 'miu', 'miyu', 'mizuno', 'moncler', 'monica', 'monki', 'monsoon', 'moschino', 'moynat', 'muji', 'mulberry', 'musier', 'mvmt', 'mytheresa', 'naf', 'nasty', 'navy', 'neiman', 'net', 'new', 'next', 'nike', 'nina', 'nordstrom', 'northface', 'oasis', 'old', 'olivia', 'omega', 'on', 'other', 'outfitters', 'oysho', 'paco', 'palace', 'pandora', 'patagonia', 'patou', 'paule', 'people', 'perry', 'phase', 'piaget', 'pierlot', 'pink', 'plt', 'polene', 'polo', 'porter', 'prada', 'pretty', 'primark', 'promod', 'pucci', 'pull', 'puma', 'radley', 'ralph', 'reebok', 'reformation', 'reiss', 'repetto', 'replay', 'revolve', 'ricci', 'river', 'rixo', 'rochas', 'rolex', 'rotate', 'rouje', 'roxy', 'rykiel', 'saks', 'salomon', 'samsoe', 'sandro', 'saucony', 'savage', 'scott', 'seasalt', 'seiko', 'selfridges', 'sessun', 'sezane', 'shein', 'skechers', 'skims', 'smythson', 'soeur', 'sonia', 'spade', 'spanx', 'ssense', 'stine', 'stories', 'stradivarius', 'stussy', 'superga', 'supreme', 'swarovski', 'sweaty', 'ted', 'temu', 'theory', 'tiffany', 'timberland', 'tissot', 'tods', 'tommy', 'topman', 'topshop', 'tory', 'toteme', 'ugg', 'uniqlo', 'urban', 'vagabond', 'valentino', 'vanessa', 'vans', 'veja', 'versace', 'victoria', 'vinader', 'vince', 'vuitton', 'weekday', 'wellington', 'weston', 'whistles', 'wrangler', 'zadig', 'zalando', 'zara',
   'zara', 'mango', 'celine', 'sezane', 'maje', 'sandro', 'bash',
   'reformation', 'aritzia', 'everlane', 'cos', 'arket', 'jacquemus',
   'ganni', 'toteme', 'khaite', 'loewe', 'bottega', 'ferragamo',
@@ -140,8 +141,13 @@ const BRAND_DENYLIST_SET = new Set([
 /**
  * Check if a name is on the denylist (case-insensitive).
  */
+function foldName(name) {
+  return String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
 function isDeniedBrand(name) {
-  return BRAND_DENYLIST_SET.has(String(name).toLowerCase().trim());
+  const raw = String(name || '').toLowerCase().trim();
+  return BRAND_DENYLIST_SET.has(raw) || BRAND_DENYLIST_SET.has(foldName(name));
 }
 
 /**

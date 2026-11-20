@@ -195,18 +195,8 @@ export function ensureImportV2Schema(db) {
   // --- Additive columns on intake_jobs (collections tracking) ---
   ensureColumn(db, 'intake_jobs', 'collections_added_json', "TEXT NOT NULL DEFAULT '[]'");
 
-  // --- BOTTOM → BOTTOMS migration (image library paths) ---
-  // Real tables: image_categories, image_backgrounds (not image_library)
-  try {
-    db.exec(`UPDATE image_categories SET path = REPLACE(path, '>BOTTOM', '>BOTTOMS') WHERE path LIKE '%>BOTTOM' AND path NOT LIKE '%>BOTTOMS'`);
-  } catch { /* table may not exist yet */ }
-  try {
-    db.exec(`UPDATE image_backgrounds SET category_path = REPLACE(category_path, '>BOTTOM', '>BOTTOMS') WHERE category_path LIKE '%>BOTTOM' AND category_path NOT LIKE '%>BOTTOMS'`);
-  } catch { /* table may not exist yet */ }
-  // Also fix intake_jobs payload tags and learned_defaults
-  try {
-    db.exec(`UPDATE intake_jobs SET payload_json = REPLACE(payload_json, '>BOTTOM"', '>BOTTOMS"') WHERE payload_json LIKE '%>BOTTOM"%' AND payload_json NOT LIKE '%>BOTTOMS"%'`);
-  } catch { /* table may not exist yet */ }
+  // --- BOTTOM → BOTTOMS migration (real tables; merges when both exist) ---
+  migrateBottomPaths(db);
 
   // --- Migrate existing brands rows into brand_pools ---
   try {
@@ -272,5 +262,63 @@ export function seedStoreRules(db) {
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
+  }
+}
+
+/**
+ * Merge singular `X>BOTTOM` into `X>BOTTOMS` everywhere. Idempotent.
+ * - image_categories.path is a PRIMARY KEY, so when both rows exist we merge:
+ *   keep BOTTOMS, copy BOTTOM's base_prompt over only if BOTTOM was edited more recently,
+ *   move BOTTOM's backgrounds, then delete the BOTTOM row.
+ * - intake_jobs payload tags/product_type and learned_defaults.category are rewritten.
+ */
+export function migrateBottomPaths(db) {
+  const exists = (t) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t);
+  const run = () => {
+    if (exists('image_categories')) {
+      const singles = db.prepare("SELECT * FROM image_categories WHERE path LIKE '%>BOTTOM'").all();
+      for (const row of singles) {
+        const plural = `${row.path}S`;
+        const target = db.prepare('SELECT * FROM image_categories WHERE path = ?').get(plural);
+        if (!target) {
+          db.prepare('UPDATE image_categories SET path = ? WHERE path = ?').run(plural, row.path);
+        } else {
+          if (String(row.updated_at || '') > String(target.updated_at || '') && row.base_prompt) {
+            db.prepare('UPDATE image_categories SET base_prompt = ?, updated_at = ? WHERE path = ?')
+              .run(row.base_prompt, row.updated_at, plural);
+          }
+          db.prepare('DELETE FROM image_categories WHERE path = ?').run(row.path);
+        }
+      }
+    }
+    if (exists('image_backgrounds')) {
+      db.prepare("UPDATE image_backgrounds SET category_path = category_path || 'S' WHERE category_path LIKE '%>BOTTOM'").run();
+    }
+    if (exists('intake_jobs')) {
+      const rows = db.prepare(`SELECT id, payload_json FROM intake_jobs WHERE payload_json LIKE '%BOTTOM"%'`).all();
+      const upd = db.prepare('UPDATE intake_jobs SET payload_json = ? WHERE id = ?');
+      for (const r of rows) {
+        const next = String(r.payload_json).replace(/>BOTTOM"/g, '>BOTTOMS"').replace(/"BOTTOM"/g, '"BOTTOMS"');
+        if (next !== r.payload_json) upd.run(next, r.id);
+      }
+    }
+    if (exists('learned_defaults')) {
+      const rows = db.prepare("SELECT id, store_slug, category, kind, key FROM learned_defaults WHERE category LIKE '%>BOTTOM'").all();
+      for (const r of rows) {
+        const plural = `${r.category}S`;
+        const clash = db.prepare('SELECT id FROM learned_defaults WHERE store_slug=? AND category=? AND kind=? AND key=?')
+          .get(r.store_slug, plural, r.kind, r.key);
+        if (clash) db.prepare('DELETE FROM learned_defaults WHERE id = ?').run(r.id);
+        else db.prepare('UPDATE learned_defaults SET category = ? WHERE id = ?').run(plural, r.id);
+      }
+    }
+  };
+  const own = db.isTransaction !== true; // never nest inside a caller's transaction
+  try {
+    if (own) db.exec('BEGIN');
+    run();
+    if (own) db.exec('COMMIT');
+  } catch {
+    if (own) { try { db.exec('ROLLBACK'); } catch { /* no open tx */ } }
   }
 }

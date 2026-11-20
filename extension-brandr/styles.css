@@ -2008,3 +2008,8 @@ input.agent-import-tag-slot {
   .agent-import-dock.bx-dock { top: auto; bottom: 10px; right: 10px; left: 10px; width: auto; max-height: 60vh; }
 }
 .bx-dock .agent-import-size-body > .agent-import-variant-chip-row:only-child .agent-import-variant-chip-label { display: none; }
+
+/* S4: click-to-select category chips */
+.agent-import-cat-chips { display: flex; flex-direction: column; gap: 6px; }
+.agent-import-cat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.agent-import-cat-row-label { font-size: 11px; opacity: 0.7; min-width: 42px; text-transform: uppercase; letter-spacing: 0.04em; }

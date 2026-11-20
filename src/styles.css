@@ -1937,3 +1937,20 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 .field input, .field select { background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-size: 12px; color: var(--ink); }
 .field input.readonly { opacity: 0.5; cursor: not-allowed; }
 .field-row { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 0; }
+
+/* S4: pipeline kept/dropped strips — capped thumbnails */
+.iv2-pipeline-kept, .iv2-pipeline-dropped { display: flex; flex-wrap: wrap; gap: 6px; }
+.iv2-pipeline-thumb { position: relative; width: 96px; display: flex; flex-direction: column; gap: 2px; font-size: 10px; }
+.iv2-pipeline-thumb img, .iv2-pipeline-ph { width: 96px; height: 120px; object-fit: cover; border-radius: 6px; background: rgba(255,255,255,0.04); display: block; }
+.iv2-pipeline-thumb.dropped img { opacity: 0.6; }
+.iv2-pipeline-meta { display: flex; gap: 3px; flex-wrap: wrap; }
+.iv2-pipeline-actions { position: absolute; top: 3px; right: 3px; display: flex; gap: 2px; }
+.iv2-pipeline-actions button, .iv2-pipeline-thumb.dropped > button { font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: 4px; border: 0; background: rgba(0,0,0,0.6); color: #fff; cursor: pointer; }
+.iv2-pipeline-thumb.dropped > button { position: absolute; top: 3px; right: 3px; }
+.iv2-reason-chip, .iv2-type-chip, .iv2-view-chip { padding: 1px 4px; border-radius: 4px; background: rgba(255,255,255,0.08); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.iv2-shape-btn { font-size: 11px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line); background: transparent; color: var(--ink); margin-left: 2px; cursor: pointer; }
+.iv2-shape-btn.active { background: var(--ink); color: var(--bg, #111); }
+.iv2-strip-toggle { background: none; border: 0; color: var(--soft, #aaa); cursor: pointer; padding: 4px 0; font-size: 12px; }
+@media (max-width: 720px) {
+  .iv2-panel { width: 100%; min-width: 0; border-left: 0; }
+}

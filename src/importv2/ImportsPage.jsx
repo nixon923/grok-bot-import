@@ -852,8 +852,10 @@ function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
             <div className="iv2-pipeline-dropped">
               {dropped.map((img) => (
                 <div key={img.id} className="iv2-pipeline-thumb dropped">
-                  <div className="iv2-pipeline-ph" />
-                  <span className="iv2-reason-chip">{REASON_LABELS[img.reason] || img.reason || 'Dropped'}</span>
+                  {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt="" loading="lazy" />
+                    : img.url ? <img src={img.url} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                    : <div className="iv2-pipeline-ph" />}
+                  {(() => { const r = img.reason || img.drop_reason || ''; const k = String(r).split(':')[0]; return <span className="iv2-reason-chip" title={r}>{REASON_LABELS[k] || k || 'Dropped'}</span>; })()}
                   <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)} title="Keep">+</button>
                 </div>
               ))}
