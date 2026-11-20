@@ -35,6 +35,61 @@ function flagDot(lane) {
   return { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: c, marginRight: 4 };
 }
 
+const FX_CNY_USD = 6.858;
+
+function pipelineImgUrl(img, jobId) {
+  if (!img) return '';
+  return img.pipeline_url || (img.filename && jobId ? `/m/pipeline/${jobId}/${img.filename}` : '') || img.url || '';
+}
+
+function buildPanelImages(payload, jobId) {
+  const out = [];
+  const seen = new Set();
+  const add = (url, meta = {}) => {
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    out.push({ url, ...meta });
+  };
+  for (const g of payload.generated_images || []) add(g.url, g);
+  for (const img of payload.image_pipeline?.gallery || []) {
+    add(pipelineImgUrl(img, jobId), img);
+  }
+  const supplier = Array.isArray(payload.images) ? payload.images : (payload.images?.gallery || []);
+  for (const img of supplier) {
+    const url = typeof img === 'string' ? img : img?.url;
+    add(url, typeof img === 'object' ? img : {});
+  }
+  return out;
+}
+
+function reviewEconomics(payload, copy) {
+  const costCny = Number(payload.cost_cny || payload.price_cny || payload.scraped?.cost_cny || 0);
+  const cogsUsd = costCny > 0 ? costCny / FX_CNY_USD : null;
+  const price = Number(copy.price || copy.sale_price || 0);
+  const shipping = 7.99;
+  let beroas = null;
+  let cogsPct = null;
+  if (cogsUsd > 0 && price > 0) {
+    const gross = price + shipping;
+    const fees = gross * 0.029 + 0.3;
+    const net = gross - fees;
+    const profit = net - cogsUsd;
+    beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
+    cogsPct = Math.round((cogsUsd / gross) * 1000) / 10;
+  }
+  return { cogsUsd, price, beroas, cogsPct, weightG: payload.weight_g || payload.weightG };
+}
+
+function stageLabel(job) {
+  const stage = job.stage || '';
+  if (job.lane === 'pushing') return 'pushing';
+  if (stage === 'queued') return 'fetching';
+  if (stage === 'processed') return 'ready';
+  if (stage === 'failed') return 'failed';
+  if (stage === 'done') return 'done';
+  return stage || job.lane || '—';
+}
+
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
@@ -85,9 +140,15 @@ export function ImportsPage() {
     }
     load();
     loadJobs.current = load;
-    const timer = setInterval(load, 8000);
-    return () => { stop = true; clearInterval(timer); };
+    return () => { stop = true; };
   }, [store, lane]);
+
+  useEffect(() => {
+    const active = jobs.some((j) => j.lane === 'pushing' || j.stage === 'queued' || j.stage === 'processing');
+    const ms = active ? 3000 : 8000;
+    const timer = setInterval(() => loadJobs.current?.(), ms);
+    return () => clearInterval(timer);
+  }, [jobs]);
 
   // Keyboard
   useEffect(() => {
@@ -208,8 +269,28 @@ export function ImportsPage() {
     const title = copy.title || payload.title_en || payload.title || 'Untitled';
     const price = copy.price || payload.price || '';
     const compareAt = copy.compare_at || '';
-    const image = payload.images?.gallery?.[0]?.url || payload.image_url || '';
-    return { title, price, compareAt, image, copy, payload };
+    const panelImages = buildPanelImages(payload, job.id);
+    const image = panelImages[0]?.url || payload.image_url || '';
+    return { title, price, compareAt, image, panelImages, copy, payload };
+  }
+
+  async function deleteJobs(ids) {
+    if (!ids.length) return;
+    setBusy(true);
+    try {
+      if (ids.length === 1) {
+        await api(`/api/v2/imports/${ids[0]}`, { method: 'DELETE' });
+      } else {
+        await api('/api/v2/imports/bulk-delete', { method: 'POST', body: { ids } });
+      }
+      setNotice(`Deleted ${ids.length} import(s).`);
+      if (openJob && ids.includes(openJob.id)) setOpenJob(null);
+      await loadJobs.current?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   // Merge check+doubt into review for display counts
@@ -265,7 +346,7 @@ export function ImportsPage() {
                 <div className="iv2-card-info">
                   <p className="iv2-card-title">{title}</p>
                   {price ? <p className="iv2-card-price">${price}</p> : null}
-                  <p className="iv2-card-store">{job.store_slug}</p>
+                  <p className="iv2-card-store">{job.store_slug} · {stageLabel(job)}</p>
                   {job.lane === 'pushing' ? <span className="iv2-pushing" title="Pushing to Shopify…">⏳</span> : null}
                   {job.flags_json && job.flags_json !== '[]' ? <span style={flagDot(job.lane)} title={job.lane} /> : null}
                 </div>
@@ -299,6 +380,7 @@ export function ImportsPage() {
             Approve {selected.size} → Shopify drafts
           </button>
           <button className="ui-btn ghost" type="button" onClick={() => setSelected(new Set())}>Clear</button>
+          <button className="ui-btn ghost" type="button" disabled={busy} onClick={() => deleteJobs([...selected])}>Delete</button>
         </div>
       ) : null}
     </div>
@@ -308,11 +390,14 @@ export function ImportsPage() {
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
 function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, busy, index, total }) {
-  const { title, copy, payload, image } = display;
+  const { title, copy, payload, image, panelImages: initialImages } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
-  const [panelImages, setPanelImages] = useState(payload.images?.gallery || []);
+  const econ = reviewEconomics(payload, copy);
+  const [panelImages, setPanelImages] = useState(initialImages || []);
   const [shot, setShot] = useState(0);
   const activeImg = panelImages[shot]?.url || image;
+  const sizeChartHtml = payload.ai_size_chart_html || copy.size_chart_html || '';
+  const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl || '';
 
   // Copy tools state
   const [brandName, setBrandName] = useState(copy.brand_name || '');
@@ -327,7 +412,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
 
   useEffect(() => {
     setShot(0);
-    setPanelImages(payload.images?.gallery || []);
+    setPanelImages(initialImages || buildPanelImages(payload, job.id));
     setBrandName(copy.brand_name || '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
 
@@ -425,10 +510,23 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   async function doRetry() {
     setRetrying(true);
     try {
-      await api(`/api/v2/retry/${job.id}`, { method: 'POST' });
+      const pipelineFailed = job.stage === 'failed' && !job.shopify_push_error;
+      if (pipelineFailed || job.lane === 'doubt') {
+        await api(`/api/v2/reprocess/${job.id}`, { method: 'POST' });
+      } else {
+        await api(`/api/v2/retry/${job.id}`, { method: 'POST' });
+      }
       onRefresh?.();
     } catch {}
     setRetrying(false);
+  }
+
+  async function doDelete() {
+    try {
+      await api(`/api/v2/imports/${job.id}`, { method: 'DELETE' });
+      onClose();
+      onRefresh?.();
+    } catch {}
   }
 
   return (
@@ -443,13 +541,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             Approve
           </button>
         ) : null}
+        <button type="button" className="ui-btn ghost iv2-panel-delete" onClick={doDelete} title="Delete import">Delete</button>
+        <span className="iv2-stage-chip">{stageLabel(job)}</span>
         <div className="iv2-nav">
           <button type="button" onClick={onPrev} disabled={index <= 0}>←</button>
           <button type="button" onClick={onNext} disabled={index >= total - 1}>→</button>
         </div>
       </header>
 
-      <div className="iv2-panel-body">
+      <div className="iv2-panel-body iv2-panel-shopify">
         {/* Images */}
         <div className="iv2-panel-images">
           {activeImg ? (
@@ -478,7 +578,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             </div>
           ) : null}
           {/* Pipeline image review: kept + dropped strips */}
-          <PipelineImageStrips jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} />
+          <PipelineImageStrips jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} onReprocess={() => doRetry()} />
         </div>
 
         {/* Details */}
@@ -489,7 +589,23 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             <div><dt>Lane</dt><dd><span style={flagDot(job.lane)} />{job.lane}</dd></div>
             <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
             {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
+            {econ.cogsUsd != null ? <div><dt>COGS</dt><dd>${econ.cogsUsd.toFixed(2)}{econ.cogsPct != null ? ` (${econ.cogsPct}%)` : ''}</dd></div> : null}
+            {econ.price > 0 ? <div><dt>Price</dt><dd>${econ.price.toFixed(2)}</dd></div> : null}
+            {econ.beroas != null ? <div><dt>BEROAS</dt><dd>{econ.beroas}</dd></div> : null}
+            {econ.weightG ? <div><dt>Weight</dt><dd>{econ.weightG}g</dd></div> : null}
           </dl>
+          {sizeChartHtml ? (
+            <div className="iv2-size-chart-preview">
+              <p className="iv2-copy-label">Size chart</p>
+              <div dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
+            </div>
+          ) : sizeChartImg ? (
+            <div className="iv2-size-chart-preview">
+              <p className="iv2-copy-label">Size chart image</p>
+              <img src={sizeChartImg} alt="Size chart" className="iv2-size-chart-img" loading="lazy" />
+              <button type="button" className="ui-btn ghost" onClick={doRetry}>Retry extraction</button>
+            </div>
+          ) : null}
           <ColourRenames job={job} payload={payload} onRefresh={onRefresh} />
 
           {/* Copy tools */}
@@ -795,7 +911,7 @@ const REASON_LABELS = {
   manual_drop: 'Dropped', exact_dupe_of: 'Duplicate', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
 };
 
-function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
+function PipelineImageStrips({ jobId, pipeline, onRefresh, onReprocess }) {
   const [showDropped, setShowDropped] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!pipeline || !pipeline.gallery?.length) return null;
@@ -846,7 +962,7 @@ function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
       <div className="iv2-pipeline-kept">
         {gallery.map((img, i) => (
           <div key={img.id} className="iv2-pipeline-thumb">
-            {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt={img.alt || ''} loading="lazy" />
+            {pipelineImgUrl(img, jobId) ? <img src={pipelineImgUrl(img, jobId)} alt={img.alt || ''} loading="lazy" />
               : img.url ? <img src={img.url} alt={img.alt || ''} loading="lazy" referrerPolicy="no-referrer" />
               : <div className="iv2-pipeline-ph" />}
             <div className="iv2-pipeline-meta">
@@ -870,7 +986,7 @@ function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
             <div className="iv2-pipeline-dropped">
               {dropped.map((img) => (
                 <div key={img.id} className="iv2-pipeline-thumb dropped">
-                  {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt="" loading="lazy" />
+                  {pipelineImgUrl(img, jobId) ? <img src={pipelineImgUrl(img, jobId)} alt="" loading="lazy" />
                     : img.url ? <img src={img.url} alt="" loading="lazy" referrerPolicy="no-referrer" />
                     : <div className="iv2-pipeline-ph" />}
                   {(() => { const r = img.reason || img.drop_reason || ''; const k = String(r).split(':')[0]; return <span className="iv2-reason-chip" title={r}>{REASON_LABELS[k] || k || 'Dropped'}</span>; })()}

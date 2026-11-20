@@ -1662,6 +1662,21 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-nav button { background: rgba(255,255,255,0.06); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); width: 30px; height: 28px; cursor: pointer; font-size: 14px; }
 .iv2-nav button:disabled { opacity: 0.3; cursor: default; }
 .iv2-panel-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+.iv2-panel-body.iv2-panel-shopify {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (min-width: 900px) {
+  .iv2-panel-body.iv2-panel-shopify { grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.1fr); }
+}
+.iv2-stage-chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--soft); margin-left: auto; }
+.iv2-panel-delete { margin-left: 4px; font-size: 12px; }
+.iv2-size-chart-preview { margin: 8px 0; max-height: 200px; overflow: auto; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.iv2-size-chart-img { max-width: 100%; border-radius: 6px; }
+.pv2-save-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.pv2-save-inline { font-size: 12px; max-width: 420px; }
 .iv2-panel-hero { width: 100%; border-radius: 8px; object-fit: contain; max-height: 360px; background: rgba(255,255,255,0.03); }
 .iv2-panel-hero.ph { height: 200px; display: flex; align-items: center; justify-content: center; font-size: 48px; color: var(--soft); border-radius: 8px; background: rgba(255,255,255,0.03); }
 .iv2-panel-strip { display: flex; gap: 4px; overflow-x: auto; padding: 2px 0; }
