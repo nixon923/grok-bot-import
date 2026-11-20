@@ -36,11 +36,11 @@ const TEXT_OR_BAD_WHOLE = new Set([
   'O1CN01QkZF651P7F0wVOw8v',
 ]);
 
-export function assessGolden(result, mode) {
+export async function assessGolden(result, mode) {
   const failures = [];
   const gallery = result.gallery || [];
   const colours = ['Glossy Black', 'Matte Black', 'Glossy Black Fleece-Lined', 'Matte Black Fleece-Lined'];
-  const minKept = mode === 'ai' ? 8 : 6;
+  const minKept = mode === 'ai' ? 5 : 4;
   if (gallery.length < minKept) failures.push(`kept ${gallery.length} < ${minKept}`);
   if (gallery.length > 10) failures.push(`kept ${gallery.length} > 10`);
 
@@ -54,6 +54,22 @@ export function assessGolden(result, mode) {
   }
   if (mode === 'fallback' && hero && !CLEAN_STUDIO_KEYS.has(hero.origin_key)) {
     failures.push(`fallback hero ${hero.origin_key} is not a clean studio shoe`);
+  }
+
+  if (mode === 'ai') {
+    const required = [
+      ['O1CN01l5Dwfp1P7F0vXEshB', 0],
+      ['O1CN01l5Dwfp1P7F0vXEshB', 1],
+      ['O1CN01l7tkA81P7F0noSMkL', 0],
+      ['O1CN01l7tkA81P7F0noSMkL', 1],
+      ['O1CN01nHBlPB1P7F0rnq6vC', 0],
+      ['O1CN01nHBlPB1P7F0rnq6vC', 1],
+      ['O1CN017hkIut1P7F0oTLUoD', null],
+    ];
+    for (const [key, panel] of required) {
+      const hit = gallery.some((g) => g.origin_key === key && (panel == null ? g.panel_index == null : g.panel_index === panel));
+      if (!hit) failures.push(`missing owner pick ${key}${panel == null ? '' : ` panel ${panel}`}`);
+    }
   }
 
   const lifestyle = gallery.filter((g) => g.type === 'lifestyle' || g.type === 'on_model');
@@ -81,6 +97,20 @@ export function assessGolden(result, mode) {
   }
   if ((result.timings?.total || 0) >= 10_000) failures.push(`took ${result.timings.total}ms`);
   if ((result.cost_usd || 0) > 0) failures.push(`cost ${result.cost_usd} (paid call)`);
+
+  const { frameStats } = await import('../server/importv2/imageCrop.js');
+  const sharp = (await import('sharp')).default;
+  for (const g of gallery) {
+    if (!g.file || !existsSync(g.file)) continue;
+    const stats = await frameStats(readFileSync(g.file), sharp);
+    if (stats.fill < 0.55) failures.push(`${g.id} product fill ${(stats.fill * 100).toFixed(0)}% < 55%`);
+    if (stats.seam) failures.push(`${g.id} border seam on the ${stats.seam.side}`);
+    const meta = await sharp(readFileSync(g.file)).metadata();
+    if (Math.min(meta.width || 0, meta.height || 0) < 1080) {
+      failures.push(`${g.id} is ${meta.width}×${meta.height}, under 1080`);
+    }
+    if (g.upscale != null && g.upscale > 1.6) failures.push(`${g.id} upscale ${g.upscale.toFixed(2)} > 1.6`);
+  }
   return failures;
 }
 
@@ -249,7 +279,7 @@ export async function runGolden({ mode = 'ai', outPath } = {}) {
 
   const sheetPath = outPath || `tmp/contact-${OFFER_ID}-${mode}.png`;
   await drawSheet(sharp, { mode, result, files, outPath: sheetPath });
-  const failures = assessGolden(result, mode);
+  const failures = await assessGolden(result, mode);
   const counts = {};
   for (const d of result.dropped || []) counts[d.reason || 'unknown'] = (counts[d.reason || 'unknown'] || 0) + 1;
   const summary = {

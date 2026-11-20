@@ -167,9 +167,9 @@ export async function splitCollageAndClassify({ collageImages, allImages, title,
       const pw = Math.max(1, Math.round(fw * srcW));
       const ph = Math.max(1, Math.round(fh * srcH));
 
-      // Skip panels that are still tiny after the split. 400px keeps a
-      // half of a 900px collage; the 1.6× crop gate drops the soft ones.
-      if (Math.min(pw, ph) < 400) continue;
+      // A hairline sliver is not a panel. Real size is judged after the split,
+      // on this panel's own pixels, by the crop gate.
+      if (Math.min(pw, ph) < 64) continue;
 
       try {
         const panelBuf = await sharpFn(src.buf)
@@ -644,37 +644,45 @@ export async function detectCompositeSeams(buf, sharpFn) {
     ];
   }
 
-  // Side-by-side: studio (white top and bottom) against a full-bleed photo.
-  const topN = Math.max(4, Math.round(h * 0.12));
+  // Side-by-side: a full-height seam with a busy photo on the far side.
+  // Prefer the seam past the product (the gutter), not the product's own outline.
   let splitX = -1;
-  for (let x = Math.round(w * 0.4); x < Math.round(w * 0.78); x++) {
-    let topDark = 0;
-    let botDark = 0;
-    let prevTop = 0;
-    for (let y = 0; y < topN; y++) if (data[y * w + x] < 210) topDark++;
-    for (let y = h - topN; y < h; y++) if (data[y * w + x] < 210) botDark++;
-    for (let y = 0; y < topN; y++) if (data[y * w + Math.max(0, x - 3)] < 210) prevTop++;
-    const full = topDark / topN > 0.8 && botDark / topN > 0.8;
-    const prevStudio = prevTop / topN < 0.25;
-    if (full && prevStudio) {
-      let stay = 0;
-      const need = Math.round(w * 0.12);
-      for (let k = 0; k < need && x + k < w; k++) {
-        let td = 0;
-        for (let y = 0; y < topN; y++) if (data[y * w + (x + k)] < 210) td++;
-        if (td / topN > 0.7) stay++;
+  let splitScore = 0;
+  for (let x = Math.round(w * 0.55); x < Math.round(w * 0.86); x++) {
+    let strong = 0;
+    let n = 0;
+    for (let y = 0; y < h; y += 2) {
+      n++;
+      const a = data[y * w + Math.max(0, x - 1)];
+      const b = data[y * w + Math.min(w - 1, x + 1)];
+      if (Math.abs(a - b) > 28) strong++;
+    }
+    const frac = strong / n;
+    if (frac < 0.45) continue;
+    let s = 0;
+    let ss = 0;
+    let c = 0;
+    for (let y = 0; y < h; y += 3) {
+      for (let xx = x + 2; xx < Math.min(w, x + Math.round(w * 0.12)); xx += 2) {
+        const v = data[y * w + xx];
+        s += v;
+        ss += v * v;
+        c++;
       }
-      if (stay >= need * 0.7) {
-        splitX = x;
-        break;
-      }
+    }
+    if (!c) continue;
+    const mean = s / c;
+    const variance = ss / c - mean * mean;
+    if (variance < 400) continue;
+    if (frac > splitScore) {
+      splitScore = frac;
+      splitX = x;
     }
   }
   if (splitX > 0) {
     const x = splitX / w;
-    const pad = 0.006;
-    const leftW = Math.max(0.2, x - pad);
-    const rightX = Math.min(0.78, x + pad);
+    const leftW = Math.max(0.2, x - 0.002);
+    const rightX = Math.min(0.92, x + 0.004);
     return [
       [0, 0, leftW, 1],
       [rightX, 0, Math.max(0.18, 1 - rightX), 1],
@@ -682,6 +690,14 @@ export async function detectCompositeSeams(buf, sharpFn) {
   }
 
   return null;
+}
+
+function textHitsBox(textBox, productBox, gap = 0.012) {
+  if (!textBox) return true;
+  const box = productBox || [0.05, 0.05, 0.9, 0.9];
+  const [tx, ty, tw, th] = textBox;
+  const [px, py, pw, ph] = box;
+  return !(tx + tw < px - gap || tx > px + pw + gap || ty + th < py - gap || ty > py + ph + gap);
 }
 
 function viewFromBox(box) {
@@ -730,7 +746,7 @@ async function judgeFallbackBuffer(buf, sharpFn, img) {
     };
   }
 
-  if (text.hasText) {
+  if (text.hasText && textHitsBox(text.textBox, clean.productBox)) {
     return {
       ...base,
       type: 'text_graphic',
@@ -742,6 +758,8 @@ async function judgeFallbackBuffer(buf, sharpFn, img) {
       full_product_visible: false,
     };
   }
+
+  if (text.hasText) base.other_text_or_logo = true;
 
   if (clean.isClean) {
     const view = viewFromBox(clean.productBox);

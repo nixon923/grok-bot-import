@@ -15,7 +15,7 @@
       "view": "na",
       "colour": null,
       "product_box": [0, 0, 1, 1],
-      "panels": [[0, 0, 0.64, 1], [0.64, 0, 0.36, 1]],
+      "panels": [[0, 0, 0.748, 1], [0.756, 0, 0.244, 1]],
       "note": "Vertical split: glossy pair on white, full-body on-model on the right. Not a hero as a whole."
     },
     {
@@ -389,18 +389,18 @@
     {
       "key": "O1CN017hkIut1P7F0oTLUoD",
       "file": "desc-16",
-      "type": "on_model",
+      "type": "product_clean",
       "chinese_text": false,
       "other_text_or_logo": true,
-      "text_box": [0.28, 0.55, 0.4, 0.08],
-      "quality": 3,
-      "hero_score": 2,
+      "text_box": [0.1, 0.7, 0.8, 0.26],
+      "quality": 4,
+      "hero_score": 9,
       "full_product_visible": true,
       "view": "three_quarter",
       "colour": "Glossy Black",
-      "product_box": [0.18, 0.16, 0.64, 0.48],
+      "product_box": [0.08, 0.07, 0.82, 0.58],
       "panels": null,
-      "note": "Hand holding the glossy shoe. BEAUTIFUL is printed across the photo."
+      "note": "Close-up of a hand holding the glossy shoe. BEAUTIFUL and the caption sit below the shoe and do not touch it."
     },
     {
       "key": "O1CN01l5Dwfp1P7F0vXEshB",
@@ -408,15 +408,15 @@
       "type": "collage",
       "chinese_text": false,
       "other_text_or_logo": true,
-      "text_box": [0.3, 0.4, 0.4, 0.06],
-      "quality": 3,
+      "text_box": [0.32, 0.45, 0.36, 0.05],
+      "quality": 4,
       "hero_score": 0,
       "full_product_visible": false,
       "view": "na",
-      "colour": null,
-      "product_box": [0.06, 0.04, 0.88, 0.9],
-      "panels": [[0.04, 0.04, 0.92, 0.4], [0.04, 0.5, 0.92, 0.46]],
-      "note": "Two stacked photos with NEW TREND between them. Short side under 500px."
+      "colour": "Glossy Black",
+      "product_box": [0.1, 0.05, 0.8, 0.9],
+      "panels": [[0.01, 0.13, 0.98, 0.25], [0.01, 0.52, 0.98, 0.37]],
+      "note": "img_26. Two stacked photos. NEW TREND sits in the gutter, not on either shoe."
     },
     {
       "key": "O1CN01l7tkA81P7F0noSMkL",
@@ -424,15 +424,15 @@
       "type": "collage",
       "chinese_text": false,
       "other_text_or_logo": true,
-      "text_box": [0.08, 0.86, 0.4, 0.06],
-      "quality": 3,
+      "text_box": [0.06, 0.9, 0.4, 0.06],
+      "quality": 4,
       "hero_score": 0,
       "full_product_visible": false,
       "view": "na",
       "colour": "Matte Black",
-      "product_box": [0.08, 0.04, 0.84, 0.88],
-      "panels": [[0.04, 0.04, 0.92, 0.4], [0.04, 0.5, 0.92, 0.44]],
-      "note": "Two stacked matte shots. WOMEN'S SHOES on the lower photo. Short side under 500px."
+      "product_box": [0.1, 0.05, 0.8, 0.9],
+      "panels": [[0.01, 0.17, 0.98, 0.25], [0.01, 0.66, 0.98, 0.27]],
+      "note": "img_27. Two stacked matte shots. WOMEN'S SHOES is in the lower corner, clear of the shoes."
     },
     {
       "key": "O1CN01nHBlPB1P7F0rnq6vC",
@@ -440,15 +440,15 @@
       "type": "collage",
       "chinese_text": false,
       "other_text_or_logo": true,
-      "text_box": [0.06, 0.02, 0.88, 0.1],
-      "quality": 3,
+      "text_box": [0.04, 0.02, 0.92, 0.12],
+      "quality": 4,
       "hero_score": 0,
       "full_product_visible": false,
       "view": "na",
       "colour": "Matte Black",
-      "product_box": [0.1, 0.16, 0.8, 0.76],
-      "panels": [[0.04, 0.16, 0.92, 0.32], [0.04, 0.54, 0.92, 0.4]],
-      "note": "Two stacked on-model shots under a poem and #FASHION. Short side under 500px."
+      "product_box": [0.15, 0.18, 0.7, 0.75],
+      "panels": [[0.01, 0.18, 0.98, 0.26], [0.01, 0.56, 0.98, 0.33]],
+      "note": "img_28. Two stacked shots. The poem and #FASHION sit above the top photo."
     },
     {
       "key": "O1CN01d9JA6a1P7F0hy2okz",

@@ -15,6 +15,7 @@ import { createImportV2Router } from '../server/importv2/routes.js';
 import { _test as pipelineTest } from '../server/importv2/pipeline.js';
 import { applyLearnedRenames, learnedHeroPreference, recordLearnedDefault } from '../server/importv2/learnedDefaults.js';
 import { orderAndCap } from '../server/importv2/imagePipeline2.js';
+import { findBorderSeam, frameStats, measureDarkBox, smartCrop, trimForeignEdge } from '../server/importv2/imageCrop.js';
 
 function freshDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-s3r3-'));
@@ -158,6 +159,58 @@ describe('review card image actions', () => {
     const saved = JSON.parse(db.prepare(`SELECT payload_json FROM intake_jobs WHERE id='ij_s3r3'`).get().payload_json);
     assert.ok(saved.learned_chips.some((c) => c.label === 'learned' && c.to === 'Patent Black'));
     assert.equal(saved.image_pipeline.shape, '1:1');
+  });
+});
+
+describe('panel crop guards', () => {
+  it('rejects a second-image strip in the outer 8% and trims it off a panel', async () => {
+    const shoe = await sharp({
+      create: { width: 280, height: 360, channels: 3, background: { r: 15, g: 15, b: 15 } },
+    }).png().toBuffer();
+    const noise = Buffer.alloc(40 * 600 * 3);
+    for (let i = 0; i < noise.length; i++) noise[i] = (i * 17) % 255;
+    const noisy = await sharp(noise, { raw: { width: 40, height: 600, channels: 3 } }).png().toBuffer();
+    const buf = await sharp({
+      create: { width: 640, height: 600, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    }).composite([
+      { input: shoe, left: 160, top: 120 },
+      { input: noisy, left: 600, top: 0 },
+    ]).jpeg().toBuffer();
+
+    const grey = await sharp(buf).greyscale().raw().toBuffer({ resolveWithObject: true });
+    const seam = findBorderSeam(grey.data, grey.info.width, grey.info.height);
+    assert.equal(seam?.side, 'right');
+
+    const trimmed = await trimForeignEdge(buf, sharp);
+    const meta = await sharp(trimmed).metadata();
+    assert.ok(meta.width < 610, `strip should be cut, width ${meta.width}`);
+    const after = await frameStats(trimmed, sharp);
+    assert.equal(after.seam, null);
+  });
+
+  it('drops a backdrop card when the shoe cannot fill 60% without exceeding 1.6×', async () => {
+    const shoe = await sharp({
+      create: { width: 180, height: 120, channels: 3, background: { r: 20, g: 20, b: 20 } },
+    }).png().toBuffer();
+    const card = await sharp({
+      create: { width: 700, height: 480, channels: 3, background: { r: 250, g: 250, b: 250 } },
+    }).composite([{ input: shoe, left: 260, top: 180 }]).png().toBuffer();
+    const buf = await sharp({
+      create: { width: 800, height: 560, channels: 3, background: { r: 232, g: 226, b: 214 } },
+    }).composite([{ input: card, left: 50, top: 40 }]).jpeg().toBuffer();
+
+    const dark = await measureDarkBox(buf, sharp);
+    assert.ok(dark);
+    assert.ok(Math.max(dark[2], dark[3]) < 0.4, 'the card is not the product');
+    const { dropped } = await smartCrop(buf, sharp, {
+      productBox: dark,
+      type: 'product_clean',
+      background: 'clean_white',
+      targetWidth: 1080,
+      targetHeight: 1080,
+      fill: 0.68,
+    });
+    assert.equal(dropped, 'low_res_after_crop');
   });
 });
 

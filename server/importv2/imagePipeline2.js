@@ -15,8 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dHash } from './images.js';
 import { pHash, cheapFilter, clusterDedupe, sha256 } from './imageFilters.js';
-import { smartCrop, aspectToDimensions } from './imageCrop.js';
-import { runVisionTriage, heuristicTriage, splitCollageAndClassify } from './imageVision.js';
+import { smartCrop, aspectToDimensions, frameStats } from './imageCrop.js';
+import { runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams } from './imageVision.js';
 import { translateVariant } from './locale.js';
 
 const DOWNLOAD_CONCURRENCY = 6;
@@ -224,6 +224,16 @@ function textOutsideCrop(textBox, productBox, padding = 0.08) {
   return (tx + tw <= cropX || tx >= cropX + cropW || ty + th <= cropY || ty >= cropY + cropH);
 }
 
+/** True when a text box overlaps or touches the product. Clear captions can be cropped out. */
+function textHitsProduct(textBox, productBox, gap = 0.012) {
+  if (!textBox) return true;
+  const box = productBox || [0.05, 0.05, 0.9, 0.9];
+  const [tx, ty, tw, th] = textBox;
+  const [px, py, pw, ph] = box;
+  const separated = tx + tw < px - gap || tx > px + pw + gap || ty + th < py - gap || ty > py + ph + gap;
+  return !separated;
+}
+
 /**
  * Apply keep/drop rules to vision results (§1.2).
  * Drop: size_chart (routed), text_graphic, packaging, other, quality < 3, other_text_or_logo.
@@ -254,24 +264,17 @@ export function applyKeepDropRules(visionResults) {
       dropped.push({ ...img, drop_reason: img.type });
       continue;
     }
-    if (img.other_text_or_logo) {
-      const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
-      // A caption that sits fully outside the product crop can be framed out.
-      if (!img.text_box || !textOutsideCrop(img.text_box, productBox)) {
-        dropped.push({ ...img, drop_reason: 'other_text_or_logo' });
-        continue;
-      }
-    }
     if (img.quality < 3) {
       dropped.push({ ...img, drop_reason: 'low_quality' });
       continue;
     }
 
-    // Chinese or other text: drop unless the crop leaves the text box outside the frame.
-    if (img.chinese_text) {
-      const productBox = img.product_box || [0.05, 0.05, 0.9, 0.9];
-      if (!img.text_box || !textOutsideCrop(img.text_box, productBox)) {
-        dropped.push({ ...img, drop_reason: 'chinese_text' });
+    // Text or a logo is cropped out when it sits clear of the product.
+    // Reject only when it overlaps or touches the product, or we have no box to crop against.
+    if (img.other_text_or_logo || img.chinese_text) {
+      const reason = img.chinese_text ? 'chinese_text' : 'other_text_or_logo';
+      if (textHitsProduct(img.text_box, img.product_box)) {
+        dropped.push({ ...img, drop_reason: reason });
         continue;
       }
     }
@@ -391,7 +394,7 @@ export function orderAndCap(keptImages, variantImages, colourOptions, opts = {})
   // 2. Angles: side, back, top, sole — not on_model
   for (const view of ['side', 'back', 'top', 'sole']) {
     const img = keptImages
-      .filter((i) => i.view === view && i.type !== 'on_model' && !used.has(i.id))
+      .filter((i) => i.view === view && i.type !== 'on_model' && !used.has(i.id) && (i.hero_score ?? 0) >= 4)
       .sort((a, b) => b.hero_score - a.hero_score)[0];
     if (img) { gallery.push(img); used.add(img.id); }
   }
@@ -414,10 +417,10 @@ export function orderAndCap(keptImages, variantImages, colourOptions, opts = {})
 
   // 7. Fill remaining slots with the best leftovers (no extra lifestyle), so
   // untyped fallback images are not silently discarded. Gallery/SKU first.
-  const rank = (i) => (i.source === 'gallery' ? 0 : i.source === 'sku' ? 1 : 2);
+  const rank = (i) => (String(i.id).includes('_p') ? 0 : i.source === 'gallery' ? 1 : i.source === 'sku' ? 1 : 0);
   const leftovers = keptImages
     .filter((i) => !used.has(i.id) && i.type === 'product_clean')
-    .sort((a, b) => (rank(a) - rank(b)) || (b.hero_score - a.hero_score) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+    .sort((a, b) => (b.hero_score - a.hero_score) || (rank(a) - rank(b)) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
   for (const img of leftovers) {
     if (gallery.length >= 10) break;
     gallery.push(img); used.add(img.id);
@@ -541,6 +544,11 @@ export async function runImagePipeline2(params) {
   const survivors = [];
   const droppedFromFilter = [];
 
+  const visionList = Array.isArray(mockVision) ? mockVision : (mockVision?.images || []);
+  const collageByKey = new Map(
+    visionList.filter((v) => v?.type === 'collage' && v.panels?.length).map((v) => [v.key, v]),
+  );
+
   // Exact sha256 dedupe first
   const hashSeen = new Map(); // sha256 → first image id
   for (const img of downloaded) {
@@ -552,7 +560,20 @@ export async function runImagePipeline2(params) {
     hashSeen.set(hash, img.id);
 
     const { reason, stats } = await cheapFilter(img, sharpFn);
-    if (reason) {
+    let deferSize = false;
+    if (reason === 'too_small') {
+      // Stacks are split first. Size is judged on each panel, not the whole strip.
+      const key = urlKeyOf(img.url);
+      const spec = collageByKey.get(key);
+      if (spec?.panels?.length) deferSize = true;
+      else {
+        try {
+          const seams = await detectCompositeSeams(img.buf, sharpFn);
+          if (seams?.length >= 2) deferSize = true;
+        } catch { /* not a stack */ }
+      }
+    }
+    if (reason && !deferSize) {
       droppedFromFilter.push({ id: img.id, url: img.url, reason, ...stats });
     } else {
       survivors.push({ ...img, ...stats });
@@ -671,8 +692,10 @@ export async function runImagePipeline2(params) {
       }
       // Apply keep/drop to panel results (panels with text/chinese are dropped)
       for (const r of panelResults) {
-        if (r.chinese_text || r.other_text_or_logo || r.type === 'text_graphic' || r.type === 'packaging' || r.type === 'other' || r.quality < 3) {
-          droppedVision.push({ ...r, drop_reason: r.chinese_text ? 'chinese_text' : (r.other_text_or_logo ? 'other_text_or_logo' : r.type) });
+        const textReason = r.chinese_text ? 'chinese_text' : (r.other_text_or_logo ? 'other_text_or_logo' : null);
+        const textBlocks = textReason && textHitsProduct(r.text_box, r.product_box);
+        if (textBlocks || r.type === 'text_graphic' || r.type === 'packaging' || r.type === 'other' || r.quality < 3) {
+          droppedVision.push({ ...r, drop_reason: textBlocks ? textReason : (r.type === 'text_graphic' ? 'text_graphic' : r.type) });
         } else if (r.type !== 'size_chart') {
           keptVision.push(r);
         } else {
@@ -709,22 +732,58 @@ export async function runImagePipeline2(params) {
     if (!srcImg) continue;
 
     try {
-      const { buf: croppedBuf, dropped: cropDrop } = await smartCrop(srcImg.buf, sharpFn, {
-        productBox: img.product_box,
+      const workBuf = srcImg.buf;
+      const productBox = img.product_box;
+      const textBoxes = (img.chinese_text || img.other_text_or_logo) && img.text_box ? [img.text_box] : [];
+      const cropOpts = {
+        productBox,
         type: img.type,
-        background: 'clean_white', // Crop always uses plain background strategy
+        background: 'clean_white',
         fullProductVisible: img.full_product_visible,
         targetWidth: targetW,
         targetHeight: targetH,
         isShoeOrBag,
-      });
+        textBoxes,
+      };
+      let { buf: outBuf, dropped: cropDrop, upscale, textCleared } = await smartCrop(workBuf, sharpFn, cropOpts);
 
       if (cropDrop) {
         droppedVision.push({ ...img, drop_reason: cropDrop });
-      } else       if (croppedBuf) {
-        img._croppedBuf = croppedBuf;
-        img.frameContainsProduct = true;
-        croppedImages.push(img);
+      } else {
+        let stats = outBuf ? await frameStats(outBuf, sharpFn) : null;
+        const textLeft = textBoxes.length > 0 && textCleared === false;
+        if (outBuf && (stats?.seam || (stats && stats.fill < 0.55) || textLeft)) {
+          // One tighter re-crop. A seam or a caption in the margin should fall outside.
+          const again = await smartCrop(workBuf, sharpFn, { ...cropOpts, fill: 0.78 });
+          if (again.buf) {
+            const againStats = await frameStats(again.buf, sharpFn);
+            const againText = textBoxes.length > 0 && again.textCleared === false;
+            if (!againStats.seam && againStats.fill >= 0.55 && !againText) {
+              outBuf = again.buf;
+              stats = againStats;
+              upscale = again.upscale;
+              textCleared = again.textCleared;
+            }
+          }
+        }
+        const stillText = textBoxes.length > 0 && textCleared === false;
+        if (outBuf && stats?.seam) {
+          droppedVision.push({ ...img, drop_reason: 'border_seam' });
+        } else if (outBuf && stats && stats.fill < 0.55) {
+          droppedVision.push({ ...img, drop_reason: 'low_res_after_crop' });
+        } else if (outBuf && stillText) {
+          const reason = img.chinese_text ? 'chinese_text' : 'other_text_or_logo';
+          droppedVision.push({ ...img, drop_reason: reason });
+        } else if (outBuf && upscale > 1.6) {
+          droppedVision.push({ ...img, drop_reason: 'low_res_after_crop' });
+        } else if (outBuf) {
+          img._croppedBuf = outBuf;
+          img.frameContainsProduct = true;
+          img.product_fill = stats.fill;
+          img.upscale = upscale;
+          img._textCleared = textBoxes.length > 0 && textCleared !== false;
+          croppedImages.push(img);
+        }
       }
     } catch (err) {
       console.warn(`[imagePipeline2] crop failed for ${img.id}: ${err.message}`);
@@ -809,11 +868,12 @@ export async function runImagePipeline2(params) {
       colour: img.colour,
       quality: img.quality,
       product_box: img.product_box || null,
-      chinese_text: Boolean(img.chinese_text),
-      other_text_or_logo: Boolean(img.other_text_or_logo),
+      chinese_text: Boolean(img.chinese_text && !img._textCleared),
+      other_text_or_logo: Boolean(img.other_text_or_logo && !img._textCleared),
       origin_key: img.origin_key || urlKeyOf(img.url || afterCheap.find((a) => a.id === img.id)?.url),
       panel_index: img.panel_index ?? null,
       frameContainsProduct: img.frameContainsProduct !== false,
+      upscale: img.upscale ?? null,
       source: img.source || null,
     })),
     variantImages: Object.fromEntries(variantImages),
