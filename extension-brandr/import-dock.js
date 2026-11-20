@@ -403,94 +403,9 @@
     toggleRow.appendChild(switchLabel);
     optionsPanel.appendChild(toggleRow);
 
-    const googleModeRow = document.createElement('div');
-    googleModeRow.className = 'agent-import-options-toggle-row';
+    // googleMode toggle removed — always simple SEO title path
 
-    const googleModeLabel = document.createElement('span');
-    googleModeLabel.className = 'agent-import-options-label';
-    googleModeLabel.textContent = 'Simple SEO title';
-    googleModeLabel.title =
-      'On: generate SEO title only (no color/size). Off: full Google Shopping optimization.';
-
-    const googleModeSwitchLabel = document.createElement('label');
-    googleModeSwitchLabel.className = 'agent-import-switch';
-
-    const googleModeToggleInput = document.createElement('input');
-    googleModeToggleInput.type = 'checkbox';
-    googleModeToggleInput.checked = true;
-    googleModeToggleInput.setAttribute('aria-label', 'Simple SEO title');
-
-    const googleModeSlider = document.createElement('span');
-    googleModeSlider.className = 'agent-import-switch-slider';
-
-    googleModeSwitchLabel.appendChild(googleModeToggleInput);
-    googleModeSwitchLabel.appendChild(googleModeSlider);
-    googleModeRow.appendChild(googleModeLabel);
-    googleModeRow.appendChild(googleModeSwitchLabel);
-    optionsPanel.appendChild(googleModeRow);
-
-    const aspectRow = document.createElement('div');
-    aspectRow.className = 'agent-import-aspect-row';
-    aspectRow.hidden = true;
-
-    const aspectLabel = document.createElement('span');
-    aspectLabel.className = 'agent-import-options-label';
-    aspectLabel.textContent = 'Aspect';
-
-    const aspectBtns = document.createElement('div');
-    aspectBtns.className = 'agent-import-aspect-btns';
-    aspectBtns.setAttribute('role', 'group');
-    aspectBtns.setAttribute('aria-label', 'Image aspect ratio');
-
-    function syncAspectButtons() {
-      aspectBtns.querySelectorAll('.agent-import-aspect-btn').forEach((btn) => {
-        const val = btn.dataset.aspect || '';
-        const active = val === dockState.imageAspectRatio;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', String(active));
-      });
-    }
-
-    function setImageAspectRatio(value) {
-      // In-memory only for this product session — not written to chrome.storage.
-      dockState.imageAspectRatio = normalizeImageAspectRatio(value);
-      syncAspectButtons();
-    }
-
-    function resetImageAspectRatio() {
-      dockState.imageAspectRatio = '';
-      syncAspectButtons();
-    }
-
-    function syncAspectRowVisibility() {
-      aspectRow.hidden = !dockState.generateImages;
-    }
-
-    [
-      { value: '', label: 'Default', title: 'Use brand prompt frame size' },
-      { value: '1:1', label: '1:1', title: 'Generate at 1:1 square' },
-      { value: '2:3', label: '2:3', title: 'Generate at 2:3 portrait' },
-      { value: '4:5', label: '4:5', title: 'Generate at 4:5 feed' }
-    ].forEach(({ value, label, title }) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'agent-import-aspect-btn';
-      btn.dataset.aspect = value;
-      btn.textContent = label;
-      btn.title = title;
-      btn.setAttribute('aria-label', title);
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setImageAspectRatio(value);
-      });
-      aspectBtns.appendChild(btn);
-    });
-
-    aspectRow.appendChild(aspectLabel);
-    aspectRow.appendChild(aspectBtns);
-    optionsPanel.appendChild(aspectRow);
-
-    // §2: Photo shape picker (pipeline crop shape)
+    // Merged photo shape control — sets both crop shape and image aspect ratio
     const shapeRow = document.createElement('div');
     shapeRow.className = 'agent-import-aspect-row';
 
@@ -513,7 +428,7 @@
     }
 
     [
-      { value: '', label: 'Auto', title: 'Auto shape (default)' },
+      { value: '', label: 'Auto', title: 'Auto shape (store default)' },
       { value: '1:1', label: '1:1', title: 'Square' },
       { value: '4:5', label: '4:5', title: 'Feed 4:5' },
       { value: '2:3', label: '2:3', title: 'Tall 2:3' },
@@ -530,6 +445,8 @@
         e.stopPropagation();
         dockState.photoShape = value;
         dockState.photoShapeLocked = !!value;
+        // Keep imageAspectRatio in sync — merged control
+        dockState.imageAspectRatio = normalizeImageAspectRatio(value);
         syncShapeButtons();
       });
       shapeBtns.appendChild(btn);
@@ -953,7 +870,7 @@
     const keywordsInput = document.createElement('input');
     keywordsInput.type = 'text';
     keywordsInput.className = 'agent-import-keywords-input';
-    keywordsInput.placeholder = 'leather heels, chunky heel…';
+    keywordsInput.placeholder = 'Optional: leather heels, chunky heel…';
     keywordsInput.setAttribute('aria-label', 'Keywords (comma separated)');
     keywordsInput.addEventListener('keydown', (e) => e.stopPropagation());
     keywordsInput.addEventListener('click', (e) => e.stopPropagation());
@@ -1171,7 +1088,7 @@
     // Options card (toggles), not collapsible
     const optionsCard = document.createElement('div');
     optionsCard.className = 'bx-card bx-options';
-    [toggleRow, googleModeRow, aspectRow, shapeRow].forEach((n) => optionsCard.appendChild(n));
+    [toggleRow, shapeRow].forEach((n) => optionsCard.appendChild(n));
 
     uniqueImagesRow.removeAttribute('style');
     const storeSec = makeSection('store', 'Store', [storeChipsHost, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
@@ -1192,13 +1109,13 @@
     });
     const noteSec = makeSection('note', 'Note', [instructionsRow], false);
 
-    // Rebuild the panel: options · store · tags · keywords · variants · size · size chart · note
+    // Rebuild the panel: store · tags (category+style) · shape · keywords · variants · size chart · note
     tagsExpand.hidden = true;
     expandedSection.hidden = false;
     optionsPanel.replaceChildren(
-      optionsCard,
       storeSec.el,
       tagsSec.el,
+      optionsCard,
       keywordsSec.el,
       variantsHost,
       sizeChartSection,
@@ -1443,24 +1360,21 @@
     toggleInput.addEventListener('change', () => {
       dockState.generateImages = toggleInput.checked;
       persistGenerateImages(toggleInput.checked);
-      syncAspectRowVisibility();
+      // aspect row removed — shape control is always visible
       opts.onToggleChange?.(toggleInput.checked);
     });
 
-    googleModeToggleInput.addEventListener('change', () => {
-      dockState.googleMode = googleModeToggleInput.checked ? 'simple' : 'full';
-      persistGoogleMode(dockState.googleMode);
-    });
+    // googleMode is always 'simple' — no toggle needed
 
     function setToggleChecked(checked) {
       dockState.generateImages = !!checked;
       toggleInput.checked = !!checked;
-      syncAspectRowVisibility();
+      // aspect row removed — shape control is always visible
     }
 
-    function setGoogleMode(mode) {
-      dockState.googleMode = normalizeGoogleMode(mode);
-      googleModeToggleInput.checked = dockState.googleMode === 'simple';
+    function setGoogleMode(_mode) {
+      // Always simple — toggle removed
+      dockState.googleMode = 'simple';
     }
 
     function resolveEffectiveTags() {
@@ -2090,7 +2004,10 @@
 
     function notifyProductReady(productData) {
       if (!productData) return;
-      resetImageAspectRatio();
+      dockState.imageAspectRatio = '';
+      dockState.photoShape = '';
+      dockState.photoShapeLocked = false;
+      syncShapeButtons();
       dockState.productData = productData;
       const inferred = inferTagsFromProduct(productData, dockState.tags);
       if (!dockState.tagsInitialized && inferred.length) {
@@ -2126,9 +2043,8 @@
         );
         if (match?.url) dockState.manualPickUrl = match.url;
       }
-      if (Array.isArray(c.titleKeywords) && c.titleKeywords.length && !keywordsInput.value.trim()) {
-        keywordsInput.value = c.titleKeywords.join(', ');
-      }
+      // Keywords field stays empty by default — user types if they want hints
+      // (auto-fill removed per A6)
       await updateSizeChartVisibility();
     }
 
@@ -2155,7 +2071,10 @@
       dockState.descImagesPending = false;
       dockState.extractReady = false;
       dockState.knownImported = false;
-      resetImageAspectRatio();
+      dockState.imageAspectRatio = '';
+      dockState.photoShape = '';
+      dockState.photoShapeLocked = false;
+      syncShapeButtons();
       wrap.classList.remove('is-extract-ready', 'is-hover-ready', 'is-known-imported', 'is-hover-reimport');
       sizeChartSection.hidden = true;
       sizeChartThumbs.replaceChildren();
@@ -2175,7 +2094,7 @@
     readGoogleModePreference().then((val) => {
       setGoogleMode(val);
     });
-    syncAspectButtons();
+    syncShapeButtons();
 
     optionsHost.addEventListener('mouseenter', () => {
       void global.ImportDockTags?.loadTaxonomy?.();

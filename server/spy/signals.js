@@ -19,7 +19,7 @@ export function seasonOf(text) {
 function clothingKind(hay) {
   if (/\b(shoe|shoes|boot|boots|loafer|sneaker|sandal|heel|heels|trainer)\b/i.test(hay)) return 'SHOES';
   if (/\b(bag|bags|tote|clutch|purse)\b/i.test(hay)) return 'BAGS';
-  if (/\b(pant|pants|trouser|trousers|skirt|short|shorts|jean|jeans)\b/i.test(hay)) return 'BOTTOM';
+  if (/\b(pant|pants|trouser|trousers|skirt|short|shorts|jean|jeans)\b/i.test(hay)) return 'BOTTOMS';
   return 'CLOTHING';
 }
 
@@ -85,7 +85,7 @@ export function classifyAudience({ title, productType, tags, storeCategory }) {
   let kind = 'CLOTHING';
   if (/\b(shoe|shoes|boot|boots|loafer|sneaker|sandal|heel|heels|trainer)\b/.test(hay)) kind = 'SHOES';
   else if (/\b(bag|bags|tote|clutch|purse)\b/.test(hay)) kind = 'BAGS';
-  else if (/\b(pant|pants|trouser|trousers|skirt|short|shorts|jean|jeans)\b/.test(hay)) kind = 'BOTTOM';
+  else if (/\b(pant|pants|trouser|trousers|skirt|short|shorts|jean|jeans)\b/.test(hay)) kind = 'BOTTOMS';
   const category_path = audience === 'women' ? `WOMEN>${kind}` : audience === 'men' ? `MEN>${kind}` : '';
   return { audience, category_path };
 }

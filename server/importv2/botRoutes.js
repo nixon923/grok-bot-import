@@ -121,8 +121,8 @@ export function createBotV2Router(db) {
   router.post('/v2/doubts/:id/answer', (req, res) => {
     try {
       const { answer, remember = true } = req.body || {};
-      const doubt = answerDoubt(db, req.params.id, { answer, remember, answered_by: 'bot' });
-      res.json({ ok: true, id: doubt.id });
+      const { doubt, job_lane } = answerDoubt(db, req.params.id, { answer, remember, answered_by: 'bot' });
+      res.json({ ok: true, id: doubt.id, job_lane });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

@@ -44,8 +44,9 @@ describe('answerDoubt', () => {
 
     const doubt = doubts[0];
     const result = answerDoubt(db, doubt.id, { answer: 'Yes', remember: true });
-    assert.equal(result.status, 'answered');
-    assert.equal(result.answer, 'Yes');
+    assert.equal(result.doubt.status, 'answered');
+    assert.equal(result.doubt.answer, 'Yes');
+    assert.ok(result.job_lane, 'Should return job_lane');
   });
 
   it('creates a learn rule when remember is true', () => {

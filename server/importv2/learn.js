@@ -47,7 +47,33 @@ export function answerDoubt(db, doubtId, { answer, remember = true, answered_by 
     }
   }
 
-  return db.prepare('SELECT * FROM import_doubts WHERE id = ?').get(doubtId);
+  const updatedDoubt = db.prepare('SELECT * FROM import_doubts WHERE id = ?').get(doubtId);
+
+  // After answering, if no open doubts remain for this job, move it out of doubt lane
+  const jobLane = promoteJobIfDoubtsResolved(db, doubt.intake_job_id);
+
+  return { doubt: updatedDoubt, job_lane: jobLane };
+}
+
+/**
+ * If a job has no remaining open doubts and is in lane='doubt', move it to 'check'.
+ * Returns the job's current lane after any change.
+ */
+export function promoteJobIfDoubtsResolved(db, jobId) {
+  const job = db.prepare('SELECT id, lane FROM intake_jobs WHERE id = ?').get(jobId);
+  if (!job) return null;
+
+  if (job.lane !== 'doubt') return job.lane;
+
+  const openCount = db.prepare(
+    "SELECT COUNT(*) as n FROM import_doubts WHERE intake_job_id = ? AND status = 'open'"
+  ).get(jobId).n;
+
+  if (openCount === 0) {
+    db.prepare("UPDATE intake_jobs SET lane = 'check' WHERE id = ?").run(jobId);
+    return 'check';
+  }
+  return 'doubt';
 }
 
 /**
@@ -165,12 +191,16 @@ export function deleteLearnRule(db, ruleId) {
 /**
  * List open doubts, optionally by store.
  */
-export function listOpenDoubts(db, { store, limit = 20 } = {}) {
+export function listOpenDoubts(db, { store, job, limit = 20 } = {}) {
   const where = ["d.status = 'open'"];
   const params = [];
   if (store) {
     where.push('d.store_slug = ?');
     params.push(store);
+  }
+  if (job) {
+    where.push('d.intake_job_id = ?');
+    params.push(job);
   }
   params.push(limit);
   const rows = db.prepare(`

@@ -12,7 +12,7 @@ import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pi
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
-import { DEFAULT_BRANDS } from './brands.js';
+import { generateBrandName } from './brandName.js';
 import { translateKeywords, CN_COLOUR } from './locale.js';
 
 const TONES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Style', 'Comfort'];
@@ -465,10 +465,12 @@ export function buildV2ListingPrompt({
  * 8 random names from the matching gender pool. Remove the opposite gender line.
  */
 function injectGenderedBrandExamples(systemText, gender) {
-  const pool = DEFAULT_BRANDS[gender] || DEFAULT_BRANDS.women;
-  // Pick 8 random names from the pool (deterministic shuffle not needed — just slice)
-  const sample = pool.length <= 8 ? pool : pool.slice().sort(() => Math.random() - 0.5).slice(0, 8);
-  const exampleLine = `  - ${gender === 'men' ? 'Men' : 'Women'}: ${sample.join(', ')} (1–2 words).`;
+  // Generate 8 fresh one-word brand examples for the matching gender
+  const sample = [];
+  for (let i = 0; i < 8; i++) {
+    sample.push(generateBrandName({ gender: gender === 'men' ? 'men' : 'women', avoid: sample }));
+  }
+  const exampleLine = `  - ${gender === 'men' ? 'Men' : 'Women'}: ${sample.join(', ')} (one word).`;
 
   // Remove opposite gender line and replace matching line
   const lines = systemText.split('\n');

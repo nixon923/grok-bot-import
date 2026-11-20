@@ -9,19 +9,25 @@ import { money } from '../format.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 
 const LANES = [
+  ['all', 'All'],
+  ['review', 'Review'],
   ['ready', 'Ready'],
-  ['check', 'Check'],
-  ['doubt', 'Doubts'],
   ['failed', 'Failed'],
   ['done', 'Done'],
 ];
 
+// review = check + doubt in the DB
+const REVIEW_DB_LANES = ['check', 'doubt'];
+
 const LANE_COLORS = {
+  all: 'var(--lane-all, #60a5fa)',
+  review: 'var(--lane-review, #fbbf24)',
   ready: 'var(--lane-ready, #34d399)',
   check: 'var(--lane-check, #fbbf24)',
   doubt: 'var(--lane-doubt, #c084fc)',
   failed: 'var(--lane-failed, #f87171)',
   done: 'var(--lane-done, #94a3b8)',
+  pushing: 'var(--lane-pushing, #38bdf8)',
 };
 
 function flagDot(lane) {
@@ -32,7 +38,7 @@ function flagDot(lane) {
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [lane, setLane] = useState('ready');
+  const [lane, setLane] = useState('review');
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -57,13 +63,15 @@ export function ImportsPage() {
   }, [store]);
 
   // Load jobs
+  const loadJobs = useRef(null);
   useEffect(() => {
     let stop = false;
     async function load() {
       try {
         const params = new URLSearchParams();
         if (store) params.set('store', store);
-        if (lane) params.set('lane', lane);
+        if (lane === 'review') params.set('lane', 'review');
+        else if (lane && lane !== 'all') params.set('lane', lane);
         params.set('limit', '50');
         const body = await api(`/api/v2/imports?${params}`);
         if (!stop) {
@@ -76,6 +84,7 @@ export function ImportsPage() {
       }
     }
     load();
+    loadJobs.current = load;
     const timer = setInterval(load, 8000);
     return () => { stop = true; clearInterval(timer); };
   }, [store, lane]);
@@ -93,8 +102,9 @@ export function ImportsPage() {
         return;
       }
       if (openJob) {
-        if (e.key === 'ArrowLeft') { e.preventDefault(); stepPanel(-1); }
-        if (e.key === 'ArrowRight') { e.preventDefault(); stepPanel(1); }
+        if (e.key === 'ArrowLeft' || e.key === 'k' || e.key === 'K') { e.preventDefault(); stepPanel(-1); }
+        if (e.key === 'ArrowRight' || e.key === 'j' || e.key === 'J') { e.preventDefault(); stepPanel(1); }
+        if (e.key === 'a' || e.key === 'A') { e.preventDefault(); approveSelected(); }
         return;
       }
 
@@ -193,8 +203,10 @@ export function ImportsPage() {
     return { title, price, compareAt, image, copy, payload };
   }
 
+  // Merge check+doubt into review for display counts
+  const displayCounts = { ...counts, review: (counts.check || 0) + (counts.doubt || 0) };
   const storeOptions = [['', 'All'], ...stores.map((s) => [s.slug, s.name])];
-  const laneOptions = LANES.map(([id, label]) => [id, `${label} ${counts[id] || 0}`]);
+  const laneOptions = LANES.map(([id, label]) => [id, `${label} ${displayCounts[id] || 0}`]);
 
   return (
     <div className="iv2-page">
@@ -209,7 +221,7 @@ export function ImportsPage() {
           <Chip key={id} pressed={lane === id} onClick={() => setLane(id)}>
             <span style={flagDot(id)} />
             {label}
-            <em className="iv2-count">{counts[id] || 0}</em>
+            <em className="iv2-count">{displayCounts[id] || 0}</em>
           </Chip>
         ))}
       </div>
@@ -218,16 +230,8 @@ export function ImportsPage() {
       <Banner kind="ok">{notice}</Banner>
 
       <div className={`iv2-body ${openJob ? 'panel-open' : ''}`}>
-        {/* Doubts lane: one-at-a-time stack */}
-        {lane === 'doubt' ? (
-          <DoubtStack store={store} onAnswered={() => {
-            const cp = store ? `?store=${store}` : '';
-            api(`/api/v2/imports/counts${cp}`).then((b) => setCounts(b.counts || {})).catch(() => {});
-          }} />
-        ) : null}
-
-        {/* Card grid (non-doubt lanes) */}
-        <div className="iv2-grid" ref={listRef} style={lane === 'doubt' ? { display: 'none' } : undefined}>
+        {/* Card grid (always visible) */}
+        <div className="iv2-grid" ref={listRef}>
           {!jobs.length ? <p className="empty subtle">No imports in this lane.</p> : null}
           {jobs.map((job, i) => {
             const { title, price, image } = jobDisplay(job);
@@ -253,6 +257,7 @@ export function ImportsPage() {
                   <p className="iv2-card-title">{title}</p>
                   {price ? <p className="iv2-card-price">${price}</p> : null}
                   <p className="iv2-card-store">{job.store_slug}</p>
+                  {job.lane === 'pushing' ? <span className="iv2-pushing" title="Pushing to Shopify…">⏳</span> : null}
                   {job.flags_json && job.flags_json !== '[]' ? <span style={flagDot(job.lane)} title={job.lane} /> : null}
                 </div>
               </article>
@@ -541,7 +546,10 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
             ) : null}
           </div>
 
-          {/* Flags */}
+          {/* Inline doubts + flags */}
+          <PanelDoubts jobId={job.id} onResolved={() => {
+            onRefresh?.();
+          }} />
           {flags.length ? (
             <div className="iv2-flags">
               {flags.map((f, i) => (
@@ -642,7 +650,54 @@ function RegenField({ label, value, isHtml, state, onRegen, onHint, onToggleHint
 }
 
 /**
- * Doubts stack — one question at a time with big tap answers.
+ * Inline doubt chips — shown in the product panel instead of a separate stack.
+ */
+function PanelDoubts({ jobId, onResolved }) {
+  const [doubts, setDoubts] = useState([]);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api(`/api/v2/doubts?job=${jobId}`).then((b) => {
+      setDoubts((b.doubts || []).filter((d) => d.intake_job_id === jobId));
+    }).catch(() => {});
+  }, [jobId]);
+
+  if (!doubts.length) return null;
+
+  async function answer(doubt, text) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/doubts/${doubt.id}/answer`, {
+        method: 'POST', body: { answer: text, remember: true },
+      });
+      setDoubts((d) => d.filter((dd) => dd.id !== doubt.id));
+      onResolved?.();
+    } catch {}
+    setBusy(false);
+  }
+
+  return (
+    <div className="iv2-panel-doubts">
+      {doubts.map((d) => {
+        const options = (() => { try { return JSON.parse(d.options_json || '[]'); } catch { return []; } })();
+        return (
+          <div key={d.id} className="iv2-panel-doubt-row">
+            <span className="iv2-panel-doubt-q">{d.question}</span>
+            <span className="iv2-panel-doubt-opts">
+              {options.map((opt) => (
+                <button key={opt} type="button" className="iv2-panel-doubt-btn" disabled={busy}
+                  onClick={() => answer(d, opt)}>{opt}</button>
+              ))}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Doubts stack — one question at a time with big tap answers (legacy, kept for reference).
  */
 function DoubtStack({ store, onAnswered }) {
   const [doubts, setDoubts] = useState([]);

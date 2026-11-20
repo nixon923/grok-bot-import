@@ -1,0 +1,211 @@
+/**
+ * Import v2 — Fresh one-word brand name generator (A7).
+ *
+ * Every product gets a unique one-word Western/French name.
+ * No API calls — deterministic local pick from curated lists.
+ */
+
+import { randomInt } from 'node:crypto';
+
+// ---------------------------------------------------------------------------
+// Curated one-word name stems (4–9 letters, Latin + accents only)
+// ---------------------------------------------------------------------------
+
+const WOMEN_NAMES = [
+  'Maëlle', 'Solène', 'Coralie', 'Ottilie', 'Elowen', 'Aveline', 'Liora',
+  'Brielle', 'Céline', 'Delphine', 'Estelle', 'Fleur', 'Giselle', 'Hélène',
+  'Isolde', 'Josette', 'Kalina', 'Léonie', 'Mireille', 'Noémi', 'Orlane',
+  'Paloma', 'Rosine', 'Sabine', 'Thérèse', 'Valérie', 'Ysolde', 'Zélie',
+  'Adèle', 'Blanche', 'Colette', 'Daphné', 'Eulalie', 'Faustine', 'Garance',
+  'Honoré', 'Inès', 'Joviane', 'Karine', 'Lucienne', 'Margaux', 'Nadège',
+  'Océane', 'Pénélope', 'Romane', 'Sidonie', 'Viviane', 'Apolline', 'Bérénice',
+  'Capucine', 'Domitille', 'Églantine', 'Flavie', 'Gwenaëlle', 'Héloïse',
+  'Iseult', 'Jacinthe', 'Lisbeth', 'Mélisande', 'Nolwenn', 'Odile',
+  'Prunelle', 'Roxane', 'Séraphine', 'Tiphaine', 'Ursule', 'Violette',
+  'Agathe', 'Bertille', 'Célestine', 'Desiree', 'Éliane', 'Fanchon',
+  'Ghislaine', 'Hortense', 'Ilana', 'Juliette', 'Liane', 'Manon',
+  'Ninon', 'Odette', 'Pascale', 'Rosalind', 'Sylviane', 'Tatienne',
+  'Véronique', 'Aliénor', 'Brunhilde', 'Clémence', 'Diane', 'Ernestine',
+  'Florine', 'Gervaise', 'Hildegard', 'Ivette', 'Josiane', 'Lisette',
+  'Mathilde', 'Noémie', 'Ondine', 'Perrine', 'Renée', 'Simonne',
+  'Toinette', 'Angeline', 'Béatrice', 'Clarisse', 'Edmée', 'Fernande',
+  'Geneviève', 'Henriette', 'Irène', 'Janine', 'Lorette', 'Mélanie',
+  'Nicolette', 'Ophélie', 'Paulette', 'Rosette', 'Suzette', 'Yvette',
+  'Alina', 'Brenna', 'Calla', 'Daria', 'Elara', 'Freya', 'Gemma',
+  'Hana', 'Iris', 'Juno', 'Kira', 'Luna', 'Mila', 'Nora', 'Opal',
+  'Petra', 'Reva', 'Sable', 'Thea', 'Uma', 'Vera', 'Willa', 'Xena',
+  'Yara', 'Zara', 'Alma', 'Blythe', 'Cleo', 'Dove', 'Eden', 'Faye',
+  'Greer', 'Haven', 'Ivy', 'Jade', 'Lark', 'Mae', 'Neve', 'Oona',
+  'Piper', 'Quinn', 'Reese', 'Sage', 'Tess', 'Veda', 'Wren',
+  'Arden', 'Blair', 'Cora', 'Darcy', 'Ember', 'Flora', 'Gaia',
+  'Harper', 'Isla', 'Jules', 'Lena', 'Maren', 'Nyla', 'Orla',
+  'Paige', 'Rhea', 'Sloane', 'Tara', 'Vesper', 'Zola',
+  'Anais', 'Birdie', 'Cassia', 'Della', 'Esme', 'Fern', 'Greta',
+  'Hedy', 'Ione', 'Jessa', 'Kyla', 'Lila', 'Mira', 'Nell',
+  'Olive', 'Pearl', 'Remi', 'Seren', 'Thora', 'Vail', 'Zelda',
+  'Ashby', 'Bronte', 'Cielle', 'Dione', 'Elise', 'Flore', 'Gracia',
+  'Helios', 'Ilse', 'Jolene', 'Larsa', 'Maeve', 'Niamh', 'Oriel',
+  'Priya', 'Runa', 'Svea', 'Tilda', 'Vivi', 'Wynn',
+  'Alais', 'Britt', 'Cosima', 'Dagny', 'Enya', 'Frida', 'Gala',
+  'Halle', 'Inga', 'Jette', 'Kersa', 'Lotte', 'Mette', 'Neva',
+  'Oria', 'Pilar', 'Ragna', 'Signe', 'Tyra', 'Ulma', 'Vilda',
+  'Ylva', 'Zosia', 'Alix', 'Birgit', 'Carys', 'Edda', 'Fenna',
+  'Gitte', 'Hulda', 'Idun', 'Kelda', 'Lilja', 'Maja', 'Noor',
+  'Olwen', 'Raine', 'Sigrid', 'Tuva', 'Vilja', 'Zadie',
+];
+
+const MEN_NAMES = [
+  'Lucien', 'Bastien', 'Everett', 'Callum', 'Thorin', 'Leander',
+  'Florian', 'Romain', 'Gaétan', 'Hadrien', 'Isidore', 'Julien',
+  'Kilian', 'Laurent', 'Maxence', 'Nolan', 'Octave', 'Pascal',
+  'Quentin', 'Raphaël', 'Sébastien', 'Tristan', 'Valentin', 'Xavier',
+  'Yannick', 'Aurélien', 'Baptiste', 'Corentin', 'Damien', 'Émilien',
+  'Félix', 'Gaspard', 'Hugues', 'Iwan', 'Josse', 'Lazare',
+  'Matthieu', 'Nestor', 'Olivier', 'Perceval', 'Rémi', 'Sylvain',
+  'Tanguy', 'Ulysse', 'Vivien', 'Anatole', 'Blaise', 'Cyprien',
+  'Dorian', 'Eugène', 'Firmin', 'Gustave', 'Hippolyte', 'Ignace',
+  'Jérôme', 'Lionel', 'Narcisse', 'Odilon', 'Prosper',
+  'Roland', 'Stéphane', 'Théodore', 'Urbain', 'Victor', 'Arnaud',
+  'Bertrand', 'Clément', 'Denis', 'Ernest', 'François', 'Gérard',
+  'Henri', 'Innocent', 'Jacques', 'Léopold', 'Marcel', 'Nicolas',
+  'Patrice', 'Raoul', 'Serge', 'Thierry', 'Véran', 'Yves',
+  'Alban', 'Benoit', 'Claude', 'Didier', 'Étienne', 'Fabien',
+  'Gaston', 'Hubert', 'Ivar', 'Josué', 'Luc', 'Mathis',
+  'Noël', 'Oscar', 'Philippe', 'Roch', 'Simon', 'Thibaut',
+  'André', 'Bruno', 'Cédric', 'Edgar', 'Fabrice', 'Grégoire',
+  'Ivan', 'Jules', 'Léon', 'Marc', 'Norbert', 'Orso',
+  'Pierre', 'Renaud', 'Sacha', 'Vasco', 'Yann', 'Aldric',
+  'Brice', 'Conrad', 'Elias', 'Gilles', 'Hector', 'Joris',
+  'Linus', 'Nils', 'Rémy', 'Soren', 'Viggo', 'Axel',
+  'Birch', 'Cole', 'Drake', 'Finn', 'Grant', 'Heath',
+  'Jace', 'Knox', 'Lars', 'Miles', 'Nash', 'Owen',
+  'Penn', 'Reid', 'Sage', 'Thane', 'Wade', 'Zane',
+  'Alden', 'Blake', 'Cade', 'Dane', 'Ellis', 'Ford',
+  'Grey', 'Hayes', 'Jett', 'Kane', 'Lane', 'Mace',
+  'Noel', 'Pace', 'Rhys', 'Shaw', 'Troy', 'Vale',
+  'Wren', 'Yael', 'Ash', 'Beck', 'Cruz', 'Dean',
+  'Eli', 'Flint', 'Gage', 'Hart', 'Ivo', 'Kai',
+  'Lev', 'Moss', 'Niels', 'Odin', 'Pike', 'Rael',
+  'Sol', 'Tate', 'Voss', 'Wynn', 'Zev',
+  'Aldis', 'Birk', 'Calder', 'Eamon', 'Falco', 'Gunnar',
+  'Hendrix', 'Inigo', 'Kellan', 'Leif', 'Magnus', 'Orion',
+  'Ragnar', 'Stellan', 'Torben', 'Viljar',
+];
+
+const UNISEX_NAMES = [
+  'Avery', 'Rowan', 'Emery', 'Jules', 'Reese', 'Sage',
+  'Quinn', 'Wren', 'Arden', 'Blair', 'Lark', 'Neve',
+  'Remi', 'Sol', 'Vail', 'Ash', 'Briar', 'Cove',
+  'Fable', 'Haven', 'Indigo', 'Kai', 'Lyric', 'Onyx',
+  'River', 'Storm', 'Vesper', 'Wynn', 'Oriel', 'Noor',
+];
+
+// ---------------------------------------------------------------------------
+// Brand denylist — real fashion/retail brands (expanded)
+// ---------------------------------------------------------------------------
+
+const BRAND_DENYLIST_SET = new Set([
+  'zara', 'mango', 'celine', 'sezane', 'maje', 'sandro', 'bash',
+  'reformation', 'aritzia', 'everlane', 'cos', 'arket', 'jacquemus',
+  'ganni', 'toteme', 'khaite', 'loewe', 'bottega', 'ferragamo',
+  'tods', 'aldo', 'clarks', 'ecco', 'vagabond', 'chanel', 'gucci',
+  'prada', 'dior', 'hermes', 'fendi', 'valentino', 'versace',
+  'balenciaga', 'burberry', 'coach', 'michael', 'kors', 'ralph',
+  'calvin', 'tommy', 'nike', 'adidas', 'puma', 'reebok', 'asics',
+  'vans', 'converse', 'jordan', 'lacoste', 'hugo', 'boss',
+  'armani', 'dolce', 'gabbana', 'givenchy', 'chloe', 'isabel',
+  'marant', 'acne', 'alexander', 'mcqueen', 'stella', 'mccartney',
+  'oscar', 'renta', 'carolina', 'herrera', 'marc', 'jacobs',
+  'kate', 'spade', 'tory', 'burch', 'stuart', 'weitzman',
+  'jimmy', 'choo', 'christian', 'louboutin', 'manolo', 'blahnik',
+  'steve', 'madden', 'sam', 'edelman', 'charles', 'keith',
+  'massimo', 'dutti', 'uniqlo', 'gap', 'levis', 'wrangler',
+  'diesel', 'replay', 'guess', 'esprit', 'benetton', 'oasis',
+  'topshop', 'primark', 'shein', 'temu', 'boohoo', 'asos',
+  'forever', 'hm', 'next', 'river', 'island', 'monsoon',
+  'whistles', 'reiss', 'jigsaw', 'hobbs', 'ted', 'baker',
+  'paul', 'smith', 'mulberry', 'barbour', 'superdry', 'joules',
+  'fatface', 'seasalt', 'boden', 'white', 'stuff', 'north',
+  'face', 'patagonia', 'columbia', 'timberland', 'ugg', 'birkenstock',
+  'crocs', 'fitflop', 'skechers', 'new', 'balance', 'brooks',
+  'hoka', 'allbirds', 'rothy', 'rothys', 'veja', 'on',
+  'pandora', 'swarovski', 'tiffany', 'cartier', 'rolex', 'omega',
+  'fossil', 'casio', 'seiko', 'citizen', 'movado', 'michael',
+  'anthropologie', 'freepeople', 'urban', 'outfitters', 'jcrew',
+  'banana', 'republic', 'oldnavy', 'express', 'lululemon',
+  'athleta', 'gymshark', 'fabletics', 'alo', 'vuori',
+  'odessa', 'adler', 'moar',
+]);
+
+/**
+ * Check if a name is on the denylist (case-insensitive).
+ */
+function isDeniedBrand(name) {
+  return BRAND_DENYLIST_SET.has(String(name).toLowerCase().trim());
+}
+
+/**
+ * Validate a brand name: one word, 3–9 letters, Latin+accents only, not denied.
+ */
+function isValidBrand(name) {
+  if (!name || typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (trimmed.includes(' ')) return false;
+  if (trimmed.length < 3 || trimmed.length > 9) return false;
+  if (!/^[\p{L}]+$/u.test(trimmed)) return false;
+  if (isDeniedBrand(trimmed)) return false;
+  return true;
+}
+
+/**
+ * Generate a fresh one-word brand name.
+ * @param {Object} opts
+ * @param {'women'|'men'|'unisex'} opts.gender
+ * @param {string[]} [opts.avoid] — names to avoid (recently used)
+ * @returns {string}
+ */
+export function generateBrandName({ gender = 'unisex', avoid = [] } = {}) {
+  const g = String(gender).toLowerCase();
+  let pool;
+  if (g === 'women') pool = WOMEN_NAMES;
+  else if (g === 'men') pool = MEN_NAMES;
+  else pool = [...WOMEN_NAMES, ...MEN_NAMES, ...UNISEX_NAMES];
+
+  // Filter to valid names not in avoid set
+  const avoidSet = new Set(avoid.map((n) => String(n).toLowerCase().trim()));
+  const candidates = pool.filter((n) => isValidBrand(n) && !avoidSet.has(n.toLowerCase().trim()));
+
+  if (!candidates.length) {
+    // Fallback: pick from full pool without avoid filter
+    const fallback = pool.filter((n) => isValidBrand(n));
+    if (!fallback.length) return 'Marais';
+    return fallback[randomInt(fallback.length)];
+  }
+
+  return candidates[randomInt(candidates.length)];
+}
+
+/**
+ * Load recently used brand names for a store (last 500).
+ */
+export function loadRecentBrands(db, storeSlug) {
+  try {
+    const rows = db.prepare(
+      "SELECT brand_name FROM brand_recent WHERE store_slug = ? ORDER BY created_at DESC LIMIT 500"
+    ).all(storeSlug);
+    return rows.map((r) => r.brand_name);
+  } catch { return []; }
+}
+
+/**
+ * Record a brand name usage.
+ */
+export function recordBrandUsage(db, storeSlug, brandName) {
+  try {
+    db.prepare(
+      "INSERT INTO brand_recent (store_slug, brand_name, created_at) VALUES (?, ?, datetime('now'))"
+    ).run(storeSlug, brandName);
+  } catch { /* table may not exist */ }
+}
+
+export { isDeniedBrand, isValidBrand, BRAND_DENYLIST_SET };

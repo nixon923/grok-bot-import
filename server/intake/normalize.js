@@ -98,7 +98,7 @@ export function adaptBrandrPayload(brandr = {}) {
   if (brandr.partial) warnings.push(brandr.partialReason || 'Partial page.');
   if (brandr.isVerifiedSupplier === false) warnings.push('Supplier is not verified.');
   return {
-    title: cleanLabel(brandr.chosenProductName || brandr.title).slice(0, 300),
+    title: cleanLabel(brandr.title).slice(0, 300),
     price: brandr.unitPriceRMB == null ? null : Number(brandr.unitPriceRMB),
     currency: 'CNY',
     images: [...new Set(images)].slice(0, 24),

@@ -323,7 +323,7 @@ export function shotPrompts(base, count = 2, categoryPath = '') {
 
 const SECOND_SHOTS = {
   clothing: 'Second photograph, not a copy of the front. Tight close-up of the fabric weave, the collar, and the closure (zip, buttons, or snaps). Those details fill the frame. The face stays out of frame. Do not show the full body and do not repeat the front pose. No text.',
-  bottom: 'Second photograph, not a copy of the front. Three-quarter or back view from the waist down. Show the waistband, the fabric, and how the garment falls. Not a straight-on front. No text.',
+  bottoms: 'Second photograph, not a copy of the front. Three-quarter or back view from the waist down. Show the waistband, the fabric, and how the garment falls. Not a straight-on front. No text.',
   shoes: 'Second photograph, not a copy of the front. Three-quarter angle of the shoe so the profile, the closure, and the sole edge are visible. Not a straight-on front. No text.',
   bags: 'Second photograph, not a copy of the front. Close-up of the closure and hardware, with the material texture filling the frame. Not a straight-on full-bag front. No text.',
   home: 'Second photograph, not a copy of the first. Three-quarter angle with the camera moved to the side, so the depth and the material read differently. Not the same straight-on view. No text.',
@@ -335,7 +335,7 @@ export function shotKind(categoryPath) {
   const path = String(categoryPath || '').toUpperCase();
   if (path.includes('SHOE')) return 'shoes';
   if (path.includes('BAG')) return 'bags';
-  if (path.includes('BOTTOM')) return 'bottom';
+  if (path.includes('BOTTOM')) return 'bottoms';
   if (path.includes('HOME') || path.startsWith('MISC')) return 'home';
   return 'clothing';
 }

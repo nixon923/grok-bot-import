@@ -4,7 +4,6 @@ import { api } from './api.js';
 const PRODUCTS = [
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
-  ['queue', 'Legacy Queue', 'radar'],
   ['mine', 'My Feeds', 'home'],
   ['finds', '1688 Finds', 'spark'],
   ['spy', 'Spy', 'mark'],
@@ -46,7 +45,6 @@ export function Shell({ section, children }) {
   const userSet = useRef(saved != null);
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
-  const [needsYou, setNeedsYou] = useState(0);
   const [supportOpen, setSupportOpen] = useState(0);
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
@@ -102,18 +100,14 @@ export function Shell({ section, children }) {
       }
     }
     window.addEventListener('keydown', onKey);
-    const tick = () => api('/api/queue/summary').then((body) => setNeedsYou(body.needs_you || 0)).catch(() => {});
     const tickSupport = () => api('/api/cs/summary').then((body) => {
       const all = body.counts?._all || {};
       setSupportOpen(['drafted', 'needs_info', 'approved', 'qa_hold', 'escalated'].reduce((sum, key) => sum + (all[key] || 0), 0));
     }).catch(() => {});
     tickSupport();
     const supportTimer = setInterval(tickSupport, 30000);
-    tick();
-    const timer = setInterval(tick, 5000);
     return () => {
       window.removeEventListener('keydown', onKey);
-      clearInterval(timer);
       clearInterval(supportTimer);
     };
   }, [open]);
@@ -139,7 +133,6 @@ export function Shell({ section, children }) {
             <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
               <Icon name={icon} />
               {label}
-              {id === 'queue' && needsYou ? <em className="badge">{needsYou}</em> : null}
             </a>
           ))}
           <p className="nav-label">Ads</p>
@@ -189,13 +182,12 @@ export function Shell({ section, children }) {
             <span aria-hidden="true" />
           </button>
           <h1>{title}</h1>
-          {needsYou ? <a className="top-badge" href="#queue" aria-label={`${needsYou} need you`}>{needsYou}</a> : null}
           <button className="search-btn" type="button" onClick={() => { setPalette(true); setQuery(''); setCursor(0); }}>
             Search
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={['imports', 'picks', 'queue', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">

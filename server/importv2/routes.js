@@ -271,6 +271,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   router.get('/v2/doubts', (req, res) => {
     const doubts = listOpenDoubts(db, {
       store: req.query.store || undefined,
+      job: req.query.job || undefined,
       limit: req.query.limit ? Number(req.query.limit) : 20,
     });
     res.json({ doubts: doubts.map((d) => ({ ...d })) });
@@ -279,8 +280,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   router.post('/v2/doubts/:id/answer', (req, res) => {
     try {
       const { answer, remember = true, answered_by = 'owner' } = req.body || {};
-      const doubt = answerDoubt(db, req.params.id, { answer, remember, answered_by });
-      res.json({ doubt: { ...doubt } });
+      const { doubt, job_lane } = answerDoubt(db, req.params.id, { answer, remember, answered_by });
+      res.json({ doubt: { ...doubt }, job_lane });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

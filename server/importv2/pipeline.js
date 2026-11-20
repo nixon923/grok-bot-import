@@ -15,7 +15,7 @@ import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
-import { pickBrand } from './brands.js';
+import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 
@@ -329,7 +329,8 @@ export async function processV2Job(db, jobId, options = {}) {
   const tagGender = (payload.tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t));
   const brandGender = tagGender ? tagGender.toLowerCase() : (stage1?.gender || 'unisex');
   const brandDept = productType.split('>')[1]?.toLowerCase() || '';
-  const brandName = payload.brand_name || pickBrand(db, { storeSlug, gender: brandGender, department: brandDept });
+  const recentBrands = loadRecentBrands(db, storeSlug);
+  const brandName = payload.brand_name || generateBrandName({ gender: brandGender, avoid: recentBrands });
 
   // Load copy prompt overrides from DB
   let copyPrompts = {};
@@ -587,14 +588,20 @@ export async function processV2Job(db, jobId, options = {}) {
   });
 
   // Merge flags
+  // no_size_chart_apparel: soft if variants have sizes (chart can be generated from variant table), hard otherwise
+  const variantSizesExist = (stage1?.variants || []).some((v) => v.size);
+  const sizeChartFlagType = variantSizesExist ? 'soft' : 'hard';
+  // seo_title_lint: soft if at least one candidate has a title (partial pass), hard if no candidates at all
+  const seoHasAnyCandidates = (copyResult?.seo_titles || []).some((t) => t);
+  const seoLintFlagType = seoHasAnyCandidates ? 'soft' : 'hard';
   const allFlags = [
     ...pipelineImageFlags,
     ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
-    ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: 'hard', code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
+    ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: sizeChartFlagType, code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
     ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
-    ...(copyResult?.seo_lint_failed ? [{ type: 'hard', code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
+    ...(copyResult?.seo_lint_failed ? [{ type: seoLintFlagType, code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
   ];
 
   // Assign lane
@@ -647,6 +654,10 @@ export async function processV2Job(db, jobId, options = {}) {
     stamp,
     jobId,
   );
+
+  // Record brand usage for future avoidance
+  const finalBrand = copyResult?.brand_name || brandName;
+  if (finalBrand) recordBrandUsage(db, storeSlug, finalBrand);
 
   // Update the group with shared images if available
   const groupImages = [...generatedImages, ...(imageResult?.gallery || [])];
@@ -701,9 +712,14 @@ function isApparelCategory(categoryOrTags) {
  * Resolution order: plugin manual pick (locked) → learned default → category default → store fallback.
  */
 function resolveShape(payload, stage1, storeRules, db) {
-  // 1. Plugin manual pick (locked)
+  // 1. Plugin manual pick (locked) — shape or imageAspectRatio (merged control)
   if (payload.settings?.shape && payload.settings?.shape_locked) {
     return payload.settings.shape;
+  }
+  // Treat imageAspectRatio as alias of shape if shape is not set
+  const aspectAlias = payload.settings?.imageAspectRatio;
+  if (!payload.settings?.shape && aspectAlias && /^[0-9]+:[0-9]+$/.test(aspectAlias)) {
+    return aspectAlias;
   }
 
   const category = (stage1?.category || stage1?.department || '').toLowerCase();
@@ -756,16 +772,24 @@ function extractVariantColours(variants) {
  * List import jobs with optional filters.
  */
 export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
-  const where = ["group_id != ''"];
+  const where = ['1=1'];
   const params = [];
 
   if (store) {
     where.push('store_slug = ?');
     params.push(store);
   }
-  if (lane) {
-    where.push('lane = ?');
-    params.push(lane);
+  if (lane && lane !== 'all') {
+    if (lane === 'ready') {
+      // Show pushing jobs alongside ready
+      where.push("lane IN ('ready','pushing')");
+    } else if (lane === 'review') {
+      // Review = check + doubt
+      where.push("lane IN ('check','doubt')");
+    } else {
+      where.push('lane = ?');
+      params.push(lane);
+    }
   }
 
   params.push(limit, offset);
@@ -777,7 +801,7 @@ export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
  * Count jobs by lane, optionally filtered by store.
  */
 export function laneCountsV2(db, store) {
-  const where = ["group_id != ''"];
+  const where = ['1=1'];
   const params = [];
   if (store) {
     where.push('store_slug = ?');
@@ -785,10 +809,18 @@ export function laneCountsV2(db, store) {
   }
   const sql = `SELECT lane, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane`;
   const rows = db.prepare(sql).all(...params);
-  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, '': 0 };
+  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0 };
   for (const row of rows) {
-    counts[row.lane] = row.count;
+    if (row.lane === 'pushing') {
+      // Roll pushing into ready for display
+      counts.ready += row.count;
+      counts.pushing = row.count;
+    } else {
+      counts[row.lane] = (counts[row.lane] || 0) + row.count;
+    }
   }
+  // Compute all = total across all lanes
+  counts.all = Object.entries(counts).reduce((sum, [k, v]) => k === 'pushing' ? sum : sum + v, 0);
   return counts;
 }
 

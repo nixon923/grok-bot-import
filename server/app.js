@@ -128,6 +128,7 @@ import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } f
 import { createImportV2Router, v2ImportHandler, scenesHandler } from './importv2/routes.js';
 import { createBotV2Router } from './importv2/botRoutes.js';
 import { createGeminiPool, createKiePool } from './importv2/keyPool.js';
+import { FIXED_CATEGORIES } from './importv2/categories.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -1024,6 +1025,15 @@ export function createApp(db) {
     res.json({ stores: listStores(db).map((s) => ({ slug: s.slug, name: s.name, market: s.market, currency: s.currency })) });
   });
   app.get('/plugin/v1/prompts/scenes', intakeAuth, scenesHandler(db));
+  // Taxonomy endpoint — fixed categories + style tags
+  app.get('/plugin/v1/taxonomy', intakeAuth, (_req, res) => {
+    let styles = [];
+    try {
+      const rows = db.prepare("SELECT DISTINCT name FROM image_backgrounds WHERE name != '' ORDER BY name").all();
+      styles = rows.map((r) => r.name);
+    } catch { /* table may not exist */ }
+    res.json({ categories: FIXED_CATEGORIES, styles });
+  });
   const pluginImport = v2ImportHandler(db, { vertex: resolveVertex(db), geminiPool, kiePool, forceSource: 'plugin' });
   app.post('/plugin/v1/import', intakeAuth, (req, res) => {
     const stores = Array.isArray(req.body?.stores) ? req.body.stores.map(String) : [];
@@ -1046,9 +1056,10 @@ export function createApp(db) {
       ORDER BY created_at DESC LIMIT 1
     `).get(slug, `%/offer/${code}%`, `offer:${code}`);
     if (!row) return res.json({ imported: false });
-    const inReviewOrPushed = ['processed', 'pushed'].includes(row.lane) || row.shopify_product_id;
+    // Imported = exists in any lane except failed
+    const imported = row.lane !== 'failed' || !!row.shopify_product_id;
     return res.json({
-      imported: !!inReviewOrPushed,
+      imported,
       status: row.lane,
       shopifyProductId: row.shopify_product_id || null,
     });

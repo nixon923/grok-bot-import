@@ -362,13 +362,8 @@
     extras.extensionPrepared = true;
     const titleSource = productData || lastPreviewProductData || bgExtract.productData || {};
     const productTitle = titleSource?.title || titleSource?.productName || '';
-    if (Array.isArray(titleKeywords) && titleKeywords.length) {
-      const buildSeoTitleSeed = globalThis.ExtensionKeywords?.buildSeoTitleSeed;
-      if (buildSeoTitleSeed && productTitle) {
-        const seed = buildSeoTitleSeed(titleKeywords, productTitle);
-        if (seed) extras.chosenProductName = seed;
-      }
-    }
+    // chosenProductName seed removed (A6) — always send real 1688 title
+    // User-typed keywords pass as titleKeywords only
     const tags = importDock?.getTags?.();
     if (Array.isArray(tags) && tags.length) {
       extras.tags = tags;

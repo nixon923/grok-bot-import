@@ -170,6 +170,14 @@ export function ensureImportV2Schema(db) {
     CREATE INDEX IF NOT EXISTS idx_supplier_offers_status ON supplier_offers(status);
     CREATE INDEX IF NOT EXISTS idx_copy_versions_job ON copy_versions(job_id, field);
     CREATE INDEX IF NOT EXISTS idx_example_listings_store ON example_listings(store_slug, category);
+
+    CREATE TABLE IF NOT EXISTS brand_recent (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL DEFAULT '',
+      brand_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_brand_recent_store ON brand_recent(store_slug, created_at);
   `);
 
   // --- Additive columns on intake_jobs (guarded by PRAGMA table_info) ---
@@ -188,8 +196,16 @@ export function ensureImportV2Schema(db) {
   ensureColumn(db, 'intake_jobs', 'collections_added_json', "TEXT NOT NULL DEFAULT '[]'");
 
   // --- BOTTOM → BOTTOMS migration (image library paths) ---
+  // Real tables: image_categories, image_backgrounds (not image_library)
   try {
-    db.exec(`UPDATE image_library SET path = REPLACE(path, '>BOTTOM', '>BOTTOMS') WHERE path LIKE '%>BOTTOM' AND path NOT LIKE '%>BOTTOMS'`);
+    db.exec(`UPDATE image_categories SET path = REPLACE(path, '>BOTTOM', '>BOTTOMS') WHERE path LIKE '%>BOTTOM' AND path NOT LIKE '%>BOTTOMS'`);
+  } catch { /* table may not exist yet */ }
+  try {
+    db.exec(`UPDATE image_backgrounds SET category_path = REPLACE(category_path, '>BOTTOM', '>BOTTOMS') WHERE category_path LIKE '%>BOTTOM' AND category_path NOT LIKE '%>BOTTOMS'`);
+  } catch { /* table may not exist yet */ }
+  // Also fix intake_jobs payload tags and learned_defaults
+  try {
+    db.exec(`UPDATE intake_jobs SET payload_json = REPLACE(payload_json, '>BOTTOM"', '>BOTTOMS"') WHERE payload_json LIKE '%>BOTTOM"%' AND payload_json NOT LIKE '%>BOTTOMS"%'`);
   } catch { /* table may not exist yet */ }
 
   // --- Migrate existing brands rows into brand_pools ---
@@ -203,6 +219,17 @@ export function ensureImportV2Schema(db) {
       upsert.run(b.store_slug, b.names_json || '[]');
     }
   } catch { /* brands table may not exist yet */ }
+
+  // --- A1: Move stuck doubt jobs (with 0 open doubts) to check ---
+  try {
+    db.exec(`
+      UPDATE intake_jobs SET lane = 'check'
+      WHERE lane = 'doubt'
+        AND id NOT IN (
+          SELECT intake_job_id FROM import_doubts WHERE status = 'open'
+        )
+    `);
+  } catch { /* intake_jobs may not exist yet */ }
 }
 
 /**

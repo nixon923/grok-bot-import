@@ -6,7 +6,6 @@ import { FindsPage } from './FindsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
 import { MyFeeds } from './MyFeeds.jsx';
-import { QueuePage } from './QueuePage.jsx';
 import { Shell } from './Shell.jsx';
 import { AdsPage } from './ads/AdsPage.jsx';
 import { TrackingPage } from './tracking/TrackingPage.jsx';
@@ -16,11 +15,12 @@ import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 
-const SECTIONS = ['imports', 'picks', 'queue', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['imports', 'picks', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
   let section = parts[0] || 'imports';
+  if (section === 'queue') { section = 'imports'; window.location.hash = '#imports'; }
   if (!SECTIONS.includes(section)) section = 'imports';
   return { section, parts };
 }
@@ -43,7 +43,6 @@ export function App() {
     const titles = {
       imports: 'Imports',
       picks: 'AI Picks',
-      queue: 'Legacy Queue',
       spy: 'Spy',
       finds: 'Finds',
       mine: 'My Feeds',
@@ -117,7 +116,6 @@ export function App() {
     <Shell section={section}>
       {section === 'imports' && <ImportsPage />}
       {section === 'picks' && <AiPicksPage />}
-      {section === 'queue' && <QueuePage suggested={route.parts[1] === 'suggested'} />}
       {section === 'mine' && <MyFeeds />}
       {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}

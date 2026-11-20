@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { runWrite, expandToneV2 } from './copyV2.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
+import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
 
 function randomId() {
   return randomBytes(6).toString('hex');
@@ -217,16 +218,28 @@ export function shuffleBrand(db, jobId) {
   try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
 
   const storeSlug = job.store_slug;
-  const brandRow = db.prepare('SELECT * FROM brands WHERE store_slug=? LIMIT 1').get(storeSlug);
-  const brandNames = brandRow ? (JSON.parse(brandRow.names_json || '[]')) : [];
-  const pool = brandNames.length ? brandNames : ['Elara', 'Velory', 'Noven', 'Lumae', 'Calyx', 'Daven', 'Oriel', 'Fenne'];
-
   const current = payload.copy?.brand_name || '';
-  const candidates = pool.filter((n) => n !== current);
-  const next = candidates.length ? candidates[Math.floor(Math.random() * candidates.length)] : (pool[0] || 'Elara');
+  const gender = (payload.tags || []).find((t) => /^(women|men)$/i.test(t))?.toLowerCase() || 'unisex';
+  const recentBrands = loadRecentBrands(db, storeSlug);
+  const avoid = [...recentBrands, current].filter(Boolean);
+  const next = generateBrandName({ gender, avoid });
 
   if (!payload.copy) payload.copy = {};
+
+  // Replace brand everywhere in payload
+  const old = current;
+  if (old && payload.copy.title && payload.copy.title.includes(old)) {
+    payload.copy.title = payload.copy.title.replace(old, next);
+  }
+  if (old && payload.copy.description_html && payload.copy.description_html.includes(old)) {
+    payload.copy.description_html = payload.copy.description_html.split(old).join(next);
+  }
+  if (old && payload.copy.seo_title && payload.copy.seo_title.includes(old)) {
+    payload.copy.seo_title = payload.copy.seo_title.replace(old, next);
+  }
   payload.copy.brand_name = next;
+
+  recordBrandUsage(db, storeSlug, next);
 
   db.prepare('UPDATE intake_jobs SET payload_json=?, updated_at=? WHERE id=?')
     .run(JSON.stringify(payload), now(), jobId);

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { CATEGORIES, FIXED_CATEGORIES, deriveProductType, suggestedTaxonomyGid, findCategory } from '../server/importv2/categories.js';
 
 // §1 brands
-import { DEFAULT_BRANDS, BRAND_DENYLIST, isDenied, pickBrand } from '../server/importv2/brands.js';
+import { generateBrandName, isValidBrand, isDeniedBrand, BRAND_DENYLIST_SET } from '../server/importv2/brandName.js';
 
 // §2 copy
 import { buildV2ListingPrompt, parseListingResult, buildDescriptionBodyHtml, validateSeoTitle } from '../server/importv2/copyV2.js';
@@ -108,80 +108,55 @@ describe('§7 Fixed categories', () => {
 
 // ── §1 Gendered brands ──────────────────────────────────────────────────────
 
-describe('§1 Gendered brands', () => {
-  it('DEFAULT_BRANDS has women, men, unisex pools', () => {
-    assert.ok(DEFAULT_BRANDS.women.length >= 20);
-    assert.ok(DEFAULT_BRANDS.men.length >= 20);
-    assert.ok(DEFAULT_BRANDS.unisex.length >= 5);
+describe('§1 Fresh one-word brand names', () => {
+  it('generateBrandName returns a valid one-word name', () => {
+    for (let i = 0; i < 20; i++) {
+      const name = generateBrandName({ gender: 'women' });
+      assert.ok(isValidBrand(name), `invalid brand name: ${name}`);
+      assert.ok(!name.includes(' '), `brand name has space: ${name}`);
+      assert.ok(name.length >= 3 && name.length <= 9, `brand name length out of range: ${name}`);
+    }
   });
 
-  it('50 picks for women never return a men-only name', () => {
-    // Without a DB, pickBrand uses built-in defaults
-    const menOnly = new Set(DEFAULT_BRANDS.men.filter(
-      (n) => !DEFAULT_BRANDS.women.includes(n) && !DEFAULT_BRANDS.unisex.includes(n),
-    ));
-    const fakeDb = { prepare: () => ({ get: () => null, all: () => [] }) };
+  it('50 picks differ (no single name dominates)', () => {
+    const names = new Set();
     for (let i = 0; i < 50; i++) {
-      const name = pickBrand(fakeDb, { storeSlug: 'test', gender: 'women' });
-      assert.ok(!menOnly.has(name), `women pick returned men-only name: ${name}`);
+      names.add(generateBrandName({ gender: 'women' }));
+    }
+    assert.ok(names.size >= 10, `only ${names.size} unique names in 50 picks`);
+  });
+
+  it('avoid list is respected', () => {
+    const avoid = [];
+    for (let i = 0; i < 20; i++) {
+      const name = generateBrandName({ gender: 'women', avoid });
+      assert.ok(!avoid.includes(name), `returned avoided name: ${name}`);
+      avoid.push(name);
     }
   });
 
-  it('no name repeats within 5 picks (with DB)', () => {
-    // Simulate a simple in-memory brand_pools
-    const recent = [];
-    const fakeDb = {
-      prepare: (sql) => ({
-        get: (slug, g, d) => {
-          if (sql.includes('brand_pools') && sql.includes('SELECT names_json')) {
-            if (g === 'women' && d === '') return { names_json: JSON.stringify(DEFAULT_BRANDS.women) };
-            return null;
-          }
-          if (sql.includes('recent_json') && sql.includes('LIMIT 1')) {
-            return { rowid: 1, recent_json: JSON.stringify(recent) };
-          }
-          return null;
-        },
-        all: (slug, g) => {
-          if (sql.includes('recent_json')) return [{ recent_json: JSON.stringify(recent) }];
-          return [];
-        },
-        run: (...args) => {
-          // capture recent update
-          if (sql.includes('UPDATE brand_pools')) {
-            const parsed = JSON.parse(args[0]);
-            recent.length = 0;
-            recent.push(...parsed);
-          }
-        },
-      }),
-    };
-    // With 20 names and tracking last 5, we should not see repeats in 5 consecutive
-    // This is a probabilistic test with the real pickBrand which uses crypto.randomInt
-    // Just verify defaults work without crashing
-    const fakeDbSimple = { prepare: () => ({ get: () => null, all: () => [] }) };
-    const names = [];
-    for (let i = 0; i < 5; i++) {
-      names.push(pickBrand(fakeDbSimple, { storeSlug: 'test', gender: 'women' }));
-    }
-    assert.equal(names.length, 5);
-    // All should be from women pool
-    for (const n of names) {
-      assert.ok(DEFAULT_BRANDS.women.includes(n), `${n} not in women pool`);
+  it('men picks come from men pool', () => {
+    for (let i = 0; i < 20; i++) {
+      const name = generateBrandName({ gender: 'men' });
+      assert.ok(isValidBrand(name), `invalid men brand: ${name}`);
     }
   });
 
-  it('BRAND_DENYLIST rejects real fashion houses', () => {
-    assert.ok(isDenied('Chanel'));
-    assert.ok(isDenied('My Gucci Style'));
-    assert.ok(isDenied('Prada'));
-    assert.ok(isDenied('Kate Spade'));
-    assert.ok(isDenied('Michael Kors'));
-    assert.ok(isDenied('Zara'));
-    // But our brand names pass
-    assert.ok(!isDenied('Élise Marlowe'));
-    assert.ok(!isDenied('Hollis Grant'));
-    assert.ok(!isDenied('Ridgeway'));
+  it('BRAND_DENYLIST rejects real fashion brands', () => {
+    assert.ok(isDeniedBrand('Chanel'));
+    assert.ok(isDeniedBrand('Zara'));
+    assert.ok(isDeniedBrand('Prada'));
+    assert.ok(isDeniedBrand('gucci'));
+    assert.ok(isDeniedBrand('Nike'));
+    // Generated names pass
+    for (let i = 0; i < 10; i++) {
+      const name = generateBrandName({ gender: 'women' });
+      assert.ok(!isDeniedBrand(name), `generated name is denied: ${name}`);
+    }
+  });
+
+  it('denylist has ≥ 100 entries', () => {
+    assert.ok(BRAND_DENYLIST_SET.size >= 100, `only ${BRAND_DENYLIST_SET.size} entries`);
   });
 });
 

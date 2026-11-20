@@ -82,10 +82,10 @@ test('BRANDR plugin routes: token auth, stores, scenes, multi-store import', asy
     const group = db.prepare('SELECT source FROM import_groups WHERE id = ?').get(ok.data.group_id);
     assert.equal(group.source, 'plugin');
 
-    // import-check: the imported product should be found
+    // import-check: the imported product should be found (exists in a non-failed lane)
     const check = await call(`${base}/plugin/v1/import-check?storeId=${slug}&offerId=7001234567`, { token: minted.token });
     assert.equal(check.status, 200);
-    assert.equal(check.data.imported, false); // it's queued, not yet processed
+    assert.equal(check.data.imported, true); // exists in a non-failed lane
     assert.ok('status' in check.data);
 
     // import-check: unknown offer → not imported

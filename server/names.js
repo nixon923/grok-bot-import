@@ -7,7 +7,7 @@ export function poolForPath(brand, categoryPath) {
   const kind = segment.includes('SHOE')
     ? 'shoes'
     : segment.includes('BOTTOM')
-      ? 'bottom'
+      ? 'bottoms'
       : segment.includes('BAG')
         ? 'bags'
         : segment.includes('CLOTHING')

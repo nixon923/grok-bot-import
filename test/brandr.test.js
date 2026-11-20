@@ -40,7 +40,8 @@ test('a BRANDR payload maps variants, chart, images, tags, and warnings', () => 
   });
   assert.equal(adapted.source, 'brandr-plugin');
   assert.equal(adapted.store_slug, 'adler-house');
-  assert.equal(adapted.scraped.title, 'Wool hooded parka');
+  // chosenProductName seed removed (A6) — title is the raw 1688 title
+  assert.equal(adapted.scraped.title, '女士连帽派克');
   assert.equal(adapted.scraped.price, 48);
   assert.equal(adapted.scraped.variants[0].name, 'Navy / M');
   assert.equal(adapted.scraped.variants[0].stock, 4);

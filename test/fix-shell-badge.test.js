@@ -6,12 +6,13 @@ import test from 'node:test';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/db.js';
 
-test('nav badge polls /api/queue/summary through api() so the admin header is sent', async () => {
+test('legacy queue badge removed from Shell, /api/queue/summary still responds for backward compat', async () => {
   const shell = fs.readFileSync(new URL('../src/Shell.jsx', import.meta.url), 'utf8');
-  assert.match(shell, /import \{ api \} from '\.\/api\.js'/);
-  assert.match(shell, /api\('\/api\/queue\/summary'\)/);
+  // Legacy queue polling removed — Shell no longer calls /api/queue/summary
+  assert.doesNotMatch(shell, /api\('\/api\/queue\/summary'\)/);
   assert.doesNotMatch(shell, /fetch\('\/api\//);
 
+  // The server endpoint still exists for backward compat
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-fix5-'));
   const previous = process.env.ADMIN_PASSWORD;
   process.env.ADMIN_PASSWORD = 'badge-test';
