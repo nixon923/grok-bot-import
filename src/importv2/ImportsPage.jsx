@@ -104,7 +104,7 @@ export function ImportsPage() {
       if (openJob) {
         if (e.key === 'ArrowLeft' || e.key === 'k' || e.key === 'K') { e.preventDefault(); stepPanel(-1); }
         if (e.key === 'ArrowRight' || e.key === 'j' || e.key === 'J') { e.preventDefault(); stepPanel(1); }
-        if (e.key === 'a' || e.key === 'A') { e.preventDefault(); approveSelected(); }
+        if (e.key === 'a' || e.key === 'A') { e.preventDefault(); approveSelected([openJob.id]); }
         return;
       }
 
@@ -158,8 +158,11 @@ export function ImportsPage() {
     } catch {}
   }
 
-  async function approveSelected() {
-    const ids = selected.size ? [...selected] : jobs.filter((_, i) => i === cursor).map((j) => j.id);
+  async function approveSelected(explicitIds) {
+    const ids = Array.isArray(explicitIds) && explicitIds.length
+      ? explicitIds
+      : selected.size ? [...selected] : jobs.filter((_, i) => i === cursor).map((j) => j.id);
+    const openIdx = openJob ? jobs.findIndex((j) => j.id === openJob.id) : -1;
     if (!ids.length) return;
     setBusy(true);
     setError('');
@@ -172,8 +175,14 @@ export function ImportsPage() {
       if (lane) params.set('lane', lane);
       params.set('limit', '50');
       const fresh = await api(`/api/v2/imports?${params}`);
-      setJobs(fresh.jobs || []);
+      const freshJobs = fresh.jobs || [];
+      setJobs(freshJobs);
       setSelected(new Set());
+      // In the product view: auto-advance to the next product in this lane
+      if (openJob && ids.includes(openJob.id)) {
+        const stay = freshJobs.find((j) => j.id === openJob.id);
+        setOpenJob(stay || freshJobs[Math.min(Math.max(openIdx, 0), freshJobs.length - 1)] || null);
+      }
       const cp = store ? `?store=${store}` : '';
       const c = await api(`/api/v2/imports/counts${cp}`);
       setCounts(c.counts || {});
@@ -274,6 +283,8 @@ export function ImportsPage() {
             onPrev={() => stepPanel(-1)}
             onNext={() => stepPanel(1)}
             onRefresh={refreshOpenJob}
+            onApprove={() => approveSelected([openJob.id])}
+            busy={busy}
             index={jobs.findIndex((j) => j.id === openJob.id)}
             total={jobs.length}
           />
@@ -296,7 +307,7 @@ export function ImportsPage() {
 
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
-function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, total }) {
+function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, busy, index, total }) {
   const { title, copy, payload, image } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(payload.images?.gallery || []);
@@ -421,12 +432,17 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
   }
 
   return (
-    <aside className="iv2-panel">
+    <section className="iv2-panel" aria-label="Product review">
       <header className="iv2-panel-head">
         <button type="button" className="iv2-back" onClick={onClose}>
           <span aria-hidden>‹</span> Back
         </button>
         <span className="iv2-pos">{index + 1} / {total}</span>
+        {onApprove && job.lane !== 'done' && job.lane !== 'pushing' ? (
+          <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Approve → Shopify draft (A)">
+            Approve
+          </button>
+        ) : null}
         <div className="iv2-nav">
           <button type="button" onClick={onPrev} disabled={index <= 0}>←</button>
           <button type="button" onClick={onNext} disabled={index >= total - 1}>→</button>
@@ -562,7 +578,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, index, tota
           ) : null}
         </div>
       </div>
-    </aside>
+    </section>
   );
 }
 
@@ -776,7 +792,7 @@ const REASON_LABELS = {
   chinese_text: 'Chinese text', other_text_or_logo: 'Text/Logo', other_brand_logo: 'Brand logo',
   low_quality: 'Low quality', text_graphic: 'Text graphic', collage: 'Collage', packaging: 'Packaging',
   other: 'Other type', too_small: 'Too small', fetch_failed: 'Failed to fetch',
-  manual_drop: 'Dropped', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
+  manual_drop: 'Dropped', exact_dupe_of: 'Duplicate', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
 };
 
 function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
@@ -830,7 +846,9 @@ function PipelineImageStrips({ jobId, pipeline, onRefresh }) {
       <div className="iv2-pipeline-kept">
         {gallery.map((img, i) => (
           <div key={img.id} className="iv2-pipeline-thumb">
-            {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt={img.alt || ''} loading="lazy" /> : <div className="iv2-pipeline-ph" />}
+            {img.filename ? <img src={`/m/pipeline/${img.filename}`} alt={img.alt || ''} loading="lazy" />
+              : img.url ? <img src={img.url} alt={img.alt || ''} loading="lazy" referrerPolicy="no-referrer" />
+              : <div className="iv2-pipeline-ph" />}
             <div className="iv2-pipeline-meta">
               {i === 0 && <span className="iv2-hero-star" title="Hero">★</span>}
               <span className="iv2-type-chip">{img.type}</span>
