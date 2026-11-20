@@ -9,23 +9,6 @@ import { Banner } from '../ui.jsx';
 
 const STORES_DEFAULT = [{ slug: '*', name: 'Default' }];
 
-// Premium brand name generator — no curated lists, just phonemic patterns
-const PREFIXES = ['Ael','Arc','Aur','Ax','Bel','Bren','Cal','Cas','Cel','Cor','Dal','Dav','Del','Dom','Dun','El','Era','Ev','Fox','Gal','Hal','Hav','Ion','Ivo','Jay','Kai','Lan','Leo','Lev','Lin','Lor','Luc','Lun','Lux','Mal','Mar','Max','Mil','Mon','Mor','Mur','Nav','Nor','Nov','Oak','Oc','Or','Par','Pav','Pier','Qua','Raf','Rey','Ric','Riv','Rob','Ros','Roy','Ryd','Sal','San','Sav','Sen','Ser','Sil','Sol','Sor','Stir','Sto','Sum','Tal','Tan','Ter','Tor','Val','Ven','Vic','Vil','Viv','Vol','Wes','Win','Xan','Yar','Zel'];
-const SUFFIXES = ['a','aine','al','an','ane','ara','ari','aris','aro','art','as','ca','co','da','den','don','dor','dra','e','el','en','era','ero','et','eux','ford','ia','ien','ier','in','ine','io','ion','is','ium','ix','la','lan','lar','las','le','len','li','lon','lor','los','lux','ma','mer','mi','mo','mon','na','ne','ni','no','nor','on','or','ora','ore','ori','os','ot','ra','ran','re','ri','rin','rio','ron','ror','ros','ru','rum','rus','sa','sen','si','son','sor','ta','tan','te','ten','ti','tion','to','ton','tor','tus','ul','un','us','val','van','vel','ven','ver','via','vil','vin','vis','vo','vol'];
-
-function generateBrandName() {
-  const pre = PREFIXES[Math.floor(Math.random() * PREFIXES.length)];
-  const suf = SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)];
-  const name = pre + suf;
-  // Sometimes add a second word for a 2-word brand
-  if (Math.random() > 0.5) {
-    const pre2 = PREFIXES[Math.floor(Math.random() * PREFIXES.length)];
-    const suf2 = SUFFIXES[Math.floor(Math.random() * SUFFIXES.length)];
-    return name.charAt(0).toUpperCase() + name.slice(1) + ' ' + (pre2 + suf2).charAt(0).toUpperCase() + (pre2 + suf2).slice(1);
-  }
-  return name.charAt(0).toUpperCase() + name.slice(1);
-}
-
 export function PromptsPage() {
   const [categories, setCategories] = useState(null);
   const [path, setPath] = useState('');
@@ -44,7 +27,8 @@ export function PromptsPage() {
   const [ruleText, setRuleText] = useState('');
   const [ruleStore, setRuleStore] = useState('*');
   // Brand name generator
-  const [brandName, setBrandName] = useState(() => generateBrandName());
+  const [brandName, setBrandName] = useState('');
+  const [saveInline, setSaveInline] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -106,17 +90,31 @@ export function PromptsPage() {
     }
   }
 
+  async function shuffleBrandPreview() {
+    try {
+      const r = await api('/api/v2/brand-preview?gender=unisex');
+      setBrandName(r.brand_name || '');
+    } catch {
+      setBrandName('Marais');
+    }
+  }
+
   useEffect(() => {
     loadCategories().catch((err) => setError(err.message));
     api('/api/stores').then((b) => setStores([{ slug: '*', name: 'Default' }, ...(b.stores || []).map((s) => ({ slug: s.slug, name: s.name }))])).catch(() => {});
+    shuffleBrandPreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    loadRules(storeSlug);
     if (path) loadOverride(storeSlug, path);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeSlug]);
+
+  useEffect(() => {
+    loadRules(ruleStore);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ruleStore]);
 
   function chooseCategory(nextPath) {
     const cat = (categories || []).find((c) => c.path === nextPath);
@@ -132,6 +130,8 @@ export function PromptsPage() {
     setBusy(true);
     setError('');
     setNotice('');
+    setSaveInline('');
+    const bgErrors = [];
     try {
       if (storeSlug && storeSlug !== '*') {
         // Save store override
@@ -141,31 +141,46 @@ export function PromptsPage() {
           body: { category_path: path, brand_name: '', mode, full_prompt: overridePrompt.trim() },
         });
         setOverrideMode(mode);
+        setSaveInline('Saved.');
+        setNotice('Saved.');
       } else {
         // Save shared prompt
         await api('/api/prompt-library/categories', {
           method: 'PUT',
           body: { path, label, base_prompt: base },
         });
-        // Save backgrounds
+        setSaveInline('Category saved.');
+        // Save backgrounds (errors per row do not roll back category)
         for (const bg of backgrounds) {
-          if (bg.id) {
-            await api(`/api/prompt-library/backgrounds/${bg.id}`, {
-              method: 'PUT',
-              body: { category_path: path, name: bg.name, body: bg.body },
-            });
-          } else if (bg.name && bg.body) {
-            await api('/api/prompt-library/backgrounds', {
-              method: 'POST',
-              body: { category_path: path, name: bg.name, body: bg.body },
-            });
+          try {
+            if (bg.id) {
+              await api(`/api/prompt-library/backgrounds/${bg.id}`, {
+                method: 'PUT',
+                body: { category_path: path, name: bg.name, body: bg.body },
+              });
+            } else if (bg.name && bg.body) {
+              await api('/api/prompt-library/backgrounds', {
+                method: 'POST',
+                body: { category_path: path, name: bg.name, body: bg.body },
+              });
+            }
+          } catch (bgErr) {
+            bgErrors.push(`${bg.name || 'Scene'}: ${bgErr.message}`);
           }
         }
+        if (bgErrors.length) {
+          setSaveInline(`Category saved. Background errors: ${bgErrors.join('; ')}`);
+          setNotice('Category saved (some backgrounds failed).');
+        } else {
+          setSaveInline('Saved.');
+          setNotice('Saved.');
+        }
       }
-      setNotice('Saved.');
       await loadCategories(path);
+      loadVersions(path);
     } catch (err) {
       setError(err.message);
+      setSaveInline(err.message);
     } finally {
       setBusy(false);
     }
@@ -196,7 +211,7 @@ export function PromptsPage() {
       });
       setRuleText('');
       setNotice('Rule saved.');
-      await loadRules(storeSlug);
+      await loadRules(ruleStore);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -335,9 +350,12 @@ export function PromptsPage() {
                       </div>
                     </>
                   )}
-                  <button type="submit" className="ui-btn solid" disabled={busy}>
-                    Save {isStoreOverride ? stores.find((s) => s.slug === storeSlug)?.name || storeSlug : current.path}
-                  </button>
+                  <div className="pv2-save-row">
+                    <button type="submit" className="ui-btn solid" disabled={busy}>
+                      Save {isStoreOverride ? stores.find((s) => s.slug === storeSlug)?.name || storeSlug : current.path}
+                    </button>
+                    {saveInline ? <span className="pv2-save-inline subtle">{saveInline}</span> : null}
+                  </div>
                 </form>
 
                 {/* Version history (shared only) */}
@@ -370,12 +388,12 @@ export function PromptsPage() {
                 <button
                   type="button"
                   className="ui-btn ghost"
-                  onClick={() => setBrandName(generateBrandName())}
+                  onClick={() => shuffleBrandPreview()}
                 >
                   Shuffle
                 </button>
               </div>
-              <p className="subtle" style={{ fontSize: 11, marginTop: 4 }}>Random premium-sounding name. Shuffle for a new one.</p>
+              <p className="subtle" style={{ fontSize: 11, marginTop: 4 }}>One-word Western/French brand. Shuffle for a new one.</p>
             </div>
 
             {/* House rules */}
@@ -407,8 +425,8 @@ export function PromptsPage() {
                   <button
                     key={s.slug}
                     type="button"
-                    className={`pv2-store-chip ${storeSlug === s.slug ? 'active' : ''}`}
-                    onClick={() => setStoreSlug(s.slug)}
+                    className={`pv2-store-chip ${ruleStore === s.slug ? 'active' : ''}`}
+                    onClick={() => setRuleStore(s.slug)}
                   >
                     {s.name}
                   </button>

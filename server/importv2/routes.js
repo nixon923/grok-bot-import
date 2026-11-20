@@ -4,7 +4,9 @@
  */
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
-import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
+import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
+import { generateBrandName } from './brandName.js';
+import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
@@ -135,6 +137,44 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ counts });
   });
 
+  router.delete('/v2/imports/:id', (req, res) => {
+    const ok = deleteImportJob(db, req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Job not found' });
+    res.json({ deleted: true });
+  });
+
+  router.post('/v2/imports/bulk-delete', (req, res) => {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids array required' });
+    let deleted = 0;
+    for (const id of ids) {
+      if (deleteImportJob(db, id)) deleted += 1;
+    }
+    res.json({ deleted });
+  });
+
+  router.post('/v2/reprocess/:id', (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const stamp = new Date().toISOString();
+    db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', updated_at = ? WHERE id = ?").run(stamp, job.id);
+    res.json({ reprocessing: true, id: job.id });
+    setImmediate(() => {
+      processV2Job(db, job.id, {
+        mock: isMock,
+        vertex: isMock ? null : vertex,
+        geminiPool: isMock ? null : geminiPool,
+        kiePool: isMock ? null : kiePool,
+      }).catch((err) => {
+        try {
+          db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
+            .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), stamp, job.id);
+        } catch { /* ignore */ }
+      });
+    });
+  });
+
   // ---- Review / Approve ----
 
   router.post('/v2/review/approve', (req, res) => {
@@ -244,6 +284,21 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  router.get('/v2/versions/prompt/:path', (req, res) => {
+    try {
+      const versions = listPromptVersions(db, decodeURIComponent(req.params.path || ''));
+      res.json({ versions });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/v2/brand-preview', (req, res) => {
+    const gender = String(req.query.gender || 'unisex').toLowerCase();
+    const brand_name = generateBrandName({ gender });
+    res.json({ brand_name });
   });
 
   router.post('/v2/shuffle-brand/:id', (req, res) => {
