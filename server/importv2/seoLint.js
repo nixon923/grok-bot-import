@@ -232,16 +232,33 @@ export function lintSeoTitle(title, opts = {}) {
   }
 
   // ── Unsupported claim ─────────────────────────────────────────────────
-  const evidenceLower = new Set(evidence.map((e) => e.toLowerCase()));
+  const evidenceLower = new Set();
+  const evidenceTokens = new Set();
+  for (const e of evidence) {
+    const el = String(e || '').toLowerCase().trim();
+    if (!el) continue;
+    evidenceLower.add(el);
+    for (const tok of el.split(/[\s,\-–—/]+/)) {
+      if (tok) evidenceTokens.add(tok);
+    }
+  }
   const titleWords = titleLower.split(/[\s,\-–—]+/);
+  const hasEvidenceFor = (attrLower) => {
+    if (evidenceLower.has(attrLower)) return true;
+    const parts = attrLower.split('-').filter(Boolean);
+    if (parts.some((p) => evidenceTokens.has(p))) return true;
+    for (const el of evidenceLower) {
+      if (el.includes(attrLower) || attrLower.includes(el)) return true;
+    }
+    return false;
+  };
   // Build multi-word attribute check
   const unsupported = [];
   for (const attr of ATTRIBUTE_WORDS) {
     const attrLower = attr.toLowerCase();
-    if (titleLower.includes(attrLower) && !evidenceLower.has(attrLower)) {
-      // Check compound evidence (e.g. "fleece-lined" evidenced by "fleece")
-      const parts = attrLower.split('-');
-      if (!parts.some((p) => evidenceLower.has(p))) {
+    if (titleLower.includes(attrLower) && !hasEvidenceFor(attrLower)) {
+      const wordBoundary = new RegExp(`\\b${attrLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+      if (wordBoundary.test(titleLower) || titleLower.includes(attrLower)) {
         unsupported.push(attr);
       }
     }

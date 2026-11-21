@@ -11,7 +11,7 @@ import { translateVariant } from './locale.js';
 // ---------------------------------------------------------------------------
 
 /** Supplier code patterns. */
-const SUPPLIER_CODE_RE = /^(Color|Colour)\s*\d+$|^A款$|^A-style$|^Style\s*\d+$|^#\d+$|^款式[一二三四五六七八九十]+$/i;
+const SUPPLIER_CODE_RE = /^(Color|Colour)\s*\d*$|^(Picture\s*)?(Color|Colour)$|^As\s+shown$|^A款$|^A-style$|^Style\s*\d+$|^#\d+$|^款式[一二三四五六七八九十]+$/i;
 
 /** Chinese characters or partial Chinese. */
 const HAS_CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
@@ -23,7 +23,7 @@ const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}
 const PROMO_WORDS_RE = /\b(free shipping|hot|new|sale|限时|包邮|爆款|热销|新款|特价|清仓)\b/gi;
 
 /** Long digit sequences or SKU-like tokens. */
-const STOCK_CODE_RE = /\b[A-Z0-9]{6,}\b|\b\d{5,}\b/gi;
+const STOCK_CODE_RE = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{6,}\b|\b\d{5,}\b/g;
 
 /** Fleece/lining modifiers to normalize. */
 const FLEECE_RE = /加绒|plus velvet|velvet[- ]?lined|fleece[- ]?lined|plush|厚绒|薄绒/gi;

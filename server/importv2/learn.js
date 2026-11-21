@@ -49,6 +49,23 @@ export function answerDoubt(db, doubtId, { answer, remember = true, answered_by 
 
   const updatedDoubt = db.prepare('SELECT * FROM import_doubts WHERE id = ?').get(doubtId);
 
+  if (doubt.intake_job_id && /women|men/i.test(String(answer))) {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(doubt.intake_job_id);
+    if (job?.payload_json) {
+      try {
+        const payload = JSON.parse(job.payload_json);
+        const tags = Array.isArray(payload.tags) ? payload.tags.filter((t) => !/^(WOMEN|MEN)$/i.test(t)) : [];
+        const genderTag = /^men/i.test(answer) ? 'MEN' : (/^women/i.test(answer) ? 'WOMEN' : null);
+        if (genderTag) {
+          tags.unshift(genderTag);
+          payload.tags = tags;
+          db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(payload), stamp, doubt.intake_job_id);
+        }
+      } catch { /* ignore bad payload */ }
+    }
+  }
+
   // After answering, if no open doubts remain for this job, move it out of doubt lane
   const jobLane = promoteJobIfDoubtsResolved(db, doubt.intake_job_id);
 

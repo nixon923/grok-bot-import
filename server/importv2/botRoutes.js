@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from './pipeline.js';
+import { patchImportItem } from './editItem.js';
 import { answerDoubt, listOpenDoubts, listLearnRules, recordEditEvent } from './learn.js';
 import { upsertOffers } from './catalog.js';
 
@@ -141,43 +142,9 @@ export function createBotV2Router(db) {
   // ---- Items (edit) ----
 
   router.patch('/v2/items/:id', (req, res) => {
-    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
-    if (!job) return res.status(404).json({ error: 'Job not found' });
-
-    const { title, description, seo_title, variants, tags, keywords, image_order, drop_images } = req.body || {};
-    let payload;
-    try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
-    const copy = payload.copy || {};
-
-    // Record edits
-    const edits = [];
-    if (title !== undefined && title !== copy.title) {
-      edits.push({ field: 'title', before: copy.title, after: title });
-      copy.title = title;
-    }
-    if (description !== undefined && description !== copy.description_html) {
-      edits.push({ field: 'description', before: copy.description_html, after: description });
-      copy.description_html = description;
-    }
-    if (seo_title !== undefined && seo_title !== copy.seo_title) {
-      edits.push({ field: 'seo_title', before: copy.seo_title, after: seo_title });
-      copy.seo_title = seo_title;
-    }
-    if (keywords !== undefined) copy.keyword_phrase = keywords;
-    if (tags !== undefined) payload.tags = tags;
-    if (variants !== undefined) payload.variants = variants;
-
-    payload.copy = copy;
-
-    for (const edit of edits) {
-      recordEditEvent(db, { intake_job_id: job.id, store_slug: job.store_slug, ...edit });
-    }
-
-    const stamp = new Date().toISOString();
-    db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(payload), stamp, job.id);
-
-    res.json({ ok: true, edits: edits.length });
+    const result = patchImportItem(db, req.params.id, req.body || {});
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    res.json({ ok: true, edits: result.edits });
   });
 
   // ---- Batch actions ----

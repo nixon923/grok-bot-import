@@ -191,6 +191,9 @@ export function normalizeCategoryPath(input) {
     .split('>')
     .map((part) => part.trim().toUpperCase())
     .filter(Boolean);
+  if (parts.length === 1 && (parts[0] === 'HOME' || parts[0] === 'MISC')) {
+    return parts[0];
+  }
   if (parts.length < 2) throw new Error('Category path must look like WOMEN>CLOTHING.');
   if (parts.some((part) => !/^[A-Z0-9][A-Z0-9-]{0,24}$/.test(part))) {
     throw new Error('Category path must look like WOMEN>CLOTHING.');
@@ -216,11 +219,25 @@ export function saveLibraryCategory(db, input) {
        VALUES (?, ?, ?, ?, ?, ?)`,
     ).run(path, label, base, placeholder, Number(orderRow.n) + 1, stamp);
   } else {
+  if (existing.base_prompt !== base) {
+    const vid = `pv_${randomBytes(4).toString('hex')}`;
+    db.prepare(
+      `INSERT INTO prompt_versions (id, category_path, store_slug, body, created_at)
+       VALUES (?, ?, NULL, ?, ?)`,
+    ).run(vid, path, existing.base_prompt, stamp);
+  }
     db.prepare(
       `UPDATE image_categories SET label = ?, base_prompt = ?, placeholder = ?, updated_at = ? WHERE path = ?`,
     ).run(label, base, placeholder, stamp, path);
   }
   return getLibraryCategory(db, path);
+}
+
+export function listPromptVersions(db, categoryPath) {
+  const path = normalizeCategoryPath(categoryPath);
+  return db.prepare(
+    'SELECT * FROM prompt_versions WHERE category_path = ? ORDER BY created_at DESC LIMIT 10',
+  ).all(path).map((r) => ({ ...r }));
 }
 
 export function saveBackground(db, input) {

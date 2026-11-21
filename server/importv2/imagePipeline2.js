@@ -508,6 +508,7 @@ export async function runImagePipeline2(params) {
     shapeReason = null,
   } = params;
 
+  const { jobId = null } = params;
   const timings = {};
   const t0 = Date.now();
 
@@ -656,6 +657,16 @@ export async function runImagePipeline2(params) {
     visionMode = 'heuristic';
   }
   timings.vision = Date.now() - t;
+
+  const colourDetections = {};
+  for (const src of afterCheap) {
+    const vis = visionResults.find((r) => r.id === src.id);
+    if (src.colourKey && vis?.colour) {
+      colourDetections[src.colourKey] = vis.colour;
+      const translated = translateVariant(src.colourKey, 'en');
+      if (translated && translated !== src.colourKey) colourDetections[translated] = vis.colour;
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Stage 5: Keep/drop rules
@@ -861,6 +872,7 @@ export async function runImagePipeline2(params) {
       url: img.url || afterCheap.find((a) => a.id === img.id)?.url || '',
       file: files[i]?.path || null,
       filename: files[i]?.filename || null,
+      pipeline_url: files[i]?.filename && jobId ? `/m/pipeline/${jobId}/${files[i].filename}` : null,
       alt: files[i]?.alt || '',
       type: img.type,
       view: img.view,
@@ -889,6 +901,7 @@ export async function runImagePipeline2(params) {
     mode: visionMode,
     shape: aspect,
     shape_reason: shapeReason || null,
+    colourDetections,
     stats: {
       candidates: candidates.length,
       downloaded: downloaded.length,

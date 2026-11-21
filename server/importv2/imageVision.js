@@ -8,7 +8,7 @@
 import { callV2Model } from './copyV2.js';
 import { translateVariant } from './locale.js';
 
-const VISION_MODEL = 'gemini-2.5-flash-lite';
+const VISION_MODEL = 'gemini-2.5-flash';
 const MAX_VISION_IMAGES = 30;
 const THUMBNAIL_SIZE = 384;
 const THUMBNAIL_QUALITY = 70;

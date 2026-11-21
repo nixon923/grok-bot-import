@@ -114,6 +114,20 @@ export async function callV2Model({ vertex, geminiPool, model, systemText, parts
       }
       return JSON.parse(raw);
     } catch (vertexErr) {
+      if (vertexErr.status === 404 && model.includes('flash-lite')) {
+        const fallbackModel = model.replace('flash-lite', 'flash');
+        const url = vertexUrl({ project: vertex.project, location: vertex.location || 'us-central1', model: fallbackModel });
+        const headers = { 'Content-Type': 'application/json' };
+        if (vertex.credentials) {
+          const bearer = await mintServiceAccountToken(vertex.credentials);
+          headers.Authorization = `Bearer ${bearer}`;
+        } else {
+          headers['x-goog-api-key'] = vertex.apiKey;
+        }
+        const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
+        const raw = await response.text();
+        if (response.ok) return JSON.parse(raw);
+      }
       // Fall through to Gemini pool only if one is configured
       if (!geminiPool) throw vertexErr;
     }
@@ -133,6 +147,18 @@ export async function callV2Model({ vertex, geminiPool, model, systemText, parts
     if (!response.ok) {
       const err = new Error(`Gemini ${response.status}`);
       err.status = response.status;
+      if (response.status === 404 && model.includes('flash-lite')) {
+        const fallbackModel = model.replace('flash-lite', 'flash');
+        const retryUrl = geminiUrl(fallbackModel);
+        const retryResp = await fetch(retryUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(90_000),
+        });
+        const retryRaw = await retryResp.text();
+        if (retryResp.ok) return JSON.parse(retryRaw);
+      }
       throw err;
     }
     return JSON.parse(raw);

@@ -8,6 +8,8 @@ import { detectShoeListing } from './shoeSizes.js';
  */
 
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
 import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model } from './copyV2.js';
 import { lintSeoTitle } from './seoLint.js';
@@ -195,6 +197,10 @@ export async function processV2Job(db, jobId, options = {}) {
 
   const storeSlug = job.store_slug;
   const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(storeSlug);
+  const setJobStage = (stage) => {
+    try { db.prepare('UPDATE intake_jobs SET stage = ?, updated_at = ? WHERE id = ?').run(stage, now(), jobId); } catch { /* ignore */ }
+  };
+  if (job.stage === 'queued' || !job.stage) setJobStage('copy');
   const readyThreshold = storeRules?.ready_threshold || 0.85;
 
   // Parse the scraped payload
@@ -306,7 +312,7 @@ export async function processV2Job(db, jobId, options = {}) {
       if (imgParts.length) {
         const chartData = await callV2Model({
           vertex: options.vertex, geminiPool: options.geminiPool,
-          model: 'gemini-2.5-flash-lite', systemText: chartPrompt,
+          model: 'gemini-2.5-flash', systemText: chartPrompt,
           parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
           temperature: 0,
         });
@@ -405,7 +411,14 @@ export async function processV2Job(db, jobId, options = {}) {
       const variantColours = [...new Set(variants.map((v) => v.color).filter(Boolean))];
       const variantSizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
       const gender = brandGender === 'women' ? 'women' : brandGender === 'men' ? 'men' : null;
-      const evidence = (stage1?.features || []).map((f) => f.name);
+      const evidence = [
+        ...(stage1?.features || []).map((f) => f.name),
+        stage1?.keyword_phrase,
+        payload.title,
+        payload.title_en,
+        ...(payload.titleKeywords || []),
+        ...(payload.materialAttrs || []),
+      ].filter(Boolean).map((s) => String(s));
 
       const lintOpts = { gender, brandName, variantColours, variantSizes, evidence, storeName: store?.name };
 
@@ -480,13 +493,15 @@ export async function processV2Job(db, jobId, options = {}) {
   let variantCleanupDoubts = [];
   let colourOptionsForImages = [];
   let learnedHero = null;
+  let rawColours = [];
+  let learnedRows = [];
   try {
     const { cleanColourOptions, checkSizeSanity } = await import('./variantCleanup.js');
     const { deriveColourOptions } = await import('./imagePipeline2.js');
     const { loadLearnedDefaults, applyLearnedRenames, learnedCategory, learnedHeroPreference } = await import('./learnedDefaults.js');
-    const learnedRows = loadLearnedDefaults(db, storeSlug, learnedCategory(stage1));
+    learnedRows = loadLearnedDefaults(db, storeSlug, learnedCategory(stage1));
     learnedHero = learnedHeroPreference(learnedRows);
-    const rawColours = deriveColourOptions(payload);
+    rawColours = deriveColourOptions(payload);
     if (rawColours.length) {
       const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours);
       variantCleanupDoubts.push(...colourDoubts);
@@ -523,10 +538,19 @@ export async function processV2Job(db, jobId, options = {}) {
       const { deriveColourOptions } = await import('./imagePipeline2.js');
       const colourOptions = colourOptionsForImages.length ? colourOptionsForImages : deriveColourOptions(payload);
       const offerId = payload.offer_id || payload.offerId || jobId;
-      const shape = resolveShape(payload, stage1, storeRules, db);
+      let supplierDims = [];
+      if (!payload.settings?.shape_locked) {
+        supplierDims = await probeSupplierDimensions(payload, sharp);
+      }
+      const shape = resolveShape(payload, stage1, storeRules, db, supplierDims);
+      const shapeReason = payload.settings?.shape_locked
+        ? `locked:${shape}`
+        : (payload._auto_shape_reason || null);
 
+      setJobStage('cropping');
       imageResult = await runImagePipeline2({
         payload,
+        jobId: String(jobId),
         title: copyResult?.title || stage1?.keyword_phrase || 'Product',
         gender,
         department,
@@ -534,7 +558,7 @@ export async function processV2Job(db, jobId, options = {}) {
         offerId: String(offerId),
         outputDir: imgOutputDir,
         aspect: shape,
-        shapeReason: payload.settings?.shape_locked ? `locked:${shape}` : null,
+        shapeReason,
         heroPreference: learnedHero,
         colourRenames: payload._colourRenames || null,
         isShoeOrBag: /shoe|boot|heel|sandal|sneaker|loafer|flat|bag/i.test(department),
@@ -543,6 +567,19 @@ export async function processV2Job(db, jobId, options = {}) {
         geminiPool: options.geminiPool,
       });
       payload.image_pipeline = imageResult;
+
+      if (imageResult?.colourDetections && rawColours?.length) {
+        const { cleanColourOptions: cleanAgain } = await import('./variantCleanup.js');
+        const { cleaned, renames, doubts: colourDoubts2 } = cleanAgain(rawColours, {
+          geminiColourMap: imageResult.colourDetections,
+        });
+        variantCleanupDoubts.push(...colourDoubts2);
+        const { applyLearnedRenames } = await import('./learnedDefaults.js');
+        const applied2 = applyLearnedRenames(cleaned, learnedRows);
+        colourOptionsForImages = applied2.colours;
+        payload._cleanedColours = applied2.colours;
+        payload._colourRenames = { ...Object.fromEntries(renames), ...applied2.renames, ...payload._colourRenames };
+      }
     } catch (err) {
       console.warn(`[pipeline] image pipeline failed: ${err.message}`);
       imageResult = { flags: [{ type: 'soft', code: 'image_pipeline_failed', message: err.message }], gallery: [] };
@@ -572,7 +609,7 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Use stage1 size_chart info or AI-extracted HTML chart
   const effectiveSizeChart = payload.ai_size_chart_html || stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
-  const effectiveHasSizeChart = Boolean(effectiveSizeChart) && !stage1?.size_chart_missing;
+  const effectiveHasSizeChart = Boolean(effectiveSizeChart) || Boolean(sizeChartImageUrl);
 
   // Compute confidence (blend model confidence from Stage 1 + copy)
   const stage1Confidence = stage1?.confidence || 0.7;
@@ -589,7 +626,10 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Merge flags
   // no_size_chart_apparel: soft if variants have sizes (chart can be generated from variant table), hard otherwise
-  const variantSizesExist = (stage1?.variants || []).some((v) => v.size);
+  const sizeOptForFlag = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const variantSizesExist = sizeOptForFlag
+    ? (sizeOptForFlag.values || []).some((v) => String(v.name || v.value || '').trim())
+    : (stage1?.variants || []).some((v) => v.size);
   const sizeChartFlagType = variantSizesExist ? 'soft' : 'hard';
   // seo_title_lint: soft if at least one candidate has a title (partial pass), hard if no candidates at all
   const seoHasAnyCandidates = (copyResult?.seo_titles || []).some((t) => t);
@@ -711,7 +751,51 @@ function isApparelCategory(categoryOrTags) {
  * §2: Resolve the photo shape for a product.
  * Resolution order: plugin manual pick (locked) → learned default → category default → store fallback.
  */
-function resolveShape(payload, stage1, storeRules, db) {
+export function majorityShapeFromDimensions(dimensions) {
+  const buckets = { '1:1': 0, '4:5': 0, '3:4': 0 };
+  for (const d of dimensions || []) {
+    const w = Number(d.width || d.w);
+    const h = Number(d.height || d.h);
+    if (!(w > 0 && h > 0)) continue;
+    const ratio = w / h;
+    if (ratio >= 0.88 && ratio <= 1.14) buckets['1:1'] += 1;
+    else if (ratio >= 0.76 && ratio < 0.88) buckets['4:5'] += 1;
+    else buckets['3:4'] += 1;
+  }
+  const max = Math.max(buckets['1:1'], buckets['4:5'], buckets['3:4']);
+  if (max === 0) return '1:1';
+  if (buckets['1:1'] === max) return '1:1';
+  if (buckets['4:5'] === max) return '4:5';
+  return '3:4';
+}
+
+async function probeSupplierDimensions(payload, sharpFn) {
+  const urls = [];
+  if (Array.isArray(payload.images)) {
+    for (const img of payload.images.slice(0, 16)) {
+      const u = typeof img === 'string' ? img : img?.url;
+      if (u) urls.push(u);
+    }
+  } else if (Array.isArray(payload.images?.gallery)) {
+    for (const img of payload.images.gallery.slice(0, 16)) {
+      if (img?.url) urls.push(img.url);
+    }
+  }
+  const limited = urls.slice(0, 8);
+  const dims = (await Promise.all(limited.map(async (url) => {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(3_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!resp.ok) return null;
+      const buf = Buffer.from(await resp.arrayBuffer());
+      const meta = await sharpFn(buf).metadata();
+      if (meta.width && meta.height) return { width: meta.width, height: meta.height };
+    } catch { /* skip */ }
+    return null;
+  }))).filter(Boolean);
+  return dims;
+}
+
+function resolveShape(payload, stage1, storeRules, db, supplierDims = []) {
   // 1. Plugin manual pick (locked) — shape or imageAspectRatio (merged control)
   if (payload.settings?.shape && payload.settings?.shape_locked) {
     return payload.settings.shape;
@@ -735,7 +819,18 @@ function resolveShape(payload, stage1, storeRules, db) {
     } catch { /* table may not exist */ }
   }
 
-  // 3. Category default from table
+  // 3. Auto majority aspect from supplier photos (when not locked / no learned default)
+  if (!payload.settings?.shape_locked) {
+    if (supplierDims?.length) {
+      const majority = majorityShapeFromDimensions(supplierDims);
+      payload._auto_shape_reason = `auto:majority-${majority}`;
+      return majority;
+    }
+    payload._auto_shape_reason = 'auto:default-1:1';
+    return '1:1';
+  }
+
+  // 4. Category default from table (manual/legacy paths only)
   if (db) {
     try {
       // Try exact match, then partial match on category tokens
@@ -746,8 +841,8 @@ function resolveShape(payload, stage1, storeRules, db) {
     } catch { /* table may not exist */ }
   }
 
-  // 4. Store fallback
-  return storeRules?.default_aspect || '4:5';
+  // 5. Store fallback
+  return storeRules?.default_aspect || '1:1';
 }
 
 /**
@@ -784,8 +879,8 @@ export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
       // Show pushing jobs alongside ready
       where.push("lane IN ('ready','pushing')");
     } else if (lane === 'review') {
-      // Review = check + doubt
-      where.push("lane IN ('check','doubt')");
+      // Review = check + doubt + still-processing imports (empty lane)
+      where.push("(lane IN ('check','doubt') OR (IFNULL(lane,'') = '' AND stage IN ('queued','copy','cropping','fetching','processing')))");
     } else {
       where.push('lane = ?');
       params.push(lane);
@@ -809,12 +904,14 @@ export function laneCountsV2(db, store) {
   }
   const sql = `SELECT lane, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane`;
   const rows = db.prepare(sql).all(...params);
-  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0 };
+  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0, processing: 0 };
   for (const row of rows) {
     if (row.lane === 'pushing') {
       // Roll pushing into ready for display
       counts.ready += row.count;
       counts.pushing = row.count;
+    } else if (!row.lane) {
+      counts.processing += row.count;
     } else {
       counts[row.lane] = (counts[row.lane] || 0) + row.count;
     }
@@ -825,7 +922,22 @@ export function laneCountsV2(db, store) {
 }
 
 // Test-only exports
-export const _test = { isFootwearOrBags, isApparelCategory, resolveShape };
+export function deleteImportJob(db, jobId, { dataDir } = {}) {
+  db.prepare('DELETE FROM import_doubts WHERE intake_job_id = ?').run(jobId);
+  db.prepare('DELETE FROM copy_versions WHERE job_id = ?').run(jobId);
+  db.prepare('DELETE FROM edit_events WHERE intake_job_id = ?').run(jobId);
+  const info = db.prepare('DELETE FROM intake_jobs WHERE id = ?').run(jobId);
+  if (dataDir && jobId) {
+    const root = path.resolve(dataDir, 'pipeline-images');
+    const dir = path.resolve(root, path.basename(String(jobId)));
+    if (dir.startsWith(root + path.sep) && fs.existsSync(dir)) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
+  return info.changes > 0;
+}
+
+export const _test = { isFootwearOrBags, isApparelCategory, resolveShape, majorityShapeFromDimensions };
 
 function shoeGenderUnknown(payload, stage1) {
   const tags = (payload?.tags || stage1?.tags || []).map((t) => String(t).toUpperCase());
