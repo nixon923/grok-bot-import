@@ -869,6 +869,7 @@ export async function runImagePipeline2(params) {
     }),
     ...droppedFromFilter.map((d) => trayRow(d, `filtered:${d.reason || 'filter'}`, { url: d.url || '' })),
     ...droppedFromDedupe.map((d) => trayRow(d, 'deduped', { url: d.url || '' })),
+    ...droppedFromFetch.map((d) => trayRow(d, 'dropped:fetch_failed', { url: d.url || '' })),
   ]);
 
   // ---------------------------------------------------------------------------

@@ -41,8 +41,8 @@ function flagDot(lane) {
   return { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: c, marginRight: 4 };
 }
 
-function reviewEconomics(payload, copy, priceOverride) {
-  return computeReviewEconomics(payload, copy, priceOverride, {
+function reviewEconomics(payload, copy, priceOverride, store) {
+  return computeReviewEconomics(payload, copy, priceOverride, store || {
     shipping_local: 0,
     market: 'US',
     cny_per_currency: 6.858,
@@ -339,6 +339,7 @@ export function ImportsPage() {
         {openJob ? (
           <V2Panel
             job={openJob}
+            store={stores.find((s) => s.slug === openJob.store_slug)}
             display={jobDisplay(openJob)}
             onClose={() => setOpenJob(null)}
             onPrev={() => stepPanel(-1)}
@@ -371,7 +372,7 @@ export function ImportsPage() {
 
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
-function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
+function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -444,7 +445,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
   }
 
   const salePrice = Number(draftPrice) || Number(copy.price || copy.sale_price || 0) || 0;
-  const econ = reviewEconomics(payload, copy, salePrice || undefined);
+  const econ = reviewEconomics(payload, copy, salePrice || undefined, store);
 
   async function persistFields(fields) {
     setSaveState({ status: 'saving', message: 'Saving…' });
@@ -1222,6 +1223,15 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     setBusy(false);
   }
 
+  async function recropAll() {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'recrop_all' } });
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
+
   async function imageAction(action, imageId) {
     setBusy(true);
     try {
@@ -1383,7 +1393,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
             type="button"
             className="iv2-shape-pill"
             disabled={busy}
-            onClick={() => switchShape(currentShape)}
+            onClick={() => recropAll()}
             title="Re-crop all kept images to current shape"
           >
             Re-crop all

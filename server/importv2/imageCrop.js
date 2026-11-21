@@ -414,17 +414,16 @@ export async function coverProductCrop(buf, sharpFn, opts = {}) {
     }
   }
 
-  cropW = Math.min(cropW, srcW);
-  cropH = Math.min(cropH, srcH);
+  // Largest on-ratio window that fits in the photo, centred on the product.
+  // May trim the subject; never pad with a white canvas.
+  if (cropW > srcW) { cropW = srcW; cropH = cropW / targetAspect; }
+  if (cropH > srcH) { cropH = srcH; cropW = cropH * targetAspect; }
+  cropW = Math.max(1, Math.min(cropW, srcW));
+  cropH = Math.max(1, Math.min(cropH, srcH));
   let cropX = box.x + box.w / 2 - cropW / 2;
   let cropY = box.y + box.h / 2 - cropH / 2;
   cropX = Math.max(0, Math.min(cropX, srcW - cropW));
   cropY = Math.max(0, Math.min(cropY, srcH - cropH));
-
-  if (cropX > box.x + 2 || cropY > box.y + 2
-    || cropX + cropW < box.x + box.w - 2 || cropY + cropH < box.y + box.h - 2) {
-    return { buf: null, dropped: 'cant_frame' };
-  }
 
   const scale = Math.max(targetWidth / cropW, targetHeight / cropH);
   if (scale > MAX_UPSCALE + 0.01) return { buf: null, dropped: 'low_res_after_crop' };

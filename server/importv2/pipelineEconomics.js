@@ -35,7 +35,8 @@ function unitWeightLooksLikeKg(unitWeight, comboG) {
 function gramsFromUnitWeight(unitWeight) {
   const u = Number(unitWeight);
   if (!(u > 0)) return 0;
-  if (u > 0 && u < 20) return Math.round(u * 1000);
+  // Pack fields like 0.67 / 1.2 are kilograms. 15+ is almost certainly already grams.
+  if (u > 0 && u < 5) return Math.round(u * 1000);
   return Math.round(u);
 }
 
