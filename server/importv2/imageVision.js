@@ -9,7 +9,6 @@ import { callV2Model } from './copyV2.js';
 import { translateVariant } from './locale.js';
 
 const VISION_MODEL = 'gemini-2.5-flash';
-const VISION_MODEL_LITE = 'gemini-2.5-flash-lite';
 const MAX_VISION_IMAGES = 30;
 const THUMBNAIL_SIZE = 384;
 const THUMBNAIL_QUALITY = 70;
@@ -97,30 +96,14 @@ export async function runVisionTriage({ images, title, gender, department, colou
     text: `Product: ${title}\nGender: ${gender}\nDepartment: ${department}\nColours: ${colours.join(', ')}\n\nReturn JSON array for all ${subset.length} images.`,
   });
 
-  let data;
-  try {
-    data = await callV2Model({
-      vertex,
-      geminiPool,
-      model: VISION_MODEL,
-      systemText: IMAGE_TRIAGE_PROMPT,
-      parts,
-      temperature: 0,
-    });
-  } catch (err) {
-    if (err.status === 404) {
-      data = await callV2Model({
-        vertex,
-        geminiPool,
-        model: VISION_MODEL_LITE,
-        systemText: IMAGE_TRIAGE_PROMPT,
-        parts,
-        temperature: 0,
-      });
-    } else {
-      throw err;
-    }
-  }
+  const data = await callV2Model({
+    vertex,
+    geminiPool,
+    model: VISION_MODEL,
+    systemText: IMAGE_TRIAGE_PROMPT,
+    parts,
+    temperature: 0,
+  });
 
   const rawText = (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
   let tokensUsed = data?.usageMetadata?.totalTokenCount || 0;

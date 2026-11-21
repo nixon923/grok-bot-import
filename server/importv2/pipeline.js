@@ -8,6 +8,8 @@ import { detectShoeListing } from './shoeSizes.js';
  */
 
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
 import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model } from './copyV2.js';
 import { lintSeoTitle } from './seoLint.js';
@@ -195,6 +197,10 @@ export async function processV2Job(db, jobId, options = {}) {
 
   const storeSlug = job.store_slug;
   const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug = ?').get(storeSlug);
+  const setJobStage = (stage) => {
+    try { db.prepare('UPDATE intake_jobs SET stage = ?, updated_at = ? WHERE id = ?').run(stage, now(), jobId); } catch { /* ignore */ }
+  };
+  if (job.stage === 'queued' || !job.stage) setJobStage('copy');
   const readyThreshold = storeRules?.ready_threshold || 0.85;
 
   // Parse the scraped payload
@@ -304,22 +310,12 @@ export async function processV2Job(db, jobId, options = {}) {
         }
       } catch { /* image fetch failed — skip chart extraction */ }
       if (imgParts.length) {
-        let chartData;
-        try {
-          chartData = await callV2Model({
-            vertex: options.vertex, geminiPool: options.geminiPool,
-            model: 'gemini-2.5-flash', systemText: chartPrompt,
-            parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
-            temperature: 0,
-          });
-        } catch (chartErr) {
-          chartData = await callV2Model({
-            vertex: options.vertex, geminiPool: options.geminiPool,
-            model: 'gemini-2.5-flash-lite', systemText: chartPrompt,
-            parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
-            temperature: 0,
-          });
-        }
+        const chartData = await callV2Model({
+          vertex: options.vertex, geminiPool: options.geminiPool,
+          model: 'gemini-2.5-flash', systemText: chartPrompt,
+          parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
+          temperature: 0,
+        });
         const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
         const cleanHtml = sanitizeSizeChartHtml(rawHtml);
         if (cleanHtml && cleanHtml.includes('<t')) {
@@ -551,6 +547,7 @@ export async function processV2Job(db, jobId, options = {}) {
         ? `locked:${shape}`
         : (payload._auto_shape_reason || null);
 
+      setJobStage('cropping');
       imageResult = await runImagePipeline2({
         payload,
         jobId: String(jobId),
@@ -784,16 +781,17 @@ async function probeSupplierDimensions(payload, sharpFn) {
       if (img?.url) urls.push(img.url);
     }
   }
-  const dims = [];
-  for (const url of urls) {
+  const limited = urls.slice(0, 8);
+  const dims = (await Promise.all(limited.map(async (url) => {
     try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(8_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-      if (!resp.ok) continue;
+      const resp = await fetch(url, { signal: AbortSignal.timeout(3_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!resp.ok) return null;
       const buf = Buffer.from(await resp.arrayBuffer());
       const meta = await sharpFn(buf).metadata();
-      if (meta.width && meta.height) dims.push({ width: meta.width, height: meta.height });
+      if (meta.width && meta.height) return { width: meta.width, height: meta.height };
     } catch { /* skip */ }
-  }
+    return null;
+  }))).filter(Boolean);
   return dims;
 }
 
@@ -822,13 +820,17 @@ function resolveShape(payload, stage1, storeRules, db, supplierDims = []) {
   }
 
   // 3. Auto majority aspect from supplier photos (when not locked / no learned default)
-  if (!payload.settings?.shape_locked && supplierDims?.length) {
-    const majority = majorityShapeFromDimensions(supplierDims);
-    payload._auto_shape_reason = `auto:majority-${majority}`;
-    return majority;
+  if (!payload.settings?.shape_locked) {
+    if (supplierDims?.length) {
+      const majority = majorityShapeFromDimensions(supplierDims);
+      payload._auto_shape_reason = `auto:majority-${majority}`;
+      return majority;
+    }
+    payload._auto_shape_reason = 'auto:default-1:1';
+    return '1:1';
   }
 
-  // 4. Category default from table
+  // 4. Category default from table (manual/legacy paths only)
   if (db) {
     try {
       // Try exact match, then partial match on category tokens
@@ -877,8 +879,8 @@ export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
       // Show pushing jobs alongside ready
       where.push("lane IN ('ready','pushing')");
     } else if (lane === 'review') {
-      // Review = check + doubt
-      where.push("lane IN ('check','doubt')");
+      // Review = check + doubt + still-processing imports (empty lane)
+      where.push("(lane IN ('check','doubt') OR (IFNULL(lane,'') = '' AND stage IN ('queued','copy','cropping','fetching','processing')))");
     } else {
       where.push('lane = ?');
       params.push(lane);
@@ -902,12 +904,14 @@ export function laneCountsV2(db, store) {
   }
   const sql = `SELECT lane, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane`;
   const rows = db.prepare(sql).all(...params);
-  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0 };
+  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0, processing: 0 };
   for (const row of rows) {
     if (row.lane === 'pushing') {
       // Roll pushing into ready for display
       counts.ready += row.count;
       counts.pushing = row.count;
+    } else if (!row.lane) {
+      counts.processing += row.count;
     } else {
       counts[row.lane] = (counts[row.lane] || 0) + row.count;
     }
@@ -918,11 +922,18 @@ export function laneCountsV2(db, store) {
 }
 
 // Test-only exports
-export function deleteImportJob(db, jobId) {
+export function deleteImportJob(db, jobId, { dataDir } = {}) {
   db.prepare('DELETE FROM import_doubts WHERE intake_job_id = ?').run(jobId);
   db.prepare('DELETE FROM copy_versions WHERE job_id = ?').run(jobId);
   db.prepare('DELETE FROM edit_events WHERE intake_job_id = ?').run(jobId);
   const info = db.prepare('DELETE FROM intake_jobs WHERE id = ?').run(jobId);
+  if (dataDir && jobId) {
+    const root = path.resolve(dataDir, 'pipeline-images');
+    const dir = path.resolve(root, path.basename(String(jobId)));
+    if (dir.startsWith(root + path.sep) && fs.existsSync(dir)) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  }
   return info.changes > 0;
 }
 

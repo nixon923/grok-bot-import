@@ -1669,6 +1669,13 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   align-items: start;
 }
 @media (min-width: 900px) {
+  .iv2-body.panel-open .iv2-grid { display: none; }
+  .iv2-body.panel-open .iv2-panel {
+    width: 100%;
+    min-width: 0;
+    border-left: 0;
+    flex: 1;
+  }
   .iv2-panel-body.iv2-panel-shopify { grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.1fr); }
 }
 .iv2-stage-chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--soft); margin-left: auto; }

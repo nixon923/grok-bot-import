@@ -84,7 +84,12 @@ function stageLabel(job) {
   const stage = job.stage || '';
   if (job.lane === 'pushing') return 'pushing';
   if (stage === 'queued') return 'fetching';
-  if (stage === 'processed') return 'ready';
+  if (stage === 'processed') {
+    if (job.lane === 'ready') return 'ready';
+    if (job.lane === 'done') return 'done';
+    if (job.lane === 'failed') return 'failed';
+    return job.lane || 'review';
+  }
   if (stage === 'failed') return 'failed';
   if (stage === 'done') return 'done';
   return stage || job.lane || '—';
@@ -144,7 +149,7 @@ export function ImportsPage() {
   }, [store, lane]);
 
   useEffect(() => {
-    const active = jobs.some((j) => j.lane === 'pushing' || j.stage === 'queued' || j.stage === 'processing');
+    const active = jobs.some((j) => j.lane === 'pushing' || ['queued', 'processing', 'copy', 'cropping', 'fetching'].includes(j.stage));
     const ms = active ? 3000 : 8000;
     const timer = setInterval(() => loadJobs.current?.(), ms);
     return () => clearInterval(timer);
@@ -266,16 +271,20 @@ export function ImportsPage() {
     let payload = {};
     try { payload = JSON.parse(job.payload_json || '{}'); } catch {}
     const copy = payload.copy || {};
-    const title = copy.title || payload.title_en || payload.title || 'Untitled';
+    const title = copy.title || payload.title_en || payload.title || job.title || 'Untitled';
     const price = copy.price || payload.price || '';
     const compareAt = copy.compare_at || '';
     const panelImages = buildPanelImages(payload, job.id);
-    const image = panelImages[0]?.url || payload.image_url || '';
+    const image = panelImages[0]?.url || payload.image_url || job.image_url || '';
     return { title, price, compareAt, image, panelImages, copy, payload };
   }
 
   async function deleteJobs(ids) {
     if (!ids.length) return;
+    const msg = ids.length === 1
+      ? 'Delete this import? This cannot be undone.'
+      : `Delete ${ids.length} imports? This cannot be undone.`;
+    if (!window.confirm(msg)) return;
     setBusy(true);
     try {
       if (ids.length === 1) {
@@ -294,7 +303,7 @@ export function ImportsPage() {
   }
 
   // Merge check+doubt into review for display counts
-  const displayCounts = { ...counts, review: (counts.check || 0) + (counts.doubt || 0) };
+  const displayCounts = { ...counts, review: (counts.check || 0) + (counts.doubt || 0) + (counts.processing || 0) };
   const storeOptions = [['', 'All'], ...stores.map((s) => [s.slug, s.name])];
   const laneOptions = LANES.map(([id, label]) => [id, `${label} ${displayCounts[id] || 0}`]);
 
@@ -522,6 +531,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   }
 
   async function doDelete() {
+    if (!window.confirm('Delete this import? This cannot be undone.')) return;
     try {
       await api(`/api/v2/imports/${job.id}`, { method: 'DELETE' });
       onClose();

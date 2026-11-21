@@ -138,7 +138,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   });
 
   router.delete('/v2/imports/:id', (req, res) => {
-    const ok = deleteImportJob(db, req.params.id);
+    const ok = deleteImportJob(db, req.params.id, { dataDir: resolvedDataDir });
     if (!ok) return res.status(404).json({ error: 'Job not found' });
     res.json({ deleted: true });
   });
@@ -148,7 +148,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids array required' });
     let deleted = 0;
     for (const id of ids) {
-      if (deleteImportJob(db, id)) deleted += 1;
+      if (deleteImportJob(db, id, { dataDir: resolvedDataDir })) deleted += 1;
     }
     res.json({ deleted });
   });

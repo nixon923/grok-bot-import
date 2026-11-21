@@ -663,6 +663,8 @@ export async function runImagePipeline2(params) {
     const vis = visionResults.find((r) => r.id === src.id);
     if (src.colourKey && vis?.colour) {
       colourDetections[src.colourKey] = vis.colour;
+      const translated = translateVariant(src.colourKey, 'en');
+      if (translated && translated !== src.colourKey) colourDetections[translated] = vis.colour;
     }
   }
 

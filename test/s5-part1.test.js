@@ -110,12 +110,23 @@ describe('s5 part1', () => {
   });
 
   it('cleanColourOptions keeps apricot and flags picture color', () => {
-    const { cleaned, doubts } = cleanColourOptions(['Apricot', 'Burgundy', 'Picture color', 'Dark brown']);
+    const { cleaned, doubts } = cleanColourOptions(['Apricot', 'Burgundy', 'Champagne', 'Picture color', 'Dark brown']);
     assert.ok(cleaned.includes('Apricot'));
     assert.ok(cleaned.includes('Burgundy'));
+    assert.ok(cleaned.includes('Champagne'));
     assert.ok(cleaned.includes('Dark Brown'));
     assert.ok(!cleaned.includes('Color'));
     assert.ok(doubts.length >= 1 || cleaned.some((c) => /picture/i.test(c)) === false);
+  });
+
+  it('cleanColourOptions maps Picture color via geminiColourMap', () => {
+    const { cleaned, doubts } = cleanColourOptions(['Picture color', 'Dark brown'], {
+      geminiColourMap: { 'Picture color': 'Ivory' },
+    });
+    assert.ok(cleaned.includes('Ivory'));
+    assert.ok(cleaned.includes('Dark Brown'));
+    assert.ok(!cleaned.includes('Color'));
+    assert.ok(!cleaned.some((c) => /picture/i.test(c)));
   });
 
   it('shopifyPush applies colour renames', () => {
@@ -138,6 +149,8 @@ describe('s5 part1', () => {
     assert.equal(pipelineTest.majorityShapeFromDimensions(dims), '1:1');
     const shape = pipelineTest.resolveShape({}, { category: 'dress' }, { default_aspect: '4:5' }, null, dims);
     assert.equal(shape, '1:1');
+    const fallback = pipelineTest.resolveShape({}, { category: 'dress' }, { default_aspect: '3:4' }, null, []);
+    assert.equal(fallback, '1:1');
   });
 
   describe('DELETE /api/v2/imports/:id', () => {
