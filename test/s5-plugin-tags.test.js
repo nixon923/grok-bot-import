@@ -1,5 +1,5 @@
 /**
- * Plugin 1.7.1 — compact tag pills, readable dropdown, background scene pill.
+ * Plugin 1.7.2 — compact tag pills, readable dropdown, background scene pill.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -13,9 +13,9 @@ const tagsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-tag
 const dockJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 
-describe('plugin 1.7.1 tag pills', () => {
-  it('manifest is 1.7.1', () => {
-    assert.equal(manifest.version, '1.7.1');
+describe('plugin 1.7.2 tag pills', () => {
+  it('manifest is 1.7.2', () => {
+    assert.equal(manifest.version, '1.7.2');
   });
 
   it('tag pills use their own classes, not the Import button class', () => {
