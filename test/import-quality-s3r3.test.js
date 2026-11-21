@@ -97,7 +97,7 @@ describe('review card image actions', () => {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   });
 
-  it('re-crops on a shape switch and records rename, hero and drop without a model', async () => {
+  it('records shape then recrop_all; rename, hero and drop without a model', async () => {
     const file = path.join(dir, 'shoe.jpg');
     const buf = await sharp({
       create: { width: 900, height: 900, channels: 3, background: { r: 240, g: 240, b: 240 } },
@@ -130,6 +130,12 @@ describe('review card image actions', () => {
       body: JSON.stringify({ action: 'shape', shape: '1:1' }),
     });
     assert.equal(shapeRes.status, 200);
+  const recropRes = await fetch(`${base}/api/v2/jobs/ij_s3r3/images`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'recrop_all' }),
+    });
+    assert.equal(recropRes.status, 200);
     const meta = await sharp(file).metadata();
     assert.equal(meta.width, 1080);
     assert.equal(meta.height, 1080);

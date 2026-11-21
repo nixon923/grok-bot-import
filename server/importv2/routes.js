@@ -684,41 +684,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           });
         }
       } else if (action === 'shape' && req.body.shape) {
-        // §2: Re-crop all kept images to a new shape (no AI call)
         const newShape = req.body.shape;
-        if (!/^[1-4]:[1-5]$/.test(newShape)) {
+        if (!/^[0-9]+:[0-9]+$/.test(newShape)) {
           return res.status(400).json({ error: 'Invalid shape' });
         }
-        const { aspectToDimensions } = await import('./imageCrop.js');
-        const { smartCrop } = await import('./imageCrop.js');
-        const sharp = (await import('sharp')).default;
-        const { width: tw, height: th } = aspectToDimensions(newShape);
-        const outputDir = pipeline.outputDir || '';
-
-        // Re-crop each gallery image from stored originals
-        for (const img of gallery) {
-          if (!img.file) continue;
-          try {
-            // Read the original processed file
-            const fs = await import('node:fs');
-            const buf = fs.readFileSync(img.file);
-            const { buf: croppedBuf } = await smartCrop(buf, sharp, {
-              productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
-              type: img.type || 'product_clean',
-              background: 'clean_white',
-              fullProductVisible: true,
-              targetWidth: tw,
-              targetHeight: th,
-            });
-            if (croppedBuf) {
-              fs.writeFileSync(img.file, croppedBuf);
-            }
-          } catch (cropErr) {
-            console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
-          }
-        }
-
-        // Record the shape choice for learning
         pipeline.shape = newShape;
         pipeline.shape_reason = `manual:${newShape}`;
         try {
@@ -731,6 +700,90 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
             DO UPDATE SET value=excluded.value, count=count+1, updated_at=datetime('now')
           `).run(storeSlug, category, newShape);
         } catch { /* table may not exist */ }
+      } else if (action === 'recrop_all') {
+        const shape = pipeline.shape || req.body.shape || '1:1';
+        if (!/^[0-9]+:[0-9]+$/.test(shape)) {
+          return res.status(400).json({ error: 'Invalid shape' });
+        }
+        const { aspectToDimensions, smartCrop } = await import('./imageCrop.js');
+        const sharp = (await import('sharp')).default;
+        const { width: tw, height: th } = aspectToDimensions(shape);
+        const fs = await import('node:fs');
+
+        for (const img of gallery) {
+          if (!img.file) continue;
+          try {
+            const buf = fs.readFileSync(img.file);
+            const { buf: croppedBuf } = await smartCrop(buf, sharp, {
+              productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
+              type: img.type || 'product_clean',
+              targetWidth: tw,
+              targetHeight: th,
+              coverProduct: true,
+            });
+            if (croppedBuf) fs.writeFileSync(img.file, croppedBuf);
+          } catch (cropErr) {
+            console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
+          }
+        }
+        pipeline.shape = shape;
+        pipeline.shape_reason = `recrop:${shape}`;
+      } else if (action === 'add_from_tray') {
+        const imageId = String(req.body.imageId || '').trim();
+        if (!imageId) return res.status(400).json({ error: 'imageId required' });
+        const tray = Array.isArray(pipeline.supplier_tray) ? pipeline.supplier_tray : [];
+        const entry = tray.find((t) => t.id === imageId);
+        if (!entry?.url) return res.status(404).json({ error: 'Tray image not found' });
+        if (gallery.some((g) => g.id === imageId)) {
+          return res.json({ ok: true, gallery, message: 'already_in_gallery' });
+        }
+        const shape = pipeline.shape || '1:1';
+        const { aspectToDimensions, smartCrop } = await import('./imageCrop.js');
+        const sharp = (await import('sharp')).default;
+        const { width: tw, height: th } = aspectToDimensions(shape);
+        const { dataDirectory } = await import('../media.js');
+        const pPath = await import('node:path');
+        const pFs = await import('node:fs');
+        const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
+        pFs.mkdirSync(outDir, { recursive: true });
+
+        let srcBuf;
+        try {
+          const resp = await fetch(entry.url, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          srcBuf = Buffer.from(await resp.arrayBuffer());
+        } catch (dlErr) {
+          return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
+        }
+
+        const { buf: croppedBuf, dropped } = await smartCrop(srcBuf, sharp, {
+          productBox: entry.product_box || [0.05, 0.05, 0.9, 0.9],
+          type: entry.type || 'product_clean',
+          targetWidth: tw,
+          targetHeight: th,
+          coverProduct: true,
+        });
+        if (!croppedBuf || dropped) {
+          return res.status(400).json({ error: dropped || 'crop_failed' });
+        }
+
+        const filename = `${imageId}-tray.jpg`;
+        const filePath = pPath.join(outDir, filename);
+        pFs.writeFileSync(filePath, croppedBuf);
+        gallery.push({
+          id: imageId,
+          url: entry.url,
+          file: filePath,
+          filename,
+          pipeline_url: `/m/pipeline/${job.id}/${filename}`,
+          type: entry.type || 'product_clean',
+          view: entry.view || 'na',
+          hero_score: entry.quality ?? 3,
+          colour: entry.colour || null,
+          quality: entry.quality ?? 3,
+          product_box: entry.product_box || [0.05, 0.05, 0.9, 0.9],
+          source: 'tray',
+        });
       } else {
         return res.status(400).json({ error: 'Invalid action' });
       }

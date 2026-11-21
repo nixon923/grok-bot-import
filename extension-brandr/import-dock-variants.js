@@ -1013,6 +1013,32 @@
 
       const chips = document.createElement('div');
       chips.className = 'agent-import-variant-chips';
+      const isEuShoe = isSizeOptionName(opt.name) && looksLikeShoeEuSizes(opt.values);
+      let euDragFrom = null;
+
+      if (isEuShoe) {
+        chips.addEventListener('mousedown', (e) => {
+          const chip = e.target.closest('.agent-import-variant-chip');
+          if (!chip) return;
+          euDragFrom = [...chips.children].indexOf(chip);
+        });
+        chips.addEventListener('mouseover', (e) => {
+          if (euDragFrom == null || (e.buttons & 1) !== 1) return;
+          const chip = e.target.closest('.agent-import-variant-chip');
+          if (!chip) return;
+          const idx = [...chips.children].indexOf(chip);
+          const lo = Math.min(euDragFrom, idx);
+          const hi = Math.max(euDragFrom, idx);
+          opt.values.forEach((v, i) => {
+            if (i >= lo && i <= hi) state.excluded.delete(v.id);
+            else if (canExclude(opt, v.id)) state.excluded.add(v.id);
+          });
+          render();
+          notifyChange();
+        });
+        window.addEventListener('mouseup', () => { euDragFrom = null; }, { once: false });
+      }
+
       for (const v of opt.values) {
         const chip = document.createElement('button');
         chip.type = 'button';

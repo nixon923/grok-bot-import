@@ -26,6 +26,7 @@ const PROMO_WORDS_RE = /\b(free shipping|hot|new|sale|限时|包邮|爆款|热�
 const COLOUR_ALIASES = new Map([
   ['olive', 'Green'],
   ['apricot', 'Beige'],
+  ['coffee', 'Brown'],
 ]);
 
 function applyColourAlias(name) {

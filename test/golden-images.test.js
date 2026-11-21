@@ -19,8 +19,7 @@ describe('golden loafer images', () => {
     const onModel = first.summary.gallery.filter((g) => g.type === 'on_model' || g.type === 'lifestyle');
     assert.ok(onModel.length <= 1);
     if (onModel.length) {
-      const last = first.summary.gallery[first.summary.gallery.length - 1];
-      assert.equal(last.type, onModel[0].type);
+      assert.notEqual(first.summary.gallery[0].type, 'on_model', 'hero should stay product_clean');
     }
     const heroPath = first.result.gallery[0].file;
     const meta = await sharp(heroPath).metadata();

@@ -3,20 +3,21 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { clampCropBox } from '../server/importv2/cropMath.js';
+import { clampCropBox, pixelAspectOfBox } from '../server/importv2/cropMath.js';
 import { buildPanelImages, preserveShotIndex } from '../server/importv2/panelImages.js';
 
 describe('clampCropBox', () => {
-  it('enforces aspect ratio (1:1)', () => {
-    const box = clampCropBox({ left: 0.1, top: 0.1, width: 0.6, height: 0.4 }, 1);
-    assert.ok(Math.abs(box.width - box.height) < 0.001, `width ${box.width} should equal height ${box.height}`);
+  it('enforces pixel aspect ratio (1:1) on landscape photo', () => {
+    const imgAr = 1.5;
+    const box = clampCropBox({ left: 0.1, top: 0.1, width: 0.6, height: 0.4 }, 1, imgAr);
+    assert.ok(Math.abs(pixelAspectOfBox(box, imgAr) - 1) < 0.02);
   });
 
-  it('enforces aspect ratio (4:5)', () => {
+  it('enforces pixel aspect ratio (4:5) on landscape photo', () => {
     const ar = 4 / 5;
-    const box = clampCropBox({ left: 0.1, top: 0.1, width: 0.8, height: 0.5 }, ar);
-    const actual = box.width / box.height;
-    assert.ok(Math.abs(actual - ar) < 0.001, `ratio ${actual} should be ~${ar}`);
+    const imgAr = 1.33;
+    const box = clampCropBox({ left: 0.1, top: 0.1, width: 0.8, height: 0.5 }, ar, imgAr);
+    assert.ok(Math.abs(pixelAspectOfBox(box, imgAr) - ar) < 0.02);
   });
 
   it('clamps box inside 0-1 bounds', () => {

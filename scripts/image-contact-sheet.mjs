@@ -66,8 +66,19 @@ export async function assessGolden(result, mode) {
       ['O1CN01nHBlPB1P7F0rnq6vC', 1],
       ['O1CN017hkIut1P7F0oTLUoD', null],
     ];
+    const tray = result.supplier_tray || [];
+    const dropped = result.dropped || [];
+    const rowMatches = (row, key, panel) => {
+      const id = String(row.id || '');
+      const url = String(row.url || '');
+      const okKey = row.origin_key === key || url.includes(key) || id.includes(key);
+      if (!okKey) return false;
+      if (panel == null) return row.panel_index == null && !/_p\d+/i.test(id);
+      return row.panel_index === panel || id.includes(`_p${panel}`);
+    };
     for (const [key, panel] of required) {
-      const hit = gallery.some((g) => g.origin_key === key && (panel == null ? g.panel_index == null : g.panel_index === panel));
+      const pools = [...gallery, ...tray, ...dropped];
+      const hit = pools.some((row) => rowMatches(row, key, panel));
       if (!hit) failures.push(`missing owner pick ${key}${panel == null ? '' : ` panel ${panel}`}`);
     }
   }

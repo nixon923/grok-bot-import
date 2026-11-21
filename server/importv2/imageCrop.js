@@ -370,11 +370,89 @@ async function mirrorStrip(buf, sharpFn, rect, side, length, span) {
 }
 
 /**
+ * Cover crop without canvas padding — product centred, no white bars.
+ */
+export async function coverProductCrop(buf, sharpFn, opts = {}) {
+  const {
+    productBox = null,
+    targetWidth = 1080,
+    targetHeight = 1350,
+    fill: fillOverride,
+  } = opts;
+
+  const meta = await sharpFn(buf).metadata();
+  const srcW = meta.width || 1;
+  const srcH = meta.height || 1;
+  const targetAspect = targetWidth / targetHeight;
+  const fill = fillOverride ?? DEFAULT_FILL;
+
+  const box = productBox
+    ? {
+      x: Math.round(productBox[0] * srcW),
+      y: Math.round(productBox[1] * srcH),
+      w: Math.max(1, Math.round(productBox[2] * srcW)),
+      h: Math.max(1, Math.round(productBox[3] * srcH)),
+    }
+    : { x: Math.round(srcW * 0.1), y: Math.round(srcH * 0.1), w: Math.round(srcW * 0.8), h: Math.round(srcH * 0.8) };
+
+  let cropW;
+  let cropH;
+  const long = Math.max(box.w, box.h) / fill;
+  if (targetAspect >= 1) {
+    cropW = Math.max(box.w / fill, long);
+    cropH = cropW / targetAspect;
+    if (cropH < box.h / fill) {
+      cropH = box.h / fill;
+      cropW = cropH * targetAspect;
+    }
+  } else {
+    cropH = Math.max(box.h / fill, long);
+    cropW = cropH * targetAspect;
+    if (cropW < box.w / fill) {
+      cropW = box.w / fill;
+      cropH = cropW / targetAspect;
+    }
+  }
+
+  cropW = Math.min(cropW, srcW);
+  cropH = Math.min(cropH, srcH);
+  let cropX = box.x + box.w / 2 - cropW / 2;
+  let cropY = box.y + box.h / 2 - cropH / 2;
+  cropX = Math.max(0, Math.min(cropX, srcW - cropW));
+  cropY = Math.max(0, Math.min(cropY, srcH - cropH));
+
+  if (cropX > box.x + 2 || cropY > box.y + 2
+    || cropX + cropW < box.x + box.w - 2 || cropY + cropH < box.y + box.h - 2) {
+    return { buf: null, dropped: 'cant_frame' };
+  }
+
+  const scale = Math.max(targetWidth / cropW, targetHeight / cropH);
+  if (scale > MAX_UPSCALE + 0.01) return { buf: null, dropped: 'low_res_after_crop' };
+
+  const out = await sharpFn(buf)
+    .extract({
+      left: Math.round(cropX),
+      top: Math.round(cropY),
+      width: Math.max(1, Math.round(cropW)),
+      height: Math.max(1, Math.round(cropH)),
+    })
+    .resize(targetWidth, targetHeight, { fit: 'cover', position: 'centre', kernel: 'lanczos3' })
+    .toColorspace('srgb')
+    .jpeg({ quality: JPEG_QUALITY, progressive: true, mozjpeg: true })
+    .toBuffer();
+
+  return { buf: out, dropped: null, fill: Math.max(box.w, box.h) / Math.max(cropW, cropH), upscale: scale, textCleared: true };
+}
+
+/**
  * Smart crop an image to target dimensions, centred on the product.
  *
  * @returns {Promise<{ buf: Buffer|null, dropped: string|null, fill?: number, upscale?: number, textCleared?: boolean }>}
  */
 export async function smartCrop(buf, sharpFn, opts = {}) {
+  if (opts.coverProduct !== false) {
+    return coverProductCrop(buf, sharpFn, opts);
+  }
   const {
     productBox = null,
     type = 'hero',

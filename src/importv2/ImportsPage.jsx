@@ -12,6 +12,7 @@ import { queueReviewJobs, jobIsFlagged } from '../../server/importv2/reviewQueue
 import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox } from '../../server/importv2/cropMath.js';
+import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 
 const LANES = [
   ['all', 'All'],
@@ -40,38 +41,12 @@ function flagDot(lane) {
   return { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: c, marginRight: 4 };
 }
 
-const FX_CNY_USD = 6.858;
-
-function comboWeightFallback(payload) {
-  const weights = (payload.variantCombinations || []).map((c) => Number(c.weight)).filter((w) => w > 0);
-  if (!weights.length) return null;
-  weights.sort((a, b) => a - b);
-  const mid = Math.floor(weights.length / 2);
-  return weights.length % 2 ? weights[mid] : Math.round((weights[mid - 1] + weights[mid]) / 2);
-}
-
 function reviewEconomics(payload, copy, priceOverride) {
-  const costCny = Number(
-    payload.cost_cny || payload.price_cny || payload.unitPriceRMB
-    || payload.scraped?.cost_cny || payload.scraped?.unitPriceRMB || 0,
-  );
-  const cogsUsd = costCny > 0 ? costCny / FX_CNY_USD : null;
-  const price = Number(priceOverride ?? copy.price ?? copy.sale_price ?? 0);
-  const shipping = 7.99;
-  let beroas = null;
-  let cogsPct = null;
-  if (cogsUsd > 0 && price > 0) {
-    const gross = price + shipping;
-    const fees = gross * 0.029 + 0.3;
-    const net = gross - fees;
-    const profit = net - cogsUsd;
-    beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
-    cogsPct = Math.round((cogsUsd / gross) * 1000) / 10;
-  }
-  const weightG = Number(payload.weight_g || payload.weightG || payload.unitWeight || 0)
-    || comboWeightFallback(payload)
-    || null;
-  return { cogsUsd, price, beroas, cogsPct, weightG };
+  return computeReviewEconomics(payload, copy, priceOverride, {
+    shipping_local: 0,
+    market: 'US',
+    cny_per_currency: 6.858,
+  });
 }
 
 function stageLabel(job) {
@@ -1092,16 +1067,22 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   const [box, setBox] = useState(null); // fractions 0-1
   const dragRef = useRef(null);
   const imgLoadedRef = useRef(false);
+  const imageAspectRef = useRef(1);
 
   function initBox() {
     if (imgLoadedRef.current) return;
     imgLoadedRef.current = true;
+    const nw = imgRef.current?.naturalWidth || 1;
+    const nh = imgRef.current?.naturalHeight || 1;
+    imageAspectRef.current = nw / nh;
     const ar = aspectRatio > 0 ? aspectRatio : 1;
-    let w = 0.7, h = 0.7;
-    if (ar >= 1) { h = w / ar; } else { w = h * ar; }
-    if (w > 1) { w = 1; h = w / ar; }
-    if (h > 1) { h = 1; w = h * ar; }
-    setBox(clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar));
+    const imgAr = imageAspectRef.current;
+    let w = 0.7;
+    let h = (w * imgAr) / ar;
+    if (h > 0.7) { h = 0.7; w = (h * ar) / imgAr; }
+    if (w > 1) { w = 1; h = (w * imgAr) / ar; }
+    if (h > 1) { h = 1; w = (h * ar) / imgAr; }
+    setBox(clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr));
   }
 
   function imgRect() {
@@ -1125,16 +1106,17 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
     const dy = (e.clientY - d.startY) / d.ih;
     const s = d.startBox;
     const ar = aspectRatio > 0 ? aspectRatio : 0;
+    const imgAr = imageAspectRef.current;
 
     if (d.mode === 'move') {
-      setBox(clampCropBox({ left: s.left + dx, top: s.top + dy, width: s.width, height: s.height }, ar));
+      setBox(clampCropBox({ left: s.left + dx, top: s.top + dy, width: s.width, height: s.height }, ar, imgAr));
     } else {
       let nl = s.left, nt = s.top, nw = s.width, nh = s.height;
       if (d.mode.includes('e')) nw = Math.max(0.05, s.width + dx);
       if (d.mode.includes('w')) { nw = Math.max(0.05, s.width - dx); nl = s.left + s.width - nw; }
       if (d.mode.includes('s')) nh = Math.max(0.05, s.height + dy);
       if (d.mode.includes('n')) { nh = Math.max(0.05, s.height - dy); nt = s.top + s.height - nh; }
-      setBox(clampCropBox({ left: nl, top: nt, width: nw, height: nh }, ar));
+      setBox(clampCropBox({ left: nl, top: nt, width: nw, height: nh }, ar, imgAr));
     }
   }
 

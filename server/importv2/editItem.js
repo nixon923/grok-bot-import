@@ -4,6 +4,8 @@
 import { recordEditEvent } from './learn.js';
 import { FX_DEFAULT, landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
+import { compareForTier, retierCompare } from '../compareTiers.js';
+import { resolveWeightG } from './pipelineEconomics.js';
 
 function coerceMoney(value) {
   if (value === '' || value == null) return '';
@@ -37,6 +39,30 @@ export function patchImportItem(db, jobId, fields = {}) {
   if (fields.tags !== undefined) payload.tags = fields.tags;
   if (fields.variants !== undefined) payload.variants = fields.variants;
 
+  const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+
+  function requoteFromSupplier() {
+    const cny = Number(payload.cost_cny);
+    if (!store || !(cny > 0)) return;
+    const route = detectShippingRoute(payload.tags || []);
+    const weightG = resolveWeightG(payload);
+    const landed = landedFromSupplier(cny, store, {
+      domesticCny: Number(payload.domesticShippingRMB || 0),
+      weightG: weightG || undefined,
+      route,
+    });
+    const quote = quoteFromCogsV2(landed, store);
+    if (quote.price) {
+      setCopy('price', quote.price);
+      copy.sale_price = quote.price;
+      const tier = copy.compare_tier || 'none';
+      if (tier && tier !== 'none') {
+        const compare = compareForTier(quote.price, tier);
+        setCopy('compare_at', compare || '');
+      }
+    }
+  }
+
   if (fields.cost_cny !== undefined || fields.cost_usd !== undefined) {
     let costCny = fields.cost_cny;
     if (costCny === undefined && fields.cost_usd !== undefined) {
@@ -48,20 +74,32 @@ export function patchImportItem(db, jobId, fields = {}) {
       payload.cost_cny = cny;
       payload.provisional = false;
       payload.needs_cost = false;
-      const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
-      if (store) {
-        const route = detectShippingRoute(payload.tags || []);
-        const landed = landedFromSupplier(cny, store, {
-          domesticCny: Number(payload.domesticShippingRMB || 0),
-          weightG: Number(payload.weight_g || payload.weightG || 0) || undefined,
-          route,
-        });
-        const quote = quoteFromCogsV2(landed, store);
-        if (quote.price) {
-          setCopy('price', quote.price);
-          copy.sale_price = quote.price;
-        }
-      }
+      requoteFromSupplier();
+    }
+  }
+
+  if (fields.weight_g !== undefined) {
+    const wg = Number(fields.weight_g);
+    if (Number.isFinite(wg) && wg > 0) {
+      payload.weight_g = Math.round(wg);
+      requoteFromSupplier();
+    }
+  }
+
+  if (fields.compare_tier !== undefined) {
+    const newTier = String(fields.compare_tier || 'none').toLowerCase();
+    const oldTier = copy.compare_tier || null;
+    copy.compare_tier = newTier === 'none' ? null : newTier;
+    const price = Number(copy.price || copy.sale_price);
+    if (!newTier || newTier === 'none') {
+      setCopy('compare_at', '');
+    } else if (price > 0) {
+      setCopy('compare_at', compareForTier(price, newTier) || '');
+    }
+    if (oldTier !== copy.compare_tier) {
+      try {
+        retierCompare(db, job.store_slug, oldTier, copy.compare_tier);
+      } catch { /* schema */ }
     }
   }
 

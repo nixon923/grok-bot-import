@@ -18,6 +18,8 @@ import { pHash, cheapFilter, clusterDedupe, sha256 } from './imageFilters.js';
 import { smartCrop, aspectToDimensions, frameStats } from './imageCrop.js';
 import { runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams } from './imageVision.js';
 import { translateVariant } from './locale.js';
+import { sortPanelImages } from './panelImages.js';
+import { isAmateurSupplierShot, trayRow, mergeSupplierTray } from './supplierTray.js';
 
 const DOWNLOAD_CONCURRENCY = 6;
 const DOWNLOAD_TIMEOUT = 8000;
@@ -434,8 +436,10 @@ export function orderAndCap(keptImages, variantImages, colourOptions, opts = {})
     if (lived) { gallery.push(lived); used.add(lived.id); }
   }
 
+  const uncapped = keptImages.filter((i) => !used.has(i.id));
+
   // Cap at 10
-  return { gallery: gallery.slice(0, 10), hero };
+  return { gallery: gallery.slice(0, 10), hero, uncapped };
 }
 
 // ---------------------------------------------------------------------------
@@ -756,7 +760,10 @@ export async function runImagePipeline2(params) {
         isShoeOrBag,
         textBoxes,
       };
-      let { buf: outBuf, dropped: cropDrop, upscale, textCleared } = await smartCrop(workBuf, sharpFn, cropOpts);
+      let { buf: outBuf, dropped: cropDrop, upscale, textCleared } = await smartCrop(workBuf, sharpFn, {
+        ...cropOpts,
+        coverProduct: true,
+      });
 
       if (cropDrop) {
         droppedVision.push({ ...img, drop_reason: cropDrop });
@@ -826,8 +833,43 @@ export async function runImagePipeline2(params) {
   // Stage 8: Order and cap
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const { gallery, hero } = orderAndCap(croppedImages, variantImages, colourOptions, { heroPreference });
+  const proImages = croppedImages.filter((img) => !isAmateurSupplierShot(img));
+  const amateurTray = croppedImages.filter((img) => isAmateurSupplierShot(img));
+  const { gallery, hero, uncapped } = orderAndCap(proImages, variantImages, colourOptions, { heroPreference });
+  const gallerySorted = sortPanelImages(gallery.map((g) => ({ ...g, url: g.url || '' })));
+  if (hero?.id) {
+    const hi = gallerySorted.findIndex((g) => g.id === hero.id);
+    if (hi > 0) {
+      const [pinned] = gallerySorted.splice(hi, 1);
+      gallerySorted.unshift(pinned);
+    }
+  }
+  gallery.length = 0;
+  gallery.push(...gallerySorted);
   timings.order = Date.now() - t;
+
+  const supplierTray = mergeSupplierTray([
+    ...amateurTray.map((img) => trayRow(img, 'amateur:heuristic', {
+      url: img.url || '',
+      origin_key: img.origin_key || null,
+      panel_index: img.panel_index ?? null,
+    })),
+    ...uncapped.map((img) => trayRow(img, 'capped', {
+      url: img.url || '',
+      origin_key: img.origin_key || null,
+      panel_index: img.panel_index ?? null,
+    })),
+    ...droppedVision.map((d) => {
+      const srcUrl = d.url || afterCheap.find((a) => a.id === d.id)?.url || '';
+      return trayRow(d, `dropped:${d.drop_reason || 'unknown'}`, {
+        url: srcUrl,
+        origin_key: d.origin_key || urlKeyOf(srcUrl),
+        panel_index: d.panel_index ?? null,
+      });
+    }),
+    ...droppedFromFilter.map((d) => trayRow(d, `filtered:${d.reason || 'filter'}`, { url: d.url || '' })),
+    ...droppedFromDedupe.map((d) => trayRow(d, 'deduped', { url: d.url || '' })),
+  ]);
 
   // ---------------------------------------------------------------------------
   // Stage 9: Quality gate
@@ -892,6 +934,7 @@ export async function runImagePipeline2(params) {
     hero: hero ? { id: hero.id, type: hero.type, view: hero.view, score: hero.hero_score } : null,
     sizeCharts: sizeCharts.map((s) => ({ id: s.id })),
     dropped: allDropped,
+    supplier_tray: supplierTray,
     flags: allFlags,
     hardFlags,
     colourFlags,
@@ -956,4 +999,5 @@ export const _test = {
   collectCandidates, downloadImages, applyKeepDropRules,
   mapColourImages, orderAndCap, qualityGate, normalize1688ImageUrl,
   textOutsideCrop, writeImageFiles, deriveColourOptions, transliterate,
+  isAmateurSupplierShot,
 };

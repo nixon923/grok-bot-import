@@ -25,10 +25,32 @@ export function resolveCostCny(payload) {
   return cny > 0 ? cny : 0;
 }
 
+function unitWeightLooksLikeKg(unitWeight, comboG) {
+  const u = Number(unitWeight);
+  if (!(u > 0 && u < 20)) return false;
+  if (comboG >= 100) return true;
+  return Math.round(u) <= 1 && u < 5;
+}
+
+function gramsFromUnitWeight(unitWeight) {
+  const u = Number(unitWeight);
+  if (!(u > 0)) return 0;
+  if (u > 0 && u < 20) return Math.round(u * 1000);
+  return Math.round(u);
+}
+
 export function resolveWeightG(payload) {
-  const direct = Number(payload?.weight_g || payload?.weightG || payload?.unitWeight || 0);
-  if (direct > 0) return Math.round(direct);
-  return medianComboWeightGrams(payload);
+  const comboG = medianComboWeightGrams(payload);
+  const persisted = Number(payload?.weight_g || payload?.weightG || 0);
+  const rawUnit = payload?.unitWeight;
+
+  if (comboG >= 100 && unitWeightLooksLikeKg(rawUnit, comboG)) return comboG;
+  if (persisted > 1) return Math.round(persisted);
+  if (comboG > 0) return comboG;
+  const fromUnit = gramsFromUnitWeight(rawUnit);
+  if (fromUnit > 1) return fromUnit;
+  if (persisted === 1 && comboG >= 50) return comboG;
+  return 0;
 }
 
 /**
@@ -48,7 +70,6 @@ export function applyPipelineEconomics(db, store, payload, copyResult, opts = {}
   const weightG = resolveWeightG(payload);
   if (weightG > 0) {
     payload.weight_g = weightG;
-    if (!payload.unitWeight || Number(payload.unitWeight) <= 0) payload.unitWeight = weightG;
   }
 
   if (!store || !costCny) return copyResult;
@@ -66,14 +87,60 @@ export function applyPipelineEconomics(db, store, payload, copyResult, opts = {}
   copyResult.price = quote.price;
   copyResult.sale_price = quote.price;
 
-  if (db && store.slug && !copyResult.compare_at) {
+  if (db && store.slug) {
     const perceived = Number(opts.perceived ?? copyResult.perceived_value ?? 5);
-    const { tier } = takeCompareTier(db, store.slug, perceived);
-    const compare = compareForTier(quote.price, tier);
-    if (compare) copyResult.compare_at = compare;
+    if (!copyResult.compare_tier) {
+      const { tier } = takeCompareTier(db, store.slug, perceived);
+      copyResult.compare_tier = tier;
+      if (!copyResult.compare_at) {
+        const compare = compareForTier(quote.price, tier);
+        if (compare) copyResult.compare_at = compare;
+      }
+    }
   }
 
   return copyResult;
 }
 
-export const _test = { medianComboWeightGrams, resolveCostCny, resolveWeightG };
+export function computeReviewEconomics(payload, copy, priceOverride, store = {}) {
+  const costCny = resolveCostCny(payload);
+  const weightG = resolveWeightG(payload);
+  const price = Number(priceOverride ?? copy?.price ?? copy?.sale_price ?? 0);
+  let landedUsd = null;
+  let beroas = null;
+  let cogsPct = null;
+
+  if (costCny > 0 && store) {
+    const route = detectShippingRoute(payload?.tags || []);
+    landedUsd = landedFromSupplier(costCny, store, {
+      domesticCny: Number(payload?.domesticShippingRMB || 0),
+      weightG: weightG || undefined,
+      route,
+    });
+    if (landedUsd > 0 && price > 0) {
+      cogsPct = Math.round((landedUsd / price) * 1000) / 10;
+      const fees = price * 0.029 + 0.3;
+      const net = price - fees;
+      const profit = net - landedUsd;
+      beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
+    }
+  }
+
+  return {
+    cogsUsd: landedUsd,
+    landedUsd,
+    price,
+    beroas,
+    cogsPct,
+    weightG: weightG || null,
+    costCny: costCny || null,
+  };
+}
+
+export const _test = {
+  medianComboWeightGrams,
+  resolveCostCny,
+  resolveWeightG,
+  unitWeightLooksLikeKg,
+  computeReviewEconomics,
+};
