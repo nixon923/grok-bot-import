@@ -204,4 +204,53 @@ describe('s5 part1', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  describe('PATCH /api/v2/items/:id', () => {
+    let db, dir, base, server;
+
+    before(async () => {
+      ({ db, dir } = freshDb());
+      const app = express();
+      app.use(express.json());
+      app.use('/api', createImportV2Router(db, { dataDir: dir }));
+      server = app.listen(0);
+      base = `http://127.0.0.1:${server.address().port}`;
+      const stamp = new Date().toISOString();
+      const payload = { copy: { title: 'Old Title', seo_title: 'Old SEO', price: 40, compare_at: 60 } };
+      db.prepare(`
+        INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, group_id, lane, payload_json, flags_json, created_at, updated_at)
+        VALUES ('ij_edit', 'https://example.com/p', 'example-edit', 'adler-house', 'bot', 'processed', '', 'check', ?, '[]', ?, ?)
+      `).run(JSON.stringify(payload), stamp, stamp);
+    });
+
+    after(() => {
+      server?.close();
+      try { db.close(); } catch {}
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+    });
+
+    it('persists title, seo title, price and compare_at', async () => {
+      const res = await fetch(`${base}/api/v2/items/ij_edit`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          title: 'New Title',
+          seo_title: 'New SEO Title For Listing',
+          price: 49.9,
+          compare_at: 79.9,
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.ok, true);
+      assert.ok(body.edits >= 4);
+      const row = db.prepare('SELECT title, payload_json FROM intake_jobs WHERE id = ?').get('ij_edit');
+      assert.equal(row.title, 'New Title');
+      const copy = JSON.parse(row.payload_json).copy;
+      assert.equal(copy.title, 'New Title');
+      assert.equal(copy.seo_title, 'New SEO Title For Listing');
+      assert.equal(copy.price, 49.9);
+      assert.equal(copy.compare_at, 79.9);
+    });
+  });
 });

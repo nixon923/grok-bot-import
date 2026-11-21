@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
+import { patchImportItem } from './editItem.js';
 import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
@@ -141,6 +142,12 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     const ok = deleteImportJob(db, req.params.id, { dataDir: resolvedDataDir });
     if (!ok) return res.status(404).json({ error: 'Job not found' });
     res.json({ deleted: true });
+  });
+
+  router.patch('/v2/items/:id', (req, res) => {
+    const result = patchImportItem(db, req.params.id, req.body || {});
+    if (result.error) return res.status(result.status || 400).json({ error: result.error });
+    res.json({ ok: true, edits: result.edits });
   });
 
   router.post('/v2/imports/bulk-delete', (req, res) => {

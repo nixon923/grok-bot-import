@@ -61,10 +61,10 @@ function buildPanelImages(payload, jobId) {
   return out;
 }
 
-function reviewEconomics(payload, copy) {
+function reviewEconomics(payload, copy, priceOverride) {
   const costCny = Number(payload.cost_cny || payload.price_cny || payload.scraped?.cost_cny || 0);
   const cogsUsd = costCny > 0 ? costCny / FX_CNY_USD : null;
-  const price = Number(copy.price || copy.sale_price || 0);
+  const price = Number(priceOverride ?? copy.price ?? copy.sale_price ?? 0);
   const shipping = 7.99;
   let beroas = null;
   let cogsPct = null;
@@ -400,7 +400,6 @@ const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, busy, index, total }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
-  const econ = reviewEconomics(payload, copy);
   const [panelImages, setPanelImages] = useState(initialImages || []);
   const [shot, setShot] = useState(0);
   const activeImg = panelImages[shot]?.url || image;
@@ -416,6 +415,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   const [draftSeo, setDraftSeo] = useState(copy.seo_title || '');
   const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
   const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
+  const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
     description: { ...REGEN_INIT },
@@ -451,22 +451,30 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
     return '';
   }
 
-  const salePrice = Number(draftPrice) || econ.price || 0;
+  const salePrice = Number(draftPrice) || Number(copy.price || copy.sale_price || 0) || 0;
+  const econ = reviewEconomics(payload, copy, salePrice || undefined);
 
   async function persistFields(fields) {
+    setSaveState({ status: 'saving', message: 'Saving…' });
     try {
       await api(`/api/v2/items/${job.id}`, { method: 'PATCH', body: fields });
+      setSaveState({ status: 'saved', message: 'Saved' });
       onRefresh?.();
-    } catch { /* PATCH may be unavailable on desk — keep draft in UI */ }
+    } catch (err) {
+      setSaveState({ status: 'error', message: err.message || 'Could not save' });
+    }
   }
 
   async function doShuffle() {
     setShuffling(true);
     try {
       const r = await api(`/api/v2/shuffle-brand/${job.id}`, { method: 'POST' });
-      setBrandName(r.brand_name);
+      setBrandName(r.brand_name || '');
+      setSaveState({ status: 'saved', message: 'Brand updated' });
       onRefresh?.();
-    } catch {}
+    } catch (err) {
+      setSaveState({ status: 'error', message: err.message || 'Shuffle failed' });
+    }
     setShuffling(false);
   }
 
@@ -500,10 +508,13 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
           <span aria-hidden>‹</span> Back
         </button>
         <span className="iv2-pos">{index + 1} / {total}</span>
+        {saveState.status !== 'idle' ? (
+          <span className={`iv2-save-status ${saveState.status}`} role="status">{saveState.message}</span>
+        ) : null}
         <div className="iv2-shop-head-actions">
           <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
           <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
-          <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import" aria-label="Delete">⌫</button>
+          <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import">Delete</button>
           {onApprove && job.lane !== 'done' && job.lane !== 'pushing' ? (
             <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Approve → Shopify draft">
               Approve
@@ -546,13 +557,26 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             <button type="button" className="iv2-icon-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand" aria-label="Shuffle brand">↺</button>
           </div>
 
-          <input
+          <textarea
             className="iv2-shop-title"
+            rows={2}
             value={draftTitle}
             onChange={(e) => setDraftTitle(e.target.value)}
             onBlur={() => { if (draftTitle !== (copy.title || '')) persistFields({ title: draftTitle }); }}
             aria-label="Product title"
           />
+
+          <label className="iv2-seo-field">
+            <span className="iv2-field-label">SEO title</span>
+            <textarea
+              className="iv2-seo-input"
+              rows={2}
+              value={draftSeo}
+              onChange={(e) => setDraftSeo(e.target.value)}
+              onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
+              aria-label="SEO title"
+            />
+          </label>
 
           <div className="iv2-shop-price-row">
             {salePrice > 0 ? <span className="iv2-shop-price">${salePrice.toFixed(2)}</span> : <span className="iv2-shop-price muted">—</span>}
@@ -564,7 +588,13 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
           {priceOpen ? (
             <div className="iv2-price-edit">
               <label className="iv2-mini-label">Sale
-                <input type="text" inputMode="decimal" value={draftPrice} onChange={(e) => setDraftPrice(e.target.value)} />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draftPrice}
+                  onChange={(e) => setDraftPrice(e.target.value)}
+                  onBlur={() => persistFields({ price: draftPrice, compare_at: draftCompare })}
+                />
               </label>
               <label className="iv2-mini-label">Compare at
                 <input
@@ -580,8 +610,9 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
 
           <div className="iv2-cost-card">
             <div className="iv2-cost-stat">
-              <span className="iv2-cost-k">COGS %</span>
-              <span className="iv2-cost-v">{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+              <span className="iv2-cost-k">COGS</span>
+              <span className="iv2-cost-v">{econ.cogsUsd != null ? `$${econ.cogsUsd.toFixed(2)}` : '—'}</span>
+              {econ.cogsPct != null ? <span className="iv2-cost-sub">{econ.cogsPct}%</span> : null}
             </div>
             <div className="iv2-cost-stat">
               <span className="iv2-cost-k">Weight</span>
@@ -592,19 +623,8 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
               <span className="iv2-cost-v">{econ.beroas ?? '—'}</span>
             </div>
           </div>
-          {econ.cogsUsd != null ? <p className="iv2-unit-cost subtle">Unit cost ${econ.cogsUsd.toFixed(2)}</p> : null}
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
-
-          <label className="iv2-seo-field">
-            <span className="iv2-field-label">SEO title</span>
-            <input
-              className="iv2-seo-input"
-              value={draftSeo}
-              onChange={(e) => setDraftSeo(e.target.value)}
-              onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
-            />
-          </label>
 
           <article
             className="iv2-product-desc"
@@ -612,7 +632,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
           />
 
           {(sizeChartHtml || sizeChartImg) ? (
-            <details className="iv2-collapsible">
+            <details className="iv2-collapsible" open>
               <summary>Size chart</summary>
               {sizeChartHtml ? (
                 <div className="iv2-size-chart-body" dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
@@ -653,6 +673,9 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
 function NeedsYourEye({ jobId, flags, onRefresh }) {
   const [doubts, setDoubts] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [typed, setTyped] = useState('');
+  const [remember, setRemember] = useState(true);
+  const [eyeError, setEyeError] = useState('');
 
   useEffect(() => {
     api(`/api/v2/doubts?job=${jobId}`).then((b) => {
@@ -668,18 +691,25 @@ function NeedsYourEye({ jobId, flags, onRefresh }) {
   if (!checkItems.length && !doubts.length) return null;
 
   async function answer(doubt, text) {
+    const value = String(text || '').trim();
+    if (!value) return;
     setBusy(true);
+    setEyeError('');
     try {
-      await api(`/api/v2/doubts/${doubt.id}/answer`, { method: 'POST', body: { answer: text, remember: true } });
+      await api(`/api/v2/doubts/${doubt.id}/answer`, { method: 'POST', body: { answer: value, remember } });
       setDoubts((d) => d.filter((dd) => dd.id !== doubt.id));
+      setTyped('');
       onRefresh?.();
-    } catch {}
+    } catch (err) {
+      setEyeError(err.message || 'Could not save answer');
+    }
     setBusy(false);
   }
 
   return (
     <div className="iv2-eye-box">
       <p className="iv2-eye-title">Needs your eye</p>
+      {eyeError ? <p className="iv2-eye-error">{eyeError}</p> : null}
       <ul className="iv2-eye-list">
         {checkItems.map((item) => (
           <li key={item.id} className={`iv2-eye-item ${item.kind || 'soft'}`}>{item.text}</li>
@@ -695,7 +725,22 @@ function NeedsYourEye({ jobId, flags, onRefresh }) {
                     <button key={opt} type="button" className="iv2-eye-btn" disabled={busy} onClick={() => answer(d, opt)}>{opt}</button>
                   ))}
                 </span>
-              ) : null}
+              ) : (
+                <form className="iv2-eye-form" onSubmit={(e) => { e.preventDefault(); answer(d, typed); }}>
+                  <input
+                    className="iv2-eye-input"
+                    value={typed}
+                    onChange={(e) => setTyped(e.target.value)}
+                    placeholder="Type an answer"
+                    disabled={busy}
+                  />
+                  <button type="submit" className="iv2-eye-btn" disabled={busy || !typed.trim()}>Send</button>
+                </form>
+              )}
+              <div className="iv2-eye-remember">
+                <input id={`remember-${d.id}`} type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                <label htmlFor={`remember-${d.id}`}>Remember this answer</label>
+              </div>
             </li>
           );
         })}
@@ -711,6 +756,7 @@ function VariantChips({ job, payload, onRefresh }) {
   const sizes = sizeOpt ? (sizeOpt.values || []).map((v) => v.name || v.value).filter(Boolean) : [];
   const [colourDrafts, setColourDrafts] = useState(colours);
   const [editingColour, setEditingColour] = useState(-1);
+  const [variantError, setVariantError] = useState('');
 
   useEffect(() => { setColourDrafts(colours); }, [job.id, colours.join('|')]);
 
@@ -719,16 +765,20 @@ function VariantChips({ job, payload, onRefresh }) {
     const after = String(colourDrafts[index] ?? '').trim();
     setEditingColour(-1);
     if (!before || !after || before === after) return;
+    setVariantError('');
     try {
       await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'rename_variant', before, after } });
       onRefresh?.();
-    } catch {}
+    } catch (err) {
+      setVariantError(err.message || 'Could not rename colour');
+    }
   }
 
   if (!colours.length && !sizes.length) return null;
 
   return (
     <div className="iv2-variant-block">
+      {variantError ? <p className="iv2-eye-error">{variantError}</p> : null}
       {colours.length ? (
         <div className="iv2-variant-group">
           <span className="iv2-field-label">Colour</span>
