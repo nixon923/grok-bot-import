@@ -41,8 +41,8 @@ function flagDot(lane) {
   return { display: 'inline-block', width: 6, height: 6, borderRadius: '50%', background: c, marginRight: 4 };
 }
 
-function reviewEconomics(payload, copy, priceOverride) {
-  return computeReviewEconomics(payload, copy, priceOverride, {
+function reviewEconomics(payload, copy, priceOverride, store) {
+  return computeReviewEconomics(payload, copy, priceOverride, store || {
     shipping_local: 0,
     market: 'US',
     cny_per_currency: 6.858,
@@ -339,6 +339,7 @@ export function ImportsPage() {
         {openJob ? (
           <V2Panel
             job={openJob}
+            store={stores.find((s) => s.slug === openJob.store_slug)}
             display={jobDisplay(openJob)}
             onClose={() => setOpenJob(null)}
             onPrev={() => stepPanel(-1)}
@@ -371,7 +372,7 @@ export function ImportsPage() {
 
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
-function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
+function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -392,7 +393,9 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
   const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
   const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
   const [draftCostCny, setDraftCostCny] = useState(String(payload.cost_cny || ''));
-  const [draftWeightG, setDraftWeightG] = useState(String(econ.weightG || ''));
+  const [draftWeightG, setDraftWeightG] = useState(
+    String(reviewEconomics(payload, copy, undefined, store).weightG || payload.weight_g || ''),
+  );
   const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
@@ -446,7 +449,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
   }
 
   const salePrice = Number(draftPrice) || Number(copy.price || copy.sale_price || 0) || 0;
-  const econ = reviewEconomics(payload, copy, salePrice || undefined);
+  const liveCost = Number(draftCostCny);
+  const liveWeight = Number(draftWeightG);
+  const livePayload = {
+    ...payload,
+    cost_cny: liveCost > 0 ? liveCost : payload.cost_cny,
+    unitPriceRMB: liveCost > 0 ? liveCost : payload.unitPriceRMB,
+    weight_g: liveWeight > 0 ? liveWeight : payload.weight_g,
+  };
+  const econ = reviewEconomics(livePayload, copy, salePrice || undefined, store);
 
   async function persistFields(fields) {
     setSaveState({ status: 'saving', message: 'Saving…' });
@@ -608,25 +619,27 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
             <button type="button" className="iv2-icon-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand" aria-label="Shuffle brand">↺</button>
           </div>
 
-          <textarea
-            className="iv2-shop-title"
-            rows={2}
-            value={draftTitle}
-            onChange={(e) => setDraftTitle(e.target.value)}
-            onBlur={() => { if (draftTitle !== (copy.title || '')) persistFields({ title: draftTitle }); }}
-            aria-label="Product title"
-          />
-          <CopyCompare
-            field="title"
-            current={draftTitle}
-            options={copy.title_options}
-            versions={regen.title.versions}
-            loading={regen.title.loading}
-            onPick={(item) => pickCopy('title', item)}
-            onRegen={() => doRegen('title')}
-          />
+          <div className="iv2-field-with-compare">
+            <textarea
+              className="iv2-shop-title"
+              rows={2}
+              value={draftTitle}
+              onChange={(e) => setDraftTitle(e.target.value)}
+              onBlur={() => { if (draftTitle !== (copy.title || '')) persistFields({ title: draftTitle }); }}
+              aria-label="Product title"
+            />
+            <CopyCompare
+              field="title"
+              current={draftTitle}
+              options={copy.title_options}
+              versions={regen.title.versions}
+              loading={regen.title.loading}
+              onPick={(item) => pickCopy('title', item)}
+              onRegen={() => doRegen('title')}
+            />
+          </div>
 
-          <label className="iv2-seo-field">
+          <label className="iv2-seo-field iv2-field-with-compare">
             <span className="iv2-field-label">SEO title</span>
             <textarea
               className="iv2-seo-input"
@@ -636,25 +649,25 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
               onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
               aria-label="SEO title"
             />
+            <CopyCompare
+              field="seo_title"
+              current={draftSeo}
+              options={copy.seo_titles}
+              versions={regen.seo_title.versions}
+              loading={regen.seo_title.loading}
+              onPick={(item) => pickCopy('seo_title', item)}
+              onRegen={() => doRegen('seo_title')}
+            />
           </label>
-          <CopyCompare
-            field="seo_title"
-            current={draftSeo}
-            options={copy.seo_titles}
-            versions={regen.seo_title.versions}
-            loading={regen.seo_title.loading}
-            onPick={(item) => pickCopy('seo_title', item)}
-            onRegen={() => doRegen('seo_title')}
-          />
 
           <div className="iv2-shop-price-row">
             {salePrice > 0 ? <span className="iv2-shop-price">${salePrice.toFixed(2)}</span> : <span className="iv2-shop-price muted">—</span>}
             {Number(draftCompare) > salePrice ? (
               <span className="iv2-shop-compare">${Number(draftCompare).toFixed(2)}</span>
             ) : null}
+            <CompareTierPill tier={copy.compare_tier || 'none'} onTier={(t) => persistFields({ compare_tier: t })} />
             <button type="button" className="iv2-icon-btn iv2-gear-btn" onClick={() => setPriceOpen((o) => !o)} title="Edit price" aria-label="Edit price">⚙</button>
           </div>
-          <CompareTierPill tier={copy.compare_tier || 'none'} onTier={(t) => persistFields({ compare_tier: t })} />
           {priceOpen ? (
             <div className="iv2-price-edit">
               <label className="iv2-mini-label">Sale
@@ -690,19 +703,21 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
-          <CopyCompare
-            field="description"
-            current={getActiveBody('description')}
-            options={copy.description_options}
-            versions={regen.description.versions}
-            loading={regen.description.loading}
-            onPick={(item) => pickCopy('description', item)}
-            onRegen={() => doRegen('description')}
-          />
-          <article
-            className="iv2-product-desc"
-            dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
-          />
+          <div className="iv2-field-with-compare iv2-desc-with-compare">
+            <CopyCompare
+              field="description"
+              current={getActiveBody('description')}
+              options={copy.description_options}
+              versions={regen.description.versions}
+              loading={regen.description.loading}
+              onPick={(item) => pickCopy('description', item)}
+              onRegen={() => doRegen('description')}
+            />
+            <article
+              className="iv2-product-desc"
+              dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
+            />
+          </div>
 
           {(sizeChartHtml || sizeChartImg) ? (
             <details className="iv2-collapsible" open>
@@ -1506,8 +1521,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
         </>
       ) : null}
 
-      {/* Dropped images */}
-      {dropped.length > 0 ? (
+      {/* Dropped images (hidden when the supplier tray already lists them) */}
+      {dropped.length > 0 && supplierTray.length === 0 ? (
         <>
           <button type="button" className="iv2-dropped-toggle" onClick={() => setShowDropped(!showDropped)}>
             Dropped ({dropped.length})

@@ -35,7 +35,8 @@ function unitWeightLooksLikeKg(unitWeight, comboG) {
 function gramsFromUnitWeight(unitWeight) {
   const u = Number(unitWeight);
   if (!(u > 0)) return 0;
-  if (u > 0 && u < 20) return Math.round(u * 1000);
+  // Pack fields like 0.67 / 1.2 are kilograms. 15+ is almost certainly already grams.
+  if (u > 0 && u < 5) return Math.round(u * 1000);
   return Math.round(u);
 }
 
@@ -44,8 +45,9 @@ export function resolveWeightG(payload) {
   const persisted = Number(payload?.weight_g || payload?.weightG || 0);
   const rawUnit = payload?.unitWeight;
 
-  if (comboG >= 100 && unitWeightLooksLikeKg(rawUnit, comboG)) return comboG;
+  // A saved or typed weight in grams wins (the old 1g bug is the only persisted value we ignore).
   if (persisted > 1) return Math.round(persisted);
+  if (comboG >= 100 && unitWeightLooksLikeKg(rawUnit, comboG)) return comboG;
   if (comboG > 0) return comboG;
   const fromUnit = gramsFromUnitWeight(rawUnit);
   if (fromUnit > 1) return fromUnit;

@@ -711,9 +711,17 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const fs = await import('node:fs');
 
         for (const img of gallery) {
-          if (!img.file) continue;
+          if (!img.file && !img.url) continue;
           try {
-            const buf = fs.readFileSync(img.file);
+            let buf = null;
+            if (img.url && /^https?:\/\//.test(img.url)) {
+              try {
+                const resp = await fetch(img.url, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+                if (resp.ok) buf = Buffer.from(await resp.arrayBuffer());
+              } catch { /* fall back to stored file */ }
+            }
+            if (!buf && img.file) buf = fs.readFileSync(img.file);
+            if (!buf) continue;
             const { buf: croppedBuf } = await smartCrop(buf, sharp, {
               productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
               type: img.type || 'product_clean',
@@ -721,7 +729,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
               targetHeight: th,
               coverProduct: true,
             });
-            if (croppedBuf) fs.writeFileSync(img.file, croppedBuf);
+            if (croppedBuf && img.file) fs.writeFileSync(img.file, croppedBuf);
           } catch (cropErr) {
             console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
           }

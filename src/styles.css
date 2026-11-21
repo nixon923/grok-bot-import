@@ -1682,7 +1682,13 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 /* Import v2 — Shopify-style review panel */
 .iv2-shop-panel .iv2-panel-body { padding: 16px 18px 24px; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .iv2-shop-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
-.iv2-copy-compare { display: inline-flex; align-items: center; gap: 4px; margin: 0; position: relative; float: right; }
+.iv2-copy-compare { display: inline-flex; align-items: center; gap: 2px; margin: 0; position: relative; }
+.iv2-field-with-compare { position: relative; }
+.iv2-field-with-compare .iv2-copy-compare { position: absolute; top: 4px; right: 0; z-index: 3; }
+.iv2-field-with-compare .iv2-copy-list { left: auto; right: 0; }
+.iv2-shop-title, .iv2-seo-input { padding-right: 56px; }
+.iv2-desc-with-compare { padding-top: 28px; }
+.iv2-shop-price-row .iv2-tier-pill { margin-left: 2px; }
 .iv2-copy-list {
   list-style: none; margin: 0; padding: 6px; position: absolute; z-index: 8; top: 100%; left: 0;
   min-width: min(100%, 320px); max-height: 220px; overflow: auto;
@@ -1928,10 +1934,10 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-shop-title {
   width: 100%; box-sizing: border-box; font-size: 22px; font-weight: 600; line-height: 1.25;
   background: transparent; border: none; border-bottom: 1px solid transparent; color: var(--ink);
-  padding: 4px 0; margin: 0; resize: none; overflow: hidden; field-sizing: content;
+  padding: 4px 56px 4px 0; margin: 0; resize: none; overflow: hidden; field-sizing: content;
 }
 .iv2-shop-title:focus { outline: none; border-bottom-color: rgba(255,255,255,0.2); }
-.iv2-shop-price-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.iv2-shop-price-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .iv2-shop-price { font-size: 20px; font-weight: 600; }
 .iv2-shop-price.muted { color: var(--soft); font-weight: 500; }
 .iv2-shop-compare { font-size: 15px; color: var(--soft); text-decoration: line-through; }
@@ -1977,7 +1983,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-seo-field { display: flex; flex-direction: column; gap: 4px; }
 .iv2-seo-input {
   width: 100%; box-sizing: border-box; font-size: 13px; color: var(--soft); line-height: 1.4;
-  background: transparent; border: none; border-bottom: 1px solid var(--line); padding: 6px 0;
+  background: transparent; border: none; border-bottom: 1px solid var(--line); padding: 6px 56px 6px 0;
   resize: none; overflow: hidden; field-sizing: content;
 }
 .iv2-seo-input:focus { outline: none; color: var(--ink); border-bottom-color: rgba(255,255,255,0.25); }

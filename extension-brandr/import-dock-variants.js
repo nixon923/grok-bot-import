@@ -1021,6 +1021,12 @@
           const chip = e.target.closest('.agent-import-variant-chip');
           if (!chip) return;
           euDragFrom = [...chips.children].indexOf(chip);
+          const onUp = () => {
+            euDragFrom = null;
+            window.removeEventListener('mouseup', onUp);
+            notifyChange();
+          };
+          window.addEventListener('mouseup', onUp);
         });
         chips.addEventListener('mouseover', (e) => {
           if (euDragFrom == null || (e.buttons & 1) !== 1) return;
@@ -1033,10 +1039,12 @@
             if (i >= lo && i <= hi) state.excluded.delete(v.id);
             else if (canExclude(opt, v.id)) state.excluded.add(v.id);
           });
-          render();
-          notifyChange();
+          [...chips.children].forEach((el, i) => {
+            const v = opt.values[i];
+            if (!v) return;
+            el.classList.toggle('is-excluded', state.excluded.has(v.id));
+          });
         });
-        window.addEventListener('mouseup', () => { euDragFrom = null; }, { once: false });
       }
 
       for (const v of opt.values) {

@@ -58,6 +58,26 @@ describe('s7 part A', () => {
       assert.ok(Math.abs(econ.cogsPct - (25.59 / 79.99) * 100) < 1);
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     });
+
+    it('persisted weight_g of 1 still yields 670 from combos', () => {
+      assert.equal(resolveWeightG({
+        unitWeight: 0.67,
+        weight_g: 1,
+        variantCombinations: [{ weight: 670 }, { weight: 670 }],
+      }), 670);
+    });
+
+    it('a 15g pack weight is not treated as 15kg', () => {
+      assert.equal(resolveWeightG({ unitWeight: 15 }), 15);
+    });
+
+    it('an edited weight_g wins over combo grams', () => {
+      assert.equal(resolveWeightG({
+        unitWeight: 0.67,
+        weight_g: 800,
+        variantCombinations: [{ weight: 670 }],
+      }), 800);
+    });
   });
 
   describe('A2 compare tiers', () => {
@@ -120,6 +140,13 @@ describe('s7 part A', () => {
   describe('A5 shape vs recrop', () => {
     it('isAmateurSupplierShot exported from pipeline _test', () => {
       assert.equal(typeof pipeTest.isAmateurSupplierShot, 'function');
+    });
+
+    it('Review Re-crop all posts recrop_all, not shape', () => {
+      const src = fs.readFileSync(new URL('../src/importv2/ImportsPage.jsx', import.meta.url), 'utf8');
+      assert.match(src, /action: 'recrop_all'/);
+      assert.match(src, /onClick=\{recropAll\}/);
+      assert.doesNotMatch(src, /switchShape\(currentShape\)/);
     });
   });
 });
