@@ -587,6 +587,78 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         }
         gallery.length = 0;
         gallery.push(...reordered);
+      } else if (action === 'crop' && imageId) {
+        // §2.1: Interactive re-crop from original source image (1688 / plugin only)
+        const cropBox = req.body.cropBox;
+        if (!cropBox || typeof cropBox.left !== 'number' || typeof cropBox.top !== 'number'
+          || typeof cropBox.width !== 'number' || typeof cropBox.height !== 'number') {
+          return res.status(400).json({ error: 'cropBox {left, top, width, height} required (fractions 0-1)' });
+        }
+        if (cropBox.left < 0 || cropBox.top < 0 || cropBox.width <= 0 || cropBox.height <= 0
+          || cropBox.left + cropBox.width > 1.001 || cropBox.top + cropBox.height > 1.001) {
+          return res.status(400).json({ error: 'cropBox out of bounds' });
+        }
+
+        // Find image in gallery or dropped
+        const gIdx = gallery.findIndex((g) => g.id === imageId);
+        const dIdx = gIdx < 0 ? dropped.findIndex((d) => d.id === imageId) : -1;
+        const img = gIdx >= 0 ? gallery[gIdx] : (dIdx >= 0 ? dropped[dIdx] : null);
+        if (!img) return res.status(404).json({ error: 'Image not found in pipeline' });
+
+        const sourceUrl = img.url;
+        if (!sourceUrl || !/^https?:\/\//.test(sourceUrl)) {
+          return res.status(400).json({ error: 'No source URL for this image — cannot re-crop' });
+        }
+
+        const sharp = (await import('sharp')).default;
+        const { aspectToDimensions } = await import('./imageCrop.js');
+        const shape = pipeline.shape || '4:5';
+        const { width: tw, height: th } = aspectToDimensions(shape);
+
+        // Download original
+        let srcBuf;
+        try {
+          const resp = await fetch(sourceUrl, {
+            signal: AbortSignal.timeout(10000),
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          srcBuf = Buffer.from(await resp.arrayBuffer());
+        } catch (dlErr) {
+          return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
+        }
+
+        // Apply crop box to original dimensions
+        const meta = await sharp(srcBuf).metadata();
+        const srcW = meta.width || 1;
+        const srcH = meta.height || 1;
+        const extractLeft = Math.round(cropBox.left * srcW);
+        const extractTop = Math.round(cropBox.top * srcH);
+        const extractW = Math.max(1, Math.round(cropBox.width * srcW));
+        const extractH = Math.max(1, Math.round(cropBox.height * srcH));
+
+        const croppedBuf = await sharp(srcBuf)
+          .extract({ left: extractLeft, top: extractTop, width: extractW, height: extractH })
+          .resize(tw, th, { fit: 'cover', kernel: 'lanczos3' })
+          .toColorspace('srgb')
+          .jpeg({ quality: 86, progressive: true, mozjpeg: true })
+          .toBuffer();
+
+        // Write to pipeline-images
+        const { dataDirectory } = await import('../media.js');
+        const pPath = await import('node:path');
+        const pFs = await import('node:fs');
+        const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
+        pFs.mkdirSync(outDir, { recursive: true });
+        const filename = img.filename || `${imageId}-crop.jpg`;
+        const filePath = pPath.join(outDir, filename);
+        pFs.writeFileSync(filePath, croppedBuf);
+
+        // Update the gallery/dropped entry
+        const updated = { ...img, file: filePath, filename, pipeline_url: `/m/pipeline/${job.id}/${filename}`, crop_box: cropBox };
+        if (gIdx >= 0) gallery[gIdx] = updated;
+        else if (dIdx >= 0) dropped[dIdx] = updated;
+
       } else if (action === 'shape' && req.body.shape) {
         // §2: Re-crop all kept images to a new shape (no AI call)
         const newShape = req.body.shape;

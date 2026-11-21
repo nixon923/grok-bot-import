@@ -546,7 +546,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
               ))}
             </div>
           ) : null}
-          <MediaShapeAndDropped jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} />
+          <MediaShapeAndDropped jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} jobSource={job.source} />
         </div>
 
         <div className="iv2-shop-info">
@@ -826,14 +826,114 @@ function VariantChips({ job, payload, onRefresh }) {
   );
 }
 
-function MediaShapeAndDropped({ jobId, pipeline, onRefresh }) {
+/** Drag-to-crop overlay for a single source image. */
+function CropOverlay({ src, aspectRatio, onSave, onCancel }) {
+  const containerRef = useRef(null);
+  const [drawing, setDrawing] = useState(false);
+  const [lockAspect, setLockAspect] = useState(true);
+  const [box, setBox] = useState(null); // { x, y, w, h } in px relative to displayed image
+  const startRef = useRef(null);
+
+  function imgRect() {
+    const img = containerRef.current?.querySelector('img');
+    return img ? img.getBoundingClientRect() : null;
+  }
+
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+
+  function onPointerDown(e) {
+    const rect = imgRect();
+    if (!rect) return;
+    e.preventDefault();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    startRef.current = { x, y, w: rect.width, h: rect.height };
+    setDrawing(true);
+    setBox({ x, y, w: 0, h: 0 });
+  }
+
+  function onPointerMove(e) {
+    if (!drawing || !startRef.current) return;
+    const rect = imgRect();
+    if (!rect) return;
+    const { x: sx, y: sy, w: iw, h: ih } = startRef.current;
+    let cx = clamp(e.clientX - rect.left, 0, iw);
+    let cy = clamp(e.clientY - rect.top, 0, ih);
+    let bx = Math.min(sx, cx);
+    let by = Math.min(sy, cy);
+    let bw = Math.abs(cx - sx);
+    let bh = Math.abs(cy - sy);
+    if (lockAspect && aspectRatio > 0 && bw > 4 && bh > 4) {
+      if (bw / bh > aspectRatio) bw = bh * aspectRatio;
+      else bh = bw / aspectRatio;
+      // Adjust origin so the box stays inside the drag direction
+      if (cx < sx) bx = sx - bw;
+      if (cy < sy) by = sy - bh;
+    }
+    bx = clamp(bx, 0, iw - bw);
+    by = clamp(by, 0, ih - bh);
+    setBox({ x: bx, y: by, w: bw, h: bh });
+  }
+
+  function onPointerUp() {
+    setDrawing(false);
+  }
+
+  function doSave() {
+    if (!box || box.w < 8 || box.h < 8) return;
+    const rect = imgRect();
+    if (!rect) return;
+    onSave({
+      left: box.x / rect.width,
+      top: box.y / rect.height,
+      width: box.w / rect.width,
+      height: box.h / rect.height,
+    });
+  }
+
+  return (
+    <div className="iv2-crop-overlay">
+      <div className="iv2-crop-toolbar">
+        <label className="iv2-crop-lock">
+          <input type="checkbox" checked={lockAspect} onChange={(e) => setLockAspect(e.target.checked)} />
+          Lock aspect
+        </label>
+        <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
+        <button type="button" className="ui-btn solid" disabled={!box || box.w < 8} onClick={doSave}>Save crop</button>
+      </div>
+      <div
+        ref={containerRef}
+        className="iv2-crop-canvas"
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerUp}
+      >
+        <img src={src} alt="" draggable={false} />
+        {box && box.w > 2 ? (
+          <div className="iv2-crop-box" style={{ left: box.x, top: box.y, width: box.w, height: box.h }} />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource }) {
   const [showDropped, setShowDropped] = useState(false);
+  const [showCropEditor, setShowCropEditor] = useState(false);
+  const [cropTarget, setCropTarget] = useState(null); // { img, src }
   const [busy, setBusy] = useState(false);
   if (!pipeline) return null;
 
+  const gallery = pipeline.gallery || [];
   const dropped = pipeline.dropped || [];
   const currentShape = pipeline.shape || '4:5';
   const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
+  const isPlugin = jobSource === 'plugin';
+
+  // Parse aspect ratio for crop lock
+  const aspectParts = currentShape.split(':').map(Number);
+  const aspectRatio = aspectParts.length === 2 ? aspectParts[0] / aspectParts[1] : 1;
 
   async function switchShape(shape) {
     setBusy(true);
@@ -853,6 +953,22 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh }) {
     setBusy(false);
   }
 
+  async function saveCrop(imageId, cropBox) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop', imageId, cropBox } });
+      setCropTarget(null);
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
+
+  // Merge kept + dropped for the edit-photos grid
+  const allImages = [
+    ...gallery.map((img) => ({ ...img, kept: true })),
+    ...dropped.map((img) => ({ ...img, kept: false })),
+  ];
+
   return (
     <div className="iv2-media-tools">
       <div className="iv2-shape-row">
@@ -868,7 +984,62 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh }) {
           </button>
         ))}
       </div>
-      {dropped.length > 0 ? (
+
+      {/* 1688 crop editor — only for plugin source */}
+      {isPlugin ? (
+        <>
+          <button type="button" className="iv2-dropped-toggle" onClick={() => setShowCropEditor(!showCropEditor)}>
+            {showCropEditor ? 'Close editor' : `Edit Photos (${allImages.length})`}
+          </button>
+          {showCropEditor && !cropTarget ? (
+            <div className="iv2-crop-grid">
+              {allImages.map((img) => {
+                const croppedUrl = pipelineImgUrl(img, jobId);
+                const originalUrl = img.url || '';
+                return (
+                  <div key={img.id} className={`iv2-crop-item ${img.kept ? '' : 'dropped'}`}>
+                    <div className="iv2-crop-pair">
+                      {originalUrl ? (
+                        <img className="iv2-crop-orig" src={originalUrl} alt="Original" loading="lazy" />
+                      ) : (
+                        <div className="iv2-crop-orig iv2-pipeline-ph" />
+                      )}
+                      {croppedUrl ? (
+                        <img className="iv2-crop-preview" src={croppedUrl} alt="Cropped" loading="lazy" />
+                      ) : (
+                        <div className="iv2-crop-preview iv2-pipeline-ph" />
+                      )}
+                    </div>
+                    <div className="iv2-crop-actions">
+                      {img.kept ? (
+                        <>
+                          <button type="button" disabled={busy} onClick={() => imageAction('hero', img.id)} title="Set as hero">Hero</button>
+                          <button type="button" disabled={busy} onClick={() => imageAction('drop', img.id)}>Drop</button>
+                        </>
+                      ) : (
+                        <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)}>Keep</button>
+                      )}
+                      {originalUrl ? (
+                        <button type="button" disabled={busy} onClick={() => setCropTarget({ img, src: originalUrl })}>Crop</button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+          {cropTarget ? (
+            <CropOverlay
+              src={cropTarget.src}
+              aspectRatio={aspectRatio}
+              onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
+              onCancel={() => setCropTarget(null)}
+            />
+          ) : null}
+        </>
+      ) : null}
+
+      {dropped.length > 0 && !isPlugin ? (
         <>
           <button type="button" className="iv2-dropped-toggle" onClick={() => setShowDropped(!showDropped)}>
             Dropped ({dropped.length})

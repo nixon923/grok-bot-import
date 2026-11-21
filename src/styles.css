@@ -1725,6 +1725,33 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   position: absolute; bottom: 4px; right: 4px; font-size: 10px; padding: 2px 6px; border-radius: 4px;
   border: 0; background: rgba(0,0,0,0.65); color: #fff; cursor: pointer;
 }
+
+/* §2.1 — 1688 crop editor */
+.iv2-crop-grid { display: flex; flex-wrap: wrap; gap: 10px; }
+.iv2-crop-item { width: 160px; border-radius: 8px; background: rgba(255,255,255,0.03); overflow: hidden; }
+.iv2-crop-item.dropped { opacity: 0.55; }
+.iv2-crop-pair { display: flex; gap: 2px; }
+.iv2-crop-orig, .iv2-crop-preview { width: 50%; height: 96px; object-fit: cover; display: block; }
+.iv2-crop-orig.iv2-pipeline-ph, .iv2-crop-preview.iv2-pipeline-ph { background: rgba(255,255,255,0.05); }
+.iv2-crop-actions { display: flex; gap: 4px; padding: 4px; }
+.iv2-crop-actions button {
+  font-size: 10px; padding: 2px 6px; border-radius: 4px;
+  border: 0; background: rgba(255,255,255,0.1); color: var(--ink, #e8e8ec); cursor: pointer;
+}
+.iv2-crop-actions button:hover { background: rgba(255,255,255,0.18); }
+.iv2-crop-overlay { display: flex; flex-direction: column; gap: 8px; }
+.iv2-crop-toolbar { display: flex; gap: 8px; align-items: center; }
+.iv2-crop-lock { font-size: 12px; color: var(--soft); display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.iv2-crop-canvas {
+  position: relative; cursor: crosshair; user-select: none; touch-action: none;
+  border-radius: 8px; overflow: hidden; background: #000;
+}
+.iv2-crop-canvas img { display: block; max-width: 100%; max-height: 480px; pointer-events: none; }
+.iv2-crop-box {
+  position: absolute; border: 2px solid rgba(255,255,255,0.85); background: rgba(255,255,255,0.08);
+  pointer-events: none; border-radius: 2px;
+}
+
 .iv2-shop-info { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .iv2-eye-box {
   padding: 10px 12px; border-radius: 10px; background: rgba(251,191,36,0.08); border: 1px solid rgba(251,191,36,0.22);
