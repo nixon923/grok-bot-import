@@ -1678,6 +1678,139 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   }
   .iv2-panel-body.iv2-panel-shopify { grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.1fr); }
 }
+
+/* Import v2 — Shopify-style review panel */
+.iv2-shop-panel .iv2-panel-body { padding: 16px 18px 24px; }
+.iv2-shop-head { gap: 10px; flex-wrap: wrap; }
+.iv2-shop-head .iv2-pos { flex: 1; text-align: center; min-width: 64px; }
+.iv2-shop-head-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.iv2-head-nav {
+  width: 32px; height: 30px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.05); color: var(--ink); cursor: pointer; font-size: 16px; line-height: 1;
+}
+.iv2-head-nav:disabled { opacity: 0.35; cursor: default; }
+.iv2-head-delete {
+  width: 32px; height: 30px; border-radius: 8px; border: 1px solid transparent;
+  background: rgba(255,255,255,0.04); color: var(--soft); cursor: pointer; font-size: 15px;
+}
+.iv2-head-delete:hover { color: var(--lane-failed); background: rgba(248,113,113,0.08); }
+.iv2-shop-media { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.iv2-shop-hero {
+  width: 100%; aspect-ratio: 4/5; max-height: min(72vh, 640px); object-fit: cover;
+  border-radius: 12px; background: rgba(255,255,255,0.03);
+}
+.iv2-shop-hero.ph { display: flex; align-items: center; justify-content: center; font-size: 56px; color: var(--soft); object-fit: contain; }
+.iv2-shop-thumbs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+.iv2-shop-thumb {
+  flex: 0 0 auto; width: 56px; height: 56px; padding: 0; border-radius: 8px; overflow: hidden;
+  border: 2px solid transparent; background: none; cursor: pointer;
+}
+.iv2-shop-thumb.active { border-color: var(--ink, #e8e8ec); }
+.iv2-shop-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.iv2-media-tools { display: flex; flex-direction: column; gap: 8px; }
+.iv2-shape-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.iv2-shape-pill {
+  font-size: 11px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line);
+  background: transparent; color: var(--soft); cursor: pointer;
+}
+.iv2-shape-pill.active { background: rgba(255,255,255,0.12); color: var(--ink); border-color: rgba(255,255,255,0.2); }
+.iv2-dropped-toggle {
+  align-self: flex-start; background: none; border: 0; color: var(--soft); font-size: 12px; cursor: pointer; padding: 2px 0;
+}
+.iv2-dropped-toggle:hover { color: var(--ink); }
+.iv2-dropped-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.iv2-dropped-thumb { position: relative; width: 72px; }
+.iv2-dropped-thumb img, .iv2-dropped-thumb .iv2-pipeline-ph { width: 72px; height: 90px; border-radius: 8px; object-fit: cover; }
+.iv2-dropped-thumb button {
+  position: absolute; bottom: 4px; right: 4px; font-size: 10px; padding: 2px 6px; border-radius: 4px;
+  border: 0; background: rgba(0,0,0,0.65); color: #fff; cursor: pointer;
+}
+.iv2-shop-info { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.iv2-eye-box {
+  padding: 10px 12px; border-radius: 10px; background: rgba(251,191,36,0.08); border: 1px solid rgba(251,191,36,0.22);
+}
+.iv2-eye-title { margin: 0 0 6px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--lane-check); }
+.iv2-eye-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.iv2-eye-item { font-size: 13px; line-height: 1.35; color: var(--ink); }
+.iv2-eye-item.hard { color: var(--lane-failed); }
+.iv2-eye-doubt { display: flex; flex-direction: column; gap: 6px; }
+.iv2-eye-q { font-size: 13px; }
+.iv2-eye-answers { display: flex; flex-wrap: wrap; gap: 6px; }
+.iv2-eye-btn {
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.06); color: var(--ink); font-size: 12px; cursor: pointer;
+}
+.iv2-shop-brand-row { display: flex; align-items: center; gap: 8px; }
+.iv2-shop-brand {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--soft);
+}
+.iv2-icon-btn {
+  background: none; border: none; color: var(--soft); cursor: pointer; font-size: 14px; padding: 4px 6px; border-radius: 6px;
+}
+.iv2-icon-btn:hover:not(:disabled) { color: var(--ink); background: rgba(255,255,255,0.06); }
+.iv2-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.iv2-shop-title {
+  width: 100%; box-sizing: border-box; font-size: 22px; font-weight: 600; line-height: 1.25;
+  background: transparent; border: none; border-bottom: 1px solid transparent; color: var(--ink);
+  padding: 4px 0; margin: 0;
+}
+.iv2-shop-title:focus { outline: none; border-bottom-color: rgba(255,255,255,0.2); }
+.iv2-shop-price-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.iv2-shop-price { font-size: 20px; font-weight: 600; }
+.iv2-shop-price.muted { color: var(--soft); font-weight: 500; }
+.iv2-shop-compare { font-size: 15px; color: var(--soft); text-decoration: line-through; }
+.iv2-gear-btn { margin-left: auto; }
+.iv2-price-edit { display: flex; gap: 12px; flex-wrap: wrap; padding: 8px 10px; border-radius: 8px; background: rgba(255,255,255,0.04); }
+.iv2-mini-label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--soft); min-width: 100px; }
+.iv2-mini-label input {
+  background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px;
+  color: var(--ink); font-size: 13px; padding: 6px 8px;
+}
+.iv2-cost-card {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px 12px;
+  border-radius: 10px; background: rgba(255,255,255,0.04); border: 1px solid var(--line);
+}
+.iv2-cost-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv2-cost-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--soft); }
+.iv2-cost-v { font-size: 14px; font-weight: 600; }
+.iv2-unit-cost { margin: -6px 0 0; font-size: 12px; }
+.iv2-variant-block { display: flex; flex-direction: column; gap: 10px; }
+.iv2-variant-group { display: flex; flex-direction: column; gap: 6px; }
+.iv2-field-label { font-size: 11px; color: var(--soft); text-transform: uppercase; letter-spacing: 0.05em; }
+.iv2-variant-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.iv2-variant-chip {
+  padding: 8px 14px; border-radius: 99px; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.04); color: var(--ink); font-size: 13px; cursor: pointer;
+}
+.iv2-variant-chip.size { cursor: default; padding: 8px 12px; }
+.iv2-variant-chip.learned { border-color: rgba(99,102,241,0.45); }
+.iv2-chip-input {
+  min-width: 88px; padding: 7px 12px; border-radius: 99px; border: 1px solid var(--accent, #6366f1);
+  background: rgba(255,255,255,0.06); color: var(--ink); font-size: 13px;
+}
+.iv2-seo-field { display: flex; flex-direction: column; gap: 4px; }
+.iv2-seo-input {
+  width: 100%; box-sizing: border-box; font-size: 13px; color: var(--soft);
+  background: transparent; border: none; border-bottom: 1px solid var(--line); padding: 6px 0;
+}
+.iv2-seo-input:focus { outline: none; color: var(--ink); border-bottom-color: rgba(255,255,255,0.25); }
+.iv2-product-desc { font-size: 14px; line-height: 1.55; color: var(--ink); }
+.iv2-product-desc p { margin: 0 0 10px; }
+.iv2-product-desc ul { margin: 8px 0; padding-left: 20px; }
+.iv2-collapsible { border-top: 1px solid var(--line); padding-top: 10px; }
+.iv2-collapsible summary {
+  cursor: pointer; font-size: 13px; font-weight: 500; color: var(--ink); list-style: none; user-select: none;
+}
+.iv2-collapsible summary::-webkit-details-marker { display: none; }
+.iv2-collapsible summary::before { content: '▸ '; color: var(--soft); }
+.iv2-collapsible[open] summary::before { content: '▾ '; }
+.iv2-size-chart-body { margin-top: 10px; font-size: 12px; max-height: 280px; overflow: auto; }
+.iv2-details-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 12px; margin: 10px 0 0; }
+.iv2-details-dl dt { color: var(--soft); }
+.iv2-details-dl dd { margin: 0; }
+.iv2-details-collapse { margin-top: 8px; opacity: 0.85; }
+.iv2-shop-head .iv2-panel-approve { margin-left: 0; }
+
 .iv2-stage-chip { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--soft); margin-left: auto; }
 .iv2-panel-delete { margin-left: 4px; font-size: 12px; }
 .iv2-size-chart-preview { margin: 8px 0; max-height: 200px; overflow: auto; font-size: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }

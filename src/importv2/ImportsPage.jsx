@@ -5,7 +5,6 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { money } from '../format.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 
 const LANES = [
@@ -399,7 +398,7 @@ export function ImportsPage() {
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
 function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, busy, index, total }) {
-  const { title, copy, payload, image, panelImages: initialImages } = display;
+  const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const econ = reviewEconomics(payload, copy);
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -407,12 +406,16 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   const activeImg = panelImages[shot]?.url || image;
   const sizeChartHtml = payload.ai_size_chart_html || copy.size_chart_html || '';
   const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl || '';
+  const compareAt = Number(copy.compare_at || displayCompare || 0);
 
-  // Copy tools state
   const [brandName, setBrandName] = useState(copy.brand_name || '');
   const [shuffling, setShuffling] = useState(false);
   const [retrying, setRetrying] = useState(false);
-  const [regenImg, setRegenImg] = useState(false);
+  const [priceOpen, setPriceOpen] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(copy.title || title || '');
+  const [draftSeo, setDraftSeo] = useState(copy.seo_title || '');
+  const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
+  const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
     description: { ...REGEN_INIT },
@@ -423,11 +426,12 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
     setShot(0);
     setPanelImages(initialImages || buildPanelImages(payload, job.id));
     setBrandName(copy.brand_name || '');
+    setDraftTitle(copy.title || title || '');
+    setDraftSeo(copy.seo_title || '');
+    setDraftPrice(String(copy.price || copy.sale_price || ''));
+    setDraftCompare(compareAt > 0 ? String(compareAt) : '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
-
-    // Load saved versions for each field
-    const fields = ['title', 'description', 'seo_title'];
-    fields.forEach(async (field) => {
+    ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
         const r = await api(`/api/v2/versions/${job.id}/${field}`);
         const vers = (r.versions || []).map((v) => ({ id: v.id, body: v.body, chosen: !!v.chosen }));
@@ -436,74 +440,24 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
         }
       } catch {}
     });
-  }, [job.id]);
+  }, [job.id, initialImages, payload, copy, title, compareAt]);
 
   function getActiveBody(field) {
     const chosen = regen[field]?.versions.find((v) => v.chosen);
     if (chosen) return chosen.body;
     if (field === 'description') return copy.description_html || '';
-    if (field === 'title') return copy.title || '';
-    if (field === 'seo_title') return copy.seo_title || '';
+    if (field === 'title') return draftTitle || copy.title || '';
+    if (field === 'seo_title') return draftSeo || copy.seo_title || '';
     return '';
   }
 
-  function patchRegen(field, patch) {
-    setRegen((s) => ({ ...s, [field]: { ...s[field], ...patch } }));
-  }
+  const salePrice = Number(draftPrice) || econ.price || 0;
 
-  async function doRegen(field) {
-    patchRegen(field, { loading: true });
+  async function persistFields(fields) {
     try {
-      const r = await api(`/api/v2/regen/${job.id}/field`, {
-        method: 'POST',
-        body: { field, hint: regen[field].hint },
-      });
-      patchRegen(field, {
-        loading: false,
-        versions: [{ id: r.version_id, body: r.body, chosen: true },
-          ...regen[field].versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
-      });
+      await api(`/api/v2/items/${job.id}`, { method: 'PATCH', body: fields });
       onRefresh?.();
-    } catch {
-      patchRegen(field, { loading: false });
-    }
-  }
-
-  async function chooseVersion(field, versionId) {
-    try {
-      await api(`/api/v2/regen/${job.id}/choose`, { method: 'POST', body: { version_id: versionId, field } });
-      patchRegen(field, { versions: regen[field].versions.map((v) => ({ ...v, chosen: v.id === versionId })) });
-      onRefresh?.();
-    } catch {}
-  }
-
-  async function expandHook(tone) {
-    patchRegen('description', { loading: true });
-    try {
-      const r = await api(`/api/v2/regen/${job.id}/tone`, { method: 'POST', body: { tone } });
-      await api(`/api/v2/tone-choice/${job.id}`, { method: 'POST', body: { tone } });
-      patchRegen('description', {
-        loading: false,
-        versions: [{ id: r.version_id, body: r.body, chosen: true },
-          ...regen.description.versions.map((v) => ({ ...v, chosen: false }))].slice(0, 5),
-      });
-      onRefresh?.();
-    } catch {
-      patchRegen('description', { loading: false });
-    }
-  }
-
-  async function doRegenImage() {
-    setRegenImg(true);
-    try {
-      const r = await api(`/api/v2/regen/${job.id}/image`, { method: 'POST' });
-      if (r.url) {
-        const newImg = { id: r.token, url: r.url, mock: r.mock };
-        setPanelImages((imgs) => [newImg, ...imgs]);
-        setShot(0);
-      }
-    } catch {}
-    setRegenImg(false);
+    } catch { /* PATCH may be unavailable on desk — keep draft in UI */ }
   }
 
   async function doShuffle() {
@@ -540,46 +494,40 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   }
 
   return (
-    <section className="iv2-panel" aria-label="Product review">
-      <header className="iv2-panel-head">
+    <section className="iv2-panel iv2-shop-panel" aria-label="Product review">
+      <header className="iv2-panel-head iv2-shop-head">
         <button type="button" className="iv2-back" onClick={onClose}>
           <span aria-hidden>‹</span> Back
         </button>
         <span className="iv2-pos">{index + 1} / {total}</span>
-        {onApprove && job.lane !== 'done' && job.lane !== 'pushing' ? (
-          <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Approve → Shopify draft (A)">
-            Approve
-          </button>
-        ) : null}
-        <button type="button" className="ui-btn ghost iv2-panel-delete" onClick={doDelete} title="Delete import">Delete</button>
-        <span className="iv2-stage-chip">{stageLabel(job)}</span>
-        <div className="iv2-nav">
-          <button type="button" onClick={onPrev} disabled={index <= 0}>←</button>
-          <button type="button" onClick={onNext} disabled={index >= total - 1}>→</button>
+        <div className="iv2-shop-head-actions">
+          <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
+          <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
+          <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import" aria-label="Delete">⌫</button>
+          {onApprove && job.lane !== 'done' && job.lane !== 'pushing' ? (
+            <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Approve → Shopify draft">
+              Approve
+            </button>
+          ) : null}
         </div>
       </header>
 
       <div className="iv2-panel-body iv2-panel-shopify">
-        {/* Images */}
-        <div className="iv2-panel-images">
+        <div className="iv2-shop-media">
           {activeImg ? (
-            <img className="iv2-panel-hero" src={activeImg} alt="" />
+            <img className="iv2-shop-hero" src={activeImg} alt="" />
           ) : (
-            <div className="iv2-panel-hero ph">{(title || '?')[0]}</div>
+            <div className="iv2-shop-hero ph">{(getActiveBody('title') || '?')[0]}</div>
           )}
-          <div className="iv2-panel-img-actions">
-            <button type="button" className="iv2-regen-btn" disabled={regenImg} onClick={doRegenImage} title="Regenerate image">
-              {regenImg ? '…' : '↺ Regen image'}
-            </button>
-            {panelImages[shot]?.mock ? <span className="iv2-mock-label">(mock)</span> : null}
-          </div>
-          {panelImages.length > 1 ? (
-            <div className="iv2-panel-strip">
+          {panelImages.length > 0 ? (
+            <div className="iv2-shop-thumbs" role="tablist" aria-label="Product images">
               {panelImages.map((img, i) => (
                 <button
                   key={img.id || i}
                   type="button"
-                  className={`iv2-thumb ${i === shot ? 'active' : ''}`}
+                  role="tab"
+                  aria-selected={i === shot}
+                  className={`iv2-shop-thumb ${i === shot ? 'active' : ''}`}
                   onClick={() => setShot(i)}
                 >
                   <img src={img.url || ''} alt="" loading="lazy" />
@@ -587,214 +535,122 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
               ))}
             </div>
           ) : null}
-          {/* Pipeline image review: kept + dropped strips */}
-          <PipelineImageStrips jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} onReprocess={() => doRetry()} />
+          <MediaShapeAndDropped jobId={job.id} pipeline={payload.image_pipeline} onRefresh={onRefresh} />
         </div>
 
-        {/* Details */}
-        <div className="iv2-panel-details">
-          <h2>{getActiveBody('title') || title}</h2>
-          <dl className="iv2-dl">
-            <div><dt>Store</dt><dd>{job.store_slug}</dd></div>
-            <div><dt>Lane</dt><dd><span style={flagDot(job.lane)} />{job.lane}</dd></div>
-            <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
-            {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
-            {econ.cogsUsd != null ? <div><dt>COGS</dt><dd>${econ.cogsUsd.toFixed(2)}{econ.cogsPct != null ? ` (${econ.cogsPct}%)` : ''}</dd></div> : null}
-            {econ.price > 0 ? <div><dt>Price</dt><dd>${econ.price.toFixed(2)}</dd></div> : null}
-            {econ.beroas != null ? <div><dt>BEROAS</dt><dd>{econ.beroas}</dd></div> : null}
-            {econ.weightG ? <div><dt>Weight</dt><dd>{econ.weightG}g</dd></div> : null}
-          </dl>
-          {sizeChartHtml ? (
-            <div className="iv2-size-chart-preview">
-              <p className="iv2-copy-label">Size chart</p>
-              <div dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
-            </div>
-          ) : sizeChartImg ? (
-            <div className="iv2-size-chart-preview">
-              <p className="iv2-copy-label">Size chart image</p>
-              <img src={sizeChartImg} alt="Size chart" className="iv2-size-chart-img" loading="lazy" />
-              <button type="button" className="ui-btn ghost" onClick={doRetry}>Retry extraction</button>
-            </div>
-          ) : null}
-          <ColourRenames job={job} payload={payload} onRefresh={onRefresh} />
+        <div className="iv2-shop-info">
+          <NeedsYourEye jobId={job.id} flags={flags} onRefresh={onRefresh} />
 
-          {/* Copy tools */}
-          <div className="iv2-copy-tools">
-            {/* Brand + Shuffle */}
-            <div className="iv2-brand-row">
-              <span className="iv2-copy-label">Brand</span>
-              <strong className="iv2-brand-name">{brandName}</strong>
-              <button type="button" className="iv2-regen-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand">
-                {shuffling ? '…' : '↺'}
-              </button>
-            </div>
-
-            {/* Title */}
-            <RegenField
-              label="Title"
-              value={getActiveBody('title')}
-              state={regen.title}
-              onRegen={() => doRegen('title')}
-              onHint={(h) => patchRegen('title', { hint: h })}
-              onToggleHint={() => patchRegen('title', { showHint: !regen.title.showHint })}
-              onChoose={(id) => chooseVersion('title', id)}
-            />
-
-            {/* Description + hook expand */}
-            <RegenField
-              label="Description"
-              value={getActiveBody('description')}
-              isHtml
-              state={regen.description}
-              onRegen={() => doRegen('description')}
-              onHint={(h) => patchRegen('description', { hint: h })}
-              onToggleHint={() => patchRegen('description', { showHint: !regen.description.showHint })}
-              onChoose={(id) => chooseVersion('description', id)}
-            />
-            {copy.hooks?.length ? (
-              <div className="iv2-hook-row">
-                <span className="iv2-copy-label">Expand</span>
-                {copy.hooks.map((h) => (
-                  <button key={h.tone} type="button" className="iv2-hook-btn"
-                    disabled={regen.description.loading}
-                    onClick={() => expandHook(h.tone)}>
-                    {h.tone}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            {/* SEO Title */}
-            <RegenField
-              label="SEO Title"
-              value={getActiveBody('seo_title')}
-              state={regen.seo_title}
-              onRegen={() => doRegen('seo_title')}
-              onHint={(h) => patchRegen('seo_title', { hint: h })}
-              onToggleHint={() => patchRegen('seo_title', { showHint: !regen.seo_title.showHint })}
-              onChoose={(id) => chooseVersion('seo_title', id)}
-            />
-
-            {/* Retry on failed / Re-run on doubt */}
-            {(job.lane === 'failed' || job.lane === 'doubt') ? (
-              <div className="iv2-retry-row">
-                {job.shopify_push_error ? (
-                  <p className="iv2-push-error">{job.shopify_push_error}</p>
-                ) : null}
-                <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
-                  {retrying ? 'Re-running…' : job.lane === 'failed' ? 'Retry → Shopify' : 'Re-run pipeline'}
-                </button>
-              </div>
-            ) : null}
+          <div className="iv2-shop-brand-row">
+            <span className="iv2-shop-brand">{brandName || 'Brand'}</span>
+            <button type="button" className="iv2-icon-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand" aria-label="Shuffle brand">↺</button>
           </div>
 
-          {/* Inline doubts + flags */}
-          <PanelDoubts jobId={job.id} onResolved={() => {
-            onRefresh?.();
-          }} />
-          {flags.length ? (
-            <div className="iv2-flags">
-              {flags.map((f, i) => (
-                <p key={i} className={`iv2-flag ${f.type}`}>
-                  <span style={flagDot(f.type === 'hard' ? 'failed' : 'check')} />
-                  {f.message || f.code}
-                </p>
-              ))}
+          <input
+            className="iv2-shop-title"
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onBlur={() => { if (draftTitle !== (copy.title || '')) persistFields({ title: draftTitle }); }}
+            aria-label="Product title"
+          />
+
+          <div className="iv2-shop-price-row">
+            {salePrice > 0 ? <span className="iv2-shop-price">${salePrice.toFixed(2)}</span> : <span className="iv2-shop-price muted">—</span>}
+            {Number(draftCompare) > salePrice ? (
+              <span className="iv2-shop-compare">${Number(draftCompare).toFixed(2)}</span>
+            ) : null}
+            <button type="button" className="iv2-icon-btn iv2-gear-btn" onClick={() => setPriceOpen((o) => !o)} title="Edit price" aria-label="Edit price">⚙</button>
+          </div>
+          {priceOpen ? (
+            <div className="iv2-price-edit">
+              <label className="iv2-mini-label">Sale
+                <input type="text" inputMode="decimal" value={draftPrice} onChange={(e) => setDraftPrice(e.target.value)} />
+              </label>
+              <label className="iv2-mini-label">Compare at
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={draftCompare}
+                  onChange={(e) => setDraftCompare(e.target.value)}
+                  onBlur={() => persistFields({ price: draftPrice, compare_at: draftCompare })}
+                />
+              </label>
             </div>
           ) : null}
+
+          <div className="iv2-cost-card">
+            <div className="iv2-cost-stat">
+              <span className="iv2-cost-k">COGS %</span>
+              <span className="iv2-cost-v">{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+            </div>
+            <div className="iv2-cost-stat">
+              <span className="iv2-cost-k">Weight</span>
+              <span className="iv2-cost-v">{econ.weightG ? `${econ.weightG}g` : '—'}</span>
+            </div>
+            <div className="iv2-cost-stat">
+              <span className="iv2-cost-k">BEROAS</span>
+              <span className="iv2-cost-v">{econ.beroas ?? '—'}</span>
+            </div>
+          </div>
+          {econ.cogsUsd != null ? <p className="iv2-unit-cost subtle">Unit cost ${econ.cogsUsd.toFixed(2)}</p> : null}
+
+          <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
+
+          <label className="iv2-seo-field">
+            <span className="iv2-field-label">SEO title</span>
+            <input
+              className="iv2-seo-input"
+              value={draftSeo}
+              onChange={(e) => setDraftSeo(e.target.value)}
+              onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
+            />
+          </label>
+
+          <article
+            className="iv2-product-desc"
+            dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
+          />
+
+          {(sizeChartHtml || sizeChartImg) ? (
+            <details className="iv2-collapsible">
+              <summary>Size chart</summary>
+              {sizeChartHtml ? (
+                <div className="iv2-size-chart-body" dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
+              ) : (
+                <div className="iv2-size-chart-body">
+                  <img src={sizeChartImg} alt="Size chart" className="iv2-size-chart-img" loading="lazy" />
+                </div>
+              )}
+            </details>
+          ) : null}
+
+          {(job.lane === 'failed' || job.lane === 'doubt') ? (
+            <div className="iv2-retry-row">
+              {job.shopify_push_error ? <p className="iv2-push-error">{job.shopify_push_error}</p> : null}
+              <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
+                {retrying ? 'Re-running…' : job.lane === 'failed' ? 'Retry → Shopify' : 'Re-run pipeline'}
+              </button>
+            </div>
+          ) : null}
+
+          <details className="iv2-collapsible iv2-details-collapse">
+            <summary>Details</summary>
+            <dl className="iv2-details-dl">
+              <div><dt>Store</dt><dd>{job.store_slug}</dd></div>
+              <div><dt>Lane</dt><dd>{job.lane}</dd></div>
+              <div><dt>Stage</dt><dd>{stageLabel(job)}</dd></div>
+              <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
+              {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
+              {payload.image_pipeline?.shape ? <div><dt>Photo shape</dt><dd>{payload.image_pipeline.shape}</dd></div> : null}
+            </dl>
+          </details>
         </div>
       </div>
     </section>
   );
 }
 
-function ColourRenames({ job, payload, onRefresh }) {
-  const colours = payload._cleanedColours || [];
-  const chips = payload.learned_chips || [];
-  const [drafts, setDrafts] = useState(colours);
-  useEffect(() => { setDrafts(colours); }, [job.id, colours.join('|')]);
-  if (!colours.length) return null;
-
-  async function commit(index, raw) {
-    const before = colours[index];
-    const after = String(raw ?? drafts[index] ?? '').trim();
-    if (!before || !after || before === after) return;
-    try {
-      await api(`/api/v2/jobs/${job.id}/images`, {
-        method: 'POST',
-        body: { action: 'rename_variant', before, after },
-      });
-      onRefresh?.();
-    } catch { /* keep the draft */ }
-  }
-
-  return (
-    <div className="iv2-colours">
-      <span className="iv2-copy-label">Colours</span>
-      {colours.map((name, i) => {
-        const learned = chips.some((c) => c.kind === 'variant_rename' && (c.to === name || c.from === name));
-        return (
-          <label key={`${name}-${i}`} className="iv2-colour-row">
-            <input
-              value={drafts[i] ?? name}
-              onChange={(e) => setDrafts((rows) => rows.map((row, j) => (j === i ? e.target.value : row)))}
-              onBlur={(e) => commit(i, e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-            />
-            {learned ? <span className="iv2-learned-chip">learned</span> : null}
-          </label>
-        );
-      })}
-    </div>
-  );
-}
-
-function RegenField({ label, value, isHtml, state, onRegen, onHint, onToggleHint, onChoose }) {
-  return (
-    <div className="iv2-copy-field">
-      <div className="iv2-copy-field-head">
-        <span className="iv2-copy-label">{label}</span>
-        <button type="button" className="iv2-regen-btn" disabled={state.loading} onClick={onRegen}>
-          {state.loading ? '…' : '↺'}
-        </button>
-        <button type="button" className="iv2-hint-toggle" onClick={onToggleHint}>hint</button>
-      </div>
-      {state.showHint ? (
-        <input
-          type="text"
-          className="iv2-hint-input"
-          placeholder="Optional hint…"
-          value={state.hint}
-          onChange={(e) => onHint(e.target.value)}
-        />
-      ) : null}
-      <div className="iv2-copy-value">
-        {isHtml
-          ? <div dangerouslySetInnerHTML={{ __html: value }} />
-          : <span>{value}</span>}
-      </div>
-      {state.versions.length > 0 ? (
-        <div className="iv2-versions">
-          {state.versions.map((v, i) => (
-            <button
-              key={v.id}
-              type="button"
-              className={`iv2-version-btn ${v.chosen ? 'chosen' : ''}`}
-              onClick={() => onChoose(v.id)}
-            >
-              v{i + 1}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Inline doubt chips — shown in the product panel instead of a separate stack.
- */
-function PanelDoubts({ jobId, onResolved }) {
+function NeedsYourEye({ jobId, flags, onRefresh }) {
   const [doubts, setDoubts] = useState([]);
   const [busy, setBusy] = useState(false);
 
@@ -804,209 +660,182 @@ function PanelDoubts({ jobId, onResolved }) {
     }).catch(() => {});
   }, [jobId]);
 
-  if (!doubts.length) return null;
+  const checkItems = flags
+    .filter((f) => f.message || f.code)
+    .slice(0, 6)
+    .map((f) => ({ id: `flag-${f.code}`, text: f.message || f.code, kind: f.type }));
+
+  if (!checkItems.length && !doubts.length) return null;
 
   async function answer(doubt, text) {
     setBusy(true);
     try {
-      await api(`/api/v2/doubts/${doubt.id}/answer`, {
-        method: 'POST', body: { answer: text, remember: true },
-      });
+      await api(`/api/v2/doubts/${doubt.id}/answer`, { method: 'POST', body: { answer: text, remember: true } });
       setDoubts((d) => d.filter((dd) => dd.id !== doubt.id));
-      onResolved?.();
+      onRefresh?.();
     } catch {}
     setBusy(false);
   }
 
   return (
-    <div className="iv2-panel-doubts">
-      {doubts.map((d) => {
-        const options = (() => { try { return JSON.parse(d.options_json || '[]'); } catch { return []; } })();
-        return (
-          <div key={d.id} className="iv2-panel-doubt-row">
-            <span className="iv2-panel-doubt-q">{d.question}</span>
-            <span className="iv2-panel-doubt-opts">
-              {options.map((opt) => (
-                <button key={opt} type="button" className="iv2-panel-doubt-btn" disabled={busy}
-                  onClick={() => answer(d, opt)}>{opt}</button>
-              ))}
-            </span>
-          </div>
-        );
-      })}
+    <div className="iv2-eye-box">
+      <p className="iv2-eye-title">Needs your eye</p>
+      <ul className="iv2-eye-list">
+        {checkItems.map((item) => (
+          <li key={item.id} className={`iv2-eye-item ${item.kind || 'soft'}`}>{item.text}</li>
+        ))}
+        {doubts.map((d) => {
+          const options = (() => { try { return JSON.parse(d.options_json || '[]'); } catch { return []; } })();
+          return (
+            <li key={d.id} className="iv2-eye-doubt">
+              <span className="iv2-eye-q">{d.question}</span>
+              {options.length ? (
+                <span className="iv2-eye-answers">
+                  {options.map((opt) => (
+                    <button key={opt} type="button" className="iv2-eye-btn" disabled={busy} onClick={() => answer(d, opt)}>{opt}</button>
+                  ))}
+                </span>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
 
-/**
- * Doubts stack — one question at a time with big tap answers (legacy, kept for reference).
- */
-function DoubtStack({ store, onAnswered }) {
-  const [doubts, setDoubts] = useState([]);
-  const [busy, setBusy] = useState(false);
-  const [remember, setRemember] = useState(true);
-  const [typed, setTyped] = useState('');
+function VariantChips({ job, payload, onRefresh }) {
+  const colours = payload._cleanedColours || [];
+  const chips = payload.learned_chips || [];
+  const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const sizes = sizeOpt ? (sizeOpt.values || []).map((v) => v.name || v.value).filter(Boolean) : [];
+  const [colourDrafts, setColourDrafts] = useState(colours);
+  const [editingColour, setEditingColour] = useState(-1);
 
-  useEffect(() => {
-    const params = store ? `?store=${store}` : '';
-    api(`/api/v2/doubts${params}`).then((b) => setDoubts(b.doubts || [])).catch(() => {});
-  }, [store]);
+  useEffect(() => { setColourDrafts(colours); }, [job.id, colours.join('|')]);
 
-  const current = doubts[0];
-  if (!current) return <div className="iv2-doubts-empty"><p className="empty subtle">No open doubts.</p></div>;
-
-  const options = (() => { try { return JSON.parse(current.options_json || '[]'); } catch { return []; } })();
-
-  async function answer(text) {
-    setBusy(true);
+  async function commitColour(index) {
+    const before = colours[index];
+    const after = String(colourDrafts[index] ?? '').trim();
+    setEditingColour(-1);
+    if (!before || !after || before === after) return;
     try {
-      await api(`/api/v2/doubts/${current.id}/answer`, {
-        method: 'POST',
-        body: { answer: text, remember },
-      });
-      setDoubts((d) => d.slice(1));
-      setTyped('');
-      onAnswered?.();
+      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'rename_variant', before, after } });
+      onRefresh?.();
     } catch {}
-    setBusy(false);
   }
 
+  if (!colours.length && !sizes.length) return null;
+
   return (
-    <div className="iv2-doubt-stack">
-      <div className="iv2-doubt-card">
-        {current.product_image ? (
-          <img className="iv2-doubt-img" src={current.product_image} alt="" />
-        ) : null}
-        {current.product_title ? (
-          <p className="iv2-doubt-title">{current.product_title}</p>
-        ) : null}
-        <p className="iv2-doubt-store">{current.store_slug}</p>
-        <h3 className="iv2-doubt-q">{current.question}</h3>
-        <div className="iv2-doubt-options">
-          {options.map((opt) => (
-            <button key={opt} type="button" className="iv2-doubt-btn" disabled={busy} onClick={() => answer(opt)}>
-              {opt}
-            </button>
-          ))}
+    <div className="iv2-variant-block">
+      {colours.length ? (
+        <div className="iv2-variant-group">
+          <span className="iv2-field-label">Colour</span>
+          <div className="iv2-variant-chips">
+            {colours.map((name, i) => {
+              const learned = chips.some((c) => c.kind === 'variant_rename' && (c.to === name || c.from === name));
+              if (editingColour === i) {
+                return (
+                  <input
+                    key={`${name}-edit`}
+                    className="iv2-chip-input"
+                    autoFocus
+                    value={colourDrafts[i] ?? name}
+                    onChange={(e) => setColourDrafts((rows) => rows.map((row, j) => (j === i ? e.target.value : row)))}
+                    onBlur={() => commitColour(i)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                  />
+                );
+              }
+              return (
+                <button
+                  key={`${name}-${i}`}
+                  type="button"
+                  className={`iv2-variant-chip ${learned ? 'learned' : ''}`}
+                  onClick={() => setEditingColour(i)}
+                >
+                  {colourDrafts[i] ?? name}
+                </button>
+              );
+            })}
+          </div>
         </div>
-        <form
-          className="iv2-doubt-answer"
-          onSubmit={(e) => { e.preventDefault(); if (typed.trim()) answer(typed.trim()); }}
-        >
-          <input
-            className="iv2-doubt-input"
-            value={typed}
-            onChange={(e) => setTyped(e.target.value)}
-            placeholder="Or type your answer"
-            disabled={busy}
-          />
-          <button type="submit" className="iv2-doubt-send" disabled={busy || !typed.trim()}>Send</button>
-        </form>
-        <label className="iv2-doubt-remember">
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          Remember this answer
-        </label>
-        <p className="iv2-doubt-remain">{doubts.length} remaining</p>
-      </div>
+      ) : null}
+      {sizes.length ? (
+        <div className="iv2-variant-group">
+          <span className="iv2-field-label">Size</span>
+          <div className="iv2-variant-chips">
+            {sizes.map((s) => (
+              <span key={s} className="iv2-variant-chip size">{s}</span>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
-// ── Pipeline image strips (kept / dropped) ────────────────────────────────
-
-const REASON_LABELS = {
-  chinese_text: 'Chinese text', other_text_or_logo: 'Text/Logo', other_brand_logo: 'Brand logo',
-  low_quality: 'Low quality', text_graphic: 'Text graphic', collage: 'Collage', packaging: 'Packaging',
-  other: 'Other type', too_small: 'Too small', fetch_failed: 'Failed to fetch',
-  manual_drop: 'Dropped', exact_dupe_of: 'Duplicate', cant_frame: "Can't frame", low_res_after_crop: 'Low res', crop_failed: 'Crop failed',
-};
-
-function PipelineImageStrips({ jobId, pipeline, onRefresh, onReprocess }) {
+function MediaShapeAndDropped({ jobId, pipeline, onRefresh }) {
   const [showDropped, setShowDropped] = useState(false);
   const [busy, setBusy] = useState(false);
-  if (!pipeline || !pipeline.gallery?.length) return null;
+  if (!pipeline) return null;
 
-  const gallery = pipeline.gallery || [];
   const dropped = pipeline.dropped || [];
-
-  async function imageAction(action, imageId) {
-    setBusy(true);
-    try {
-      await api(`/api/v2/jobs/${jobId}/images`, {
-        method: 'POST', body: { action, imageId },
-      });
-      onRefresh?.();
-    } catch { /* ignore */ }
-    setBusy(false);
-  }
+  const currentShape = pipeline.shape || '4:5';
+  const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
 
   async function switchShape(shape) {
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, {
-        method: 'POST', body: { action: 'shape', shape },
-      });
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'shape', shape } });
       onRefresh?.();
-    } catch { /* ignore */ }
+    } catch {}
     setBusy(false);
   }
 
-  const currentShape = pipeline.shape || '4:5';
-  const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
+  async function imageAction(action, imageId) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action, imageId } });
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
 
   return (
-    <div className="iv2-pipeline-strips">
-      <div className="iv2-strip-header">
-        Kept ({gallery.length})
-        <span className="iv2-shape-picker" style={{ marginLeft: 12 }}>
-          {SHAPES.map((s) => (
-            <button key={s} type="button" disabled={busy}
-              className={`iv2-shape-btn ${s === currentShape ? 'active' : ''}`}
-              onClick={() => switchShape(s)} title={`${s} shape`}>
-              {s}
-            </button>
-          ))}
-          {pipeline.shape_reason && <span className="iv2-shape-reason" title={pipeline.shape_reason}>ℹ</span>}
-        </span>
-      </div>
-      <div className="iv2-pipeline-kept">
-        {gallery.map((img, i) => (
-          <div key={img.id} className="iv2-pipeline-thumb">
-            {pipelineImgUrl(img, jobId) ? <img src={pipelineImgUrl(img, jobId)} alt={img.alt || ''} loading="lazy" />
-              : img.url ? <img src={img.url} alt={img.alt || ''} loading="lazy" referrerPolicy="no-referrer" />
-              : <div className="iv2-pipeline-ph" />}
-            <div className="iv2-pipeline-meta">
-              {i === 0 && <span className="iv2-hero-star" title="Hero">★</span>}
-              <span className="iv2-type-chip">{img.type}</span>
-              {img.view && img.view !== 'na' && <span className="iv2-view-chip">{img.view}</span>}
-            </div>
-            <div className="iv2-pipeline-actions">
-              {i > 0 && <button type="button" disabled={busy} onClick={() => imageAction('hero', img.id)} title="Make hero">★</button>}
-              <button type="button" disabled={busy} onClick={() => imageAction('drop', img.id)} title="Drop">✕</button>
-            </div>
-          </div>
+    <div className="iv2-media-tools">
+      <div className="iv2-shape-row">
+        {SHAPES.map((s) => (
+          <button
+            key={s}
+            type="button"
+            disabled={busy}
+            className={`iv2-shape-pill ${s === currentShape ? 'active' : ''}`}
+            onClick={() => switchShape(s)}
+          >
+            {s}
+          </button>
         ))}
       </div>
-      {dropped.length > 0 && (
+      {dropped.length > 0 ? (
         <>
-          <button type="button" className="iv2-strip-toggle" onClick={() => setShowDropped(!showDropped)}>
-            {showDropped ? '▾' : '▸'} Dropped ({dropped.length})
+          <button type="button" className="iv2-dropped-toggle" onClick={() => setShowDropped(!showDropped)}>
+            Dropped ({dropped.length})
           </button>
-          {showDropped && (
-            <div className="iv2-pipeline-dropped">
+          {showDropped ? (
+            <div className="iv2-dropped-grid">
               {dropped.map((img) => (
-                <div key={img.id} className="iv2-pipeline-thumb dropped">
+                <div key={img.id} className="iv2-dropped-thumb">
                   {pipelineImgUrl(img, jobId) ? <img src={pipelineImgUrl(img, jobId)} alt="" loading="lazy" />
-                    : img.url ? <img src={img.url} alt="" loading="lazy" referrerPolicy="no-referrer" />
                     : <div className="iv2-pipeline-ph" />}
-                  {(() => { const r = img.reason || img.drop_reason || ''; const k = String(r).split(':')[0]; return <span className="iv2-reason-chip" title={r}>{REASON_LABELS[k] || k || 'Dropped'}</span>; })()}
-                  <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)} title="Keep">+</button>
+                  <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)}>Keep</button>
                 </div>
               ))}
             </div>
-          )}
+          ) : null}
         </>
-      )}
+      ) : null}
     </div>
   );
 }
