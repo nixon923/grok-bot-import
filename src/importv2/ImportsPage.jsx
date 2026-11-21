@@ -392,6 +392,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
   const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
   const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
   const [draftCostCny, setDraftCostCny] = useState(String(payload.cost_cny || ''));
+  const [draftWeightG, setDraftWeightG] = useState(String(econ.weightG || ''));
   const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
@@ -422,6 +423,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
     setDraftPrice(String(copy.price || copy.sale_price || ''));
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
     setDraftCostCny(String(copy.cost_cny || payload.cost_cny || payload.unitPriceRMB || ''));
+    setDraftWeightG(String(econ.weightG || ''));
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
@@ -571,6 +573,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
               className="iv2-shop-hero"
               src={activeImg}
               alt=""
+              style={{ aspectRatio: (() => { const p = (payload.image_pipeline?.shape || '1:1').split(':').map(Number); return `${p[0] || 1}/${p[1] || 1}`; })() }}
               onDoubleClick={() => {
                 if (job.source === 'plugin') {
                   const galleryImg = (payload.image_pipeline?.gallery || []).find(
@@ -651,6 +654,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
             ) : null}
             <button type="button" className="iv2-icon-btn iv2-gear-btn" onClick={() => setPriceOpen((o) => !o)} title="Edit price" aria-label="Edit price">⚙</button>
           </div>
+          <CompareTierPill tier={copy.compare_tier || 'none'} onTier={(t) => persistFields({ compare_tier: t })} />
           {priceOpen ? (
             <div className="iv2-price-edit">
               <label className="iv2-mini-label">Sale
@@ -674,38 +678,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onA
             </div>
           ) : null}
 
-          {(job.source === 'spy' || copy.needs_cost || payload.needs_cost) && econ.cogsUsd == null ? (
-            <label className="iv2-cogs-in">
-              <span className="iv2-field-label">Supplier COGS (CNY)</span>
-              <input
-                type="text"
-                inputMode="decimal"
-                placeholder="From AliPrice / 1688"
-                value={draftCostCny}
-                onChange={(e) => setDraftCostCny(e.target.value)}
-                onBlur={() => {
-                  const n = Number(draftCostCny);
-                  if (Number.isFinite(n) && n > 0) persistFields({ cost_cny: n });
-                }}
-              />
-            </label>
-          ) : null}
-
-          <div className="iv2-cost-card">
-            <div className="iv2-cost-stat">
-              <span className="iv2-cost-k">COGS</span>
-              <span className="iv2-cost-v">{econ.cogsUsd != null ? `$${econ.cogsUsd.toFixed(2)}` : '—'}</span>
-              {econ.cogsPct != null ? <span className="iv2-cost-sub">{econ.cogsPct}%</span> : null}
-            </div>
-            <div className="iv2-cost-stat">
-              <span className="iv2-cost-k">Weight</span>
-              <span className="iv2-cost-v">{econ.weightG ? `${econ.weightG}g` : '—'}</span>
-            </div>
-            <div className="iv2-cost-stat">
-              <span className="iv2-cost-k">BEROAS</span>
-              <span className="iv2-cost-v">{econ.beroas ?? '—'}</span>
-            </div>
-          </div>
+          <CostCalculator
+            econ={econ}
+            draftCostCny={draftCostCny}
+            setDraftCostCny={setDraftCostCny}
+            draftWeightG={draftWeightG}
+            setDraftWeightG={setDraftWeightG}
+            persistFields={persistFields}
+            showCostInput={!!(job.source === 'spy' || copy.needs_cost || payload.needs_cost) || econ.costCny > 0}
+          />
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
@@ -780,6 +761,105 @@ function plainText(html) {
   return String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, persistFields, showCostInput }) {
+  const bd = econ.breakdown;
+  const hasCost = econ.costCny > 0;
+
+  function commitCost() {
+    const n = Number(draftCostCny);
+    if (Number.isFinite(n) && n > 0) persistFields({ cost_cny: n });
+  }
+  function commitWeight() {
+    const n = Number(draftWeightG);
+    if (Number.isFinite(n) && n > 0) persistFields({ weight_g: n });
+  }
+
+  return (
+    <div className="iv2-calc">
+      <div className="iv2-calc-inputs">
+        <label className="iv2-calc-field">
+          <span className="iv2-calc-k">Cost ¥</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="CNY"
+            value={draftCostCny}
+            onChange={(e) => setDraftCostCny(e.target.value)}
+            onBlur={commitCost}
+            onKeyDown={(e) => e.key === 'Enter' && commitCost()}
+          />
+        </label>
+        <label className="iv2-calc-field">
+          <span className="iv2-calc-k">Weight</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            placeholder="g"
+            value={draftWeightG}
+            onChange={(e) => setDraftWeightG(e.target.value)}
+            onBlur={commitWeight}
+            onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+          />
+          <span className="iv2-calc-unit">g</span>
+        </label>
+      </div>
+      {bd ? (
+        <div className="iv2-calc-breakdown">
+          <div className="iv2-calc-line"><span>Product</span><span>¥{bd.productCny.toFixed(2)}</span></div>
+          {bd.domesticCny > 0 ? <div className="iv2-calc-line"><span>Domestic</span><span>¥{bd.domesticCny.toFixed(2)}</span></div> : null}
+          <div className="iv2-calc-line"><span>Freight</span><span>¥{bd.freightCny.toFixed(2)}</span></div>
+          <div className="iv2-calc-line"><span>Platform</span><span>¥{bd.platformCny.toFixed(2)}</span></div>
+          <div className="iv2-calc-line total"><span>Landed</span><span>${econ.landedUsd?.toFixed(2) ?? '—'}</span></div>
+        </div>
+      ) : null}
+      <div className="iv2-calc-results">
+        <div className="iv2-calc-stat">
+          <span className="iv2-calc-k">Sale</span>
+          <span className="iv2-calc-v">{econ.price > 0 ? `$${econ.price.toFixed(2)}` : '—'}</span>
+        </div>
+        <div className="iv2-calc-stat">
+          <span className="iv2-calc-k">COGS%</span>
+          <span className="iv2-calc-v">{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+        </div>
+        <div className="iv2-calc-stat">
+          <span className="iv2-calc-k">Margin</span>
+          <span className="iv2-calc-v">{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
+        </div>
+        <div className="iv2-calc-stat">
+          <span className="iv2-calc-k">BEROAS</span>
+          <span className="iv2-calc-v">{econ.beroas ?? '—'}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const TIERS = [
+  { key: 'deep', label: '50%' },
+  { key: 'mid', label: '30%' },
+  { key: 'light', label: '10%' },
+  { key: 'none', label: 'None' },
+];
+
+function CompareTierPill({ tier, onTier }) {
+  const active = tier || 'none';
+  return (
+    <div className="iv2-tier-pill" role="radiogroup" aria-label="Compare-at tier">
+      {TIERS.map((t) => (
+        <button
+          key={t.key}
+          type="button"
+          className={`iv2-tier-seg${active === t.key ? ' active' : ''}`}
+          onClick={() => onTier(t.key)}
+          aria-pressed={active === t.key}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function CopyCompare({ field, current, options, versions, loading, onPick, onRegen }) {
   const [open, setOpen] = useState(false);
   const items = [];
@@ -797,11 +877,13 @@ function CopyCompare({ field, current, options, versions, loading, onPick, onReg
     <div className="iv2-copy-compare">
       <button
         type="button"
-        className="iv2-copy-toggle"
+        className="iv2-icon-btn iv2-compare-icon"
         onClick={() => setOpen((o) => !o)}
         disabled={!items.length}
+        title={items.length ? `${items.length} alternatives` : 'No alternatives'}
+        aria-label={`Compare ${field.replace('_', ' ')}`}
       >
-        Compare{items.length ? ` (${items.length})` : ''}
+        {items.length ? `⇅${items.length}` : '⇅'}
       </button>
       <button
         type="button"
@@ -1192,6 +1274,7 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
 
 function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImages, shot, setShot }) {
   const [showDropped, setShowDropped] = useState(false);
+  const [showTray, setShowTray] = useState(false);
   const [cropTarget, setCropTarget] = useState(null); // { img, src }
   const [busy, setBusy] = useState(false);
   const [dragIdx, setDragIdx] = useState(-1);
@@ -1205,18 +1288,29 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
 
   const gallery = pipeline?.gallery || [];
   const dropped = pipeline?.dropped || [];
+  const supplierTray = pipeline?.supplier_tray || [];
   const currentShape = pipeline?.shape || '1:1';
   const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
   const isPlugin = jobSource === 'plugin';
 
-  // Parse aspect ratio for crop lock
+  // Parse aspect ratio for crop lock and thumbnail styling
   const aspectParts = currentShape.split(':').map(Number);
   const aspectRatio = aspectParts.length === 2 ? aspectParts[0] / aspectParts[1] : 1;
+  const tileAspect = `${aspectParts[0] || 1}/${aspectParts[1] || 1}`;
 
-  async function switchShape(shape) {
+  async function setShape(shape) {
     setBusy(true);
     try {
       await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'shape', shape } });
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
+
+  async function recropAll() {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'recrop_all', shape: currentShape } });
       onRefresh?.();
     } catch {}
     setBusy(false);
@@ -1226,6 +1320,15 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     setBusy(true);
     try {
       await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action, imageId } });
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
+
+  async function addFromTray(imageId) {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId } });
       onRefresh?.();
     } catch {}
     setBusy(false);
@@ -1253,7 +1356,6 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     if (fromIdx >= next.length || toIdx >= next.length) return;
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
-    // Visual order includes generated shots; persist only pipeline gallery ids.
     const ids = next.map(galleryIdForPanel).filter(Boolean);
     if (!ids.length) return;
     setBusy(true);
@@ -1288,17 +1390,22 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Drag handlers for reorder
+  // Drag handlers for smooth reorder
   function onDragStart(e, idx) {
     setDragIdx(idx);
     e.dataTransfer.effectAllowed = 'move';
+    if (e.target) e.target.style.opacity = '0.4';
   }
   function onDragOver(e, idx) {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     setDragOverIdx(idx);
   }
-  function onDragEnd() { setDragIdx(-1); setDragOverIdx(-1); }
+  function onDragEnd(e) {
+    if (e.target) e.target.style.opacity = '';
+    setDragIdx(-1);
+    setDragOverIdx(-1);
+  }
   function onDrop(e, toIdx) {
     e.preventDefault();
     if (dragIdx >= 0 && dragIdx !== toIdx) reorderImages(dragIdx, toIdx);
@@ -1308,9 +1415,9 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
 
   return (
     <div className="iv2-media-tools">
-      {/* Gallery grid — single images, no before/after */}
+      {/* Gallery grid — thumbnails follow selected ratio */}
       {panelImages && panelImages.length > 0 ? (
-        <div className="iv2-gallery-grid">
+        <div className="iv2-gallery-grid" style={{ '--tile-aspect': tileAspect }}>
           {panelImages.map((img, i) => {
             const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
             const originalUrl = galleryImg?.url || img.url || '';
@@ -1318,7 +1425,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
             return (
               <div
                 key={img.id || img.url || i}
-                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${dragOverIdx === i ? ' drag-over' : ''}`}
+                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${dragOverIdx === i ? ' drag-over' : ''}${dragIdx === i ? ' dragging' : ''}`}
                 draggable
                 onDragStart={(e) => onDragStart(e, i)}
                 onDragOver={(e) => onDragOver(e, i)}
@@ -1337,17 +1444,6 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                   >
                     ✕
                   </button>
-                  {i > 0 && isFocused ? (
-                    <button
-                      type="button"
-                      className="iv2-gallery-hero-btn"
-                      title="Set as hero"
-                      disabled={busy}
-                      onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('hero', galleryImg.id); }}
-                    >
-                      ★
-                    </button>
-                  ) : null}
                 </div>
                 {isPlugin && originalUrl && isFocused ? (
                   <button
@@ -1373,7 +1469,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
             type="button"
             disabled={busy}
             className={`iv2-shape-pill ${s === currentShape ? 'active' : ''}`}
-            onClick={() => switchShape(s)}
+            onClick={() => setShape(s)}
           >
             {s}
           </button>
@@ -1381,15 +1477,34 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
         {isPlugin ? (
           <button
             type="button"
-            className="iv2-shape-pill"
+            className="iv2-shape-pill iv2-recrop-btn"
             disabled={busy}
-            onClick={() => switchShape(currentShape)}
+            onClick={recropAll}
             title="Re-crop all kept images to current shape"
           >
             Re-crop all
           </button>
         ) : null}
       </div> : null}
+
+      {/* Supplier tray — collapsed by default */}
+      {supplierTray.length > 0 ? (
+        <>
+          <button type="button" className="iv2-tray-toggle" onClick={() => setShowTray(!showTray)}>
+            {showTray ? '▾' : '▸'} {supplierTray.length} more from supplier
+          </button>
+          {showTray ? (
+            <div className="iv2-tray-grid">
+              {supplierTray.map((img) => (
+                <div key={img.id} className="iv2-tray-thumb">
+                  <img src={img.url} alt="" loading="lazy" />
+                  <button type="button" className="iv2-tray-add" disabled={busy} onClick={() => addFromTray(img.id)} title="Add to gallery">+</button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </>
+      ) : null}
 
       {/* Dropped images */}
       {dropped.length > 0 ? (

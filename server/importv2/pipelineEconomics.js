@@ -1,7 +1,7 @@
 /**
  * Backfill cost/weight and charm pricing on v2 copy before Review.
  */
-import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
+import { landedFromSupplier, detectShippingRoute, yunexpressCny, PLATFORM_RMB, VALUE_ADDED_RMB } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { compareForTier, takeCompareTier } from '../compareTiers.js';
 
@@ -109,19 +109,33 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
   let landedUsd = null;
   let beroas = null;
   let cogsPct = null;
+  let margin = null;
+  let breakdown = null;
 
   if (costCny > 0 && store) {
+    const domesticCny = Number(payload?.domesticShippingRMB || 0);
     const route = detectShippingRoute(payload?.tags || []);
+    const freightCny = yunexpressCny(weightG || undefined, store.market, route);
+    const platformCny = PLATFORM_RMB + VALUE_ADDED_RMB;
+    const totalRmb = costCny + (domesticCny > 0 ? domesticCny : 0) + freightCny + platformCny;
     landedUsd = landedFromSupplier(costCny, store, {
-      domesticCny: Number(payload?.domesticShippingRMB || 0),
+      domesticCny,
       weightG: weightG || undefined,
       route,
     });
+    breakdown = {
+      productCny: costCny,
+      domesticCny: domesticCny > 0 ? domesticCny : 0,
+      freightCny: Math.round(freightCny * 100) / 100,
+      platformCny,
+      totalRmb: Math.round(totalRmb * 100) / 100,
+    };
     if (landedUsd > 0 && price > 0) {
       cogsPct = Math.round((landedUsd / price) * 1000) / 10;
       const fees = price * 0.029 + 0.3;
       const net = price - fees;
       const profit = net - landedUsd;
+      margin = Math.round(profit * 100) / 100;
       beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
     }
   }
@@ -132,8 +146,10 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
     price,
     beroas,
     cogsPct,
+    margin,
     weightG: weightG || null,
     costCny: costCny || null,
+    breakdown,
   };
 }
 
