@@ -357,10 +357,111 @@
     };
   }
 
+  /** Compact 3-pill dropdowns: gender/group · category · style background. */
+  function createPillTagEditor(container, options) {
+    const opts = options || {};
+    let categories = Array.isArray(opts.taxonomy) && opts.taxonomy.length ? opts.taxonomy : FIXED_CATEGORIES.slice();
+    let selected = toFixedCategory(opts.tags || []);
+    const scenes = Array.isArray(opts.scenes) ? opts.scenes : [];
+    let scene = opts.backgroundName || '';
+    const onChange = opts.onChange || (() => {});
+
+    const root = document.createElement('div');
+    root.className = 'agent-import-pill-tags';
+    container.appendChild(root);
+
+    function partsFromCategory(cat) {
+      const segs = String(cat || '').split('>');
+      return { group: segs[0] || 'WOMEN', child: segs[1] || 'CLOTHING' };
+    }
+
+    let { group, child } = partsFromCategory(selected);
+
+    function emit() {
+      selected = group === 'HOME' ? 'HOME' : group === 'MISC' ? 'MISC' : `${group}>${child}`;
+      const tags = categoryToTags(selected);
+      if (scene) tags.push(scene.toUpperCase());
+      onChange(tags, { category: selected, background: scene });
+    }
+
+    function pill(label, values, value, onPick) {
+      const wrap = document.createElement('div');
+      wrap.className = 'agent-import-pill';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'agent-import-pill-btn';
+      btn.textContent = value || label;
+      const menu = document.createElement('div');
+      menu.className = 'agent-import-pill-menu';
+      menu.hidden = true;
+      for (const v of values) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.textContent = v;
+        item.addEventListener('click', (e) => {
+          e.stopPropagation();
+          menu.hidden = true;
+          onPick(v);
+          render();
+          emit();
+        });
+        menu.appendChild(item);
+      }
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        menu.hidden = !menu.hidden;
+      });
+      wrap.append(btn, menu);
+      return wrap;
+    }
+
+    function childOptions() {
+      const prefix = `${group}>`;
+      return categories.filter((c) => c.startsWith(prefix)).map((c) => c.slice(prefix.length));
+    }
+
+    function render() {
+      root.replaceChildren();
+      if (group === 'HOME' || group === 'MISC') {
+        root.appendChild(pill('Group', ['WOMEN', 'MEN', 'HOME', 'MISC'], group, (v) => { group = v; child = 'CLOTHING'; }));
+      } else {
+        root.appendChild(pill('Group', ['WOMEN', 'MEN', 'HOME', 'MISC'], group, (v) => { group = v; child = v === 'HOME' || v === 'MISC' ? '' : 'CLOTHING'; }));
+        const kids = childOptions();
+        if (kids.length) root.appendChild(pill('Type', kids, child, (v) => { child = v; }));
+      }
+      if (scenes.length) {
+        root.appendChild(pill('Style', scenes, scene || 'Style', (v) => { scene = v; }));
+      }
+    }
+
+    render();
+
+    return {
+      setTaxonomy(next) {
+        if (Array.isArray(next) && next.length) categories = next;
+        render();
+      },
+      setTagsFromClassifier(tags) {
+        selected = toFixedCategory(tags);
+        ({ group, child } = partsFromCategory(selected));
+        render();
+        emit();
+      },
+      getTags() {
+        const tags = categoryToTags(selected);
+        if (scene) tags.push(scene.toUpperCase());
+        return tags;
+      },
+      getLabels() { return { category: selected, background: scene }; },
+      destroy() { root.remove(); },
+    };
+  }
+
   global.ImportDockTags = {
     loadTaxonomy,
-    createTagSlotEditor: createChipTagEditor,
+    createTagSlotEditor: createPillTagEditor,
     createChipTagEditor,
+    createPillTagEditor,
     toFixedCategory,
     FIXED_CATEGORIES,
     listingTagsToLabels,

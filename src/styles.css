@@ -1838,6 +1838,16 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-details-dl dd { margin: 0; }
 .iv2-details-collapse { margin-top: 8px; opacity: 0.85; }
 .iv2-shop-head .iv2-panel-approve { margin-left: 0; }
+.iv2-cogs-in { display: flex; flex-direction: column; gap: 6px; }
+.iv2-cogs-in input {
+  background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--ink); font-size: 13px; padding: 8px 10px;
+}
+.spy2-cogs { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: 12px; color: var(--soft); }
+.spy2-cogs input {
+  background: rgba(255,255,255,0.06); border: 1px solid var(--line); border-radius: 8px;
+  color: var(--ink); padding: 8px 10px; font-size: 14px;
+}
 
 
 .iv2-save-status { font-size: 11px; color: var(--soft); margin-left: 8px; white-space: nowrap; }

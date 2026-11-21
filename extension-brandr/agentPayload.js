@@ -325,6 +325,12 @@
         sizeShiftDown2: true
       };
     }
+    if (ext.sizeShiftDown3 || ext.agentOptions?.sizeShiftDown3) {
+      out.agentOptions = {
+        ...(out.agentOptions || {}),
+        sizeShiftDown3: true
+      };
+    }
     if (ext.sizeChartImageIndex != null) {
       out.sizeChartImageIndex = ext.sizeChartImageIndex;
     }
@@ -420,6 +426,7 @@
       } : null,
       sizeShiftDown1: !!(ds.sizeShiftDown1 || pd.sizeShiftDown1),
       sizeShiftDown2: !!(ds.sizeShiftDown2 || pd.sizeShiftDown2),
+      sizeShiftDown3: !!(ds.sizeShiftDown3 || pd.sizeShiftDown3),
       variantImageMap: pd.variantImageMap || null,
     };
 

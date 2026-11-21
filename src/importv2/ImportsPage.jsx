@@ -415,6 +415,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   const [draftSeo, setDraftSeo] = useState(copy.seo_title || '');
   const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
   const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
+  const [draftCostCny, setDraftCostCny] = useState(String(payload.cost_cny || ''));
   const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
@@ -430,6 +431,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
     setDraftSeo(copy.seo_title || '');
     setDraftPrice(String(copy.price || copy.sale_price || ''));
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
+    setDraftCostCny(String(copy.cost_cny || payload.cost_cny || ''));
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
@@ -606,6 +608,23 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
                 />
               </label>
             </div>
+          ) : null}
+
+          {(job.source === 'spy' || copy.needs_cost || payload.needs_cost) && econ.cogsUsd == null ? (
+            <label className="iv2-cogs-in">
+              <span className="iv2-field-label">Supplier COGS (CNY)</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="From AliPrice / 1688"
+                value={draftCostCny}
+                onChange={(e) => setDraftCostCny(e.target.value)}
+                onBlur={() => {
+                  const n = Number(draftCostCny);
+                  if (Number.isFinite(n) && n > 0) persistFields({ cost_cny: n });
+                }}
+              />
+            </label>
           ) : null}
 
           <div className="iv2-cost-card">

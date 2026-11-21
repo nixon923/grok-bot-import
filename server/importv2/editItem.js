@@ -2,6 +2,8 @@
  * Shared copy/price patch for Import v2 jobs (desk + bot).
  */
 import { recordEditEvent } from './learn.js';
+import { FX_DEFAULT, landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
+import { quoteFromCogsV2 } from '../pricing.js';
 
 function coerceMoney(value) {
   if (value === '' || value == null) return '';
@@ -34,6 +36,34 @@ export function patchImportItem(db, jobId, fields = {}) {
   if (fields.keywords !== undefined) copy.keyword_phrase = fields.keywords;
   if (fields.tags !== undefined) payload.tags = fields.tags;
   if (fields.variants !== undefined) payload.variants = fields.variants;
+
+  if (fields.cost_cny !== undefined || fields.cost_usd !== undefined) {
+    let costCny = fields.cost_cny;
+    if (costCny === undefined && fields.cost_usd !== undefined) {
+      const usd = Number(fields.cost_usd);
+      costCny = Number.isFinite(usd) && usd > 0 ? usd * FX_DEFAULT : null;
+    }
+    const cny = Number(costCny);
+    if (Number.isFinite(cny) && cny > 0) {
+      payload.cost_cny = cny;
+      payload.provisional = false;
+      payload.needs_cost = false;
+      const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+      if (store) {
+        const route = detectShippingRoute(payload.tags || []);
+        const landed = landedFromSupplier(cny, store, {
+          domesticCny: Number(payload.domesticShippingRMB || 0),
+          weightG: Number(payload.weight_g || payload.weightG || 0) || undefined,
+          route,
+        });
+        const quote = quoteFromCogsV2(landed, store);
+        if (quote.price) {
+          setCopy('price', quote.price);
+          copy.sale_price = quote.price;
+        }
+      }
+    }
+  }
 
   payload.copy = copy;
 

@@ -12,6 +12,10 @@ export const SEO_TITLE_SIMPLE_SYSTEM_PROMPT = "You are a world-class Google Shop
 
 export const SEO_TITLE_SIMPLE_USER_PROMPT = "Generate Google Shopping SEO titles ONLY for this product (Simple mode). Simprosys will append color and size — never include them in seo_title.\n\nItem / store brand (context only — NEVER append as a title suffix): {{STORE_BRAND}}\nChosen product title (branded storefront name — use as context; seo_title is separate Shopping title): {{PRODUCT_TITLE}}\nSource product title (raw): {{RAW_TITLE}}\nChrome / title keywords (use as high-intent terms): {{TITLE_KEYWORDS_JSON}}\nCategory guess: {{CATEGORY_GUESS}}\nSupplier category (raw): {{SUPPLIER_CATEGORY}}\nKnown attributes (JSON): {{KNOWN_ATTRIBUTES_JSON}}\nVariant summary: {{VARIANT_SUMMARY}}\nEconomics (JSON, for context only — do not invent prices): {{ECONOMICS_JSON}}\nImport brain / selling angles (JSON): {{IMPORT_BRAIN_JSON}}\nCustom instructions (optional): {{CUSTOM_INSTRUCTIONS}}\nOriginal product images are attached when available — use them only to confirm visible style/silhouette; do not invent materials from images alone, and do NOT put observed colors into seo_title.\n\nWrite seo_title like a world-class media buyer (90–110 chars; front-load; no brand suffix/repeat; NEVER color or size; never polyester; leave room for Simprosys color+size append). Self-check lengths and title rules before returning.\n\nReturn JSON:\n{\n  \"recommended_candidate_id\": \"a\",\n  \"candidates\": [\n    {\n      \"id\": \"a\",\n      \"seo_title\": \"string (90-110 chars; media-buyer density; front-load; no brand suffix; NEVER color/size/polyester)\",\n      \"evidence_notes\": \"what source facts support this title\",\n      \"score_rationale\": \"why this angle wins Shopping queries\"\n    },\n    { \"id\": \"b\" },\n    { \"id\": \"c\" }\n  ]\n}";
 
+export const SPY_LISTING_SYSTEM_PROMPT = "You write one fresh Shopify listing for a product we sourced from a competitor store. The competitor copy is reference only — do NOT reuse or lightly paraphrase their title, description, or SEO. Invent a new western brand name, a new product title, hook-first HTML description, and keyword phrase from factual attributes and images. Return ONLY valid JSON with the same schema as our standard listing writer: product_titles (6), descriptions (6 labeled tones), seo_titles (6), seo_best_index, seo_best_score, brand_suggestions. Never copy competitor phrasing. No emojis, no em dashes, no banned filler words.";
+
+export const SPY_LISTING_USER_PROMPT = "Target store: {{TARGET_MARKET}} / {{LANGUAGE}}. Brand seed: {{BRAND_NAME}}. Competitor title (DO NOT COPY): {{RAW_TITLE}}. Category: {{CATEGORY}}. Tags: {{TAGS}}. Variant summary: {{VARIANT_SUMMARY}}. Attributes: {{KNOWN_ATTRIBUTES_JSON}}. Keywords hint: {{TITLE_KEYWORDS}}. Write entirely fresh copy for our brand.";
+
 export const COPY_PROMPT_DEFAULTS = [
   {
     id: 'listing',
@@ -24,5 +28,11 @@ export const COPY_PROMPT_DEFAULTS = [
     label: 'SEO title',
     system_prompt: SEO_TITLE_SIMPLE_SYSTEM_PROMPT,
     user_prompt: SEO_TITLE_SIMPLE_USER_PROMPT,
+  },
+  {
+    id: 'spy_listing',
+    label: 'Spy listing',
+    system_prompt: SPY_LISTING_SYSTEM_PROMPT,
+    user_prompt: SPY_LISTING_USER_PROMPT,
   },
 ];

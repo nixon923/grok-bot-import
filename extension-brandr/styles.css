@@ -1564,6 +1564,29 @@ input.agent-import-tag-slot {
 .agent-import-options-panel .agent-import-aspect-btn { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.12); color: #f0f0f2; }
 .agent-import-options-panel .agent-import-aspect-btn.is-active { background: #6366f1; border-color: transparent; color: #fff; }
 
+.agent-import-pill-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.agent-import-pill { position: relative; }
+.agent-import-pill-btn {
+  font-size: 11px; padding: 5px 10px; border-radius: 99px; border: 1px solid var(--bx-line, #333);
+  background: rgba(255,255,255,0.06); color: inherit; cursor: pointer;
+}
+.agent-import-pill-menu {
+  position: absolute; z-index: 9; top: 100%; left: 0; margin-top: 4px;
+  display: flex; flex-direction: column; gap: 2px; min-width: 120px;
+  background: #1e1e22; border: 1px solid #444; border-radius: 8px; padding: 4px;
+}
+.agent-import-pill-menu button {
+  text-align: left; font-size: 12px; padding: 6px 8px; border: 0; background: transparent; color: inherit; cursor: pointer;
+}
+.agent-import-dock-resize {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 5;
+}
+.agent-import-dock.bx-dock.is-sidebar-edge {
+  right: auto !important; left: 0 !important; top: 0 !important; border-radius: 0;
+}
+.agent-import-shoe-eu-range { display: flex; align-items: center; gap: 4px; font-size: 11px; }
+.agent-import-shoe-eu-range input { width: 42px; font-size: 11px; padding: 2px 4px; }
+
 /* ═══════════════════════════════════════════════════════════════════════
    BRANDR v1.4 panel — compact dark, header / scroll body / sticky Send.
    Scoped to .bx-dock so it wins over the legacy rules above.

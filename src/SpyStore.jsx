@@ -28,6 +28,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   const [sent, setSent] = useState({});
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
+  const [costCny, setCostCny] = useState('');
   const hold = useRef({ timer: 0, fired: false });
 
   const load = useCallback(async (page = 1) => {
@@ -70,7 +71,10 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   }
 
   async function importOne(product) {
-    const data = await api(`/api/spy/products/${product.id}/import`, { method: 'POST', body: { store: into } });
+    const body = { store: into };
+    const cny = Number(costCny);
+    if (Number.isFinite(cny) && cny > 0) body.cost_cny = cny;
+    const data = await api(`/api/spy/products/${product.id}/import`, { method: 'POST', body });
     setSent((current) => ({ ...current, [product.id]: true }));
     return data.jobs?.[0];
   }
@@ -228,7 +232,17 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                 <span>{money(quick.price, quick.currency)}</span>
                 {Number(quick.compare_at_price) > Number(quick.price) ? <s>{money(quick.compare_at_price, quick.currency)}</s> : null}
               </p>
-              <p className="spy2-hint">Imports at this price with the full gallery.</p>
+              <p className="spy2-hint">Imports at converted competitor price unless you enter supplier COGS (CNY).</p>
+              <label className="spy2-cogs">
+                <span>Supplier COGS (CNY)</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="Optional"
+                  value={costCny}
+                  onChange={(e) => setCostCny(e.target.value)}
+                />
+              </label>
               <button
                 type="button"
                 className="spy2-primary"

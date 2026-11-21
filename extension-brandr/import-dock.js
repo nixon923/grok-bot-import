@@ -1217,6 +1217,63 @@
     });
     syncModeUi();
 
+    const DOCK_WIDTH_KEY = 'brandrDockWidth';
+    const SIDEBAR_KEY = 'brandrDockSidebar';
+    try {
+      chrome.storage.local.get([DOCK_WIDTH_KEY, SIDEBAR_KEY], (r) => {
+        const w = Number(r?.[DOCK_WIDTH_KEY]);
+        if (Number.isFinite(w) && w >= 260) dockRoot.style.width = `${Math.min(520, w)}px`;
+        if (r?.[SIDEBAR_KEY]) {
+          dockRoot.classList.add('is-sidebar-edge');
+          dockRoot.style.left = '0';
+          dockRoot.style.top = '0';
+          dockRoot.style.height = '100vh';
+        }
+      });
+    } catch (_) {}
+    const resizeHandle = document.createElement('div');
+    resizeHandle.className = 'agent-import-dock-resize';
+    resizeHandle.title = 'Drag to resize';
+    let resizing = null;
+    resizeHandle.addEventListener('pointerdown', (e) => {
+      resizing = { startX: e.clientX, startW: dockRoot.offsetWidth };
+      resizeHandle.setPointerCapture?.(e.pointerId);
+      e.preventDefault();
+    });
+    resizeHandle.addEventListener('pointermove', (e) => {
+      if (!resizing) return;
+      const delta = resizing.startX - e.clientX;
+      const w = Math.min(520, Math.max(260, resizing.startW + delta));
+      dockRoot.style.width = `${w}px`;
+    });
+    resizeHandle.addEventListener('pointerup', () => {
+      if (!resizing) return;
+      try { chrome.storage.local.set({ [DOCK_WIDTH_KEY]: dockRoot.offsetWidth }); } catch (_) {}
+      resizing = null;
+    });
+    dockRoot.prepend(resizeHandle);
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'bx-pin';
+    pinBtn.title = 'Pin to sidebar';
+    pinBtn.textContent = '▥';
+    pinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const on = dockRoot.classList.toggle('is-sidebar-edge');
+      if (on) {
+        dockRoot.classList.remove('is-floating');
+        dockRoot.style.left = '0';
+        dockRoot.style.top = '0';
+        dockRoot.style.height = '100vh';
+      } else {
+        dockRoot.style.height = '';
+        dockRoot.style.left = '';
+        dockRoot.style.top = '';
+      }
+      try { chrome.storage.local.set({ [SIDEBAR_KEY]: on }); } catch (_) {}
+    });
+    header.insertBefore(pinBtn, header.firstChild?.nextSibling || null);
+
     document.body.appendChild(dockRoot);
     document.body.appendChild(restoreTab);
 
@@ -2115,6 +2172,7 @@
         variantsSection?.getVariantEdits?.() || { excludedValueIds: [], renames: {}, imageOverrides: {} },
       getSizeShiftDown2: () => !!variantsSection?.getSizeShiftDown2?.(),
       getSizeShiftDown1: () => !!variantsSection?.getSizeShiftDown1?.(),
+      getSizeShiftDown3: () => !!variantsSection?.getSizeShiftDown3?.(),
       getSizeChartImageIndex: () => {
         if (dockState.sizeChartMode === 'none') return null;
         if (isPastedSizeChartActive()) return null;
