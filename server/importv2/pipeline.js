@@ -69,7 +69,7 @@ function asImageList(images) {
   }).filter((img) => img && img.url);
 }
 
-function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
+function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'plugin', offer_id = '' } = {}) {
   const images = asImageList(scraped.images);
   const sizeChartUrl = scraped.sizeChartImageUrl || scraped.size_chart_image_url || null;
   if (sizeChartUrl && !images.some((img) => img.url === sizeChartUrl)) {
@@ -90,6 +90,13 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note } = {}) {
     size_chart: sizeChart,
     size_chart_paste: scraped.size_chart_paste || null,
     size_chart_image_url: sizeChartUrl,
+    source,
+    offer_id: offer_id || scraped.offer_id || '',
+    shopifyOptions: scraped.shopifyOptions || scraped.shopify_options,
+    cost_cny: scraped.cost_cny,
+    competitor_price_converted: scraped.converted_price || scraped.competitor_price_converted,
+    competitor_currency: scraped.competitor_currency,
+    spy_use_store_shoe_chart: scraped.spy_use_store_shoe_chart,
   };
 }
 
@@ -138,7 +145,7 @@ export function createImportGroup(db, params) {
         db.prepare(`
           UPDATE intake_jobs SET stage = 'queued', lane = '', group_id = ?,
             payload_json = ?, shopify_push_error = '', updated_at = ? WHERE id = ?
-        `).run(groupId, JSON.stringify(buildJobPayload({ scraped, settings, tags, note })), stamp, existing.id);
+        `).run(groupId, JSON.stringify(buildJobPayload({ scraped, settings, tags, note, source, offer_id })), stamp, existing.id);
         // Clear any open doubts for the job
         db.prepare("DELETE FROM import_doubts WHERE intake_job_id = ? AND status = 'open'").run(existing.id);
         jobs.push({ id: existing.id, store_slug: storeSlug, deduped: false, rerun: true });
@@ -153,7 +160,7 @@ export function createImportGroup(db, params) {
       VALUES (?, ?, ?, ?, ?, 'queued', ?, '', ?, ?, ?)
     `).run(
       jobId, url, urlKey, storeSlug, source, groupId,
-      JSON.stringify(buildJobPayload({ scraped, settings, tags, note })), stamp, stamp,
+      JSON.stringify(buildJobPayload({ scraped, settings, tags, note, source, offer_id })), stamp, stamp,
     );
 
     jobs.push({ id: jobId, store_slug: storeSlug, deduped: false });
@@ -211,6 +218,15 @@ export async function processV2Job(db, jobId, options = {}) {
     payload = {};
   }
 
+  if (job.source === 'spy' || payload.source === 'spy') {
+    payload.source = 'spy';
+    const storeEarly = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
+    try {
+      const { applySpyJobPayload } = await import('../spy/v2Import.js');
+      applySpyJobPayload(payload, storeEarly);
+    } catch { /* spy prep optional */ }
+  }
+
   // Get the group for shared images
   let group = null;
   if (job.group_id) {
@@ -231,8 +247,9 @@ export async function processV2Job(db, jobId, options = {}) {
   // Build context for confidence
   const isApparel = isApparelCategory(payload.category || payload.tags);
   const needsSizeChart = isApparel && !isFootwearOrBags(payload.category || payload.tags);
-  const hasCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0
-    || (Array.isArray(payload.variants) && payload.variants.some((v) => Number(v.price) > 0));
+  const hasCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0;
+  const spyRetail = (job.source === 'spy' || payload.source === 'spy')
+    && Number(payload.competitor_price_converted || payload.price || 0) > 0;
   const hasSizeChart = Boolean(payload.size_chart || payload.size_chart_paste);
   const variants = extractVariantColours(payload.variants);
 
@@ -297,7 +314,7 @@ export async function processV2Job(db, jobId, options = {}) {
     try {
       const chartPrompt = applySizeChartAdditionalInstructions(
         GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-        { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2 },
+        { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2, sizeShiftDown3: payload.sizeShiftDown3 },
       );
       const imgParts = [];
       // Fetch the size chart image for inline data
@@ -392,6 +409,16 @@ export async function processV2Job(db, jobId, options = {}) {
       store: store || { name: storeSlug, market: 'US' },
       brandName,
     });
+  }
+
+  if ((job.source === 'spy' || payload.source === 'spy') && copyResult && !hasCost && spyRetail) {
+    const retail = Number(payload.competitor_price_converted || payload.price);
+    if (retail > 0) {
+      copyResult.price = retail;
+      copyResult.sale_price = retail;
+      copyResult.provisional = true;
+      copyResult.needs_cost = true;
+    }
   }
 
   // §6 — SEO title (separate call + validation)
@@ -636,7 +663,9 @@ export async function processV2Job(db, jobId, options = {}) {
   const seoLintFlagType = seoHasAnyCandidates ? 'soft' : 'hard';
   const allFlags = [
     ...pipelineImageFlags,
-    ...(hasCost ? [] : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
+    ...(hasCost ? [] : spyRetail
+      ? [{ type: 'soft', code: 'needs_cost', message: 'Competitor price only — enter supplier COGS to charm-price' }]
+      : [{ type: 'hard', code: 'missing_cost', message: 'No supplier cost' }]),
     ...(needsSizeChart && !effectiveHasSizeChart ? [{ type: sizeChartFlagType, code: 'no_size_chart_apparel', message: 'No size chart for apparel' }] : []),
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),

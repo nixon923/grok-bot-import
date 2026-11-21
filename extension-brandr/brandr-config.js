@@ -24,12 +24,19 @@
     };
   }
 
-  const KEYS = ['importMode', 'hubBaseUrl', 'localBaseUrl', 'localAgentUrl', 'pluginToken'];
+  const KEYS = ['importMode', 'hubBaseUrl', 'localBaseUrl', 'localAgentUrl', 'pluginToken', 'hubPluginToken', 'localPluginToken'];
 
   function read() {
     return new Promise((resolve) => {
       try {
-        chrome.storage.local.get(KEYS, (stored) => resolve(normalize(stored)));
+        chrome.storage.local.get(KEYS, (stored) => {
+          const n = normalize(stored);
+          const mode = n.mode;
+          const hubTok = String(stored.hubPluginToken || stored.pluginToken || '').trim();
+          const localTok = String(stored.localPluginToken || stored.pluginToken || '').trim();
+          n.token = mode === 'local' ? localTok : hubTok;
+          resolve(n);
+        });
       } catch (_) {
         resolve(normalize({}));
       }

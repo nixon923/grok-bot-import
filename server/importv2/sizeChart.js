@@ -106,7 +106,7 @@ export { shiftSizeDown as shiftSizeUp };
  * @returns {string[]}
  */
 export function applyShiftDown(sizeLabels, payload = {}) {
-  const steps = payload.sizeShiftDown2 ? 2 : payload.sizeShiftDown1 ? 1 : 0;
+  const steps = payload.sizeShiftDown3 ? 3 : payload.sizeShiftDown2 ? 2 : payload.sizeShiftDown1 ? 1 : 0;
   if (!steps) return sizeLabels;
   return sizeLabels.map((s) => shiftSizeDown(s, steps));
 }

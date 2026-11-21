@@ -1,0 +1,148 @@
+/**
+ * Build POST /api/v2/import params for a spy competitor product.
+ */
+import { scrapedFromShopifyProduct, normalizeIntakeUrl } from '../intake/normalize.js';
+import { storefrontPrice } from '../intake/run.js';
+import { spySku } from '../importv2/locale.js';
+import { classifyListing } from './signals.js';
+import { convertToStoreCurrency } from './fx.js';
+import { extractSpySizeChart } from './sizeChartExtract.js';
+import { applySpyShoeSizeOption } from './shoeNormalize.js';
+import { detectShoeListing } from '../importv2/shoeSizes.js';
+
+function shopifyOptionsFromScraped(scraped) {
+  const colors = new Set();
+  const sizes = new Set();
+  for (const v of scraped.variants || []) {
+    if (v.options?.Color) colors.add(v.options.Color);
+    if (v.options?.Size) sizes.add(v.options.Size);
+  }
+  const opts = [];
+  if (colors.size) {
+    opts.push({ name: 'Color', values: [...colors].map((n) => ({ name: n, value: n })) });
+  }
+  if (sizes.size) {
+    opts.push({ name: 'Size', values: [...sizes].map((n) => ({ name: n, value: n })) });
+  }
+  return opts;
+}
+
+function tagsFromSpyRow(product, listing) {
+  const out = [];
+  if (product.class_department === 'men') out.push('MEN');
+  else if (product.class_department === 'women') out.push('WOMEN');
+  else if (product.class_department === 'home') out.push('HOME');
+  const path = String(product.category_path || listing.category_path || '').toUpperCase();
+  if (path.includes('SHOE')) out.push('SHOES');
+  else if (path.includes('BOTTOM')) out.push('BOTTOMS');
+  else if (path.includes('BAG')) out.push('BAGS');
+  else if (path.includes('CLOTHING') || path.includes('DRESS') || path.includes('TOP')) out.push('CLOTHING');
+  return out.length ? out : ['WOMEN', 'CLOTHING'];
+}
+
+export async function fetchSpyShopifyProduct(productUrl, fetchImpl = fetch) {
+  const url = String(productUrl || '').replace(/\/?$/, '') + '.js';
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+  if (!res.ok) throw new Error(`Product fetch ${res.status}`);
+  const data = await res.json();
+  return data.product || data;
+}
+
+export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, competitorCurrency) {
+  const scraped = scrapedFromShopifyProduct(shopifyProduct, storefrontPrice);
+  const fromCur = competitorCurrency || scraped.currency || 'USD';
+  const rawPrice = Number(scraped.price);
+  const converted = rawPrice > 0 ? convertToStoreCurrency(rawPrice, fromCur, targetStore) : null;
+
+  scraped.currency = targetStore?.currency || 'USD';
+  scraped.price = converted;
+  scraped.competitor_price = rawPrice > 0 ? rawPrice : null;
+  scraped.competitor_currency = fromCur;
+  scraped.title_en = scraped.title;
+
+  const chart = extractSpySizeChart(shopifyProduct);
+  const tags = tagsFromSpyRow(productRow, classifyListing({
+    title: scraped.title,
+    productType: shopifyProduct.product_type || '',
+  }));
+
+  if (detectShoeListing(tags)) {
+    scraped.size_chart_image_url = '';
+    scraped.size_table = null;
+    scraped.spy_use_store_shoe_chart = true;
+  } else if (chart.found) {
+    if (chart.image_url) scraped.size_chart_image_url = chart.image_url;
+    if (chart.html) scraped.size_chart_paste = chart.html;
+    scraped.size_table = chart.html ? { html: chart.html, source: chart.source } : null;
+  }
+
+  let shopifyOptions = shopifyOptionsFromScraped(scraped);
+  shopifyOptions = applySpyShoeSizeOption(shopifyOptions, tags, targetStore, {
+    competitor_currency: fromCur,
+  });
+
+  const { key, url } = normalizeIntakeUrl(productRow.product_url);
+  const handle = shopifyProduct.handle || '';
+  const domain = String(productRow.domain || '').replace(/^www\./, '');
+  const offerId = spySku(domain, handle);
+
+  return {
+    url,
+    offer_id: offerId,
+    source: 'spy',
+    stores: [targetStore.slug],
+    tags,
+    scraped: {
+      ...scraped,
+      shopifyOptions,
+      competitor_price: rawPrice,
+      competitor_currency: fromCur,
+      converted_price: converted,
+      offer_id: offerId,
+      url_key: key,
+      cost_cny: Number(productRow._cost_cny) > 0 ? Number(productRow._cost_cny) : undefined,
+    },
+    settings: { image_mode: 'supplier', aspect: '4:5' },
+  };
+}
+
+export async function buildSpyV2Import(db, productId, storeSlug, { costCny, fetchImpl } = {}) {
+  const row = db.prepare(`
+    SELECT p.*, s.domain, s.currency AS spy_currency
+    FROM spy_products p
+    JOIN spy_stores s ON s.id = p.store_id
+    WHERE p.id = ?
+  `).get(Number(productId));
+  if (!row?.product_url) throw new Error('Spy product not found.');
+  const targetStore = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
+  if (!targetStore) throw new Error('Unknown store.');
+
+  const shopifyProduct = await fetchSpyShopifyProduct(row.product_url, fetchImpl);
+  if (costCny != null && Number(costCny) > 0) row._cost_cny = Number(costCny);
+  const params = buildSpyScrapedPayload(row, shopifyProduct, targetStore, row.spy_currency);
+  return { params, product: row };
+}
+
+export function applySpyJobPayload(payload, store) {
+  if (payload.source !== 'spy' && !payload.competitor_price) return payload;
+  payload.source = 'spy';
+  const converted = Number(payload.converted_price || payload.price);
+  if (converted > 0 && !payload.cost_cny) {
+    payload.competitor_price_converted = converted;
+    payload.provisional = true;
+    payload.needs_cost = true;
+  }
+  if (Array.isArray(payload.shopifyOptions)) {
+    payload.shopifyOptions = applySpyShoeSizeOption(
+      payload.shopifyOptions,
+      payload.tags,
+      store,
+      payload,
+    );
+  }
+  if (payload.spy_use_store_shoe_chart) {
+    payload.size_chart = null;
+    payload.size_chart_image_url = '';
+  }
+  return payload;
+}

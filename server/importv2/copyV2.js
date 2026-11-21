@@ -475,7 +475,8 @@ export function buildV2ListingPrompt({
     CUSTOM_INSTRUCTIONS: customParts.join('\n') || 'None.',
   };
 
-  const listing = copyPromptPair(copyPrompts, 'listing');
+  const promptId = payload?.source === 'spy' ? 'spy_listing' : 'listing';
+  const listing = copyPromptPair(copyPrompts, promptId);
   let systemText = fillTemplate(listing.system, vars);
   const userText = fillTemplate(listing.user, vars);
 

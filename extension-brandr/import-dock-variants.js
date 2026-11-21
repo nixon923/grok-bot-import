@@ -82,6 +82,21 @@
     return out;
   }
 
+  function shiftApparelSizeDown3(raw) {
+    const key = normalizeApparelSizeKey(raw);
+    const idx = APPAREL_SIZE_LADDER.indexOf(key);
+    if (idx < 3) return null;
+    let out = APPAREL_SIZE_LADDER[idx - 3];
+    if (out === 'XXXL') out = '3XL';
+    return out;
+  }
+
+  function looksLikeShoeEuSizes(values) {
+    const nums = (values || []).map((v) => parseFloat(String(v.value || '').replace(/[^\d.]/g, ''))).filter((n) => Number.isFinite(n));
+    if (nums.length < 2) return false;
+    return nums.every((n) => n >= 33 && n <= 50);
+  }
+
   function setThumbImageSrc(img, url) {
     if (global.ExtensionImageSrc?.setExtensionImageSrc) {
       global.ExtensionImageSrc.setExtensionImageSrc(img, url);
@@ -148,6 +163,8 @@
       sizeShiftDown1Ids: new Set(), // valueIds remapped by the 1↓ toggle
       sizeShiftDown2: false,
       sizeShiftDown2Ids: new Set(), // valueIds remapped by the 2↓ toggle
+      sizeShiftDown3: false,
+      sizeShiftDown3Ids: new Set(),
       /** User dragged color rows — export colorValueOrder for first-variant image gen. */
       colorOrderDirty: false,
       /** Color valueId whose low-stock SKUs are highlighted on size chips. */
@@ -380,6 +397,11 @@
           e.preventDefault();
           finishRename(input, v, nameEl);
           focusNextVariantRename(v.id, e.shiftKey);
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          finishRename(input, v, nameEl);
+          focusNextVariantRename(v.id, e.key === 'ArrowUp');
         }
       });
       input.addEventListener('click', (e) => e.stopPropagation());
@@ -852,6 +874,49 @@
       notifyChange();
     }
 
+    function clearSizeShiftDown3Renames() {
+      for (const id of state.sizeShiftDown3Ids) state.renames.delete(id);
+      state.sizeShiftDown3Ids = new Set();
+      state.sizeShiftDown3 = false;
+    }
+
+    function applySizeShiftDown3(opt) {
+      clearSizeShiftDown1Renames();
+      clearSizeShiftDown2Renames();
+      clearSizeShiftDown3Renames();
+      const applied = new Set();
+      for (const v of opt.values) {
+        const base = v.value;
+        const next = shiftApparelSizeDown3(base);
+        if (!next || next === base) continue;
+        state.renames.set(v.id, next);
+        applied.add(v.id);
+      }
+      state.sizeShiftDown3Ids = applied;
+      state.sizeShiftDown3 = applied.size > 0;
+    }
+
+    function toggleSizeShiftDown3(opt) {
+      if (state.sizeShiftDown3) clearSizeShiftDown3Renames();
+      else applySizeShiftDown3(opt);
+      render();
+      notifyChange();
+    }
+
+    function applyShoeEuRange(opt, minEu, maxEu) {
+      const lo = Number(minEu);
+      const hi = Number(maxEu);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+      for (const v of opt.values) {
+        const n = parseFloat(String(v.value || '').replace(/[^\d.]/g, ''));
+        if (!Number.isFinite(n)) continue;
+        if (n < lo || n > hi) state.excluded.add(v.id);
+        else state.excluded.delete(v.id);
+      }
+      render();
+      notifyChange();
+    }
+
     function renderChipRow(opt, lowStockByValueId) {
       const wrap = document.createElement('div');
       wrap.className = 'agent-import-variant-chip-row';
@@ -865,7 +930,32 @@
       label.textContent = opt.name;
       labelRow.appendChild(label);
 
-      if (isSizeOptionName(opt.name)) {
+      if (isSizeOptionName(opt.name) && looksLikeShoeEuSizes(opt.values)) {
+        const shoeRow = document.createElement('div');
+        shoeRow.className = 'agent-import-shoe-eu-range';
+        const minIn = document.createElement('input');
+        minIn.type = 'number';
+        minIn.min = '33';
+        minIn.max = '50';
+        minIn.placeholder = 'EU min';
+        minIn.value = '35';
+        const maxIn = document.createElement('input');
+        maxIn.type = 'number';
+        maxIn.min = '33';
+        maxIn.max = '50';
+        maxIn.placeholder = 'EU max';
+        maxIn.value = '42';
+        const applyBtn = document.createElement('button');
+        applyBtn.type = 'button';
+        applyBtn.textContent = 'EU range';
+        applyBtn.title = 'Keep only sizes in this EU range';
+        applyBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          applyShoeEuRange(opt, minIn.value, maxIn.value);
+        });
+        shoeRow.append(minIn, document.createTextNode('–'), maxIn, applyBtn);
+        labelRow.appendChild(shoeRow);
+      } else if (isSizeOptionName(opt.name)) {
         const shiftBtns = document.createElement('div');
         shiftBtns.className = 'agent-import-size-shift-btns';
 
@@ -902,6 +992,20 @@
           toggleSizeShiftDown2(opt);
         });
         shiftBtns.appendChild(shift2Btn);
+
+        const shift3Btn = document.createElement('button');
+        shift3Btn.type = 'button';
+        shift3Btn.className = 'agent-import-size-shift-btn';
+        if (state.sizeShiftDown3) shift3Btn.classList.add('is-active');
+        shift3Btn.textContent = '3↓';
+        shift3Btn.title = 'Size 3 down';
+        shift3Btn.setAttribute('aria-pressed', String(!!state.sizeShiftDown3));
+        shift3Btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleSizeShiftDown3(opt);
+        });
+        shiftBtns.appendChild(shift3Btn);
+
         labelRow.appendChild(shiftBtns);
       }
 
@@ -1177,6 +1281,7 @@
       getVariantEdits,
       getSizeShiftDown1: () => !!state.sizeShiftDown1,
       getSizeShiftDown2: () => !!state.sizeShiftDown2,
+      getSizeShiftDown3: () => !!state.sizeShiftDown3,
       hasVariants: () => state.options.length > 0
     };
   }

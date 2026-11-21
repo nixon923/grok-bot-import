@@ -994,18 +994,36 @@ export function createApp(db) {
       knownError(res, error);
     }
   }));
-  // One-tap import from Spy: the normal intake, at the competitor's price.
-  api.post('/spy/products/:id/import', (req, res) => {
-    try {
-      const product = db.prepare('SELECT id, product_url FROM spy_products WHERE id = ?').get(Number(req.params.id));
-      if (!product?.product_url) return res.status(404).json({ error: 'Spy product not found.' });
-      const result = enqueueIntake(db, { url: product.product_url, source: 'spy', store_slug: String(req.body?.store || '') }, { kind: 'user', id: 'ui' });
-      setSpyProductStatus(db, product.id, 'approved');
-      res.status(201).json({ jobs: result.jobs.map((job) => ({ id: job.id, store: job.store, deduped: job.deduped })) });
-    } catch (error) {
-      knownError(res, error);
-    }
-  });
+  // Spy → Import v2 (competitor price + spy copy prompt).
+  api.post('/spy/products/:id/import', asyncRoute(async (req, res) => {
+    const storeSlug = String(req.body?.store || '');
+    if (!storeSlug) return res.status(400).json({ error: 'Pick a target store.' });
+    const costCny = req.body?.cost_cny;
+    const { buildSpyV2Import } = await import('./spy/v2Import.js');
+    const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
+    const { params } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, { costCny });
+    const result = createImportGroup(db, params);
+    setSpyProductStatus(db, Number(req.params.id), 'approved');
+    res.status(201).json({
+      group_id: result.group_id,
+      jobs: result.jobs.map((job) => ({ id: job.id, store: job.store_slug, deduped: job.deduped })),
+    });
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const vertex = resolveVertex(db);
+    setImmediate(async () => {
+      for (const job of result.jobs) {
+        if (job.deduped) continue;
+        try {
+          await processV2Job(db, job.id, {
+            mock: isMock,
+            vertex: isMock ? null : vertex,
+            geminiPool,
+            kiePool,
+          });
+        } catch { /* pipeline marks failed */ }
+      }
+    });
+  }));
   api.post('/spy/products/:id/skip', (req, res) => {
     try {
       setSpyProductStatus(db, Number(req.params.id), 'skipped');

@@ -359,6 +359,9 @@
     if (importDock?.getSizeShiftDown2?.()) {
       extras.sizeShiftDown2 = true;
     }
+    if (importDock?.getSizeShiftDown3?.()) {
+      extras.sizeShiftDown3 = true;
+    }
     extras.extensionPrepared = true;
     const titleSource = productData || lastPreviewProductData || bgExtract.productData || {};
     const productTitle = titleSource?.title || titleSource?.productName || '';
