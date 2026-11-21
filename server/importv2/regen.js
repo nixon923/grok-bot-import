@@ -222,7 +222,13 @@ export function shuffleBrand(db, jobId) {
   const gender = (payload.tags || []).find((t) => /^(women|men)$/i.test(t))?.toLowerCase() || 'unisex';
   const recentBrands = loadRecentBrands(db, storeSlug);
   const avoid = [...recentBrands, current].filter(Boolean);
-  const next = generateBrandName({ gender, avoid });
+  const next = generateBrandName({
+    gender,
+    avoid,
+    tags: payload.tags,
+    productType: payload.copy?.product_type || payload.product_type,
+    category: payload.stage1?.category,
+  });
 
   if (!payload.copy) payload.copy = {};
 

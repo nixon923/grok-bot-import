@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
+import { queueReviewJobs, jobIsFlagged } from '../../server/importv2/reviewQueue.js';
 import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
 
@@ -185,10 +186,12 @@ export function ImportsPage() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const reviewQueue = queueReviewJobs(jobs);
+
   function stepPanel(delta) {
     if (!openJob) return;
-    const idx = jobs.findIndex((j) => j.id === openJob.id);
-    const next = jobs[idx + delta];
+    const idx = reviewQueue.findIndex((j) => j.id === openJob.id);
+    const next = reviewQueue[idx + delta];
     if (next) setOpenJob(next);
   }
 
@@ -363,11 +366,13 @@ export function ImportsPage() {
             onClose={() => setOpenJob(null)}
             onPrev={() => stepPanel(-1)}
             onNext={() => stepPanel(1)}
+            onJump={setOpenJob}
             onRefresh={refreshOpenJob}
             onApprove={() => approveSelected([openJob.id])}
             busy={busy}
-            index={jobs.findIndex((j) => j.id === openJob.id)}
-            total={jobs.length}
+            index={reviewQueue.findIndex((j) => j.id === openJob.id)}
+            total={reviewQueue.length}
+            queueItems={reviewQueue.map((j) => ({ job: j, ...jobDisplay(j) }))}
           />
         ) : null}
       </div>
@@ -389,7 +394,7 @@ export function ImportsPage() {
 
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
-function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, busy, index, total }) {
+function V2Panel({ job, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -488,6 +493,55 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
     setShuffling(false);
   }
 
+  async function doRegen(field) {
+    setRegen((s) => ({ ...s, [field]: { ...s[field], loading: true } }));
+    try {
+      const r = await api(`/api/v2/regen/${job.id}/field`, { method: 'POST', body: { field } });
+      const body = r.body || '';
+      setRegen((s) => ({
+        ...s,
+        [field]: {
+          ...s[field],
+          loading: false,
+          versions: [...(s[field].versions || []), { id: r.version_id, body, chosen: false }],
+        },
+      }));
+      if (field === 'title') {
+        setDraftTitle(body);
+        await persistFields({ title: body });
+      } else if (field === 'seo_title') {
+        setDraftSeo(body);
+        await persistFields({ seo_title: body });
+      } else {
+        await persistFields({ description: body });
+      }
+      onRefresh?.();
+    } catch (err) {
+      setRegen((s) => ({ ...s, [field]: { ...s[field], loading: false } }));
+      setSaveState({ status: 'error', message: err.message || 'Regenerate failed' });
+    }
+  }
+
+  async function pickCopy(field, item) {
+    const body = item?.body || '';
+    if (!body) return;
+    if (item.id) {
+      try {
+        await api(`/api/v2/regen/${job.id}/choose`, { method: 'POST', body: { field, version_id: item.id } });
+      } catch { /* still apply locally */ }
+    }
+    if (field === 'title') {
+      setDraftTitle(body);
+      await persistFields({ title: body });
+    } else if (field === 'seo_title') {
+      setDraftSeo(body);
+      await persistFields({ seo_title: body });
+    } else {
+      await persistFields({ description: body });
+    }
+    onRefresh?.();
+  }
+
   async function doRetry() {
     setRetrying(true);
     try {
@@ -575,6 +629,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             onBlur={() => { if (draftTitle !== (copy.title || '')) persistFields({ title: draftTitle }); }}
             aria-label="Product title"
           />
+          <CopyCompare
+            field="title"
+            current={draftTitle}
+            options={copy.title_options}
+            versions={regen.title.versions}
+            loading={regen.title.loading}
+            onPick={(item) => pickCopy('title', item)}
+            onRegen={() => doRegen('title')}
+          />
 
           <label className="iv2-seo-field">
             <span className="iv2-field-label">SEO title</span>
@@ -587,6 +650,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
               aria-label="SEO title"
             />
           </label>
+          <CopyCompare
+            field="seo_title"
+            current={draftSeo}
+            options={copy.seo_titles}
+            versions={regen.seo_title.versions}
+            loading={regen.seo_title.loading}
+            onPick={(item) => pickCopy('seo_title', item)}
+            onRegen={() => doRegen('seo_title')}
+          />
 
           <div className="iv2-shop-price-row">
             {salePrice > 0 ? <span className="iv2-shop-price">${salePrice.toFixed(2)}</span> : <span className="iv2-shop-price muted">—</span>}
@@ -653,6 +725,15 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
+          <CopyCompare
+            field="description"
+            current={getActiveBody('description')}
+            options={copy.description_options}
+            versions={regen.description.versions}
+            loading={regen.description.loading}
+            onPick={(item) => pickCopy('description', item)}
+            onRegen={() => doRegen('description')}
+          />
           <article
             className="iv2-product-desc"
             dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
@@ -675,7 +756,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
             <div className="iv2-retry-row">
               {job.shopify_push_error ? <p className="iv2-push-error">{job.shopify_push_error}</p> : null}
               <button type="button" className="ui-btn solid iv2-retry-btn" disabled={retrying} onClick={doRetry}>
-                {retrying ? 'Re-running…' : job.lane === 'failed' ? 'Retry → Shopify' : 'Re-run pipeline'}
+                {retrying ? 'Re-running…' : job.shopify_push_error ? 'Retry Shopify push' : 'Retry full import (all steps)'}
               </button>
             </div>
           ) : null}
@@ -700,7 +781,99 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
           </details>
         </div>
       </div>
+      <ReviewQueueStrip items={queueItems} currentId={job.id} onJump={onJump} />
     </section>
+  );
+}
+
+function optionBody(option) {
+  if (!option) return '';
+  if (typeof option === 'string') return option;
+  return option.html || option.body || option.title || option.seo_title || '';
+}
+
+function plainText(html) {
+  return String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function CopyCompare({ field, current, options, versions, loading, onPick, onRegen }) {
+  const [open, setOpen] = useState(false);
+  const items = [];
+  const seen = new Set();
+  const add = (body, id) => {
+    const text = optionBody(body);
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    items.push({ body: text, id });
+  };
+  (options || []).forEach((o) => add(o));
+  (versions || []).forEach((v) => add(v.body, v.id));
+  if (!items.length && !onRegen) return null;
+  return (
+    <div className="iv2-copy-compare">
+      <button
+        type="button"
+        className="iv2-copy-toggle"
+        onClick={() => setOpen((o) => !o)}
+        disabled={!items.length}
+      >
+        Compare{items.length ? ` (${items.length})` : ''}
+      </button>
+      <button
+        type="button"
+        className="iv2-icon-btn"
+        onClick={onRegen}
+        disabled={loading}
+        title={`Regenerate ${field.replace('_', ' ')}`}
+        aria-label={`Regenerate ${field.replace('_', ' ')}`}
+      >
+        {loading ? '…' : '↻'}
+      </button>
+      {open && items.length ? (
+        <ul className="iv2-copy-list">
+          {items.map((it, i) => (
+            <li key={it.id || i}>
+              <button
+                type="button"
+                className={it.body === current ? 'is-current' : ''}
+                onClick={() => { onPick(it); setOpen(false); }}
+              >
+                {plainText(it.body).slice(0, 140) || 'Option'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function ReviewQueueStrip({ items, currentId, onJump }) {
+  if (!items?.length) return null;
+  return (
+    <nav className="iv2-queue-strip" aria-label="Review queue">
+      {items.map((it) => {
+        const flagged = jobIsFlagged(it.job);
+        const current = it.job.id === currentId;
+        return (
+          <button
+            key={it.job.id}
+            type="button"
+            className={`iv2-queue-item${current ? ' is-current' : ''}${flagged ? ' is-flagged' : ''}`}
+            onClick={() => onJump?.(it.job)}
+            title={it.title}
+          >
+            {it.image ? (
+              <img src={it.image} alt="" />
+            ) : (
+              <span className="iv2-queue-ph">{(it.title || '?')[0]}</span>
+            )}
+            {flagged ? <span className="iv2-queue-flag" aria-hidden /> : null}
+            <span className="iv2-queue-title">{it.title}</span>
+          </button>
+        );
+      })}
+    </nav>
   );
 }
 

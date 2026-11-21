@@ -1681,6 +1681,49 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 
 /* Import v2 — Shopify-style review panel */
 .iv2-shop-panel .iv2-panel-body { padding: 16px 18px 24px; }
+.iv2-shop-panel { display: flex; flex-direction: column; min-height: 0; }
+.iv2-copy-compare { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px; position: relative; }
+.iv2-copy-toggle {
+  font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line, #333);
+  background: transparent; color: var(--soft, #aaa); cursor: pointer;
+}
+.iv2-copy-toggle:disabled { opacity: 0.45; cursor: default; }
+.iv2-copy-list {
+  list-style: none; margin: 0; padding: 6px; position: absolute; z-index: 8; top: 100%; left: 0;
+  min-width: min(100%, 320px); max-height: 220px; overflow: auto;
+  background: #1c1c1e; border: 1px solid var(--line, #333); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.iv2-copy-list button {
+  display: block; width: 100%; text-align: left; font-size: 12px; line-height: 1.35;
+  padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: #f5f5f7; cursor: pointer;
+}
+.iv2-copy-list button:hover, .iv2-copy-list button.is-current { background: rgba(255,255,255,0.1); }
+.iv2-queue-strip {
+  flex: 0 0 auto; display: flex; gap: 8px; overflow-x: auto; padding: 8px 12px;
+  border-top: 1px solid var(--line, #333); background: rgba(0,0,0,0.2);
+  scrollbar-width: thin;
+}
+.iv2-queue-item {
+  flex: 0 0 92px; display: flex; flex-direction: column; gap: 4px; padding: 0;
+  border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit;
+  cursor: pointer; text-align: left; position: relative;
+}
+.iv2-queue-item img, .iv2-queue-ph {
+  width: 92px; height: 92px; object-fit: cover; border-radius: 6px; background: #222; display: block;
+}
+.iv2-queue-ph { display: flex; align-items: center; justify-content: center; font-size: 18px; color: #888; }
+.iv2-queue-title {
+  font-size: 10px; line-height: 1.25; max-height: 2.5em; overflow: hidden;
+  color: var(--soft, #bbb);
+}
+.iv2-queue-item.is-current { border-color: #6366f1; }
+.iv2-queue-item.is-current .iv2-queue-title { color: #fff; }
+.iv2-queue-flag {
+  position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%;
+  background: #fbbf24; box-shadow: 0 0 0 1px #111;
+}
+
 .iv2-shop-head { gap: 10px; flex-wrap: wrap; }
 .iv2-shop-head .iv2-pos { flex: 1; text-align: center; min-width: 64px; }
 .iv2-shop-head-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }

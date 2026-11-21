@@ -10,6 +10,7 @@ import { openDatabase } from '../server/db.js';
 import { ensureImportV2Schema } from '../server/importv2/schema.js';
 import { _test as imageGenTest } from '../server/importv2/imageGen.js';
 import { majorityShapeFromDimensions } from '../server/importv2/pipeline.js';
+import { queueReviewJobs, jobIsFlagged } from '../server/importv2/reviewQueue.js';
 import {
   generateBrandName,
   wantsProductWordBrand,
@@ -170,6 +171,31 @@ describe('s6 part A', () => {
       const input = pushTest.buildTaxonomyUpdateInput('gid://shopify/Product/1', gid);
       assert.equal(input.product.status, 'DRAFT');
       assert.equal(input.product.category, gid);
+    });
+  });
+
+  describe('A9 review queue', () => {
+    it('queueReviewJobs puts hard flags first, then soft, then clean', () => {
+      const jobs = [
+        { id: 'clean', flags_json: '[]' },
+        { id: 'soft', flags_json: JSON.stringify([{ type: 'soft', code: 'x' }]) },
+        { id: 'hard', flags_json: JSON.stringify([{ type: 'hard', code: 'y' }]) },
+        { id: 'soft2', flags_json: JSON.stringify([{ type: 'soft', code: 'z' }]) },
+      ];
+      assert.deepEqual(queueReviewJobs(jobs).map((j) => j.id), ['hard', 'soft', 'soft2', 'clean']);
+      assert.equal(jobIsFlagged(jobs[0]), false);
+      assert.equal(jobIsFlagged(jobs[2]), true);
+    });
+  });
+
+  describe('A2 brand fallback', () => {
+    it('never returns Xena, Thorin or Célestine even when the avoid list is full', () => {
+      const avoid = [];
+      for (let i = 0; i < 80; i += 1) {
+        const n = generateBrandName({ gender: 'women', avoid, productType: 'WOMEN>CLOTHING', tags: ['WOMEN', 'CLOTHING'] });
+        assert.ok(!['xena', 'thorin', 'zelda', 'odin', 'ragnar', 'celestine', 'célestine'].includes(String(n).toLowerCase()));
+        avoid.push(n);
+      }
     });
   });
 });

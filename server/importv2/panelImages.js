@@ -9,6 +9,13 @@ function isSizeChartEntry(img, payload = {}) {
   if (SIZE_CHART_HINT.test(url)) return true;
   const scUrl = payload.sizeChartImageUrl || payload.size_chart_image_url || '';
   if (scUrl && url && url === scUrl) return true;
+  const candidates = payload.sizeChartCandidates || [];
+  for (const c of candidates) {
+    const cu = typeof c === 'string' ? c : c?.url;
+    if (cu && url === cu) return true;
+  }
+  const chartIds = (payload.image_pipeline?.sizeCharts || []).map((s) => s.id || s);
+  if (img?.id && chartIds.includes(img.id)) return true;
   if (img?.type === 'size_chart' || img?.type === 'description') {
     if (SIZE_CHART_HINT.test(String(img?.alt || ''))) return true;
   }

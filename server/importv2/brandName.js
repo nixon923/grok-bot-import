@@ -103,7 +103,8 @@ const UNISEX_NAMES = [
 
 /** Overly ornate stems — keep for denylist tests, not random clothing picks. */
 const ORNATE_EXCLUDE = new Set([
-  'xena', 'celestine', 'eglantine', 'melisande', 'seraphine', 'prunelle', 'gwenaëlle',
+  'xena', 'celestine', 'eglantine', 'melisande', 'seraphine', 'prunelle', 'gwenaelle',
+  'thorin', 'zelda', 'odin', 'ragnar',
 ]);
 
 const PRODUCT_WORD_NAMES = {
@@ -232,15 +233,12 @@ export function generateBrandName({
 
   // Filter to valid names not in avoid set
   const avoidSet = new Set(avoid.map((n) => String(n).toLowerCase().trim()));
-  const candidates = pool.filter((n) => {
-    const folded = foldName(n);
-    if (ORNATE_EXCLUDE.has(folded)) return false;
-    return isValidBrand(n) && !avoidSet.has(n.toLowerCase().trim());
-  });
+  const eligible = (n) => isValidBrand(n) && !ORNATE_EXCLUDE.has(foldName(n));
+  const candidates = pool.filter((n) => eligible(n) && !avoidSet.has(n.toLowerCase().trim()));
 
   if (!candidates.length) {
-    // Fallback: pick from full pool without avoid filter
-    const fallback = pool.filter((n) => isValidBrand(n));
+    // Fallback: drop the avoid filter, but never ornate / fantasy names
+    const fallback = pool.filter(eligible);
     if (!fallback.length) return 'Marais';
     return fallback[randomInt(fallback.length)];
   }
