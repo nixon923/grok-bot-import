@@ -109,9 +109,9 @@ describe('s5 part1', () => {
     assert.equal(unsupported?.pass, true);
   });
 
-  it('cleanColourOptions keeps apricot and flags picture color', () => {
+  it('cleanColourOptions maps Apricot → Beige and flags picture color', () => {
     const { cleaned, doubts } = cleanColourOptions(['Apricot', 'Burgundy', 'Champagne', 'Picture color', 'Dark brown']);
-    assert.ok(cleaned.includes('Apricot'));
+    assert.ok(cleaned.includes('Beige'));
     assert.ok(cleaned.includes('Burgundy'));
     assert.ok(cleaned.includes('Champagne'));
     assert.ok(cleaned.includes('Dark Brown'));

@@ -666,6 +666,23 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         if (gIdx >= 0) gallery[gIdx] = updated;
         else if (dIdx >= 0) dropped[dIdx] = updated;
 
+      } else if (action === 'set_variant_image') {
+        const colour = String(req.body.colour || '').trim();
+        const imageId = String(req.body.imageId || '').trim();
+        if (!colour || !imageId) return res.status(400).json({ error: 'colour and imageId required' });
+        const img = gallery.find((g) => g.id === imageId || g.filename === imageId || g.pipeline_url?.includes(imageId));
+        const pipelineUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '');
+        if (!pipelineUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
+        if (!pipeline.variantImages) pipeline.variantImages = {};
+        pipeline.variantImages[colour] = img.id || imageId;
+        const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+        if (colourOpt?.values) {
+          colourOpt.values = colourOpt.values.map((v) => {
+            const n = v.name || v.value;
+            if (n === colour) return { ...v, imageUrl: pipelineUrl };
+            return v;
+          });
+        }
       } else if (action === 'shape' && req.body.shape) {
         // §2: Re-crop all kept images to a new shape (no AI call)
         const newShape = req.body.shape;

@@ -22,6 +22,46 @@ const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{FE00}
 /** Promo/stock words to strip. */
 const PROMO_WORDS_RE = /\b(free shipping|hot|new|sale|限时|包邮|爆款|热销|新款|特价|清仓)\b/gi;
 
+/** Case-insensitive preset colour aliases (applied after title-case). */
+const COLOUR_ALIASES = new Map([
+  ['olive', 'Green'],
+  ['apricot', 'Beige'],
+]);
+
+function applyColourAlias(name) {
+  const key = String(name || '').trim().toLowerCase();
+  return COLOUR_ALIASES.get(key) || name;
+}
+
+function isUselessDetection(raw, detected) {
+  if (!detected) return true;
+  const d = String(detected).trim();
+  if (!d) return true;
+  if (SUPPLIER_CODE_RE.test(d)) return true;
+  if (d.toLowerCase() === String(raw || '').trim().toLowerCase()) return true;
+  return false;
+}
+
+/**
+ * Map raw variant colour → pipeline gallery colour (when vision echoed a supplier code).
+ */
+export function galleryColourMapForVariants(imageResult, rawColours, renames = {}) {
+  const map = {};
+  if (!imageResult) return map;
+  const gallery = imageResult.gallery || [];
+  const variantImages = imageResult.variantImages || {};
+  for (const raw of rawColours || []) {
+    const cleanedKey = renames?.[raw] || raw;
+    const imgId = variantImages[raw] || variantImages[cleanedKey];
+    const img = gallery.find((g) => g.id === imgId);
+    const col = img?.colour;
+    if (col && !SUPPLIER_CODE_RE.test(col) && !isUselessDetection(raw, col)) {
+      map[raw] = applyColourAlias(titleCase(String(col).trim()));
+    }
+  }
+  return map;
+}
+
 /** Long digit sequences or SKU-like tokens. */
 const STOCK_CODE_RE = /\b(?=[A-Z0-9]*\d)[A-Z0-9]{6,}\b|\b\d{5,}\b/g;
 
@@ -37,13 +77,16 @@ const FLEECE_RE = /加绒|plus velvet|velvet[- ]?lined|fleece[- ]?lined|plush|�
  * @returns {string} cleaned colour name
  */
 export function cleanColourName(raw, opts = {}) {
-  const { geminiColour, doubts } = opts;
+  const { geminiColour: geminiIn, doubts, galleryColour } = opts;
+  let geminiColour = geminiIn;
+  if (isUselessDetection(raw, geminiColour)) geminiColour = null;
   let name = String(raw || '').trim();
 
   // If it's a supplier code, replace with Gemini colour if available
   if (SUPPLIER_CODE_RE.test(name) || /^[A-Z]款$/.test(name)) {
-    if (geminiColour) {
-      return geminiColour;
+    const replacement = geminiColour || galleryColour;
+    if (replacement) {
+      return applyColourAlias(titleCase(String(replacement).trim()));
     }
     if (doubts) {
       doubts.push({ code: 'variant_name_unclear', message: `Colour option "${name}" is a supplier code`, raw: name });
@@ -83,6 +126,7 @@ export function cleanColourName(raw, opts = {}) {
 
   // Title Case
   name = titleCase(name);
+  name = applyColourAlias(name);
 
   // Re-add fleece-lined modifier
   if (hasFleece) {
@@ -105,7 +149,7 @@ function titleCase(s) {
  * @returns {{ cleaned: string[], renames: Map<string, string>, doubts: Object[] }}
  */
 export function cleanColourOptions(rawColours, opts = {}) {
-  const { geminiColourMap = {} } = opts;
+  const { geminiColourMap = {}, galleryColourMap = {} } = opts;
   const doubts = [];
   const renames = new Map();
   const seen = new Map(); // lowercase → canonical
@@ -113,7 +157,8 @@ export function cleanColourOptions(rawColours, opts = {}) {
 
   for (const raw of rawColours) {
     const geminiColour = geminiColourMap[raw] || null;
-    let name = cleanColourName(raw, { geminiColour, doubts });
+    const galleryColour = galleryColourMap[raw] || null;
+    let name = cleanColourName(raw, { geminiColour, galleryColour, doubts });
 
     // Dedupe: "Black" and "BLACK" → keep the first
     const key = name.toLowerCase();
@@ -203,4 +248,12 @@ export function checkSizeSanity(sizes, opts = {}) {
 }
 
 // Test exports
-export const _test = { cleanColourName, cleanColourOptions, checkSizeSanity, SUPPLIER_CODE_RE, FLEECE_RE };
+export const _test = {
+  cleanColourName,
+  cleanColourOptions,
+  checkSizeSanity,
+  SUPPLIER_CODE_RE,
+  FLEECE_RE,
+  COLOUR_ALIASES,
+  galleryColourMapForVariants,
+};

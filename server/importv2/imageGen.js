@@ -115,11 +115,34 @@ function uniqueColours(stage1Variants, payloadVariants) {
  * @param {string} params.storeSlug
  * @returns {Promise<{ urls: string[], errors: string[] }>}
  */
+export function resolveV2GenAspect(payload, storeRules = {}) {
+  const pipeShape = payload?.image_pipeline?.shape;
+  if (pipeShape && /^[0-9]+:[0-9]+$/.test(String(pipeShape))) return pipeShape;
+  if (payload?.settings?.shape_locked) {
+    const locked = payload?.settings?.shape || payload?.settings?.aspect;
+    if (locked && locked !== 'auto' && /^[0-9]+:[0-9]+$/.test(String(locked))) return locked;
+  }
+  const settingsAspect = payload?.settings?.aspect;
+  if (settingsAspect && settingsAspect !== 'auto' && /^[0-9]+:[0-9]+$/.test(String(settingsAspect))) {
+    return settingsAspect;
+  }
+  const settingsShape = payload?.settings?.shape;
+  if (settingsShape && settingsShape !== 'auto' && /^[0-9]+:[0-9]+$/.test(String(settingsShape))) {
+    return settingsShape;
+  }
+  const dockAspect = payload?.settings?.imageAspectRatio;
+  if (dockAspect && /^[0-9]+:[0-9]+$/.test(String(dockAspect))) return dockAspect;
+  if (storeRules?.default_aspect && payload?.settings?.shape_locked) {
+    return storeRules.default_aspect;
+  }
+  return '1:1';
+}
+
 export async function generateV2Images({ db, stage1, payload, kiePool, storeRules, storeSlug }) {
   if (!kiePool) return { urls: [], errors: ['No Kie keys configured.'] };
 
   const categoryId = stage1?.category || 'unisex-other';
-  const aspect = storeRules?.default_aspect || payload?.settings?.aspect || '4:5';
+  const aspect = resolveV2GenAspect(payload, storeRules);
   const isHome = HOME_CATEGORIES.has(categoryId);
   const dir = dataDirectory();
 
@@ -181,3 +204,5 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
 
   return { urls, errors };
 }
+
+export const _test = { resolveV2GenAspect };

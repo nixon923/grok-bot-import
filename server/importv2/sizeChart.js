@@ -36,10 +36,36 @@ const ALLOWED_TAGS = new Set(['table', 'thead', 'tbody', 'tr', 'th', 'td', 'p', 
  * @param {string} html
  * @returns {string}
  */
+function unwrapSizeChartRaw(html) {
+  let s = String(html || '').trim();
+  if (!s) return '';
+  s = s.replace(/^```[a-z]*\s*/i, '').replace(/\s*```\s*$/i, '');
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === 'string') s = parsed;
+      else s = s.slice(1, -1);
+    } catch {
+      s = s.slice(1, -1);
+    }
+  }
+  if (s.includes('\\n') && !s.includes('\n')) {
+    s = s.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"');
+  }
+  if (s.startsWith('"') || s.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === 'string') s = parsed;
+    } catch { /* keep s */ }
+  }
+  return s;
+}
+
 export function sanitizeSizeChartHtml(html) {
   if (!html) return '';
+  let out = unwrapSizeChartRaw(html);
   // Strip script and style blocks
-  let out = String(html)
+  out = String(out)
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
   // Strip event handlers (on*)

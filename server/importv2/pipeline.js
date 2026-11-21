@@ -20,6 +20,7 @@ import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
 import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
+import { applyPipelineEconomics } from './pipelineEconomics.js';
 
 function hashString(str) {
   let h = 2166136261;
@@ -356,7 +357,13 @@ export async function processV2Job(db, jobId, options = {}) {
   const brandGender = tagGender ? tagGender.toLowerCase() : (stage1?.gender || 'unisex');
   const brandDept = productType.split('>')[1]?.toLowerCase() || '';
   const recentBrands = loadRecentBrands(db, storeSlug);
-  const brandName = payload.brand_name || generateBrandName({ gender: brandGender, avoid: recentBrands });
+  const brandName = payload.brand_name || generateBrandName({
+    gender: brandGender,
+    avoid: recentBrands,
+    category: stage1?.category,
+    tags: payload.tags,
+    productType,
+  });
 
   // Load copy prompt overrides from DB
   let copyPrompts = {};
@@ -599,9 +606,11 @@ export async function processV2Job(db, jobId, options = {}) {
       payload.image_pipeline = imageResult;
 
       if (imageResult?.colourDetections && rawColours?.length) {
-        const { cleanColourOptions: cleanAgain } = await import('./variantCleanup.js');
+        const { cleanColourOptions: cleanAgain, galleryColourMapForVariants } = await import('./variantCleanup.js');
+        const galleryColourMap = galleryColourMapForVariants(imageResult, rawColours, payload._colourRenames);
         const { cleaned, renames, doubts: colourDoubts2 } = cleanAgain(rawColours, {
           geminiColourMap: imageResult.colourDetections,
+          galleryColourMap,
         });
         variantCleanupDoubts.push(...colourDoubts2);
         const { applyLearnedRenames } = await import('./learnedDefaults.js');
@@ -636,6 +645,12 @@ export async function processV2Job(db, jobId, options = {}) {
       kieImages = { urls: [], errors: [err.message] };
     }
   }
+
+  const spyRetailOnly = (job.source === 'spy' || payload.source === 'spy') && copyResult?.needs_cost && copyResult?.provisional;
+  applyPipelineEconomics(db, store, payload, copyResult, {
+    spyRetailOnly,
+    perceived: copyResult?.perceived_value ?? stage1?.perceived_value,
+  });
 
   // Use stage1 size_chart info or AI-extracted HTML chart
   const effectiveSizeChart = payload.ai_size_chart_html || stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
@@ -784,7 +799,7 @@ function isApparelCategory(categoryOrTags) {
  * Resolution order: plugin manual pick (locked) → learned default → category default → store fallback.
  */
 export function majorityShapeFromDimensions(dimensions) {
-  const buckets = { '1:1': 0, '4:5': 0, '3:4': 0 };
+  const buckets = { '1:1': 0, '4:5': 0, '2:3': 0, '3:4': 0 };
   for (const d of dimensions || []) {
     const w = Number(d.width || d.w);
     const h = Number(d.height || d.h);
@@ -792,13 +807,14 @@ export function majorityShapeFromDimensions(dimensions) {
     const ratio = w / h;
     if (ratio >= 0.88 && ratio <= 1.14) buckets['1:1'] += 1;
     else if (ratio >= 0.76 && ratio < 0.88) buckets['4:5'] += 1;
+    else if (ratio < 0.72) buckets['2:3'] += 1;
     else buckets['3:4'] += 1;
   }
-  const max = Math.max(buckets['1:1'], buckets['4:5'], buckets['3:4']);
+  const max = Math.max(buckets['1:1'], buckets['4:5'], buckets['2:3'], buckets['3:4']);
   if (max === 0) return '1:1';
-  if (buckets['1:1'] === max) return '1:1';
-  if (buckets['4:5'] === max) return '4:5';
-  return '3:4';
+  const winners = Object.entries(buckets).filter(([, n]) => n === max).map(([k]) => k);
+  if (winners.length !== 1) return '1:1';
+  return winners[0];
 }
 
 async function probeSupplierDimensions(payload, sharpFn) {

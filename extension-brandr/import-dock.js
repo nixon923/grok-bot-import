@@ -428,7 +428,7 @@
     }
 
     [
-      { value: '', label: 'Auto', title: 'Auto shape (store default)' },
+      { value: '', label: 'Auto', title: 'Majority of supplier photos, default 1:1' },
       { value: '1:1', label: '1:1', title: 'Square' },
       { value: '4:5', label: '4:5', title: 'Feed 4:5' },
       { value: '2:3', label: '2:3', title: 'Tall 2:3' },

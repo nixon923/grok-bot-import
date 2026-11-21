@@ -2,7 +2,7 @@
  * Import v2 — Shopify push logic.
  * Uses GraphQL Admin API 2025-01.
  * Always creates DRAFT products. Never sends tags.
- * Category is NOT set during push — set separately after push if needed.
+ * Taxonomy category is applied via productUpdate after productSet (draft only).
  * Per-store sequential queue. Idempotent.
  */
 
@@ -331,7 +331,6 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     productType: copy.product_type || stage1?.department || '',
     seo: { title: copy.seo_title || copy.title || '' },
     metafields,
-    // NO category — set separately after push
     ...(productOptions.length ? { productOptions } : {}),
     variants: variantInputs,
   };
@@ -349,6 +348,37 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   }
 
   return { input, variantInputs };
+}
+
+const TAXONOMY_UPDATE_MUTATION = `
+  mutation productUpdateTaxonomy($product: ProductUpdateInput!) {
+    productUpdate(product: $product) {
+      product { id category { id } }
+      userErrors { field message }
+    }
+  }
+`;
+
+export function buildTaxonomyUpdateInput(productId, taxonomyGid) {
+  if (!productId || !taxonomyGid) return null;
+  return {
+    product: {
+      id: productId,
+      status: 'DRAFT',
+      category: taxonomyGid,
+    },
+  };
+}
+
+async function applyProductTaxonomy(db, store, productId, taxonomyGid, fetchImpl) {
+  const input = buildTaxonomyUpdateInput(productId, taxonomyGid);
+  if (!input) return { ok: true, skipped: true };
+  const { data } = await gqlV2(db, store, TAXONOMY_UPDATE_MUTATION, input, fetchImpl);
+  const errors = data?.productUpdate?.userErrors || [];
+  if (errors.length) {
+    return { ok: false, errors: errors.map((e) => e.message || String(e.field)) };
+  }
+  return { ok: true };
 }
 
 // ── Shared productSet mutation ────────────────────────────────────────────────
@@ -840,6 +870,16 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     if (!created?.id) throw new Error('productSet returned no product id');
     const productId = created.id;
 
+    const taxonomyGid = job.suggested_taxonomy_gid
+      || payload.suggested_taxonomy_gid
+      || payload.copy?.suggested_taxonomy_gid
+      || '';
+    let taxonomyErrors = [];
+    if (taxonomyGid) {
+      const tax = await applyProductTaxonomy(db, storeRow, productId, taxonomyGid, fetchImpl);
+      if (!tax.ok) taxonomyErrors = tax.errors || ['taxonomy_update_failed'];
+    }
+
     // Upload images in order and track { mediaId, token } pairs
     const uploadedMedia = [];
     if (hasPipelineImages) {
@@ -889,7 +929,10 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     );
 
     // Write DB — lane=done ONLY when verified, else lane=failed; always save product_id for retry
-    if (verified) {
+    const pushExtraErr = taxonomyErrors.length ? taxonomyErrors.join('; ') : '';
+    const combinedVerify = [...verifyErrors, ...taxonomyErrors];
+
+    if (verified && !taxonomyErrors.length) {
       db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
         .run(productId, stamp(), jobId);
       // Delete local media only after a verified push
@@ -919,13 +962,20 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
         console.warn('[collections] error:', err.message);
       }
     } else {
+      const errMsg = [...verifyErrors, ...pushExtraErr].filter(Boolean).join('; ') || 'verify_failed';
       db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
-        .run(productId, verifyErrors.join('; '), stamp(), jobId);
+        .run(productId, errMsg, stamp(), jobId);
     }
 
     const domain = normalizeDomain(storeRow);
     const adminUrl = `https://${domain}/admin/products/${productId.replace(/[^0-9]/g, '')}`;
-    return { shopify_product_id: productId, handle: created.handle, admin_url: adminUrl, verified, errors: verifyErrors };
+    return {
+      shopify_product_id: productId,
+      handle: created.handle,
+      admin_url: adminUrl,
+      verified: verified && !taxonomyErrors.length,
+      errors: combinedVerify,
+    };
 
   } catch (err) {
     const reason = safeErr(err.message);
@@ -936,4 +986,9 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 }
 
 // Test-only exports
-export const _test = { parseVariants, buildProductSetInput, collectSupplierImageUrls };
+export const _test = {
+  parseVariants,
+  buildProductSetInput,
+  collectSupplierImageUrls,
+  buildTaxonomyUpdateInput,
+};

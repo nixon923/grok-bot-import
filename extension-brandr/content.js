@@ -740,7 +740,7 @@
           note: importDock?.getInstructions?.() || '',
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
-          aspect: importSettings.imageAspectRatio || '4:5',
+          aspect: importSettings.imageAspectRatio || 'auto',
           shape: importDock?.getPhotoShape?.() || null,
           shapeLocked: importDock?.isPhotoShapeLocked?.() || false,
         };

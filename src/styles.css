@@ -1804,7 +1804,17 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-variant-block { display: flex; flex-direction: column; gap: 10px; }
 .iv2-variant-group { display: flex; flex-direction: column; gap: 6px; }
 .iv2-field-label { font-size: 11px; color: var(--soft); text-transform: uppercase; letter-spacing: 0.05em; }
-.iv2-variant-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.iv2-variant-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.iv2-variant-chip-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.iv2-variant-swatch {
+  width: 28px; height: 28px; padding: 0; border: 1px solid var(--line, #333); border-radius: 4px;
+  background: #111; overflow: hidden; cursor: pointer;
+}
+.iv2-variant-swatch img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.iv2-swatch-empty { display: block; width: 100%; height: 100%; background: #222; }
+.iv2-colour-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.iv2-colour-picker-btn { width: 40px; height: 40px; padding: 0; border: 1px solid var(--line, #333); border-radius: 4px; overflow: hidden; cursor: pointer; }
+.iv2-colour-picker-btn img { width: 100%; height: 100%; object-fit: cover; }
 .iv2-variant-chip {
   padding: 8px 14px; border-radius: 99px; border: 1px solid var(--line);
   background: rgba(255,255,255,0.04); color: var(--ink); font-size: 13px; cursor: pointer;

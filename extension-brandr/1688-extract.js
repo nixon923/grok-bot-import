@@ -1934,6 +1934,16 @@
     }
     applyPackWeightToCombos(productData.variantCombinations, packWeightGrams, packFields);
     productData.unitWeight = ctxData?.productPackInfo?.fields?.unitWeight ?? null;
+    const comboWeights = (productData.variantCombinations || [])
+      .map((c) => Number(c.weight))
+      .filter((w) => w > 0);
+    if ((!productData.unitWeight || Number(productData.unitWeight) <= 0) && comboWeights.length) {
+      comboWeights.sort((a, b) => a - b);
+      const mid = Math.floor(comboWeights.length / 2);
+      productData.unitWeight = comboWeights.length % 2
+        ? comboWeights[mid]
+        : Math.round((comboWeights[mid - 1] + comboWeights[mid]) / 2);
+    }
 
     extractDescriptionImagesFromWalked(walked, addDescUrl, rules);
     session.detailUrl = findDetailUrl(ctxData, walked);

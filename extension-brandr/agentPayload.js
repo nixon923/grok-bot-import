@@ -439,7 +439,7 @@
         generate,
         backgrounds,
         unique_images_per_store: uniqueImagesPerStore,
-        aspect: ds.aspect || '4:5',
+        aspect: ds.aspect || 'auto',
         shape: ds.shape || null,
         shape_locked: !!ds.shapeLocked,
       },

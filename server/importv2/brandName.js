@@ -32,11 +32,12 @@ const WOMEN_NAMES = [
   'Geneviève', 'Henriette', 'Irène', 'Janine', 'Lorette', 'Mélanie',
   'Nicolette', 'Ophélie', 'Paulette', 'Rosette', 'Suzette', 'Yvette',
   'Alina', 'Brenna', 'Calla', 'Daria', 'Elara', 'Freya', 'Gemma',
-  'Hana', 'Iris', 'Juno', 'Kira', 'Luna', 'Mila', 'Nora', 'Opal',
-  'Petra', 'Reva', 'Sable', 'Thea', 'Uma', 'Vera', 'Willa', 'Xena',
+  'Hana',   'Iris', 'Juno', 'Kira', 'Luna', 'Mila', 'Nora', 'Opal',
+  'Petra', 'Reva', 'Sable', 'Thea', 'Uma', 'Vera', 'Willa',
   'Yara', 'Zara', 'Alma', 'Blythe', 'Cleo', 'Dove', 'Eden', 'Faye',
   'Greer', 'Haven', 'Ivy', 'Jade', 'Lark', 'Mae', 'Neve', 'Oona',
   'Piper', 'Quinn', 'Reese', 'Sage', 'Tess', 'Veda', 'Wren',
+  'Alessia', 'Amber',
   'Arden', 'Blair', 'Cora', 'Darcy', 'Ember', 'Flora', 'Gaia',
   'Harper', 'Isla', 'Jules', 'Lena', 'Maren', 'Nyla', 'Orla',
   'Paige', 'Rhea', 'Sloane', 'Tara', 'Vesper', 'Zola',
@@ -55,7 +56,7 @@ const WOMEN_NAMES = [
 ];
 
 const MEN_NAMES = [
-  'Lucien', 'Bastien', 'Everett', 'Callum', 'Thorin', 'Leander',
+  'Lucien', 'Bastien', 'Everett', 'Callum', 'Thorin', 'Leander', 'Graham', 'Arlo',
   'Florian', 'Romain', 'Gaétan', 'Hadrien', 'Isidore', 'Julien',
   'Kilian', 'Laurent', 'Maxence', 'Nolan', 'Octave', 'Pascal',
   'Quentin', 'Raphaël', 'Sébastien', 'Tristan', 'Valentin', 'Xavier',
@@ -99,6 +100,48 @@ const UNISEX_NAMES = [
   'Fable', 'Haven', 'Indigo', 'Kai', 'Lyric', 'Onyx',
   'River', 'Storm', 'Vesper', 'Wynn', 'Oriel', 'Noor',
 ];
+
+/** Overly ornate stems — keep for denylist tests, not random clothing picks. */
+const ORNATE_EXCLUDE = new Set([
+  'xena', 'celestine', 'eglantine', 'melisande', 'seraphine', 'prunelle', 'gwenaëlle',
+]);
+
+const PRODUCT_WORD_NAMES = {
+  women: [
+    'Ridge', 'Velocity', 'Summit', 'Stride', 'Beacon', 'Drift', 'Horizon', 'Apex',
+    'Pinnacle', 'Forge', 'Trail', 'Crest', 'Pulse', 'Voyage', 'Meridian',
+  ],
+  men: [
+    'Ridge', 'Velocity', 'Summit', 'Stride', 'Beacon', 'Forge', 'Trail', 'Crest',
+    'Apex', 'Meridian', 'Vanguard', 'Trek', 'Range', 'Pivot', 'Anchor',
+  ],
+  unisex: [
+    'Ridge', 'Velocity', 'Summit', 'Beacon', 'Horizon', 'Drift', 'Pulse', 'Voyage',
+  ],
+};
+
+function textContext({ category, tags, productType } = {}) {
+  const parts = [
+    category,
+    productType,
+    ...(Array.isArray(tags) ? tags : []),
+  ].map((s) => String(s || '').toLowerCase());
+  return parts.join(' ');
+}
+
+function wantsProductWordBrand({ category, tags, productType } = {}) {
+  const ctx = textContext({ category, tags, productType });
+  if (!ctx.trim()) return false;
+  if (/watch|timepiece/.test(ctx)) return true;
+  if (/shoe|footwear|sneaker|boot|sandal|heel|loafer|flat\b/.test(ctx)) return true;
+  if (/outdoor|trek|hike|trail/.test(ctx)) return true;
+  if (/bag|tote|backpack|crossbody|clutch|satchel/.test(ctx)) return true;
+  if (/women>clothing|men>clothing|>clothing|jacket|dress|top|blouse|apparel/.test(ctx)
+    && !/shoe|bag|watch|footwear/.test(ctx)) {
+    return false;
+  }
+  return false;
+}
 
 // ---------------------------------------------------------------------------
 // Brand denylist — real fashion/retail brands (expanded)
@@ -170,16 +213,30 @@ function isValidBrand(name) {
  * @param {string[]} [opts.avoid] — names to avoid (recently used)
  * @returns {string}
  */
-export function generateBrandName({ gender = 'unisex', avoid = [] } = {}) {
+export function generateBrandName({
+  gender = 'unisex',
+  avoid = [],
+  category,
+  tags,
+  productType,
+} = {}) {
   const g = String(gender).toLowerCase();
+  const useProductWords = wantsProductWordBrand({ category, tags, productType });
+
   let pool;
-  if (g === 'women') pool = WOMEN_NAMES;
+  if (useProductWords) {
+    pool = PRODUCT_WORD_NAMES[g] || PRODUCT_WORD_NAMES.unisex;
+  } else if (g === 'women') pool = WOMEN_NAMES;
   else if (g === 'men') pool = MEN_NAMES;
   else pool = [...WOMEN_NAMES, ...MEN_NAMES, ...UNISEX_NAMES];
 
   // Filter to valid names not in avoid set
   const avoidSet = new Set(avoid.map((n) => String(n).toLowerCase().trim()));
-  const candidates = pool.filter((n) => isValidBrand(n) && !avoidSet.has(n.toLowerCase().trim()));
+  const candidates = pool.filter((n) => {
+    const folded = foldName(n);
+    if (ORNATE_EXCLUDE.has(folded)) return false;
+    return isValidBrand(n) && !avoidSet.has(n.toLowerCase().trim());
+  });
 
   if (!candidates.length) {
     // Fallback: pick from full pool without avoid filter
@@ -214,4 +271,11 @@ export function recordBrandUsage(db, storeSlug, brandName) {
   } catch { /* table may not exist */ }
 }
 
-export { isDeniedBrand, isValidBrand, BRAND_DENYLIST_SET };
+export {
+  isDeniedBrand,
+  isValidBrand,
+  BRAND_DENYLIST_SET,
+  wantsProductWordBrand,
+  PRODUCT_WORD_NAMES,
+  ORNATE_EXCLUDE,
+};

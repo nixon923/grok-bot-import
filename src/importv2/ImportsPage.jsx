@@ -6,6 +6,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
+import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
+import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
+import { findCategory } from '../../server/importv2/categories.js';
 
 const LANES = [
   ['all', 'All'],
@@ -36,33 +39,19 @@ function flagDot(lane) {
 
 const FX_CNY_USD = 6.858;
 
-function pipelineImgUrl(img, jobId) {
-  if (!img) return '';
-  return img.pipeline_url || (img.filename && jobId ? `/m/pipeline/${jobId}/${img.filename}` : '') || img.url || '';
-}
-
-function buildPanelImages(payload, jobId) {
-  const out = [];
-  const seen = new Set();
-  const add = (url, meta = {}) => {
-    if (!url || seen.has(url)) return;
-    seen.add(url);
-    out.push({ url, ...meta });
-  };
-  for (const g of payload.generated_images || []) add(g.url, g);
-  for (const img of payload.image_pipeline?.gallery || []) {
-    add(pipelineImgUrl(img, jobId), img);
-  }
-  const supplier = Array.isArray(payload.images) ? payload.images : (payload.images?.gallery || []);
-  for (const img of supplier) {
-    const url = typeof img === 'string' ? img : img?.url;
-    add(url, typeof img === 'object' ? img : {});
-  }
-  return out;
+function comboWeightFallback(payload) {
+  const weights = (payload.variantCombinations || []).map((c) => Number(c.weight)).filter((w) => w > 0);
+  if (!weights.length) return null;
+  weights.sort((a, b) => a - b);
+  const mid = Math.floor(weights.length / 2);
+  return weights.length % 2 ? weights[mid] : Math.round((weights[mid - 1] + weights[mid]) / 2);
 }
 
 function reviewEconomics(payload, copy, priceOverride) {
-  const costCny = Number(payload.cost_cny || payload.price_cny || payload.scraped?.cost_cny || 0);
+  const costCny = Number(
+    payload.cost_cny || payload.price_cny || payload.unitPriceRMB
+    || payload.scraped?.cost_cny || payload.scraped?.unitPriceRMB || 0,
+  );
   const cogsUsd = costCny > 0 ? costCny / FX_CNY_USD : null;
   const price = Number(priceOverride ?? copy.price ?? copy.sale_price ?? 0);
   const shipping = 7.99;
@@ -76,7 +65,10 @@ function reviewEconomics(payload, copy, priceOverride) {
     beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
     cogsPct = Math.round((cogsUsd / gross) * 1000) / 10;
   }
-  return { cogsUsd, price, beroas, cogsPct, weightG: payload.weight_g || payload.weightG };
+  const weightG = Number(payload.weight_g || payload.weightG || payload.unitWeight || 0)
+    || comboWeightFallback(payload)
+    || null;
+  return { cogsUsd, price, beroas, cogsPct, weightG };
 }
 
 function stageLabel(job) {
@@ -403,9 +395,11 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
   const [panelImages, setPanelImages] = useState(initialImages || []);
   const [shot, setShot] = useState(0);
   const activeImg = panelImages[shot]?.url || image;
-  const sizeChartHtml = payload.ai_size_chart_html || copy.size_chart_html || '';
+  const sizeChartHtml = sanitizeSizeChartHtml(payload.ai_size_chart_html || copy.size_chart_html || '');
   const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl || '';
   const compareAt = Number(copy.compare_at || displayCompare || 0);
+  const taxonomyGid = job.suggested_taxonomy_gid || payload.suggested_taxonomy_gid || '';
+  const categoryLabel = findCategory(payload.stage1?.category)?.id || payload.stage1?.category || '';
 
   const [brandName, setBrandName] = useState(copy.brand_name || '');
   const [shuffling, setShuffling] = useState(false);
@@ -422,16 +416,30 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
     description: { ...REGEN_INIT },
     seo_title: { ...REGEN_INIT },
   });
+  const prevJobIdRef = useRef(job.id);
+  const shotRef = useRef(0);
+  shotRef.current = shot;
 
   useEffect(() => {
-    setShot(0);
-    setPanelImages(initialImages || buildPanelImages(payload, job.id));
+    const imgs = initialImages?.length ? initialImages : buildPanelImages(payload, job.id);
+    const prevUrl = panelImages[shotRef.current]?.url;
+    setPanelImages(imgs);
+    if (prevJobIdRef.current !== job.id) {
+      setShot(0);
+      prevJobIdRef.current = job.id;
+    } else if (prevUrl) {
+      const nextIdx = imgs.findIndex((im) => im.url === prevUrl);
+      setShot(nextIdx >= 0 ? nextIdx : preserveShotIndex(shotRef.current, panelImages, imgs));
+    }
+  }, [job.id, initialImages, payload]);
+
+  useEffect(() => {
     setBrandName(copy.brand_name || '');
     setDraftTitle(copy.title || title || '');
     setDraftSeo(copy.seo_title || '');
     setDraftPrice(String(copy.price || copy.sale_price || ''));
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
-    setDraftCostCny(String(copy.cost_cny || payload.cost_cny || ''));
+    setDraftCostCny(String(copy.cost_cny || payload.cost_cny || payload.unitPriceRMB || ''));
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
@@ -442,7 +450,7 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
         }
       } catch {}
     });
-  }, [job.id, initialImages, payload, copy, title, compareAt]);
+  }, [job.id, copy, title, compareAt, payload.cost_cny, payload.unitPriceRMB]);
 
   function getActiveBody(field) {
     const chosen = regen[field]?.versions.find((v) => v.chosen);
@@ -680,6 +688,13 @@ function V2Panel({ job, display, onClose, onPrev, onNext, onRefresh, onApprove, 
               <div><dt>Stage</dt><dd>{stageLabel(job)}</dd></div>
               <div><dt>Confidence</dt><dd>{Math.round((job.confidence || 0) * 100)}%</dd></div>
               {copy.keyword_phrase ? <div><dt>Keywords</dt><dd>{copy.keyword_phrase}</dd></div> : null}
+              {copy.product_type ? <div><dt>Product type</dt><dd>{copy.product_type}</dd></div> : null}
+              {taxonomyGid ? (
+                <div>
+                  <dt>Shopify category</dt>
+                  <dd title={taxonomyGid}>{categoryLabel || taxonomyGid.replace(/.*\//, '')}</dd>
+                </div>
+              ) : null}
               {payload.image_pipeline?.shape ? <div><dt>Photo shape</dt><dd>{payload.image_pipeline.shape}</dd></div> : null}
             </dl>
           </details>
@@ -776,8 +791,27 @@ function VariantChips({ job, payload, onRefresh }) {
   const [colourDrafts, setColourDrafts] = useState(colours);
   const [editingColour, setEditingColour] = useState(-1);
   const [variantError, setVariantError] = useState('');
+  const [pickerColour, setPickerColour] = useState(null);
+  const gallery = buildPanelImages(payload, job.id);
+
+  const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const swatchFor = (name) => {
+    const v = (colourOpt?.values || []).find((row) => (row.name || row.value) === name);
+    return v?.imageUrl || null;
+  };
 
   useEffect(() => { setColourDrafts(colours); }, [job.id, colours.join('|')]);
+
+  async function setColourThumb(colour, imageId) {
+    setVariantError('');
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'set_variant_image', colour, imageId } });
+      setPickerColour(null);
+      onRefresh?.();
+    } catch (err) {
+      setVariantError(err.message || 'Could not set colour image');
+    }
+  }
 
   async function commitColour(index) {
     const before = colours[index];
@@ -817,18 +851,42 @@ function VariantChips({ job, payload, onRefresh }) {
                   />
                 );
               }
+              const thumb = swatchFor(name);
               return (
-                <button
-                  key={`${name}-${i}`}
-                  type="button"
-                  className={`iv2-variant-chip ${learned ? 'learned' : ''}`}
-                  onClick={() => setEditingColour(i)}
-                >
-                  {colourDrafts[i] ?? name}
-                </button>
+                <span key={`${name}-${i}`} className="iv2-variant-chip-wrap">
+                  <button
+                    type="button"
+                    className="iv2-variant-swatch"
+                    title="Set colour thumbnail"
+                    onClick={() => setPickerColour(pickerColour === name ? null : name)}
+                  >
+                    {thumb ? <img src={thumb} alt="" loading="lazy" /> : <span className="iv2-swatch-empty" />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`iv2-variant-chip ${learned ? 'learned' : ''}`}
+                    onClick={() => setEditingColour(i)}
+                  >
+                    {colourDrafts[i] ?? name}
+                  </button>
+                </span>
               );
             })}
           </div>
+          {pickerColour && gallery.length ? (
+            <div className="iv2-colour-picker">
+              {gallery.slice(0, 12).map((img) => (
+                <button
+                  key={img.url}
+                  type="button"
+                  className="iv2-colour-picker-btn"
+                  onClick={() => setColourThumb(pickerColour, img.id || img.filename || img.url)}
+                >
+                  <img src={img.url} alt="" loading="lazy" />
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {sizes.length ? (
