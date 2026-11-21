@@ -4,6 +4,7 @@
  * Keyboard: J/K move, X toggle, Enter open, A approve, Esc close panel.
  */
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
@@ -1085,18 +1086,17 @@ function VariantChips({ job, payload, onRefresh }) {
 }
 
 /** Fixed-ratio crop overlay — drag to move, handles to resize, stays on-ratio. */
-function CropOverlay({ src, aspectRatio, onSave, onCancel }) {
-  const containerRef = useRef(null);
+function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
+  const stageRef = useRef(null);
+  const imgRef = useRef(null);
   const [box, setBox] = useState(null); // fractions 0-1
-  const dragRef = useRef(null); // { mode, startX, startY, startBox }
+  const dragRef = useRef(null);
   const imgLoadedRef = useRef(false);
 
-  // Initialize box centered when image loads
-  function onImgLoad() {
+  function initBox() {
     if (imgLoadedRef.current) return;
     imgLoadedRef.current = true;
     const ar = aspectRatio > 0 ? aspectRatio : 1;
-    // Start at 70% of the image, centered
     let w = 0.7, h = 0.7;
     if (ar >= 1) { h = w / ar; } else { w = h * ar; }
     if (w > 1) { w = 1; h = w / ar; }
@@ -1105,8 +1105,7 @@ function CropOverlay({ src, aspectRatio, onSave, onCancel }) {
   }
 
   function imgRect() {
-    const img = containerRef.current?.querySelector('img');
-    return img ? img.getBoundingClientRect() : null;
+    return imgRef.current ? imgRef.current.getBoundingClientRect() : null;
   }
 
   function onPointerDown(e, mode) {
@@ -1130,7 +1129,6 @@ function CropOverlay({ src, aspectRatio, onSave, onCancel }) {
     if (d.mode === 'move') {
       setBox(clampCropBox({ left: s.left + dx, top: s.top + dy, width: s.width, height: s.height }, ar));
     } else {
-      // Resize from a corner handle
       let nl = s.left, nt = s.top, nw = s.width, nh = s.height;
       if (d.mode.includes('e')) nw = Math.max(0.05, s.width + dx);
       if (d.mode.includes('w')) { nw = Math.max(0.05, s.width - dx); nl = s.left + s.width - nw; }
@@ -1146,47 +1144,67 @@ function CropOverlay({ src, aspectRatio, onSave, onCancel }) {
     window.removeEventListener('pointerup', onPointerUp);
   }
 
+  useEffect(() => () => {
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+  }, []);
+
   function doSave() {
     if (!box || box.width < 0.02 || box.height < 0.02) return;
     onSave(box);
   }
 
-  // Keyboard: Esc to cancel
+  // Capture Esc so the Review panel does not also close.
   useEffect(() => {
-    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); onCancel(); } }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onCancel]);
 
-  const HANDLES = ['nw', 'ne', 'sw', 'se'];
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete) initBox();
+  }, [src]);
 
-  return (
-    <div className="iv2-crop-modal">
+  const HANDLES = ['nw', 'ne', 'sw', 'se'];
+  const label = shapeLabel ? `${shapeLabel} locked` : 'Ratio locked';
+
+  return createPortal(
+    <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop">
       <div className="iv2-crop-toolbar">
-        <span className="iv2-crop-shape-label">{aspectRatio >= 1 ? `${aspectRatio.toFixed(2)}` : ''} locked</span>
+        <span className="iv2-crop-shape-label">{label}</span>
         <span style={{ flex: 1 }} />
         <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
         <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save crop</button>
       </div>
-      <div ref={containerRef} className="iv2-crop-canvas">
-        <img src={src} alt="" draggable={false} onLoad={onImgLoad} />
-        {box ? (
-          <div
-            className="iv2-crop-box"
-            style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
-            onPointerDown={(e) => onPointerDown(e, 'move')}
-          >
-            {HANDLES.map((h) => (
-              <div
-                key={h}
-                className={`iv2-crop-handle iv2-crop-handle-${h}`}
-                onPointerDown={(e) => onPointerDown(e, h)}
-              />
-            ))}
-          </div>
-        ) : null}
+      <div className="iv2-crop-canvas">
+        <div ref={stageRef} className="iv2-crop-stage">
+          <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
+          {box ? (
+            <div
+              className="iv2-crop-box"
+              style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
+              onPointerDown={(e) => onPointerDown(e, 'move')}
+            >
+              {HANDLES.map((h) => (
+                <div
+                  key={h}
+                  className={`iv2-crop-handle iv2-crop-handle-${h}`}
+                  onPointerDown={(e) => onPointerDown(e, h)}
+                />
+              ))}
+            </div>
+          ) : null}
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -1203,11 +1221,9 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     return () => window.removeEventListener('iv2-open-crop', onOpenCrop);
   }, []);
 
-  if (!pipeline) return null;
-
-  const gallery = pipeline.gallery || [];
-  const dropped = pipeline.dropped || [];
-  const currentShape = pipeline.shape || '4:5';
+  const gallery = pipeline?.gallery || [];
+  const dropped = pipeline?.dropped || [];
+  const currentShape = pipeline?.shape || '1:1';
   const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
   const isPlugin = jobSource === 'plugin';
 
@@ -1243,13 +1259,21 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     setBusy(false);
   }
 
+  function galleryIdForPanel(img) {
+    if (!img) return '';
+    const match = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
+    return match?.id || '';
+  }
+
   async function reorderImages(fromIdx, toIdx) {
     if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
-    // Build new order from gallery ids
-    const ids = gallery.map((g) => g.id).filter(Boolean);
-    if (!ids.length || fromIdx >= ids.length || toIdx >= ids.length) return;
-    const [moved] = ids.splice(fromIdx, 1);
-    ids.splice(toIdx, 0, moved);
+    const next = (panelImages || []).slice();
+    if (fromIdx >= next.length || toIdx >= next.length) return;
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    // Visual order includes generated shots; persist only pipeline gallery ids.
+    const ids = next.map(galleryIdForPanel).filter(Boolean);
+    if (!ids.length) return;
     setBusy(true);
     try {
       await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'reorder', order: ids } });
@@ -1262,6 +1286,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
   useEffect(() => {
     function onKey(e) {
       if (e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA') return;
+      if (cropTarget) return;
       if ((e.key === 'x' || e.key === 'X') && !e.metaKey && !e.ctrlKey && shot >= 0 && panelImages?.[shot]) {
         const img = panelImages[shot];
         const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
@@ -1338,7 +1363,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                       disabled={busy}
                       onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('hero', galleryImg.id); }}
                     >
-                      Hero
+                      ★
                     </button>
                   ) : null}
                 </div>
@@ -1350,7 +1375,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                     disabled={busy}
                     onClick={(e) => { e.stopPropagation(); setCropTarget({ img: galleryImg || img, src: originalUrl }); }}
                   >
-                    Crop
+                    Adjust
                   </button>
                 ) : null}
               </div>
@@ -1359,7 +1384,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
         </div>
       ) : null}
 
-      <div className="iv2-shape-row">
+      {pipeline ? <div className="iv2-shape-row">
         {SHAPES.map((s) => (
           <button
             key={s}
@@ -1382,7 +1407,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
             Re-crop all
           </button>
         ) : null}
-      </div>
+      </div> : null}
 
       {/* Dropped images */}
       {dropped.length > 0 ? (
@@ -1410,6 +1435,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
         <CropOverlay
           src={cropTarget.src}
           aspectRatio={aspectRatio}
+          shapeLabel={currentShape}
           onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
           onCancel={() => setCropTarget(null)}
         />

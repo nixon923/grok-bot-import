@@ -1630,7 +1630,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   --lane-failed: #f87171;
   --lane-done: #94a3b8;
 }
-.iv2-page { display: flex; flex-direction: column; gap: 8px; padding: 0; height: 100%; }
+.iv2-page { display: flex; flex-direction: column; gap: 8px; padding: 0; height: 100%; min-height: 0; overflow: hidden; }
 .iv2-controls { padding: 0 12px; }
 .iv2-lanes { display: flex; gap: 6px; padding: 0 12px; flex-wrap: wrap; }
 .iv2-lanes .ui-chip { font-size: 12px; gap: 4px; }
@@ -1654,7 +1654,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-approve-bar strong { font-size: 13px; }
 
 /* Product panel (two-pane desktop, pushed mobile) */
-.iv2-panel { width: 420px; min-width: 320px; border-left: 1px solid var(--line); background: var(--bg, #1a1a1e); overflow-y: auto; display: flex; flex-direction: column; }
+.iv2-panel { width: 420px; min-width: 320px; border-left: 1px solid var(--line); background: var(--bg, #1a1a1e); overflow: hidden; display: flex; flex-direction: column; }
 .iv2-panel-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg, #1a1a1e); z-index: 2; }
 .iv2-back { background: none; border: none; color: var(--ink); cursor: pointer; font-size: 14px; padding: 4px 8px; }
 .iv2-pos { font-size: 12px; color: var(--soft); flex: 1; text-align: center; }
@@ -1680,8 +1680,8 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 }
 
 /* Import v2 — Shopify-style review panel */
-.iv2-shop-panel .iv2-panel-body { padding: 16px 18px 24px; }
-.iv2-shop-panel { display: flex; flex-direction: column; min-height: 0; }
+.iv2-shop-panel .iv2-panel-body { padding: 16px 18px 24px; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.iv2-shop-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .iv2-copy-compare { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 2px 0 8px; position: relative; }
 .iv2-copy-toggle {
   font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line, #333);
@@ -1700,9 +1700,11 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 }
 .iv2-copy-list button:hover, .iv2-copy-list button.is-current { background: rgba(255,255,255,0.1); }
 .iv2-queue-strip {
-  flex: 0 0 auto; display: flex; gap: 8px; overflow-x: auto; padding: 8px 12px;
-  border-top: 1px solid var(--line, #333); background: rgba(0,0,0,0.2);
-  scrollbar-width: thin;
+  flex: 0 0 auto; display: flex; flex-direction: row; flex-wrap: nowrap;
+  align-items: flex-start; gap: 8px; overflow-x: auto; overflow-y: hidden;
+  padding: 8px 12px; margin: 0;
+  border-top: 1px solid var(--line, #333); background: #16161a;
+  scrollbar-width: thin; z-index: 3;
 }
 .iv2-queue-item {
   flex: 0 0 92px; display: flex; flex-direction: column; gap: 4px; padding: 0;
@@ -1792,7 +1794,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   width: 22px; height: 22px; border-radius: 4px; border: 0; font-size: 11px; line-height: 1;
   background: rgba(0,0,0,0.7); color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
-.iv2-gallery-hero-btn { width: auto; padding: 0 6px; font-size: 10px; }
+.iv2-gallery-hero-btn { font-size: 12px; }
 .iv2-gallery-remove:hover { background: rgba(248,113,113,0.85); }
 .iv2-gallery-crop-btn {
   position: absolute; bottom: 2px; right: 2px; padding: 2px 8px; border-radius: 4px;
@@ -1802,19 +1804,21 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-gallery-tile.focused .iv2-gallery-crop-btn { opacity: 1; }
 .iv2-gallery-crop-btn:hover { background: rgba(99,102,241,0.85); }
 
-/* §6B — Crop overlay modal */
+/* §6B — Crop overlay modal (portaled to body) */
 .iv2-crop-modal {
-  position: fixed; inset: 0; z-index: 900; display: flex; flex-direction: column;
-  background: rgba(0,0,0,0.92); padding: 12px;
+  position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column;
+  background: rgba(0,0,0,0.94); padding: 16px 20px 20px;
 }
 .iv2-crop-toolbar {
   display: flex; gap: 8px; align-items: center; padding: 4px 0 8px; flex-shrink: 0;
 }
 .iv2-crop-shape-label { font-size: 12px; color: var(--soft); }
 .iv2-crop-canvas {
-  position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
-  user-select: none; touch-action: none; overflow: hidden;
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  user-select: none; touch-action: none; overflow: hidden; min-height: 0;
 }
+.iv2-crop-stage { position: relative; display: inline-block; max-width: 100%; max-height: calc(100vh - 80px); }
+.iv2-crop-stage img,
 .iv2-crop-canvas img { display: block; max-width: 100%; max-height: calc(100vh - 80px); pointer-events: none; }
 .iv2-crop-box {
   position: absolute; border: 2px solid rgba(255,255,255,0.9); cursor: move;

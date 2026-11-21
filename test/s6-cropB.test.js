@@ -39,6 +39,14 @@ describe('clampCropBox', () => {
     assert.ok(box.height >= 0.05);
   });
 
+  it('keeps 4:5 ratio after min-size clamp', () => {
+    const ar = 4 / 5;
+    const box = clampCropBox({ left: 0.9, top: 0.9, width: 0.9, height: 0.001 }, ar);
+    assert.ok(Math.abs(box.width / box.height - ar) < 0.001);
+    assert.ok(box.left + box.width <= 1.001);
+    assert.ok(box.top + box.height <= 1.001);
+  });
+
   it('no aspect ratio constraint when ar=0', () => {
     const box = clampCropBox({ left: 0.1, top: 0.1, width: 0.6, height: 0.3 }, 0);
     assert.equal(box.width, 0.6);

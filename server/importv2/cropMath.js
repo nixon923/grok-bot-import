@@ -10,17 +10,33 @@
  * @returns {{ left: number, top: number, width: number, height: number }}
  */
 export function clampCropBox(box, aspectRatio) {
-  let { left, top, width, height } = box;
-  // Enforce aspect ratio
-  if (aspectRatio > 0) {
-    const currentRatio = width / height;
-    if (currentRatio > aspectRatio) width = height * aspectRatio;
-    else height = width / aspectRatio;
+  let left = Number(box?.left) || 0;
+  let top = Number(box?.top) || 0;
+  let width = Number(box?.width) || 0;
+  let height = Number(box?.height) || 0;
+  const ar = Number(aspectRatio) || 0;
+  const MIN = 0.05;
+
+  if (ar > 0) {
+    width = Math.max(MIN, width);
+    height = width / ar;
+    if (height < MIN) {
+      height = MIN;
+      width = height * ar;
+    }
+    if (width > 1) {
+      width = 1;
+      height = width / ar;
+    }
+    if (height > 1) {
+      height = 1;
+      width = height * ar;
+    }
+  } else {
+    width = Math.max(MIN, Math.min(1, width));
+    height = Math.max(MIN, Math.min(1, height));
   }
-  // Clamp dimensions to [0.05, 1]
-  width = Math.max(0.05, Math.min(1, width));
-  height = Math.max(0.05, Math.min(1, height));
-  // Clamp position so box stays inside
+
   left = Math.max(0, Math.min(1 - width, left));
   top = Math.max(0, Math.min(1 - height, top));
   return { left, top, width, height };
