@@ -247,9 +247,12 @@ export async function processV2Job(db, jobId, options = {}) {
   // Build context for confidence
   const isApparel = isApparelCategory(payload.category || payload.tags);
   const needsSizeChart = isApparel && !isFootwearOrBags(payload.category || payload.tags);
-  const hasCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0;
-  const spyRetail = (job.source === 'spy' || payload.source === 'spy')
-    && Number(payload.competitor_price_converted || payload.price || 0) > 0;
+  const isSpy = job.source === 'spy' || payload.source === 'spy';
+  const hasSupplierCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0;
+  const hasVariantCost = Array.isArray(payload.variants) && payload.variants.some((v) => Number(v.price) > 0);
+  // Spy variant prices are competitor retail, not supplier COGS.
+  const hasCost = hasSupplierCost || (!isSpy && hasVariantCost);
+  const spyRetail = isSpy && Number(payload.competitor_price_converted || payload.price || 0) > 0;
   const hasSizeChart = Boolean(payload.size_chart || payload.size_chart_paste);
   const variants = extractVariantColours(payload.variants);
 

@@ -145,6 +145,19 @@ describe('s5 crop editor', () => {
       assert.equal(res.status, 404);
     });
 
+    it('rejects crop on non-plugin (spy) jobs', async () => {
+      const res = await fetch(`${base}/api/v2/jobs/ij_spy_test/images`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'crop',
+          imageId: 'img_s0',
+          cropBox: { left: 0, top: 0, width: 0.5, height: 0.5 },
+        }),
+      });
+      assert.equal(res.status, 400);
+    });
+
     it('can crop a dropped image too', async () => {
       const res = await fetch(`${base}/api/v2/jobs/ij_crop_test/images`, {
         method: 'POST',

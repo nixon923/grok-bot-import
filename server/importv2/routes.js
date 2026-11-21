@@ -589,6 +589,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         gallery.push(...reordered);
       } else if (action === 'crop' && imageId) {
         // §2.1: Interactive re-crop from original source image (1688 / plugin only)
+        if (String(job.source || '') !== 'plugin') {
+          return res.status(400).json({ error: 'Crop editor is only for 1688 / plugin imports' });
+        }
         const cropBox = req.body.cropBox;
         if (!cropBox || typeof cropBox.left !== 'number' || typeof cropBox.top !== 'number'
           || typeof cropBox.width !== 'number' || typeof cropBox.height !== 'number') {
@@ -632,10 +635,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const meta = await sharp(srcBuf).metadata();
         const srcW = meta.width || 1;
         const srcH = meta.height || 1;
-        const extractLeft = Math.round(cropBox.left * srcW);
-        const extractTop = Math.round(cropBox.top * srcH);
-        const extractW = Math.max(1, Math.round(cropBox.width * srcW));
-        const extractH = Math.max(1, Math.round(cropBox.height * srcH));
+        const extractLeft = Math.max(0, Math.min(srcW - 1, Math.round(cropBox.left * srcW)));
+        const extractTop = Math.max(0, Math.min(srcH - 1, Math.round(cropBox.top * srcH)));
+        const extractW = Math.max(1, Math.min(srcW - extractLeft, Math.round(cropBox.width * srcW)));
+        const extractH = Math.max(1, Math.min(srcH - extractTop, Math.round(cropBox.height * srcH)));
 
         const croppedBuf = await sharp(srcBuf)
           .extract({ left: extractLeft, top: extractTop, width: extractW, height: extractH })
@@ -650,8 +653,12 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const pFs = await import('node:fs');
         const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
         pFs.mkdirSync(outDir, { recursive: true });
-        const filename = img.filename || `${imageId}-crop.jpg`;
+        const rawName = String(img.filename || `${imageId}-crop.jpg`);
+        const filename = pPath.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'crop.jpg';
         const filePath = pPath.join(outDir, filename);
+        if (!filePath.startsWith(outDir + pPath.sep)) {
+          return res.status(400).json({ error: 'Invalid crop filename' });
+        }
         pFs.writeFileSync(filePath, croppedBuf);
 
         // Update the gallery/dropped entry
