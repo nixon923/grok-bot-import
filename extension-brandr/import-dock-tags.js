@@ -1,7 +1,7 @@
 /**
  * Import Dock tags — click-to-select chips from the fixed category list
  * (WOMEN/MEN > CLOTHING, BOTTOMS, SHOES, BAGS, ACCESSORIES, plus HOME, MISC).
- * No typing, no niche slot. Style/background is the scene chip row in import-dock.js.
+ * No typing, no niche slot. Third pill is an optional background/style from Prompts scenes.
  * Older 3-slot helpers below are kept only for tag-label conversions.
  */
 (function (global) {
@@ -357,18 +357,34 @@
     };
   }
 
-  /** Compact 3-pill dropdowns: gender/group · category · style background. */
+  /** Compact 3-pill dropdowns: [GENDER][TYPE][BACKGROUND]. */
   function createPillTagEditor(container, options) {
     const opts = options || {};
     let categories = Array.isArray(opts.taxonomy) && opts.taxonomy.length ? opts.taxonomy : FIXED_CATEGORIES.slice();
     let selected = toFixedCategory(opts.tags || []);
-    const scenes = Array.isArray(opts.scenes) ? opts.scenes : [];
-    let scene = opts.backgroundName || '';
+    let scenes = normalizeScenes(opts.scenes);
+    let scene = String(opts.backgroundName || '').trim();
     const onChange = opts.onChange || (() => {});
+    const openMenus = [];
+    const bodyMenus = [];
+    const onDocClick = (e) => {
+      if (e.target.closest('.agent-import-tag-pill-btn, .agent-import-tag-pill-menu')) return;
+      closeMenus();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') closeMenus(); };
 
     const root = document.createElement('div');
     root.className = 'agent-import-pill-tags';
     container.appendChild(root);
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onKey);
+
+    function normalizeScenes(list) {
+      return (Array.isArray(list) ? list : [])
+        .map((s) => (typeof s === 'string' ? s : s && s.name))
+        .map((s) => String(s || '').trim())
+        .filter(Boolean);
+    }
 
     function partsFromCategory(cat) {
       const segs = String(cat || '').split('>');
@@ -379,39 +395,91 @@
 
     function emit() {
       selected = group === 'HOME' ? 'HOME' : group === 'MISC' ? 'MISC' : `${group}>${child}`;
-      const tags = categoryToTags(selected);
-      if (scene) tags.push(scene.toUpperCase());
-      onChange(tags, { category: selected, background: scene });
+      onChange(categoryToTags(selected), { category: selected, background: scene });
     }
 
-    function pill(label, values, value, onPick) {
+    function closeMenus() {
+      while (openMenus.length) {
+        const menu = openMenus.pop();
+        menu.hidden = true;
+        menu.classList.remove('is-open');
+        const btn = menu._pillBtn;
+        if (btn) {
+          btn.classList.remove('is-open');
+          btn.setAttribute('aria-expanded', 'false');
+        }
+      }
+    }
+
+    function discardMenus() {
+      closeMenus();
+      for (const menu of bodyMenus) menu.remove();
+      bodyMenus.length = 0;
+    }
+
+    function positionMenu(btn, menu) {
+      const rect = btn.getBoundingClientRect();
+      const width = Math.max(rect.width, 140);
+      let left = rect.left;
+      const maxLeft = Math.max(8, window.innerWidth - width - 8);
+      if (left > maxLeft) left = maxLeft;
+      menu.style.top = `${Math.round(rect.bottom + 4)}px`;
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.minWidth = `${Math.round(width)}px`;
+    }
+
+    function pill(label, values, value, onPick, { emptyLabel } = {}) {
       const wrap = document.createElement('div');
-      wrap.className = 'agent-import-pill';
+      wrap.className = 'agent-import-tag-pill';
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'agent-import-pill-btn';
+      btn.className = 'agent-import-tag-pill-btn';
       btn.textContent = value || label;
+      btn.setAttribute('aria-haspopup', 'listbox');
+      btn.setAttribute('aria-expanded', 'false');
       const menu = document.createElement('div');
-      menu.className = 'agent-import-pill-menu';
+      menu.className = 'agent-import-tag-pill-menu';
       menu.hidden = true;
-      for (const v of values) {
+      menu._pillBtn = btn;
+      menu.setAttribute('role', 'listbox');
+
+      for (const entry of values) {
+        const v = typeof entry === 'string' ? entry : entry.value;
+        const itemLabel = typeof entry === 'string' ? entry : entry.label;
         const item = document.createElement('button');
         item.type = 'button';
-        item.textContent = v;
+        item.setAttribute('role', 'option');
+        item.textContent = itemLabel;
+        if (!v) item.classList.add('is-empty');
+        if ((v || '') === (value || '')) item.classList.add('is-selected');
         item.addEventListener('click', (e) => {
           e.stopPropagation();
-          menu.hidden = true;
+          closeMenus();
           onPick(v);
           render();
           emit();
         });
         menu.appendChild(item);
       }
+
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        menu.hidden = !menu.hidden;
+        const willOpen = menu.hidden;
+        closeMenus();
+        if (willOpen) {
+          positionMenu(btn, menu);
+          menu.hidden = false;
+          menu.classList.add('is-open');
+          btn.classList.add('is-open');
+          btn.setAttribute('aria-expanded', 'true');
+          openMenus.push(menu);
+        } else {
+          btn.setAttribute('aria-expanded', 'false');
+        }
       });
-      wrap.append(btn, menu);
+      document.body.appendChild(menu);
+      bodyMenus.push(menu);
+      wrap.append(btn);
       return wrap;
     }
 
@@ -420,7 +488,16 @@
       return categories.filter((c) => c.startsWith(prefix)).map((c) => c.slice(prefix.length));
     }
 
+    function styleOptions() {
+      const opts = [{ value: '', label: 'AI decides' }];
+      const names = scenes.slice();
+      if (scene && !names.some((n) => n.toLowerCase() === scene.toLowerCase())) names.unshift(scene);
+      for (const name of names) opts.push({ value: name, label: name });
+      return opts;
+    }
+
     function render() {
+      discardMenus();
       root.replaceChildren();
       if (group === 'HOME' || group === 'MISC') {
         root.appendChild(pill('Group', ['WOMEN', 'MEN', 'HOME', 'MISC'], group, (v) => { group = v; child = 'CLOTHING'; }));
@@ -429,9 +506,8 @@
         const kids = childOptions();
         if (kids.length) root.appendChild(pill('Type', kids, child, (v) => { child = v; }));
       }
-      if (scenes.length) {
-        root.appendChild(pill('Style', scenes, scene || 'Style', (v) => { scene = v; }));
-      }
+      // Always show the third background pill. Empty = AI decides.
+      root.appendChild(pill('BACKGROUND', styleOptions(), scene, (v) => { scene = v || ''; }, { emptyLabel: 'BACKGROUND' }));
     }
 
     render();
@@ -441,6 +517,10 @@
         if (Array.isArray(next) && next.length) categories = next;
         render();
       },
+      setScenes(next) {
+        scenes = normalizeScenes(next);
+        render();
+      },
       setTagsFromClassifier(tags) {
         selected = toFixedCategory(tags);
         ({ group, child } = partsFromCategory(selected));
@@ -448,12 +528,15 @@
         emit();
       },
       getTags() {
-        const tags = categoryToTags(selected);
-        if (scene) tags.push(scene.toUpperCase());
-        return tags;
+        return categoryToTags(selected);
       },
       getLabels() { return { category: selected, background: scene }; },
-      destroy() { root.remove(); },
+      destroy() {
+        discardMenus();
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onKey);
+        root.remove();
+      },
     };
   }
 

@@ -546,13 +546,28 @@
       scenesRow.hidden = false;
     }
 
+    let lastScenePath = null;
     function loadScenesForPath(tagsPath) {
-      if (!tagsPath) { scenesRow.hidden = true; return; }
+      if (!tagsPath) {
+        lastScenePath = '';
+        scenesRow.hidden = true;
+        tagEditor?.setScenes?.([]);
+        return;
+      }
+      if (tagsPath === lastScenePath) return;
+      lastScenePath = tagsPath;
       // Scenes come from the hub's prompt library (Hub mode only).
       global.BrandrApi.hubFetch(`/plugin/v1/prompts/scenes?path=${encodeURIComponent(tagsPath)}`)
         .then((r) => r.ok ? r.json() : null)
-        .then((data) => { if (data) renderSceneChips(data.scenes || []); })
-        .catch(() => { scenesRow.hidden = true; });
+        .then((data) => {
+          const list = data?.scenes || [];
+          tagEditor?.setScenes?.(list);
+          scenesRow.hidden = true;
+        })
+        .catch(() => {
+          scenesRow.hidden = true;
+          tagEditor?.setScenes?.([]);
+        });
     }
 
     const NOTES_KEY = 'storeInstructionNotes';
@@ -887,9 +902,6 @@
         .slice(0, 12);
     }
 
-    // Scenes row (populated when tags change)
-    expandedSection.appendChild(scenesRow);
-
     const variantsHost = document.createElement('div');
     variantsHost.className = 'agent-import-variants-host';
     expandedSection.appendChild(variantsHost);
@@ -1092,7 +1104,7 @@
 
     uniqueImagesRow.removeAttribute('style');
     const storeSec = makeSection('store', 'Store', [storeChipsHost, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
-    const tagsSec = makeSection('tags', 'Tags', [tagsSlotHost, scenesRow], false);
+    const tagsSec = makeSection('tags', 'Tags', [tagsSlotHost], false);
     keywordsHeader.hidden = true;
     const keywordsSec = makeSection('keywords', 'Keywords', [keywordsSection], false);
     // Size chart keeps its own header row; make that header collapse it.
@@ -1388,19 +1400,21 @@
       tagEditor = global.ImportDockTags.createTagSlotEditor(tagsSlotHost, {
         taxonomy,
         tags: dockState.tags,
-        onChange: (tags) => {
+        onChange: (tags, meta) => {
           dockState.tags = tags;
           dockState.tagsInitialized = true;
+          const bg = meta?.background || '';
+          selectedBackgrounds = bg ? [bg] : [];
           void updateSizeChartVisibility();
           opts.onTagsChange?.(tags);
-          // Load scene presets for the current tag path
-          if (tags && tags.length) {
-            loadScenesForPath(tags.join('>'));
-          } else {
-            scenesRow.hidden = true;
-          }
+          // Load scene presets for the category path only (not the style tag).
+          const path = meta?.category || (global.ImportDockTags.toFixedCategory?.(tags) || '');
+          if (path) loadScenesForPath(path);
+          else tagEditor?.setScenes?.([]);
         }
       });
+      const initialPath = global.ImportDockTags.toFixedCategory?.(dockState.tags) || '';
+      if (initialPath) loadScenesForPath(initialPath);
       return tagEditor;
     }
 
@@ -2196,7 +2210,11 @@
       getSizeChartSkipped: () => dockState.sizeChartMode === 'none',
       getStoreId: () => activeDockStoreId,
       getSelectedStores: () => selectedStoreIds.slice(),
-      getBackgrounds: () => selectedBackgrounds.slice(),
+      getBackgrounds: () => {
+        const bg = tagEditor?.getLabels?.()?.background;
+        if (bg) return [bg];
+        return selectedBackgrounds.slice();
+      },
       getUniqueImagesPerStore: () => uniqueImagesInput.checked,
       getPhotoShape: () => dockState.photoShape || null,
       isPhotoShapeLocked: () => !!dockState.photoShapeLocked,
