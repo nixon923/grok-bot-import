@@ -91,16 +91,28 @@ export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect) {
 }
 
 /**
- * Extract unique variant colours from Stage 1 or raw payload.
+ * Supplier colour options only — never Stage 1 invented colours.
  */
-function uniqueColours(stage1Variants, payloadVariants) {
-  const colours = new Set();
-  const src = (stage1Variants && stage1Variants.length) ? stage1Variants : (payloadVariants || []);
-  for (const v of src) {
-    const colour = v.color || (typeof v.name === 'string' ? v.name.split('/')[0].trim() : '');
-    if (colour) colours.add(colour);
+export function supplierColourOptions(payload = {}) {
+  const cleaned = payload._cleanedColours;
+  if (Array.isArray(cleaned) && cleaned.length) {
+    return cleaned.map((c) => String(c).trim()).filter(Boolean).slice(0, 6);
   }
-  return [...colours].filter(Boolean).slice(0, 6); // cap at 6
+  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  if (colorOpt?.values?.length) {
+    return colorOpt.values
+      .map((v) => String(v.name || v.value || '').trim())
+      .filter(Boolean)
+      .slice(0, 6);
+  }
+  const fromCombos = new Set();
+  for (const combo of payload.variantCombinations || []) {
+    const label = combo.label || '';
+    const colour = (label.split('/')[0] || combo.optionValues?.[0] || '').trim();
+    if (colour) fromCombos.add(colour);
+  }
+  const renames = payload._colourRenames || {};
+  return [...fromCombos].map((c) => renames[c] || c).filter(Boolean).slice(0, 6);
 }
 
 /**
@@ -139,7 +151,7 @@ export function resolveV2GenAspect(payload, storeRules = {}) {
 }
 
 export async function generateV2Images({ db, stage1, payload, kiePool, storeRules, storeSlug }) {
-  if (!kiePool) return { urls: [], errors: ['No Kie keys configured.'] };
+  if (!kiePool) return { urls: [], images: [], errors: ['No Kie keys configured.'] };
 
   const categoryId = stage1?.category || 'unisex-other';
   const aspect = resolveV2GenAspect(payload, storeRules);
@@ -148,7 +160,7 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
 
   const promptResult = resolvePromptWithFallback(db, categoryId, storeSlug, aspect);
   if (!promptResult) {
-    return { urls: [], errors: [`No image prompt found for category ${categoryId}.`] };
+    return { urls: [], images: [], errors: [`No image prompt found for category ${categoryId}.`] };
   }
 
   const urls = [];
@@ -175,8 +187,9 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
     }).catch((err) => errors.push(err.message));
   } else {
     // Apparel: 1 image per unique colour
-    const colours = uniqueColours(stage1?.variants, payload?.variants);
+    const colours = supplierColourOptions(payload);
     const tasks = colours.length ? colours : [''];
+    const images = [];
 
     for (const colour of tasks) {
       const prompt = colour
@@ -197,12 +210,15 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
           reference: colourRef ? { url: colourRef } : null,
           aspect,
         });
-        urls.push(await saveImage(result.bytes));
+        const url = await saveImage(result.bytes);
+        urls.push(url);
+        images.push({ url, type: 'generated', colour: colour || null });
       }).catch((err) => errors.push(`${colour || 'image'}: ${err.message}`));
     }
+    return { urls, images, errors };
   }
 
-  return { urls, errors };
+  return { urls, images: urls.map((url) => ({ url, type: 'generated', colour: null })), errors };
 }
 
-export const _test = { resolveV2GenAspect };
+export const _test = { resolveV2GenAspect, supplierColourOptions };

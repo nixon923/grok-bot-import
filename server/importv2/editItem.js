@@ -5,7 +5,12 @@ import { recordEditEvent } from './learn.js';
 import { FX_DEFAULT, landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { compareForTier, retierCompare } from '../compareTiers.js';
-import { resolveWeightG } from './pipelineEconomics.js';
+import { resolveWeightG, resolveCostCny } from './pipelineEconomics.js';
+import {
+  buildVariantPricing,
+  patchVariantGroup,
+  refreshVariantPricingMetrics,
+} from './variantPricing.js';
 
 function coerceMoney(value) {
   if (value === '' || value == null) return '';
@@ -86,6 +91,13 @@ export function patchImportItem(db, jobId, fields = {}) {
     }
   }
 
+  if (fields.variant_group) {
+    const vg = patchVariantGroup(payload, store, copy, fields.variant_group);
+    if (vg.error) return vg;
+    if (vg.group?.price != null) setCopy('price', coerceMoney(vg.group.price));
+    if (vg.group?.compare_at !== undefined) setCopy('compare_at', coerceMoney(vg.group.compare_at ?? ''));
+  }
+
   if (fields.compare_tier !== undefined) {
     const newTier = String(fields.compare_tier || 'none').toLowerCase();
     const oldTier = copy.compare_tier || null;
@@ -104,6 +116,18 @@ export function patchImportItem(db, jobId, fields = {}) {
   }
 
   payload.copy = copy;
+
+  if (fields.price !== undefined && fields.cost_cny === undefined && fields.weight_g === undefined) {
+    if (payload.variant_pricing?.mode === 'single') {
+      const g = payload.variant_pricing.groups.find((gr) => gr.id === 'all') || payload.variant_pricing.groups[0];
+      if (g) g.price = Number(copy.price || copy.sale_price);
+    }
+    if (payload.variant_pricing) {
+      payload.variant_pricing = refreshVariantPricingMetrics(payload, store, copy);
+    }
+  } else if (store && resolveCostCny(payload) > 0) {
+    payload.variant_pricing = buildVariantPricing(payload, store, copy);
+  }
 
   for (const edit of edits) {
     recordEditEvent(db, { intake_job_id: job.id, store_slug: job.store_slug, ...edit });

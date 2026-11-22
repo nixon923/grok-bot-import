@@ -1,0 +1,90 @@
+/**
+ * Clone an own-store feed/spy job into another store (S8).
+ */
+import { createImportGroup } from './pipeline.js';
+import { convertToStoreCurrency } from '../spy/fx.js';
+import { applySpyShoeSizeOption } from '../spy/shoeNormalize.js';
+
+function findSourceJob(db, sourceStore, sourceProductId) {
+  const id = String(sourceProductId || '').trim();
+  if (!id) return null;
+  return db.prepare(`
+    SELECT * FROM intake_jobs
+    WHERE store_slug = ?
+      AND (id = ? OR shopify_product_id = ? OR title LIKE ?)
+    ORDER BY updated_at DESC
+    LIMIT 1
+  `).get(sourceStore, id, id, `%${id}%`);
+}
+
+/**
+ * @returns {{ group_id, jobs, source_job_id }}
+ */
+export function cloneFeedToStore(db, { source_store, source_product_id, dest_store }) {
+  const sourceJob = findSourceJob(db, source_store, source_product_id);
+  if (!sourceJob) throw new Error('Source product not found');
+
+  const sourceStore = db.prepare('SELECT * FROM stores WHERE slug = ?').get(source_store);
+  const destStore = db.prepare('SELECT * FROM stores WHERE slug = ?').get(dest_store);
+  if (!sourceStore || !destStore) throw new Error('Unknown store');
+
+  let payload;
+  try { payload = JSON.parse(sourceJob.payload_json || '{}'); } catch { payload = {}; }
+  const copy = payload.copy || {};
+
+  const fromCur = sourceStore.currency || 'USD';
+  const salePrice = Number(copy.price || copy.sale_price || payload.competitor_price_converted || 0);
+  const converted = salePrice > 0 ? convertToStoreCurrency(salePrice, fromCur, destStore) : null;
+
+  let shopifyOptions = payload.shopifyOptions || [];
+  shopifyOptions = applySpyShoeSizeOption(shopifyOptions, payload.tags || [], destStore, {
+    competitor_currency: fromCur,
+  });
+
+  const scraped = {
+    ...payload,
+    source: 'spy',
+    title: copy.title || sourceJob.title || payload.title,
+    description_html: copy.description_html || copy.description,
+    shopifyOptions,
+    competitor_price: salePrice || undefined,
+    competitor_currency: fromCur,
+    converted_price: converted,
+    competitor_price_converted: converted,
+    needs_cost: false,
+    provisional: false,
+    cost_cny: payload.cost_cny,
+    variantCombinations: payload.variantCombinations,
+    images: payload.images,
+    stage1: undefined,
+    copy: undefined,
+    generated_images: undefined,
+    image_pipeline: undefined,
+    shopify_product_id: undefined,
+  };
+
+  if (destStore.market !== sourceStore.market) {
+    scraped.spy_use_store_shoe_chart = true;
+  }
+
+  const settings = {
+    ...(payload.settings || {}),
+    generate: payload.settings?.generate ?? false,
+    image_mode: payload.settings?.image_mode || 'supplier',
+  };
+
+  const result = createImportGroup(db, {
+    url: payload.url || sourceJob.source_url || '',
+    offer_id: payload.offer_id || payload.spuCode || '',
+    source: 'spy',
+    stores: [dest_store],
+    settings,
+    scraped,
+    tags: payload.tags,
+    note: payload.note || `Cloned from ${source_store} job ${sourceJob.id}`,
+  });
+
+  return { ...result, source_job_id: sourceJob.id, spy_prompt: 'spy_listing' };
+}
+
+export const _test = { findSourceJob };

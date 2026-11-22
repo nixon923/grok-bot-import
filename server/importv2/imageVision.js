@@ -9,7 +9,7 @@ import { callV2Model } from './copyV2.js';
 import { translateVariant } from './locale.js';
 
 const VISION_MODEL = 'gemini-2.5-flash';
-const MAX_VISION_IMAGES = 30;
+export const MAX_VISION_IMAGES = 30;
 const THUMBNAIL_SIZE = 384;
 const THUMBNAIL_QUALITY = 70;
 
@@ -133,13 +133,23 @@ export async function runVisionTriage({ images, title, gender, department, colou
   const validated = results.map((r) => validateVisionResult(r, subset.length)).filter(Boolean);
 
   // Map back to image IDs
+  const seen = new Set();
   for (const v of validated) {
     if (v.i >= 0 && v.i < subset.length) {
       v.id = subset[v.i].id;
+      seen.add(v.i);
     }
   }
 
-  return { results: validated.filter((v) => v.id), tokensUsed, costUsd };
+  const omitted = subset.filter((_, i) => !seen.has(i));
+
+  return {
+    results: validated.filter((v) => v.id),
+    omitted,
+    uncalled: images.slice(MAX_VISION_IMAGES),
+    tokensUsed,
+    costUsd,
+  };
 }
 
 /**

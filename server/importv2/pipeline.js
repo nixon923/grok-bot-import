@@ -21,6 +21,32 @@ import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandNa
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
+import { buildVariantPricing } from './variantPricing.js';
+import { mergeSizeChartCandidates } from './sizeChartApi.js';
+
+function applyGeneratedVariantThumbs(payload, generatedImages) {
+  if (!Array.isArray(generatedImages) || !generatedImages.length) return;
+  const pipe = payload.image_pipeline || {};
+  const variantImages = { ...(pipe.variantImages || {}) };
+  for (const img of generatedImages) {
+    if (img.colour && img.url) variantImages[img.colour] = img.url;
+  }
+  pipe.variantImages = variantImages;
+  payload.image_pipeline = pipe;
+  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  if (colorOpt?.values) {
+    colorOpt.values = colorOpt.values.map((v) => {
+      const name = v.name || v.value;
+      const gen = generatedImages.find((g) => g.colour === name);
+      if (gen?.url) return { ...v, imageUrl: gen.url };
+      return v;
+    });
+  }
+}
+
+function syncSizeChartCandidates(payload) {
+  payload.sizeChartCandidates = mergeSizeChartCandidates(payload, payload.image_pipeline);
+}
 
 function hashString(str) {
   let h = 2166136261;
@@ -604,6 +630,7 @@ export async function processV2Job(db, jobId, options = {}) {
         geminiPool: options.geminiPool,
       });
       payload.image_pipeline = imageResult;
+      syncSizeChartCandidates(payload);
 
       if (imageResult?.colourDetections && rawColours?.length) {
         const { cleanColourOptions: cleanAgain, galleryColourMapForVariants } = await import('./variantCleanup.js');
@@ -651,6 +678,9 @@ export async function processV2Job(db, jobId, options = {}) {
     spyRetailOnly,
     perceived: copyResult?.perceived_value ?? stage1?.perceived_value,
   });
+
+  const variantPricing = buildVariantPricing(payload, store, copyResult);
+  if (variantPricing) payload.variant_pricing = variantPricing;
 
   // Use stage1 size_chart info or AI-extracted HTML chart
   const effectiveSizeChart = payload.ai_size_chart_html || stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
@@ -716,8 +746,10 @@ export async function processV2Job(db, jobId, options = {}) {
     `).run(`id_${randomId()}`, jobId, storeSlug, doubt.kind, doubt.question, JSON.stringify(doubt.options), stamp);
   }
 
-  // Build the generated images list
-  const generatedImages = kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || [];
+  const generatedImages = kieImages?.images?.length
+    ? kieImages.images
+    : (kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || []);
+  applyGeneratedVariantThumbs(payload, generatedImages);
 
   // Update the intake job
   db.prepare(`

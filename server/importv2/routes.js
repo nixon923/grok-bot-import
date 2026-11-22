@@ -6,6 +6,8 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
 import { patchImportItem } from './editItem.js';
+import { applySizeChartAction } from './sizeChartApi.js';
+import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
@@ -806,6 +808,52 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       res.json({ ok: true, gallery, dropped });
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/jobs/:id/size-chart', async (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    let payload;
+    try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+    try {
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+      const result = await applySizeChartAction(payload, req.body || {}, {
+        vertex: isMock ? null : vertex,
+        geminiPool: isMock ? null : geminiPool,
+        mockHtml: isMock ? (req.body?.html || '<table><tr><td>S</td></tr></table>') : undefined,
+      });
+      if (result.error) return res.status(result.status || 400).json({ error: result.error });
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(payload), new Date().toISOString(), job.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/v2/feed/clone', (req, res) => {
+    try {
+      const { source_store, source_product_id, dest_store } = req.body || {};
+      if (!source_store || !source_product_id || !dest_store) {
+        return res.status(400).json({ error: 'source_store, source_product_id, and dest_store required' });
+      }
+      const result = cloneFeedToStore(db, { source_store, source_product_id, dest_store });
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+      res.json({ ok: true, group_id: result.group_id, jobs: result.jobs, source_job_id: result.source_job_id });
+      setImmediate(() => {
+        for (const job of result.jobs) {
+          if (job.deduped) continue;
+          processV2Job(db, job.id, {
+            mock: isMock,
+            vertex: isMock ? null : vertex,
+            geminiPool: isMock ? null : geminiPool,
+            kiePool: isMock ? null : kiePool,
+          }).catch(() => {});
+        }
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
     }
   });
 

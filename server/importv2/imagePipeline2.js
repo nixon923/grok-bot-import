@@ -16,7 +16,9 @@ import path from 'node:path';
 import { dHash } from './images.js';
 import { pHash, cheapFilter, clusterDedupe, sha256 } from './imageFilters.js';
 import { smartCrop, aspectToDimensions, frameStats } from './imageCrop.js';
-import { runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams } from './imageVision.js';
+import {
+  runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams, MAX_VISION_IMAGES,
+} from './imageVision.js';
 import { translateVariant } from './locale.js';
 import { sortPanelImages } from './panelImages.js';
 import { isAmateurSupplierShot, trayRow, mergeSupplierTray } from './supplierTray.js';
@@ -641,14 +643,32 @@ export async function runImagePipeline2(params) {
     visionMode = 'mock';
   } else if (vertex || geminiPool) {
     try {
-      const visionOut = await runVisionTriage({
-        images: afterCheap,
+      const batch1 = await runVisionTriage({
+        images: afterCheap.slice(0, MAX_VISION_IMAGES),
         title, gender, department, colours: colourOptions,
         sharpFn, vertex, geminiPool,
       });
-      visionResults = visionOut.results;
-      tokensUsed = visionOut.tokensUsed;
-      costUsd = visionOut.costUsd;
+      let extraResults = [];
+      let batch2 = null;
+      const visionOmitted = [...(batch1.omitted || [])];
+      const visionUncalled = [];
+      if (afterCheap.length > MAX_VISION_IMAGES) {
+        batch2 = await runVisionTriage({
+          images: afterCheap.slice(MAX_VISION_IMAGES, MAX_VISION_IMAGES * 2),
+          title, gender, department, colours: colourOptions,
+          sharpFn, vertex, geminiPool,
+        });
+        extraResults = batch2.results || [];
+        visionOmitted.push(...(batch2.omitted || []));
+        if (afterCheap.length > MAX_VISION_IMAGES * 2) {
+          visionUncalled.push(...afterCheap.slice(MAX_VISION_IMAGES * 2));
+        }
+      }
+      visionResults = [...(batch1.results || []), ...extraResults];
+      tokensUsed = (batch1.tokensUsed || 0) + (batch2?.tokensUsed || 0);
+      costUsd = (batch1.costUsd || 0) + (batch2?.costUsd || 0);
+      afterCheap._visionOmitted = visionOmitted;
+      afterCheap._visionUncalled = visionUncalled;
     } catch (err) {
       console.warn(`[imagePipeline2] vision failed, using heuristic: ${err.message}`);
       const h = await heuristicTriage(afterCheap, sharpFn);
@@ -833,8 +853,9 @@ export async function runImagePipeline2(params) {
   // Stage 8: Order and cap
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const proImages = croppedImages.filter((img) => !isAmateurSupplierShot(img));
-  const amateurTray = croppedImages.filter((img) => isAmateurSupplierShot(img));
+  const amateurOpts = { supplierColours: colourOptions };
+  const proImages = croppedImages.filter((img) => !isAmateurSupplierShot(img, amateurOpts));
+  const amateurTray = croppedImages.filter((img) => isAmateurSupplierShot(img, amateurOpts));
   const { gallery, hero, uncapped } = orderAndCap(proImages, variantImages, colourOptions, { heroPreference });
   const gallerySorted = sortPanelImages(gallery.map((g) => ({ ...g, url: g.url || '' })));
   if (hero?.id) {
@@ -848,7 +869,20 @@ export async function runImagePipeline2(params) {
   gallery.push(...gallerySorted);
   timings.order = Date.now() - t;
 
+  const visionOmitted = afterCheap._visionOmitted || [];
+  const visionUncalled = afterCheap._visionUncalled || [];
+
   const supplierTray = mergeSupplierTray([
+    ...visionOmitted.map((img) => trayRow(
+      { id: img.id, type: 'other', url: img.url },
+      'dropped:vision_omitted',
+      { url: img.url || '', origin_key: urlKeyOf(img.url) },
+    )),
+    ...visionUncalled.map((img) => trayRow(
+      { id: img.id, type: 'other', url: img.url },
+      'dropped:vision_uncalled',
+      { url: img.url || '', origin_key: urlKeyOf(img.url) },
+    )),
     ...amateurTray.map((img) => trayRow(img, 'amateur:heuristic', {
       url: img.url || '',
       origin_key: img.origin_key || null,
@@ -933,7 +967,10 @@ export async function runImagePipeline2(params) {
     })),
     variantImages: Object.fromEntries(variantImages),
     hero: hero ? { id: hero.id, type: hero.type, view: hero.view, score: hero.hero_score } : null,
-    sizeCharts: sizeCharts.map((s) => ({ id: s.id })),
+    sizeCharts: sizeCharts.map((s) => ({
+      id: s.id,
+      url: s.url || afterCheap.find((a) => a.id === s.id)?.url || '',
+    })),
     dropped: allDropped,
     supplier_tray: supplierTray,
     flags: allFlags,
