@@ -697,9 +697,12 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             setDraftCostCny={setDraftCostCny}
             draftWeightG={draftWeightG}
             setDraftWeightG={setDraftWeightG}
+            draftPrice={draftPrice}
+            setDraftPrice={setDraftPrice}
             persistFields={persistFields}
             showCostInput={!!(job.source === 'spy' || copy.needs_cost || payload.needs_cost) || econ.costCny > 0}
           />
+          <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
@@ -719,18 +722,14 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             />
           </div>
 
-          {(sizeChartHtml || sizeChartImg) ? (
-            <details className="iv2-collapsible" open>
-              <summary>Size chart</summary>
-              {sizeChartHtml ? (
-                <div className="iv2-size-chart-body" dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
-              ) : (
-                <div className="iv2-size-chart-body">
-                  <img src={sizeChartImg} alt="Size chart" className="iv2-size-chart-img" loading="lazy" />
-                </div>
-              )}
-            </details>
-          ) : null}
+          <SizeChartRepick
+            jobId={job.id}
+            sizeChartHtml={sizeChartHtml}
+            sizeChartImg={sizeChartImg}
+            candidates={payload.sizeChartCandidates}
+            trayImages={(payload.image_pipeline?.tray || []).filter((t) => t.url)}
+            onRefresh={onRefresh}
+          />
 
           {(job.lane === 'failed' || job.lane === 'doubt') ? (
             <div className="iv2-retry-row">
@@ -776,9 +775,22 @@ function plainText(html) {
   return String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, persistFields, showCostInput }) {
+function cogsBand(pct) {
+  if (pct == null) return 'red';
+  if (pct >= 30 && pct <= 34) return 'green';
+  if ((pct >= 27 && pct < 30) || (pct > 34 && pct <= 37)) return 'amber';
+  return 'red';
+}
+function beroasBand(b) {
+  if (b == null) return 'red';
+  if (b <= 2.0) return 'green';
+  if (b <= 3.0) return 'amber';
+  return 'red';
+}
+
+function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, showCostInput }) {
   const bd = econ.breakdown;
-  const hasCost = econ.costCny > 0;
+  const [infoOpen, setInfoOpen] = useState(false);
 
   function commitCost() {
     const n = Number(draftCostCny);
@@ -788,20 +800,28 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
     const n = Number(draftWeightG);
     if (Number.isFinite(n) && n > 0) persistFields({ weight_g: n });
   }
+  function commitPrice() {
+    const n = Number(draftPrice);
+    if (Number.isFinite(n) && n > 0) persistFields({ price: n });
+  }
+
+  const cb = cogsBand(econ.cogsPct);
+  const mb = cb; // margin follows COGS band
+  const bb = beroasBand(econ.beroas);
 
   return (
     <div className="iv2-calc">
       <div className="iv2-calc-inputs">
         <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Cost ¥</span>
+          <span className="iv2-calc-k">Selling $</span>
           <input
             type="text"
             inputMode="decimal"
-            placeholder="CNY"
-            value={draftCostCny}
-            onChange={(e) => setDraftCostCny(e.target.value)}
-            onBlur={commitCost}
-            onKeyDown={(e) => e.key === 'Enter' && commitCost()}
+            placeholder="USD"
+            value={draftPrice}
+            onChange={(e) => setDraftPrice(e.target.value)}
+            onBlur={commitPrice}
+            onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
           />
         </label>
         <label className="iv2-calc-field">
@@ -817,35 +837,245 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
           />
           <span className="iv2-calc-unit">g</span>
         </label>
+        {showCostInput ? (
+          <label className="iv2-calc-field">
+            <span className="iv2-calc-k">Cost ¥</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              placeholder="CNY"
+              value={draftCostCny}
+              onChange={(e) => setDraftCostCny(e.target.value)}
+              onBlur={commitCost}
+              onKeyDown={(e) => e.key === 'Enter' && commitCost()}
+            />
+          </label>
+        ) : null}
       </div>
-      {bd ? (
-        <div className="iv2-calc-breakdown">
-          <div className="iv2-calc-line"><span>Product</span><span>¥{bd.productCny.toFixed(2)}</span></div>
-          {bd.domesticCny > 0 ? <div className="iv2-calc-line"><span>Domestic</span><span>¥{bd.domesticCny.toFixed(2)}</span></div> : null}
-          <div className="iv2-calc-line"><span>Freight</span><span>¥{bd.freightCny.toFixed(2)}</span></div>
-          <div className="iv2-calc-line"><span>Platform</span><span>¥{bd.platformCny.toFixed(2)}</span></div>
-          <div className="iv2-calc-line total"><span>Landed</span><span>${econ.landedUsd?.toFixed(2) ?? '—'}</span></div>
-        </div>
-      ) : null}
       <div className="iv2-calc-results">
         <div className="iv2-calc-stat">
-          <span className="iv2-calc-k">Sale</span>
-          <span className="iv2-calc-v">{econ.price > 0 ? `$${econ.price.toFixed(2)}` : '—'}</span>
-        </div>
-        <div className="iv2-calc-stat">
           <span className="iv2-calc-k">COGS%</span>
-          <span className="iv2-calc-v">{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
         </div>
         <div className="iv2-calc-stat">
           <span className="iv2-calc-k">Margin</span>
-          <span className="iv2-calc-v">{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
+          <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
         </div>
         <div className="iv2-calc-stat">
           <span className="iv2-calc-k">BEROAS</span>
-          <span className="iv2-calc-v">{econ.beroas ?? '—'}</span>
+          <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
         </div>
+        {bd ? (
+          <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
+        ) : null}
       </div>
+      {bd && infoOpen ? (
+        <div className="iv2-calc-breakdown">
+          <div className="iv2-calc-line"><span>Product ¥{bd.productCny.toFixed(2)}</span>{bd.domesticCny > 0 ? <span>Dom ¥{bd.domesticCny.toFixed(2)}</span> : null}<span>Freight ¥{bd.freightCny.toFixed(2)}</span><span>Plat ¥{bd.platformCny.toFixed(2)}</span><span className="iv2-calc-landed">Landed ${econ.landedUsd?.toFixed(2) ?? '—'}</span></div>
+        </div>
+      ) : null}
     </div>
+  );
+}
+
+/* B2 — Variant pricing table (grouped mode only) */
+function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
+  const [saving, setSaving] = useState(null);
+  const [drafts, setDrafts] = useState({});
+
+  if (!variantPricing || variantPricing.mode !== 'grouped' || !variantPricing.groups || variantPricing.groups.length < 2) {
+    // single mode: quiet hint
+    if (variantPricing?.mode === 'single' && variantPricing.groups?.length === 1) {
+      return <div className="iv2-vp-hint">All variants — same price</div>;
+    }
+    return null;
+  }
+
+  const groups = variantPricing.groups;
+
+  function draft(gid, field) {
+    const key = `${gid}.${field}`;
+    return drafts[key];
+  }
+  function setDraft(gid, field, val) {
+    setDrafts((d) => ({ ...d, [`${gid}.${field}`]: val }));
+  }
+
+  async function commitGroup(gid, field) {
+    const key = `${gid}.${field}`;
+    const val = drafts[key];
+    if (val === undefined) return;
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return;
+    setSaving(gid);
+    try {
+      await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group: { id: gid, [field]: n } } });
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setSaving(null);
+    setDrafts((d) => { const next = { ...d }; delete next[key]; return next; });
+  }
+
+  return (
+    <div className="iv2-vp">
+      <table className="iv2-vp-table">
+        <thead>
+          <tr>
+            <th>Group</th><th>Price</th><th>Comp.</th><th>Wt</th><th>Cost ¥</th><th>COGS%</th>
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g) => {
+            const cb = cogsBand(g.cogsPct);
+            return (
+              <tr key={g.id} className={saving === g.id ? 'iv2-vp-saving' : ''}>
+                <td className="iv2-vp-label" title={g.titles?.join(', ')}>{g.label || g.id}</td>
+                <td>
+                  <input
+                    type="text" inputMode="decimal" className="iv2-vp-input"
+                    value={draft(g.id, 'price') ?? g.price ?? ''}
+                    onChange={(e) => setDraft(g.id, 'price', e.target.value)}
+                    onBlur={() => commitGroup(g.id, 'price')}
+                    onKeyDown={(e) => e.key === 'Enter' && commitGroup(g.id, 'price')}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="text" inputMode="decimal" className="iv2-vp-input"
+                    value={draft(g.id, 'compare_at') ?? g.compare_at ?? ''}
+                    onChange={(e) => setDraft(g.id, 'compare_at', e.target.value)}
+                    onBlur={() => commitGroup(g.id, 'compare_at')}
+                    onKeyDown={(e) => e.key === 'Enter' && commitGroup(g.id, 'compare_at')}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="text" inputMode="decimal" className="iv2-vp-input iv2-vp-sm"
+                    value={draft(g.id, 'weight_g') ?? g.weight_g ?? ''}
+                    onChange={(e) => setDraft(g.id, 'weight_g', e.target.value)}
+                    onBlur={() => commitGroup(g.id, 'weight_g')}
+                    onKeyDown={(e) => e.key === 'Enter' && commitGroup(g.id, 'weight_g')}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="text" inputMode="decimal" className="iv2-vp-input iv2-vp-sm"
+                    value={draft(g.id, 'cost_cny') ?? g.cost_cny ?? ''}
+                    onChange={(e) => setDraft(g.id, 'cost_cny', e.target.value)}
+                    onBlur={() => commitGroup(g.id, 'cost_cny')}
+                    onKeyDown={(e) => e.key === 'Enter' && commitGroup(g.id, 'cost_cny')}
+                  />
+                </td>
+                <td className={`iv2-band-${cb}`}>{g.cogsPct != null ? `${g.cogsPct}%` : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* B3 — Size-chart repick */
+function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayImages, onRefresh }) {
+  const [busy, setBusy] = useState(false);
+  const [pickOpen, setPickOpen] = useState(false);
+  const [pasteMode, setPasteMode] = useState(null); // 'html' | null
+  const [pasteVal, setPasteVal] = useState('');
+  const fileRef = useRef(null);
+
+  const allCandidates = candidates || [];
+  const tray = (trayImages || []).filter((t) => t.url);
+
+  async function doAction(body, isFormData) {
+    setBusy(true);
+    try {
+      if (isFormData) {
+        const r = await fetch(`/api/v2/jobs/${jobId}/size-chart`, { method: 'POST', body });
+        if (!r.ok) throw new Error('upload failed');
+      } else {
+        await api(`/api/v2/jobs/${jobId}/size-chart`, { method: 'POST', body });
+      }
+      onRefresh?.();
+    } catch { /* ignore */ }
+    setBusy(false);
+    setPickOpen(false);
+    setPasteMode(null);
+    setPasteVal('');
+  }
+
+  function handleSelect(url) {
+    doAction({ action: 'select', imageUrl: url });
+  }
+  function handlePasteHtml() {
+    if (!pasteVal.trim()) return;
+    doAction({ action: 'paste', html: pasteVal.trim() });
+  }
+  function handleUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('action', 'upload');
+    fd.append('file', file);
+    doAction(fd, true);
+  }
+  function handleRegen() {
+    doAction({ action: 'regenerate' });
+  }
+
+  const hasContent = !!(sizeChartHtml || sizeChartImg);
+  const hasPicks = allCandidates.length > 0 || tray.length > 0;
+
+  return (
+    <details className="iv2-collapsible" open={hasContent}>
+      <summary>Size chart {busy ? <span className="iv2-sc-busy">…</span> : null}</summary>
+      {hasContent ? (
+        <div className="iv2-size-chart-body">
+          {sizeChartHtml ? (
+            <div dangerouslySetInnerHTML={{ __html: sizeChartHtml }} />
+          ) : (
+            <img src={sizeChartImg} alt="Size chart" className="iv2-size-chart-img" loading="lazy" />
+          )}
+        </div>
+      ) : (
+        <p className="iv2-sc-empty">No size chart yet</p>
+      )}
+      <div className="iv2-sc-actions">
+        {hasPicks ? (
+          <button type="button" className="iv2-sc-btn" onClick={() => setPickOpen((o) => !o)} disabled={busy}>Pick</button>
+        ) : null}
+        <button type="button" className="iv2-sc-btn" onClick={() => { setPasteMode(pasteMode ? null : 'html'); setPickOpen(false); }} disabled={busy}>Paste</button>
+        <button type="button" className="iv2-sc-btn" onClick={() => fileRef.current?.click()} disabled={busy}>Upload</button>
+        {hasContent ? <button type="button" className="iv2-sc-btn" onClick={handleRegen} disabled={busy}>Regen</button> : null}
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={handleUpload} />
+      </div>
+      {pickOpen ? (
+        <div className="iv2-sc-picks">
+          {allCandidates.map((c, i) => (
+            <button key={c.url || i} type="button" className="iv2-sc-thumb" onClick={() => handleSelect(c.url)} disabled={busy}>
+              <img src={c.url} alt="" loading="lazy" />
+            </button>
+          ))}
+          {tray.map((t, i) => (
+            <button key={t.url || i} type="button" className="iv2-sc-thumb" onClick={() => handleSelect(t.url)} disabled={busy}>
+              <img src={t.url} alt="" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {pasteMode === 'html' ? (
+        <div className="iv2-sc-paste">
+          <textarea
+            className="iv2-sc-paste-input"
+            rows={4}
+            placeholder="Paste HTML table or image data URL…"
+            value={pasteVal}
+            onChange={(e) => setPasteVal(e.target.value)}
+          />
+          <button type="button" className="iv2-sc-btn" onClick={handlePasteHtml} disabled={busy || !pasteVal.trim()}>Apply</button>
+        </div>
+      ) : null}
+    </details>
   );
 }
 
