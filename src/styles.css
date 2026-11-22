@@ -1863,18 +1863,73 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-calc-field input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
 .iv2-calc-unit { font-size: 11px; color: var(--soft); flex-shrink: 0; }
 .iv2-calc-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); white-space: nowrap; min-width: 42px; }
-.iv2-calc-breakdown {
-  display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px solid var(--line, #333);
-}
-.iv2-calc-line {
-  display: flex; justify-content: space-between; font-size: 11px; color: var(--soft); padding: 1px 0;
-}
-.iv2-calc-line.total { color: var(--ink); font-weight: 600; border-top: 1px solid var(--line, #333); padding-top: 4px; margin-top: 2px; }
 .iv2-calc-results {
   display: flex; gap: 12px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--line, #333);
 }
 .iv2-calc-stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .iv2-calc-v { font-size: 13px; font-weight: 600; }
+
+/* §8 — Colour-coded bands */
+.iv2-band-green { color: var(--pine, #7ddea8); }
+.iv2-band-amber { color: var(--gold, #e4c27a); }
+.iv2-band-red { color: var(--oxblood, #ff8b84); }
+
+/* §8 — Cost calc info button */
+.iv2-calc-info-btn {
+  all: unset; cursor: pointer; font-size: 14px; color: var(--soft); margin-left: auto;
+  opacity: 0.7; padding: 0 2px;
+}
+.iv2-calc-info-btn:hover { opacity: 1; }
+.iv2-calc-breakdown {
+  display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 6px 0; border-top: 1px solid var(--line, #333);
+  font-size: 11px; color: var(--soft);
+}
+.iv2-calc-landed { color: var(--ink); font-weight: 600; }
+
+/* §8 — Variant pricing table */
+.iv2-vp { margin-top: 2px; }
+.iv2-vp-hint { font-size: 11px; color: var(--soft); opacity: 0.7; margin-top: 2px; }
+.iv2-vp-table {
+  width: 100%; border-collapse: collapse; font-size: 12px;
+}
+.iv2-vp-table th {
+  text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--soft); padding: 4px 6px; border-bottom: 1px solid var(--line);
+}
+.iv2-vp-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.iv2-vp-label { max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+.iv2-vp-input {
+  width: 64px; background: rgba(255,255,255,0.06); border: 1px solid var(--line);
+  border-radius: 4px; color: var(--ink); font-size: 12px; padding: 3px 6px;
+}
+.iv2-vp-input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
+.iv2-vp-sm { width: 50px; }
+.iv2-vp-saving { opacity: 0.5; }
+
+/* §8 — Size-chart repick */
+.iv2-sc-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.iv2-sc-btn {
+  font-size: 11px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.05); color: var(--ink); cursor: pointer;
+}
+.iv2-sc-btn:hover:not(:disabled) { background: rgba(255,255,255,0.1); }
+.iv2-sc-btn:disabled { opacity: 0.4; cursor: default; }
+.iv2-sc-busy { font-size: 11px; color: var(--soft); margin-left: 6px; }
+.iv2-sc-empty { font-size: 12px; color: var(--soft); margin: 8px 0 0; }
+.iv2-sc-picks { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.iv2-sc-thumb {
+  width: 56px; height: 56px; border-radius: 6px; overflow: hidden; border: 2px solid transparent;
+  padding: 0; cursor: pointer; background: none; flex-shrink: 0;
+}
+.iv2-sc-thumb:hover { border-color: var(--accent); }
+.iv2-sc-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.iv2-sc-paste { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.iv2-sc-paste-input {
+  width: 100%; background: rgba(255,255,255,0.06); border: 1px solid var(--line);
+  border-radius: 6px; color: var(--ink); font-size: 12px; padding: 8px; resize: vertical;
+  font-family: monospace;
+}
+.iv2-sc-paste-input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
 
 /* §6B — Crop overlay modal (portaled to body) */
 .iv2-crop-modal {
