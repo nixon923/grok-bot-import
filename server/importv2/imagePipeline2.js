@@ -25,7 +25,7 @@ import { isAmateurSupplierShot, trayRow, mergeSupplierTray } from './supplierTra
 
 const DOWNLOAD_CONCURRENCY = 6;
 const DOWNLOAD_TIMEOUT = 8000;
-const MAX_DESCRIPTION_IMAGES = 40;
+const MAX_DESCRIPTION_IMAGES = 80;
 
 // ---------------------------------------------------------------------------
 // §2 — Intake: collect + normalize + dedupe URLs
@@ -853,7 +853,7 @@ export async function runImagePipeline2(params) {
   // Stage 8: Order and cap
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const amateurOpts = { supplierColours: colourOptions };
+  const amateurOpts = { supplierColours: colourOptions, colourRenames: colourRenames || {} };
   const proImages = croppedImages.filter((img) => !isAmateurSupplierShot(img, amateurOpts));
   const amateurTray = croppedImages.filter((img) => isAmateurSupplierShot(img, amateurOpts));
   const { gallery, hero, uncapped } = orderAndCap(proImages, variantImages, colourOptions, { heroPreference });
@@ -872,7 +872,7 @@ export async function runImagePipeline2(params) {
   const visionOmitted = afterCheap._visionOmitted || [];
   const visionUncalled = afterCheap._visionUncalled || [];
 
-  const supplierTray = mergeSupplierTray([
+  let supplierTray = mergeSupplierTray([
     ...visionOmitted.map((img) => trayRow(
       { id: img.id, type: 'other', url: img.url },
       'dropped:vision_omitted',
@@ -905,6 +905,13 @@ export async function runImagePipeline2(params) {
     ...droppedFromDedupe.map((d) => trayRow(d, 'deduped', { url: d.url || '' })),
     ...droppedFromFetch.map((d) => trayRow(d, 'dropped:fetch_failed', { url: d.url || '' })),
   ]);
+  supplierTray = ensureTrayCoverage({
+    candidates,
+    afterCheap,
+    gallery,
+    sizeCharts,
+    supplierTray,
+  });
 
   // ---------------------------------------------------------------------------
   // Stage 9: Quality gate
@@ -1014,6 +1021,34 @@ function sourceRank(source) {
   return 2;
 }
 
+
+/**
+ * Every downloaded / collected candidate must appear in the gallery, the size-chart
+ * list, or the supplier tray — and the tray row must keep a URL.
+ */
+export function ensureTrayCoverage({ candidates = [], afterCheap = [], gallery = [], sizeCharts = [], supplierTray = [] } = {}) {
+  const covered = new Set();
+  for (const row of [...gallery, ...sizeCharts, ...supplierTray]) {
+    if (row?.id) covered.add(row.id);
+  }
+  const urlById = new Map();
+  for (const img of [...afterCheap, ...candidates, ...gallery, ...sizeCharts, ...supplierTray]) {
+    if (img?.id && img.url && !urlById.has(img.id)) urlById.set(img.id, img.url);
+  }
+  const extra = [];
+  for (const img of [...afterCheap, ...candidates]) {
+    if (!img?.id || covered.has(img.id)) continue;
+    const url = img.url || urlById.get(img.id) || '';
+    if (!url) continue;
+    extra.push(trayRow({ ...img, url }, 'dropped:leftover', {
+      url,
+      origin_key: img.origin_key || urlKeyOf(url),
+    }));
+    covered.add(img.id);
+  }
+  return mergeSupplierTray([...supplierTray, ...extra]);
+}
+
 function fallbackResult(dropped, reason) {
   return {
     gallery: [],
@@ -1038,4 +1073,6 @@ export const _test = {
   mapColourImages, orderAndCap, qualityGate, normalize1688ImageUrl,
   textOutsideCrop, writeImageFiles, deriveColourOptions, transliterate,
   isAmateurSupplierShot,
+  ensureTrayCoverage,
+  MAX_DESCRIPTION_IMAGES,
 };

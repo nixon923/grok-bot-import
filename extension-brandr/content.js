@@ -155,10 +155,8 @@
           return;
         }
         finalizeProductData(bgExtract.productData);
-        const newCount = (bgExtract.productData.descriptionImages || []).length;
         importDock?.notifyDescriptionImagesUpdated?.(bgExtract.productData);
-        const target = E.TARGET_DESC_URLS || 10;
-        if (newCount >= target || !E.needsDescriptionRefresh(bgExtract.productData)) {
+        if (!E.needsDescriptionRefresh(bgExtract.productData)) {
           importDock?.setDescImagesPending?.(false);
           cleanup();
           return;
