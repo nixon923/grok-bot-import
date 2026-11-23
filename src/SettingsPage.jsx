@@ -86,75 +86,22 @@ function LearnedRulesSection({ slug }) {
   );
 }
 
-function StoreSheet({ store, onSaved, onError }) {
-  const [draft, setDraft] = useState(() => sheetDraft(store));
-  const [busy, setBusy] = useState(false);
+function StoreSheet({ store, draft, patch, onSaved, onError, busy }) {
   const [shopTest, setShopTest] = useState(null);
-  useEffect(() => { setDraft(sheetDraft(store)); }, [store]);
 
   function set(key, value) {
-    setDraft((current) => ({ ...current, [key]: value }));
-  }
-
-  async function save(event) {
-    event.preventDefault();
-    event.stopPropagation();
-    setBusy(true);
-    try {
-      await api(`/api/stores/${store.slug}/settings`, {
-        method: 'PATCH',
-        body: {
-          ...draft,
-          cny_per_currency: Number(draft.cny_per_currency),
-          shipping_local: Number(draft.shipping_local),
-          duty_pct: Number(draft.duty_pct),
-          vat_pct: Number(draft.vat_pct),
-          cogs_target_pct: draft.cogs_target_pct === '' || draft.cogs_target_pct == null ? '' : Number(draft.cogs_target_pct),
-          launch_cogs_pct: draft.launch_cogs_pct === '' ? null : Number(draft.launch_cogs_pct),
-          price_floor: Number(draft.price_floor),
-          compare_at_multiplier: Number(draft.compare_at_multiplier),
-          pick_quota: Number(draft.pick_quota),
-          pick_lead_weeks: Number(draft.pick_lead_weeks),
-          payment_fee_pct: Number(draft.payment_fee_pct),
-          payment_fee_fixed: Number(draft.payment_fee_fixed),
-          platform_fee_pct: Number(draft.platform_fee_pct),
-          listing_image_cap: Number(draft.listing_image_cap),
-          copy_candidates: Number(draft.copy_candidates),
-          inventory_qty: Number(draft.inventory_qty),
-          shopify_domain: draft.shopify_domain,
-          ...(draft.access_token.trim() ? { access_token: draft.access_token } : {}),
-          ...(draft.clear_access_token ? { clear_access_token: true } : {}),
-          ...(draft.shopify_client_id.trim() ? { shopify_client_id: draft.shopify_client_id.trim() } : {}),
-          ...(draft.shopify_client_secret.trim() ? { shopify_client_secret: draft.shopify_client_secret.trim() } : {}),
-        },
-      });
-      await onSaved();
-    } catch (err) {
-      onError(err.message);
-    } finally {
-      setBusy(false);
-    }
+    patch({ [key]: value });
   }
 
   async function testShopify() {
-    setBusy(true);
+    if (busy) return;
     setShopTest(null);
     try {
-      await api(`/api/stores/${store.slug}/shopify`, {
-        method: 'PUT',
-        body: {
-          shop_domain: draft.shopify_domain,
-          ...(draft.shopify_client_id.trim() ? { client_id: draft.shopify_client_id.trim() } : {}),
-          ...(draft.shopify_client_secret.trim() ? { client_secret: draft.shopify_client_secret.trim() } : {}),
-        },
-      });
+      await onSaved();
       const result = await api(`/api/stores/${store.slug}/shopify/test`);
       setShopTest(result);
-      await onSaved();
     } catch (err) {
       onError(err.message);
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -254,7 +201,6 @@ function StoreSheet({ store, onSaved, onError }) {
       </div>
       <StoreRulesSection slug={store.slug} />
       <LearnedRulesSection slug={store.slug} />
-      <button className="send" type="button" disabled={busy} onClick={save}>Save sheet</button>
     </fieldset>
   );
 }
@@ -298,26 +244,51 @@ function sheetDraft(store) {
 
 function storeDraft(store) {
   return {
+    ...sheetDraft(store),
     name: store.name,
     niche: store.niche,
-    market: store.market,
     language: store.language,
-    currency: store.currency,
-    currency_symbol: store.currency_symbol,
-    shopify_domain: store.shopify_domain || '',
-    shipping_local: store.shipping_local,
-    duty_pct: store.duty_pct,
-    vat_pct: store.vat_pct,
-    cny_per_currency: store.cny_per_currency,
-    payment_fee_pct: store.payment_fee_pct,
-    payment_fee_fixed: store.payment_fee_fixed,
-    platform_fee_pct: store.platform_fee_pct,
-    inventory_qty: store.inventory_qty ?? 300,
-    listing_image_cap: store.listing_image_cap ?? 7,
-    copy_candidates: store.copy_candidates ?? 3,
-    access_token: '',
-    clear_access_token: false,
-    access_token_set: store.access_token_set,
+  };
+}
+
+function storeSaveBody(draft) {
+  return {
+    name: draft.name,
+    niche: draft.niche,
+    market: draft.market,
+    language: draft.language,
+    currency: draft.currency,
+    currency_symbol: draft.currency_symbol,
+    shopify_domain: draft.shopify_domain,
+    shipping_local: Number(draft.shipping_local),
+    duty_pct: Number(draft.duty_pct),
+    vat_pct: Number(draft.vat_pct),
+    cny_per_currency: Number(draft.cny_per_currency),
+    payment_fee_pct: Number(draft.payment_fee_pct),
+    payment_fee_fixed: Number(draft.payment_fee_fixed),
+    platform_fee_pct: Number(draft.platform_fee_pct),
+    inventory_qty: Number(draft.inventory_qty),
+    listing_image_cap: Number(draft.listing_image_cap),
+    copy_candidates: Number(draft.copy_candidates),
+    cogs_target_pct: draft.cogs_target_pct === '' || draft.cogs_target_pct == null ? '' : Number(draft.cogs_target_pct),
+    launch_cogs_pct: draft.launch_cogs_pct === '' ? null : Number(draft.launch_cogs_pct),
+    launch_until: draft.launch_until,
+    price_floor: Number(draft.price_floor),
+    compare_at_multiplier: Number(draft.compare_at_multiplier),
+    pick_quota: Number(draft.pick_quota),
+    pick_lead_weeks: Number(draft.pick_lead_weeks),
+    pick_departments: draft.pick_departments,
+    price_ending: draft.price_ending,
+    auto_approve: draft.auto_approve,
+    generate_images: draft.generate_images,
+    photo_qa: draft.photo_qa,
+    background_key: draft.background_key,
+    intake_copy_n: Number(draft.intake_copy_n),
+    generated_image_count: Number(draft.generated_image_count),
+    ...(draft.shopify_client_id?.trim() ? { shopify_client_id: draft.shopify_client_id.trim() } : {}),
+    ...(draft.shopify_client_secret?.trim() ? { shopify_client_secret: draft.shopify_client_secret.trim() } : {}),
+    ...(draft.access_token?.trim() ? { access_token: draft.access_token.trim() } : {}),
+    ...(draft.clear_access_token ? { clear_access_token: true } : {}),
   };
 }
 
@@ -429,27 +400,7 @@ export function SettingsPage() {
     setError('');
     setNotice('');
     const draft = drafts[slug];
-    const body = {
-      name: draft.name,
-      niche: draft.niche,
-      market: draft.market,
-      language: draft.language,
-      currency: draft.currency,
-      currency_symbol: draft.currency_symbol,
-      shopify_domain: draft.shopify_domain,
-      shipping_local: Number(draft.shipping_local),
-      duty_pct: Number(draft.duty_pct),
-      vat_pct: Number(draft.vat_pct),
-      cny_per_currency: Number(draft.cny_per_currency),
-      payment_fee_pct: Number(draft.payment_fee_pct),
-      payment_fee_fixed: Number(draft.payment_fee_fixed),
-      platform_fee_pct: Number(draft.platform_fee_pct),
-      inventory_qty: Number(draft.inventory_qty),
-      listing_image_cap: Number(draft.listing_image_cap),
-      copy_candidates: Number(draft.copy_candidates),
-    };
-    if (draft.access_token) body.access_token = draft.access_token;
-    if (draft.clear_access_token) body.clear_access_token = true;
+    const body = storeSaveBody(draft);
     try {
       await api(`/api/stores/${slug}`, { method: 'PUT', body });
       setNotice(`${draft.name} saved.`);
@@ -743,7 +694,17 @@ export function SettingsPage() {
                     <input value={draft.currency_symbol} onChange={(event) => patchDraft(store.slug, { currency_symbol: event.target.value })} />
                   </Field>
                   <div className="span-2">
-                    <StoreSheet store={store} onSaved={load} onError={setError} />
+                    <StoreSheet
+                      store={store}
+                      draft={draft}
+                      patch={(partial) => patchDraft(store.slug, partial)}
+                      onSaved={async () => {
+                        await api(`/api/stores/${store.slug}`, { method: 'PUT', body: storeSaveBody(drafts[store.slug]) });
+                        await load();
+                      }}
+                      onError={setError}
+                      busy={busy === store.slug}
+                    />
                   </div>
                 </div>
                 <div className="actions">

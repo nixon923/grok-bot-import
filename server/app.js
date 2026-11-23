@@ -35,7 +35,7 @@ import {
   skipPick,
   undoAccept,
 } from './picks/repo.js';
-import { patchStoreSettings, readStoreSettings, saveShopifyApp } from './storeSettings.js';
+import { patchStoreSettings, readStoreSettings, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
@@ -532,7 +532,10 @@ export function createApp(db) {
     try {
       const current = getStore(db, req.params.slug);
       if (!current) return res.status(404).json({ error: 'Store not found.' });
-      const patch = cleanStorePatch(req.body || {});
+      const patch = {
+        ...cleanStorePatch(req.body || {}),
+        ...validateStoreSettings(req.body || {}),
+      };
       const store = updateStore(db, current.slug, patch);
       res.json({ store: toPublicStore(store) });
     } catch (error) {

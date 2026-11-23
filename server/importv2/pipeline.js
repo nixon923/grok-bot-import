@@ -24,24 +24,65 @@ import { applyPipelineEconomics } from './pipelineEconomics.js';
 import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 
-function applyGeneratedVariantThumbs(payload, generatedImages) {
+function normColour(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+/** Map a supplier option label to generated image URL via renames + case-insensitive match. */
+export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
+  if (!rawName || !Array.isArray(generatedImages) || !generatedImages.length) return null;
+  const aliases = new Set([String(rawName).trim()]);
+  for (const [from, to] of Object.entries(renames)) {
+    if (normColour(from) === normColour(rawName)) aliases.add(to);
+    if (normColour(to) === normColour(rawName)) aliases.add(from);
+  }
+  const cleaned = payloadCleanedName(rawName, renames);
+  if (cleaned) aliases.add(cleaned);
+  const wanted = new Set([...aliases].map(normColour).filter(Boolean));
+  const hit = generatedImages.find((g) => g.colour && g.url && wanted.has(normColour(g.colour)));
+  return hit?.url || null;
+}
+
+function payloadCleanedName(rawName, renames) {
+  for (const [from, to] of Object.entries(renames || {})) {
+    if (normColour(from) === normColour(rawName)) return to;
+  }
+  return null;
+}
+
+export function applyGeneratedVariantThumbs(payload, generatedImages) {
   if (!Array.isArray(generatedImages) || !generatedImages.length) return;
+  const renames = payload._colourRenames || {};
   const pipe = payload.image_pipeline || {};
   const variantImages = { ...(pipe.variantImages || {}) };
+
   for (const img of generatedImages) {
-    if (img.colour && img.url) variantImages[img.colour] = img.url;
+    if (img.colour && img.url) {
+      variantImages[img.colour] = img.url;
+      for (const [from, to] of Object.entries(renames)) {
+        if (normColour(to) === normColour(img.colour)) variantImages[from] = img.url;
+        if (normColour(from) === normColour(img.colour)) variantImages[to] = img.url;
+      }
+    }
   }
-  pipe.variantImages = variantImages;
-  payload.image_pipeline = pipe;
+
   const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   if (colorOpt?.values) {
     colorOpt.values = colorOpt.values.map((v) => {
       const name = v.name || v.value;
-      const gen = generatedImages.find((g) => g.colour === name);
-      if (gen?.url) return { ...v, imageUrl: gen.url };
+      const url = generatedUrlForOption(name, generatedImages, renames);
+      if (url) {
+        variantImages[name] = url;
+        const cleaned = payloadCleanedName(name, renames);
+        if (cleaned) variantImages[cleaned] = url;
+        return { ...v, imageUrl: url };
+      }
       return v;
     });
   }
+
+  pipe.variantImages = variantImages;
+  payload.image_pipeline = pipe;
 }
 
 function syncSizeChartCandidates(payload) {
