@@ -1642,11 +1642,13 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-card.checked { border-color: var(--lane-ready); }
 .iv2-card-check { position: absolute; top: 6px; left: 6px; z-index: 1; }
 .iv2-card-check input { accent-color: var(--lane-ready); }
-.iv2-card-img { display: block; width: 100%; aspect-ratio: 3/4; object-fit: cover; background: rgba(255,255,255,0.03); }
+.iv2-card-img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: rgba(255,255,255,0.03); }
 .iv2-card-img.ph { display: flex; align-items: center; justify-content: center; font-size: 32px; color: var(--soft); }
 .iv2-card-info { padding: 8px 10px; }
 .iv2-card-title { font-size: 12px; font-weight: 500; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.iv2-card-price { font-size: 13px; font-weight: 600; margin-top: 2px; }
+.iv2-card-price-row { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
+.iv2-card-price { font-size: 13px; font-weight: 600; }
+.iv2-card-compare { font-size: 11px; color: var(--soft); text-decoration: line-through; }
 .iv2-card-store { font-size: 11px; color: var(--soft); margin-top: 2px; }
 
 /* Approve bar */
@@ -1686,31 +1688,37 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-field-with-compare { position: relative; }
 .iv2-field-with-compare .iv2-copy-compare { position: absolute; top: 4px; right: 0; z-index: 3; }
 .iv2-field-with-compare .iv2-copy-list { left: auto; right: 0; }
-.iv2-shop-title, .iv2-seo-input { padding-right: 56px; }
-.iv2-desc-with-compare { padding-top: 28px; }
+.iv2-shop-title { padding-right: 56px; }
+.iv2-desc-block { display: flex; flex-direction: column; gap: 0; }
+.iv2-desc-toolbar-legacy { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .iv2-desc-toolbar {
-  position: absolute;
-  top: 4px;
-  right: 0;
-  left: 0;
-  z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: 4px;
-  flex-wrap: wrap;
+  margin-bottom: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.iv2-angle-pills { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; flex: 1; }
+.iv2-desc-toolbar::-webkit-scrollbar { display: none; }
+.iv2-angle-pills {
+  display: inline-flex; gap: 0; border-radius: 8px; overflow: hidden;
+  border: 1px solid var(--line, #333); flex-shrink: 0;
+}
 .iv2-angle-pill {
-  font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle, #333);
+  font-size: 11px;
+  padding: 5px 10px;
+  border: 0;
+  border-right: 1px solid var(--line, #333);
   background: transparent;
-  color: var(--text-muted, #aaa);
+  color: var(--soft, #aaa);
   cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
 }
-.iv2-angle-pill.active { border-color: var(--accent, #7dd3fc); color: var(--text, #eee); }
+.iv2-angle-pill:last-child { border-right: 0; }
+.iv2-angle-pill.active { background: rgba(255,255,255,0.1); color: var(--ink, #eee); font-weight: 600; }
+.iv2-angle-pill:hover:not(.active):not(:disabled) { background: rgba(255,255,255,0.04); }
 .iv2-angle-pill:disabled { opacity: 0.5; cursor: wait; }
 .iv2-gmc-collapse { margin-top: 8px; font-size: 12px; }
 .iv2-gmc-count { margin-left: 8px; font-size: 11px; color: var(--text-muted, #999); font-variant-numeric: tabular-nums; }
@@ -1722,6 +1730,83 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   resize: vertical;
   min-height: 72px;
 }
+
+/* SEO title improvements */
+.iv2-seo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.iv2-seo-counter { font-size: 11px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.iv2-seo-counter.warn { color: var(--gold, #e4c27a); }
+.iv2-seo-alts { display: flex; align-items: center; gap: 4px; margin-top: 4px; position: relative; }
+.iv2-seo-more {
+  font-size: 11px; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: transparent; color: var(--soft); cursor: pointer;
+}
+.iv2-seo-more:hover { color: var(--ink); background: rgba(255,255,255,0.04); }
+.iv2-seo-alt-list {
+  list-style: none; margin: 4px 0 0; padding: 6px; position: absolute; z-index: 8; top: 100%; left: 0;
+  min-width: min(100%, 320px); max-width: 100%; max-height: 180px; overflow: auto;
+  background: #1c1c1e; border: 1px solid var(--line, #333); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.iv2-seo-alt-list button {
+  display: block; width: 100%; text-align: left; font-size: 12px; line-height: 1.4;
+  padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: #f5f5f7; cursor: pointer;
+}
+.iv2-seo-alt-list button:hover { background: rgba(255,255,255,0.1); }
+
+/* Agentic progress steps — card compact */
+.iv2-step-compact {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; color: var(--soft); margin-top: 2px;
+}
+.iv2-step-compact.failed { color: var(--lane-failed); }
+.iv2-step-done-label { font-size: 11px; color: var(--soft); margin-top: 2px; }
+
+/* Agentic progress steps — review panel */
+.iv2-steps {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03);
+  border: 1px solid var(--line, #333);
+}
+.iv2-step {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--soft);
+}
+.iv2-step.done { color: var(--pine, #7ddea8); }
+.iv2-step.spin { color: var(--ink); }
+.iv2-step.retry { color: var(--lane-failed); }
+.iv2-step-label { line-height: 1.3; }
+
+/* Step icons */
+.iv2-step-icon {
+  display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0;
+  border: 1.5px solid var(--soft);
+}
+.iv2-step-icon.done {
+  border-color: var(--pine, #7ddea8); background: var(--pine, #7ddea8);
+  position: relative;
+}
+.iv2-step-icon.done::after {
+  content: ''; position: absolute; top: 2px; left: 4px;
+  width: 4px; height: 7px; border: solid #000; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.iv2-step-icon.spin {
+  border-color: var(--accent, #5ce1ff);
+  border-top-color: transparent;
+  animation: iv2spin 0.7s linear infinite;
+}
+.iv2-step-icon.retry {
+  border-color: var(--lane-failed); background: transparent;
+  position: relative;
+}
+.iv2-step-icon.retry::after {
+  content: '!'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 9px; font-weight: 700; color: var(--lane-failed); line-height: 1;
+}
+.iv2-step-icon.pending {
+  border-color: rgba(255,255,255,0.15); background: transparent;
+}
+@keyframes iv2spin { to { transform: rotate(360deg); } }
 .iv2-shop-price-row .iv2-tier-pill { margin-left: 2px; }
 .iv2-copy-list {
   list-style: none; margin: 0; padding: 6px; position: absolute; z-index: 8; top: 100%; left: 0;
@@ -1880,28 +1965,29 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 /* §7 — Compare icon button */
 .iv2-compare-icon { font-size: 12px; letter-spacing: -0.02em; }
 
-/* §7 — Cost calculator */
-.iv2-calc {
-  display: flex; flex-direction: column; gap: 8px;
-  padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03);
-  border: 1px solid var(--line, #333);
+/* §7 — Cost calculator (2-column grid) */
+.iv2-calc.iv2-calc-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0;
+  padding: 0; border-radius: 10px; background: rgba(255,255,255,0.03);
+  border: 1px solid var(--line, #333); overflow: hidden;
 }
-.iv2-calc-inputs { display: flex; gap: 10px; }
-.iv2-calc-field {
-  display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); flex: 1; min-width: 0;
+.iv2-calc-cell {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px;
+  border-bottom: 1px solid var(--line, #222); border-right: 1px solid var(--line, #222);
+  min-width: 0;
 }
-.iv2-calc-field input {
+.iv2-calc-cell:nth-child(even) { border-right: 0; }
+.iv2-calc-cell:nth-last-child(-n+2) { border-bottom: 0; }
+.iv2-calc-cell-beroas { display: flex; flex-direction: column; gap: 4px; position: relative; }
+.iv2-calc-cell-beroas .iv2-calc-info-btn { position: absolute; top: 8px; right: 8px; }
+.iv2-calc-input {
   width: 100%; min-width: 0; background: rgba(255,255,255,0.06); border: 1px solid var(--line);
-  border-radius: 5px; color: var(--ink); font-size: 13px; padding: 4px 8px; box-sizing: border-box;
+  border-radius: 5px; color: var(--ink); font-size: 14px; padding: 6px 8px; box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
 }
-.iv2-calc-field input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
-.iv2-calc-unit { font-size: 11px; color: var(--soft); flex-shrink: 0; }
-.iv2-calc-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); white-space: nowrap; min-width: 42px; }
-.iv2-calc-results {
-  display: flex; gap: 12px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--line, #333);
-}
-.iv2-calc-stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.iv2-calc-v { font-size: 13px; font-weight: 600; }
+.iv2-calc-input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
+.iv2-calc-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); white-space: nowrap; }
+.iv2-calc-v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* §8 — Colour-coded bands */
 .iv2-band-green { color: var(--pine, #7ddea8); }
@@ -1915,7 +2001,8 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 }
 .iv2-calc-info-btn:hover { opacity: 1; }
 .iv2-calc-breakdown {
-  display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 6px 0; border-top: 1px solid var(--line, #333);
+  grid-column: 1 / -1;
+  display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; border-top: 1px solid var(--line, #333);
   font-size: 11px; color: var(--soft);
 }
 .iv2-calc-landed { color: var(--ink); font-weight: 600; }
@@ -2071,8 +2158,8 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 }
 .iv2-seo-field { display: flex; flex-direction: column; gap: 4px; }
 .iv2-seo-input {
-  width: 100%; box-sizing: border-box; font-size: 13px; color: var(--soft); line-height: 1.4;
-  background: transparent; border: none; border-bottom: 1px solid var(--line); padding: 6px 56px 6px 0;
+  width: 100%; box-sizing: border-box; font-size: 14px; color: var(--ink); line-height: 1.4;
+  background: rgba(255,255,255,0.03); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
   resize: none; overflow: hidden; field-sizing: content;
 }
 .iv2-seo-input:focus { outline: none; color: var(--ink); border-bottom-color: rgba(255,255,255,0.25); }
