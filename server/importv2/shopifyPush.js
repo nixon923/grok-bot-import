@@ -20,6 +20,13 @@ import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSize
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
+import { generatedUrlForOption } from './pipeline.js';
+import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
+
+function gidSuffix(gid) {
+  return String(gid || '').replace(/^gid:\/\/shopify\/TaxonomyCategory\//, '');
+}
+import { sortVariantsCanonical, sortUniqueSizeValues, colorOrderFromVariants } from './variantSort.js';
 
 const API_VERSION = SHOPIFY_API_VERSION;
 
@@ -70,6 +77,93 @@ function sleep(ms) {
 
 function isRealUrl(s) {
   return /^https?:\/\/.{4,}/.test(String(s || ''));
+}
+
+function normColourKey(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+/** Token from Kie `/m/{token}` or explicit img.token */
+export function mediaTokenFromReference(img) {
+  if (img?.token) return String(img.token).trim();
+  const url = String(img?.url || '');
+  const m = url.match(/\/m\/([A-Za-z0-9_-]+)/);
+  return m?.[1] || '';
+}
+
+async function readImageBytesForPush(item, dataDir, fetchImpl) {
+  if (item.bytes) return item.bytes;
+  if (item.filePath && fs.existsSync(item.filePath)) {
+    return fs.readFileSync(item.filePath);
+  }
+  const token = item.trackId;
+  if (token) {
+    const filePath = path.join(mediaDir(dataDir), `${token}.jpg`);
+    if (fs.existsSync(filePath)) return fs.readFileSync(filePath);
+  }
+  if (item.fetchUrl && isRealUrl(item.fetchUrl)) {
+    const resp = await fetchImpl(item.fetchUrl, { signal: AbortSignal.timeout(60_000) });
+    if (!resp.ok) throw new Error(`fetch image HTTP ${resp.status}`);
+    const buf = typeof resp.arrayBuffer === 'function'
+      ? Buffer.from(await resp.arrayBuffer())
+      : Buffer.from(await resp.text());
+    return buf;
+  }
+  return null;
+}
+
+/**
+ * Review gallery order: pipeline gallery first (hero), then generated_images not already present.
+ */
+export function buildReviewMediaQueue(payload) {
+  const queue = [];
+  const seen = new Set();
+
+  const pushEntry = (entry) => {
+    if (!entry?.dedupeKey || seen.has(entry.dedupeKey)) return;
+    seen.add(entry.dedupeKey);
+    queue.push(entry);
+  };
+
+  for (const g of payload?.image_pipeline?.gallery || []) {
+    const trackId = g.id || mediaTokenFromReference(g) || path.basename(g.file || '', '.jpg');
+    pushEntry({
+      dedupeKey: g.url || g.file || trackId,
+      trackId,
+      filePath: g.file || '',
+      alt: g.alt || g.variantColor || '',
+      colour: g.variantColor || g.colour || '',
+      filename: g.filename || (trackId ? `${trackId}.jpg` : 'image.jpg'),
+    });
+  }
+
+  for (const gen of payload?.generated_images || []) {
+    const trackId = mediaTokenFromReference(gen) || '';
+    pushEntry({
+      dedupeKey: gen.url || trackId,
+      trackId,
+      fetchUrl: isRealUrl(gen.url) ? gen.url : '',
+      alt: gen.colour || '',
+      colour: gen.colour || '',
+      filename: trackId ? `${trackId}.jpg` : 'generated.jpg',
+    });
+  }
+
+  return queue;
+}
+
+function buildColourToMediaMap(uploadedMedia, renames = {}) {
+  const map = {};
+  for (const row of uploadedMedia) {
+    if (!row.mediaId || !row.colour) continue;
+    const colour = String(row.colour).trim();
+    map[normColourKey(colour)] = row.mediaId;
+    for (const [from, to] of Object.entries(renames)) {
+      if (normColourKey(to) === normColourKey(colour)) map[normColourKey(from)] = row.mediaId;
+      if (normColourKey(from) === normColourKey(colour)) map[normColourKey(to)] = row.mediaId;
+    }
+  }
+  return map;
 }
 
 // ── GraphQL helper ────────────────────────────────────────────────────────────
@@ -126,6 +220,8 @@ function parseVariants(payload, stage1, lang = 'en') {
   const opts = payload?.shopifyOptions;
   const priceStock = payload?.variantPricesStock || {};
 
+  const generated = payload?.generated_images || [];
+
   if (Array.isArray(combos) && combos.length && Array.isArray(opts) && opts.length) {
     // Identify color vs size option indices
     const colorIdx = opts.findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
@@ -151,7 +247,10 @@ function parseVariants(payload, stage1, lang = 'en') {
       const costCny = Number(combo.price) || Number(ps.price) || Number(ps.costCny) || 0;
       const weightG = Number(combo.weight) || Number(ps.weight) || 0;
       const stock = combo.inventory != null ? Number(combo.inventory) : (ps.stock != null ? Number(ps.stock) : null);
-      const imageUrl = combo.imageUrl || colorImageMap[normalizeCnVariant(rawColor)] || '';
+      const imageUrl = combo.imageUrl
+        || colorImageMap[normalizeCnVariant(rawColor)]
+        || generatedUrlForOption(rawColor, generated, colourRenames)
+        || '';
       return { color, size, sku_id: skuId || String(i + 1), price: null, costCny, weightG, stock, imageUrl, rawColor };
     });
   }
@@ -220,10 +319,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const market = String(store?.market || 'US').toUpperCase();
   const tags = payload?.tags || stage1?.tags || [];
   let variants = parseVariants(payload, stage1, lang);
+  const shoeListing = detectShoeListing(tags);
 
   // Shoe size expansion: EU/CN → US or UK labels per market
   let extraChartHtml = '';
-  if (detectShoeListing(tags)) {
+  if (shoeListing) {
     const hasWomen = tags.some((t) => /^WOMEN$/i.test(t));
     const hasMen = tags.some((t) => /^MEN$/i.test(t));
     const shoeGender = hasMen && !hasWomen ? 'men' : hasWomen ? 'women' : null;
@@ -248,8 +348,9 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     else if (jsonChart) extraChartHtml = jsonChart;
   }
 
-  const colorValues = [...new Set(variants.map((v) => v.color).filter(Boolean))];
-  const sizeValues = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+  variants = sortVariantsCanonical(variants, { shoe: shoeListing });
+  const colorValues = colorOrderFromVariants(variants);
+  const sizeValues = sortUniqueSizeValues(variants.map((v) => v.size).filter(Boolean), { shoe: shoeListing });
 
   const productOptions = [];
   const hasDefaultOnly = colorValues.length === 1 && colorValues[0] === 'Default' && !sizeValues.length;
@@ -319,6 +420,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const supplierUrl = String(payload.url || payload.supplier_url || '');
   if (isRealUrl(supplierUrl)) {
     metafields.push({ namespace: 'moar', key: 'supplier_url', value: supplierUrl, type: 'url' });
+    metafields.push({ namespace: 'custom', key: 'source_url', value: supplierUrl, type: 'url' });
   }
 
   const descriptionHtml = (copy.description_html || '') + (extraChartHtml ? `\n${extraChartHtml}` : '');
@@ -329,7 +431,6 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     status: 'DRAFT',
     // Vendor = the store's own name (the invented brand stays in the title).
     vendor: store?.name || copy.brand_name || '',
-    productType: copy.product_type || stage1?.department || '',
     seo: { title: copy.seo_title || copy.title || '' },
     metafields,
     ...(productOptions.length ? { productOptions } : {}),
@@ -382,6 +483,97 @@ async function applyProductTaxonomy(db, store, productId, taxonomyGid, fetchImpl
   return { ok: true };
 }
 
+const CATEGORY_SUGGEST_QUERY = `
+  query productCategorySuggestions($input: ProductCategorySuggestionsInput!) {
+    productCategorySuggestions(input: $input) {
+      productCategorySuggestions {
+        productCategory {
+          productTaxonomyNode { id fullName }
+        }
+      }
+    }
+  }
+`;
+
+export async function resolvePushTaxonomyGid(db, store, {
+  categoryId, title = '', keyword = '', descriptionHtml = '', storedGid = '',
+}, fetchImpl) {
+  const refined = resolveTaxonomyGid(categoryId, { title, keyword });
+  const fallback = refined || storedGid || '';
+  if (!title) return fallback;
+
+  try {
+    const { data } = await gqlV2(db, store, CATEGORY_SUGGEST_QUERY, {
+      input: {
+        title,
+        descriptionHtml: String(descriptionHtml || '').slice(0, 2000),
+      },
+    }, fetchImpl);
+    const list = data?.productCategorySuggestions?.productCategorySuggestions || [];
+    return pickDeepestTaxonomySuggestion(list, fallback) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const METAFIELD_DEF_MUTATION = `
+  mutation metafieldDefinitionCreate($definition: MetafieldDefinitionInput!) {
+    metafieldDefinitionCreate(definition: $definition) {
+      createdDefinition { id }
+      userErrors { field message code }
+    }
+  }
+`;
+
+async function ensureSourceUrlMetafieldDefinition(db, store, fetchImpl) {
+  const { data } = await gqlV2(db, store, METAFIELD_DEF_MUTATION, {
+    definition: {
+      name: 'Source URL',
+      namespace: 'custom',
+      key: 'source_url',
+      type: 'url',
+      ownerType: 'PRODUCT',
+    },
+  }, fetchImpl);
+  const errors = data?.metafieldDefinitionCreate?.userErrors || [];
+  if (!errors.length) return;
+  const ignorable = errors.every((e) => /taken|already|exists|duplicate/i.test(String(e.message || e.code || '')));
+  if (!ignorable) {
+    throw new Error(`metafieldDefinitionCreate: ${errors.map((e) => e.message).join('; ')}`);
+  }
+}
+
+const VARIANT_APPEND_MEDIA_MUTATION = `
+  mutation productVariantAppendMedia($productId: ID!, $variantMedia: [ProductVariantAppendMediaInput!]!) {
+    productVariantAppendMedia(productId: $productId, variantMedia: $variantMedia) {
+      productVariants { id }
+      userErrors { field message }
+    }
+  }
+`;
+
+async function linkVariantColourMedia(db, store, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl) {
+  if (!colourToMediaId || !Object.keys(colourToMediaId).length) return;
+  const variantMedia = [];
+
+  for (const v of variantNodes || []) {
+    const colorOpt = (v.selectedOptions || []).find((o) => o.name === colorLabel);
+    const colour = colorOpt?.value;
+    if (!colour) continue;
+    const mediaId = colourToMediaId[normColourKey(colour)];
+    if (!mediaId) continue;
+    variantMedia.push({ variantId: v.id, mediaIds: [mediaId] });
+  }
+  if (!variantMedia.length) return;
+
+  const { data } = await gqlV2(db, store, VARIANT_APPEND_MEDIA_MUTATION, {
+    productId,
+    variantMedia,
+  }, fetchImpl);
+  const errors = data?.productVariantAppendMedia?.userErrors || [];
+  if (errors.length) throw new Error(`productVariantAppendMedia: ${errors[0].message}`);
+}
+
 // ── Shared productSet mutation ────────────────────────────────────────────────
 
 const SET_MUTATION = `
@@ -389,7 +581,7 @@ const SET_MUTATION = `
     productSet(synchronous: $synchronous, input: $input) {
       product {
         id handle
-        variants(first: 50) { nodes { id sku } }
+        variants(first: 100) { nodes { id sku selectedOptions { name value } } }
       }
       userErrors { field message code }
     }
@@ -431,60 +623,74 @@ async function findExistingProduct(db, store, offerId, fetchImpl) {
 
 // ── Image upload ──────────────────────────────────────────────────────────────
 
-async function uploadImages(db, store, images, dataDir, fetchImpl) {
-  const mDir = mediaDir(dataDir);
-  const uploaded = [];
-
-  for (const img of images) {
-    const token = img.token;
-    if (!token) continue;
-    const filePath = path.join(mDir, `${token}.jpg`);
-    if (!fs.existsSync(filePath)) continue;
-
-    let bytes;
-    try { bytes = fs.readFileSync(filePath); } catch { continue; }
-
-    try {
-      const stageMut = `
-        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
-          stagedUploadsCreate(input: $input) {
-            stagedTargets { url resourceUrl parameters { name value } }
-            userErrors { field message }
-          }
-        }
-      `;
-      const { data: stageData } = await gqlV2(db, store, stageMut, {
-        input: [{
-          filename: `${token}.jpg`,
-          mimeType: 'image/jpeg',
-          fileSize: String(bytes.length),
-          resource: 'IMAGE',
-          httpMethod: 'POST',
-        }],
-      }, fetchImpl);
-      const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
-      if (stageErrors.length) throw new Error(stageErrors[0].message);
-
-      const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
-      if (!target) throw new Error('No staged target returned');
-
-      const form = new FormData();
-      for (const p of target.parameters) form.append(p.name, p.value);
-      form.append('file', new Blob([bytes], { type: 'image/jpeg' }), `${token}.jpg`);
-      const uploadResp = await fetchImpl(target.url, {
-        method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
-      });
-      if (!uploadResp.ok) {
-        const txt = await uploadResp.text().catch(() => '');
-        throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
-      }
-
-      uploaded.push({ resourceUrl: target.resourceUrl, token });
-    } catch (imgErr) {
-      console.warn(`[shopifyPush] image upload skipped for token ${token}: ${imgErr.message}`);
+const STAGED_UPLOAD_MUTATION = `
+  mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
+    stagedUploadsCreate(input: $input) {
+      stagedTargets { url resourceUrl parameters { name value } }
+      userErrors { field message }
     }
   }
-  return uploaded;
+`;
+
+async function uploadStagedJpeg(db, store, { bytes, filename }, fetchImpl) {
+  const { data: stageData } = await gqlV2(db, store, STAGED_UPLOAD_MUTATION, {
+    input: [{
+      filename,
+      mimeType: 'image/jpeg',
+      fileSize: String(bytes.length),
+      resource: 'IMAGE',
+      httpMethod: 'POST',
+    }],
+  }, fetchImpl);
+  const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
+  if (stageErrors.length) throw new Error(stageErrors[0].message);
+
+  const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
+  if (!target) throw new Error('No staged target returned');
+
+  const form = new FormData();
+  for (const p of target.parameters) form.append(p.name, p.value);
+  form.append('file', new Blob([bytes], { type: 'image/jpeg' }), filename);
+  const uploadResp = await fetchImpl(target.url, {
+    method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
+  });
+  if (!uploadResp.ok) {
+    const txt = await uploadResp.text().catch(() => '');
+    throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
+  }
+  return { resourceUrl: target.resourceUrl };
+}
+
+/** Upload Review-order media one file at a time; returns { token, mediaId, colour } rows. */
+async function uploadReviewMediaSequential(db, store, productId, queue, dataDir, fetchImpl) {
+  const uploadedMedia = [];
+  for (const item of queue) {
+    let bytes;
+    try {
+      bytes = await readImageBytesForPush(item, dataDir, fetchImpl);
+    } catch (readErr) {
+      console.warn(`[shopifyPush] media read skipped ${item.trackId}: ${readErr.message}`);
+      continue;
+    }
+    if (!bytes?.length) continue;
+
+    try {
+      const staged = await uploadStagedJpeg(db, store, { bytes, filename: item.filename }, fetchImpl);
+      const mediaIds = await attachMedia(db, store, productId, [{
+        originalSource: staged.resourceUrl,
+        mediaContentType: 'IMAGE',
+        alt: item.alt || '',
+      }], fetchImpl);
+      uploadedMedia.push({
+        token: item.trackId,
+        mediaId: mediaIds[0] || null,
+        colour: item.colour || '',
+      });
+    } catch (imgErr) {
+      console.warn(`[shopifyPush] media upload skipped ${item.trackId}: ${imgErr.message}`);
+    }
+  }
+  return uploadedMedia;
 }
 
 /**
@@ -500,41 +706,8 @@ async function uploadPipelineImages(db, store, gallery, fetchImpl) {
     const filename = img.filename || path.basename(img.file);
 
     try {
-      const stageMut = `
-        mutation stagedUploadsCreate($input: [StagedUploadInput!]!) {
-          stagedUploadsCreate(input: $input) {
-            stagedTargets { url resourceUrl parameters { name value } }
-            userErrors { field message }
-          }
-        }
-      `;
-      const { data: stageData } = await gqlV2(db, store, stageMut, {
-        input: [{
-          filename,
-          mimeType: 'image/jpeg',
-          fileSize: String(bytes.length),
-          resource: 'IMAGE',
-          httpMethod: 'POST',
-        }],
-      }, fetchImpl);
-      const stageErrors = stageData?.stagedUploadsCreate?.userErrors || [];
-      if (stageErrors.length) throw new Error(stageErrors[0].message);
-
-      const target = stageData?.stagedUploadsCreate?.stagedTargets?.[0];
-      if (!target) throw new Error('No staged target returned');
-
-      const form = new FormData();
-      for (const p of target.parameters) form.append(p.name, p.value);
-      form.append('file', new Blob([bytes], { type: 'image/jpeg' }), filename);
-      const uploadResp = await fetchImpl(target.url, {
-        method: 'POST', body: form, signal: AbortSignal.timeout(60_000),
-      });
-      if (!uploadResp.ok) {
-        const txt = await uploadResp.text().catch(() => '');
-        throw new Error(`S3 upload HTTP ${uploadResp.status}: ${txt.slice(0, 200)}`);
-      }
-
-      uploaded.push({ resourceUrl: target.resourceUrl, alt: img.alt || '', imageId: img.id });
+      const staged = await uploadStagedJpeg(db, store, { bytes, filename }, fetchImpl);
+      uploaded.push({ resourceUrl: staged.resourceUrl, alt: img.alt || '', imageId: img.id });
     } catch (imgErr) {
       console.warn(`[shopifyPush] pipeline image upload skipped for ${filename}: ${imgErr.message}`);
     }
@@ -848,13 +1021,17 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const sizeLabel = storeRules.size_option_label || 'Size';
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-    const pipelineGallery = payload.image_pipeline?.gallery || [];
-    const hasPipelineImages = pipelineGallery.some((g) => g.file);
-    // Only fall back to raw supplier URLs when no Kie AND no pipeline images
-    const useSupplierFiles = generatedImages.length === 0 && !hasPipelineImages;
+    const reviewMediaQueue = buildReviewMediaQueue(payload);
+    const hasReviewMedia = reviewMediaQueue.length > 0;
+    // Only fall back to raw supplier URLs when Review has no local/generated media to upload
+    const useSupplierFiles = !hasReviewMedia;
     const { input: productSetInput, variantInputs } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { withFiles: useSupplierFiles },
     );
+
+    if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
+      await ensureSourceUrlMetafieldDefinition(db, storeRow, fetchImpl);
+    }
 
     // If no variant has a price, pricing failed — go to failed lane.
     if (variantInputs.some((v) => !v.price)) {
@@ -875,48 +1052,39 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     if (!created?.id) throw new Error('productSet returned no product id');
     const productId = created.id;
 
-    const taxonomyGid = job.suggested_taxonomy_gid
+    const storedTaxonomy = job.suggested_taxonomy_gid
       || payload.suggested_taxonomy_gid
       || payload.copy?.suggested_taxonomy_gid
       || '';
+    const taxonomyGid = await resolvePushTaxonomyGid(db, storeRow, {
+      categoryId: stage1?.category,
+      title: copy.title || stage1?.keyword_phrase || '',
+      keyword: stage1?.keyword_phrase || '',
+      descriptionHtml: copy.description_html || '',
+      storedGid: storedTaxonomy,
+    }, fetchImpl);
     let taxonomyErrors = [];
     if (taxonomyGid) {
       const tax = await applyProductTaxonomy(db, storeRow, productId, taxonomyGid, fetchImpl);
       if (!tax.ok) taxonomyErrors = tax.errors || ['taxonomy_update_failed'];
     }
 
-    // Upload images in order and track { mediaId, token } pairs
-    const uploadedMedia = [];
-    if (hasPipelineImages) {
-      // Pipeline-processed images: upload via staged upload
-      const uploaded = await uploadPipelineImages(db, storeRow, pipelineGallery, fetchImpl);
-      if (uploaded.length > 0) {
-        const mediaItems = uploaded.map((u) => ({
-          originalSource: u.resourceUrl,
-          mediaContentType: 'IMAGE',
-          alt: u.alt,
-        }));
-        const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
-        for (let i = 0; i < uploaded.length; i++) {
-          uploadedMedia.push({ token: uploaded[i].imageId, mediaId: mediaIds[i] || null });
-        }
-      }
-    } else if (generatedImages.length > 0) {
-      const uploaded = await uploadImages(db, storeRow, generatedImages, dataDir, fetchImpl);
-      if (uploaded.length > 0) {
-        const mediaItems = uploaded.map((u) => ({
-          originalSource: u.resourceUrl,
-          mediaContentType: 'IMAGE',
-          alt: copy.title || '',
-        }));
-        const mediaIds = await attachMedia(db, storeRow, productId, mediaItems, fetchImpl);
-        for (let i = 0; i < uploaded.length; i++) {
-          uploadedMedia.push({ token: uploaded[i].token, mediaId: mediaIds[i] || null });
-        }
+    // Upload Review-order media sequentially (gallery hero first, then generated colour shots)
+    const uploadedMedia = hasReviewMedia
+      ? await uploadReviewMediaSequential(db, storeRow, productId, reviewMediaQueue, dataDir, fetchImpl)
+      : [];
+    // No Review media: supplier gallery + colour images were sent in productSet.files.
+
+    const colourRenames = payload._colourRenames || {};
+    const colourToMediaId = buildColourToMediaMap(uploadedMedia, colourRenames);
+    const variantNodes = created.variants?.nodes || [];
+    if (colourToMediaId && Object.keys(colourToMediaId).length && variantNodes.length) {
+      try {
+        await linkVariantColourMedia(db, storeRow, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl);
+      } catch (linkErr) {
+        console.warn(`[shopifyPush] variant media link: ${safeErr(linkErr.message)}`);
       }
     }
-    // No pipeline/Kie images: supplier gallery + colour images were sent in productSet.files,
-    // with each colour's photo linked to its variants (variant.file).
 
     // §1.5 Media READY: poll until all media are READY before verifying
     if (uploadedMedia.length > 0) {
@@ -996,4 +1164,7 @@ export const _test = {
   buildProductSetInput,
   collectSupplierImageUrls,
   buildTaxonomyUpdateInput,
+  buildReviewMediaQueue,
+  buildColourToMediaMap,
+  mediaTokenFromReference,
 };

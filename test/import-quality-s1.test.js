@@ -76,7 +76,7 @@ describe('§7 Fixed categories', () => {
     const { input } = buildProductSetInput(loaferFixture, {}, copy, '733419122555', 'Color', 'Size', usStore);
     assert.ok(!('category' in input), 'no category in input');
     assert.ok(!('tags' in input), 'no tags in input');
-    assert.equal(input.productType, 'WOMEN>SHOES');
+    assert.ok(!('productType' in input), 'internal product type must not be sent to Shopify');
   });
 
   it('every GID matches the Shopify pattern and no shoe uses aa-4', () => {

@@ -220,7 +220,12 @@ describe('real 1688 shoe shape (733419122555)', () => {
     const { input, variantInputs } = buildProductSetInput(realShoePayload(), {}, copy, '733419122555', 'Color', 'Size', usStore, { withFiles: true });
     assert.equal(variantInputs.length, 24);
     const colours = input.productOptions[0].values.map((v) => v.name);
-    assert.deepEqual(colours, ['Glossy Black', 'Matte Black', 'Glossy Black Fleece-Lined', 'Matte Black Fleece-Lined']);
+    assert.deepEqual(colours, [
+      'Glossy Black',
+      'Glossy Black Fleece-Lined',
+      'Matte Black',
+      'Matte Black Fleece-Lined',
+    ]);
     for (const v of variantInputs) {
       for (const ov of v.optionValues) assert.ok(!CJK.test(ov.name), `Chinese left in variant name: ${ov.name}`);
     }

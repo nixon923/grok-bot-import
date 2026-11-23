@@ -168,3 +168,62 @@ export function deriveProductType(tags, stage1Category) {
 export function suggestedTaxonomyGid(stage1Category) {
   return categoryGid(stage1Category) || null;
 }
+
+// ---------------------------------------------------------------------------
+// Leaf-level taxonomy refinement (deeper than parent category row)
+// ---------------------------------------------------------------------------
+
+const TAXONOMY_LEAF_BY_KEYWORD = [
+  { parentId: 'aa-1-10-2', match: /\bbomber\b/i, gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2-2' },
+  { parentId: 'aa-1-10-2', match: /\bpuffer\b|down jacket/i, gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2-9' },
+  { parentId: 'aa-1-10-2', match: /\bwindbreaker\b/i, gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2-16' },
+  { parentId: 'aa-1-10-2', match: /\btrench\b/i, gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2-13' },
+  { parentId: 'aa-1-10-2', match: /\bvarsity\b/i, gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2-15' },
+];
+
+function gidSuffix(gid) {
+  return String(gid || '').replace(/^gid:\/\/shopify\/TaxonomyCategory\//, '');
+}
+
+/**
+ * Pick the deepest matching leaf GID for a base category + product text.
+ */
+export function resolveTaxonomyGid(categoryId, { title = '', keyword = '' } = {}) {
+  const base = categoryGid(categoryId);
+  if (!base) return null;
+  const text = `${title} ${keyword}`;
+  const baseSuffix = gidSuffix(base);
+  for (const row of TAXONOMY_LEAF_BY_KEYWORD) {
+    if (baseSuffix === row.parentId || baseSuffix.startsWith(`${row.parentId}-`)) {
+      if (row.match.test(text)) return row.gid;
+    }
+  }
+  return base;
+}
+
+/**
+ * Choose the deepest taxonomy node from Shopify productCategorySuggestions.
+ */
+export function pickDeepestTaxonomySuggestion(suggestions, fallbackGid) {
+  const nodes = (suggestions || [])
+    .map((s) => s?.productCategory?.productTaxonomyNode)
+    .filter((n) => n?.id);
+  if (!nodes.length) return fallbackGid || null;
+
+  const fallbackSuffix = gidSuffix(fallbackGid);
+  let best = null;
+  let bestDepth = 0;
+
+  for (const n of nodes) {
+    const suffix = gidSuffix(n.id);
+    const depth = suffix.split('-').length;
+    const related = !fallbackSuffix
+      || suffix.startsWith(fallbackSuffix)
+      || fallbackSuffix.startsWith(suffix);
+    if (related && depth >= bestDepth) {
+      best = n.id;
+      bestDepth = depth;
+    }
+  }
+  return best || fallbackGid || null;
+}
