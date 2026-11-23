@@ -14,7 +14,15 @@ import { decrypt, decryptAppSecret, encrypt, encryptAppSecret, initCrypto } from
 import { EXAMPLE_CANDIDATES } from './examples.js';
 import { defaultBrand, MARKETS } from './markets.js';
 import { pickRandomName, resolveNamePool } from './names.js';
-import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
+import {
+  COPY_PROMPT_DEFAULTS,
+  SEO_TITLE_SIMPLE_SYSTEM_PROMPT,
+  SEO_TITLE_SIMPLE_USER_PROMPT,
+} from './pipelinePrompts.js';
+import {
+  SEO_TITLE_SIMPLE_SYSTEM_PROMPT_LEGACY,
+  SEO_TITLE_SIMPLE_USER_PROMPT_LEGACY,
+} from './seoPromptLegacy.js';
 import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
@@ -437,6 +445,7 @@ function seed(db) {
   }
   upgradeLegacyBrands(db);
   retireLegacyCopyPrompts(db);
+  migrateSeoCopyPromptS12(db);
   ensureBotKey(db);
   failInterrupted(db);
   seedImageLibrary(db);
@@ -497,6 +506,35 @@ function retireLegacyCopyPrompts(db) {
     if (!row || row.kind === 'image' || row.body !== prompt.body) continue;
     run(db, `UPDATE prompts SET kind = 'retired', active = 0, updated_at = ? WHERE id = ?`, stamp, prompt.id);
   }
+}
+
+/** Upgrade DB copy_prompts.seo when still the pre-S12 code default; leave customized prompts. */
+function migrateSeoCopyPromptS12(db) {
+  if (getSetting(db, 'migration_seo_prompt_s12') === 'done') return;
+  const row = get(db, 'SELECT system_prompt, user_prompt FROM copy_prompts WHERE id = ?', 'seo');
+  const stamp = now();
+  if (!row) {
+    setSetting(db, 'migration_seo_prompt_s12', 'done');
+    return;
+  }
+  const legacyOk = row.system_prompt === SEO_TITLE_SIMPLE_SYSTEM_PROMPT_LEGACY
+    && row.user_prompt === SEO_TITLE_SIMPLE_USER_PROMPT_LEGACY;
+  const alreadyNew = row.system_prompt === SEO_TITLE_SIMPLE_SYSTEM_PROMPT
+    && row.user_prompt === SEO_TITLE_SIMPLE_USER_PROMPT;
+  if (legacyOk) {
+    run(
+      db,
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      SEO_TITLE_SIMPLE_SYSTEM_PROMPT,
+      SEO_TITLE_SIMPLE_USER_PROMPT,
+      stamp,
+      'seo',
+    );
+    console.log('[db] migrated copy_prompts seo to S12 default');
+  } else if (!alreadyNew) {
+    console.log('[db] copy_prompts seo left unchanged (custom Prompts tab edit)');
+  }
+  setSetting(db, 'migration_seo_prompt_s12', 'done');
 }
 
 function parseJson(text, fallback) {
