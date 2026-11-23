@@ -7,10 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openDatabase, updateStore } from '../server/db.js';
+import { initCrypto } from '../server/crypto.js';
 import { ensureImportV2Schema } from '../server/importv2/schema.js';
 import { pushV2Job, enqueueShopifyPush, resetStoreQueues } from '../server/importv2/shopifyPush.js';
 
 function freshDb() {
+  if (!process.env.APP_SECRET) process.env.APP_SECRET = 'iv2-shopify-test-app-secret';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-iv2-shopify-'));
   const db = openDatabase({ dataDir: dir });
   return { db, dir };
@@ -38,8 +40,9 @@ function makeStoreRow() {
 }
 
 /** Match production: push hydrates credentials from DB, not the passed row. */
-function ensurePushStore(db) {
+function ensurePushStore(db, dir) {
   if (!process.env.APP_SECRET) process.env.APP_SECRET = 'iv2-shopify-test-app-secret';
+  if (dir) initCrypto(dir);
   updateStore(db, 'adler-house', {
     shopify_domain: 'adler-house.myshopify.com',
     shopify_client_id: 'test_client_id',
@@ -236,7 +239,7 @@ describe('pushV2Job failed push', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
@@ -343,7 +346,7 @@ describe('pushV2Job GraphQL input shape', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
@@ -425,7 +428,7 @@ describe('pushV2Job verify-fail keeps media', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
@@ -527,7 +530,7 @@ describe('pushV2Job image order by actual media IDs', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
@@ -647,7 +650,7 @@ describe('pushV2Job retry with existing product_id', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
@@ -727,7 +730,7 @@ describe('pushV2Job idempotency check', () => {
   let db, dir;
   before(() => {
     ({ db, dir } = freshDb());
-    ensurePushStore(db);
+    ensurePushStore(db, dir);
   });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
