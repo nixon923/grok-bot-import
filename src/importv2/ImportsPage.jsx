@@ -19,7 +19,6 @@ const LANES = [
   ['review', 'Review'],
   ['ready', 'Ready'],
   ['failed', 'Failed'],
-  ['done', 'Done'],
 ];
 
 // review = check + doubt in the DB
@@ -67,7 +66,7 @@ function stageLabel(job) {
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [lane, setLane] = useState('review');
+  const [lane, setLane] = useState('all');
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -107,9 +106,11 @@ export function ImportsPage() {
           setJobs(body.jobs || []);
           setCursor(0);
           setSelected(new Set());
+          setError('');
         }
       } catch (err) {
-        if (!stop) setError(err.message);
+        // Only show persistent errors for user-initiated loads, not background polls
+        if (!stop && err.message && !err.message.includes('not reachable')) setError(err.message);
       }
     }
     load();
@@ -304,7 +305,7 @@ export function ImportsPage() {
         <div className="iv2-grid" ref={listRef}>
           {!jobs.length ? <p className="empty subtle">No imports in this lane.</p> : null}
           {jobs.map((job, i) => {
-            const { title, price, image } = jobDisplay(job);
+            const { title, price, compareAt: cardCompare, image } = jobDisplay(job);
             const on = i === cursor;
             const checked = selected.has(job.id);
             return (
@@ -325,10 +326,11 @@ export function ImportsPage() {
                 )}
                 <div className="iv2-card-info">
                   <p className="iv2-card-title">{title}</p>
-                  {price ? <p className="iv2-card-price">${price}</p> : null}
-                  <p className="iv2-card-store">{job.store_slug} · {stageLabel(job)}</p>
-                  {job.lane === 'pushing' ? <span className="iv2-pushing" title="Pushing to Shopify…">⏳</span> : null}
-                  {job.flags_json && job.flags_json !== '[]' ? <span style={flagDot(job.lane)} title={job.lane} /> : null}
+                  <div className="iv2-card-price-row">
+                    {price ? <span className="iv2-card-price">${price}</span> : null}
+                    {cardCompare && Number(cardCompare) > Number(price) ? <span className="iv2-card-compare">${cardCompare}</span> : null}
+                  </div>
+                  <AgentSteps job={job} compact />
                 </div>
               </article>
             );
@@ -373,6 +375,62 @@ export function ImportsPage() {
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
 const DESCRIPTION_ANGLES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Fashion', 'Comfort'];
+
+const AGENT_STEPS = [
+  { key: 'fetch', label: 'Fetching supplier', stages: ['queued', 'fetching'] },
+  { key: 'copy', label: 'Writing copy', stages: ['copy'] },
+  { key: 'crop', label: 'Cropping images', stages: ['cropping'] },
+  { key: 'ready', label: 'Ready', stages: ['processed'] },
+];
+
+function agentStepState(job) {
+  const stage = job.stage || '';
+  const lane = job.lane || '';
+  if (lane === 'done' || lane === 'pushing') return { current: 'done', failed: false };
+  if (stage === 'failed' || lane === 'failed') return { current: 'failed', failed: true, failedAt: stage || 'fetch' };
+  for (let i = 0; i < AGENT_STEPS.length; i++) {
+    if (AGENT_STEPS[i].stages.includes(stage)) return { current: AGENT_STEPS[i].key, failed: false, idx: i };
+  }
+  if (stage === 'processed' || lane === 'ready' || lane === 'check' || lane === 'doubt') return { current: 'ready', failed: false, idx: 3 };
+  return { current: 'fetch', failed: false, idx: 0 };
+}
+
+function AgentSteps({ job, compact }) {
+  const state = agentStepState(job);
+  if (state.current === 'done') return null;
+  if (state.current === 'ready' && compact) {
+    return <span className="iv2-step-done-label">{job.store_slug}</span>;
+  }
+  const currentIdx = state.idx ?? -1;
+  const isFailed = state.failed;
+
+  if (compact) {
+    const activeStep = AGENT_STEPS[currentIdx] || AGENT_STEPS[0];
+    return (
+      <span className={`iv2-step-compact ${isFailed ? 'failed' : ''}`}>
+        {isFailed ? <span className="iv2-step-icon retry" /> : <span className="iv2-step-icon spin" />}
+        {isFailed ? 'Failed' : activeStep.label}
+      </span>
+    );
+  }
+
+  return (
+    <div className="iv2-steps">
+      {AGENT_STEPS.map((step, i) => {
+        let icon = 'pending';
+        if (isFailed && i === currentIdx) icon = 'retry';
+        else if (i < currentIdx) icon = 'done';
+        else if (i === currentIdx) icon = 'spin';
+        return (
+          <div key={step.key} className={`iv2-step ${icon}`}>
+            <span className={`iv2-step-icon ${icon}`} />
+            <span className="iv2-step-label">{step.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
@@ -641,6 +699,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         </div>
 
         <div className="iv2-shop-info">
+          <AgentSteps job={job} />
           <NeedsYourEye jobId={job.id} flags={flags} onRefresh={onRefresh} />
 
           <div className="iv2-shop-brand-row">
@@ -668,17 +727,20 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             />
           </div>
 
-          <label className="iv2-seo-field iv2-field-with-compare">
-            <span className="iv2-field-label">SEO title</span>
+          <div className="iv2-seo-field">
+            <div className="iv2-seo-head">
+              <span className="iv2-field-label">SEO title</span>
+              <span className={`iv2-seo-counter ${draftSeo.length > 60 ? 'warn' : ''}`}>{draftSeo.length}/60</span>
+            </div>
             <textarea
               className="iv2-seo-input"
-              rows={2}
+              rows={1}
               value={draftSeo}
               onChange={(e) => setDraftSeo(e.target.value)}
               onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
               aria-label="SEO title"
             />
-            <CopyCompare
+            <SeoAlternates
               field="seo_title"
               current={draftSeo}
               options={copy.seo_titles}
@@ -687,7 +749,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               onPick={(item) => pickCopy('seo_title', item)}
               onRegen={() => doRegen('seo_title')}
             />
-          </label>
+          </div>
 
           <div className="iv2-shop-price-row">
             {salePrice > 0 ? <span className="iv2-shop-price">${salePrice.toFixed(2)}</span> : <span className="iv2-shop-price muted">—</span>}
@@ -735,17 +797,19 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
-          <div className="iv2-field-with-compare iv2-desc-with-compare">
+          <div className="iv2-desc-block">
             {legacyDescOptions ? (
-              <CopyCompare
-                field="description"
-                current={getActiveBody('description')}
-                options={copy.description_options}
-                versions={regen.description.versions}
-                loading={regen.description.loading}
-                onPick={(item) => pickCopy('description', item)}
-                onRegen={() => doRegen('description')}
-              />
+              <div className="iv2-desc-toolbar-legacy">
+                <CopyCompare
+                  field="description"
+                  current={getActiveBody('description')}
+                  options={copy.description_options}
+                  versions={regen.description.versions}
+                  loading={regen.description.loading}
+                  onPick={(item) => pickCopy('description', item)}
+                  onRegen={() => doRegen('description')}
+                />
+              </div>
             ) : (
               <div className="iv2-desc-toolbar">
                 <DescriptionAnglePills
@@ -773,7 +837,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               <details className="iv2-collapsible iv2-gmc-collapse">
                 <summary>
                   GMC description
-                  <span className="iv2-gmc-count">{draftGmc.length}/750</span>
+                  <span className="iv2-gmc-count">{draftGmc.length} / 750</span>
                 </summary>
                 <textarea
                   className="iv2-gmc-text"
@@ -871,72 +935,76 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
   }
 
   const cb = cogsBand(econ.cogsPct);
-  const mb = cb; // margin follows COGS band
+  const mb = cb;
   const bb = beroasBand(econ.beroas);
 
   return (
-    <div className="iv2-calc">
-      <div className="iv2-calc-inputs">
-        <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Selling $</span>
-          <input
-            type="text"
-            inputMode="decimal"
-            placeholder="USD"
-            value={draftPrice}
-            onChange={(e) => setDraftPrice(e.target.value)}
-            onBlur={commitPrice}
-            onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
-          />
-        </label>
-        <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Weight</span>
-          <input
-            type="text"
-            inputMode="decimal"
-            placeholder="g"
-            value={draftWeightG}
-            onChange={(e) => setDraftWeightG(e.target.value)}
-            onBlur={commitWeight}
-            onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
-          />
-          <span className="iv2-calc-unit">g</span>
-        </label>
-        {showCostInput ? (
-          <label className="iv2-calc-field">
-            <span className="iv2-calc-k">Cost ¥</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="CNY"
-              value={draftCostCny}
-              onChange={(e) => setDraftCostCny(e.target.value)}
-              onBlur={commitCost}
-              onKeyDown={(e) => e.key === 'Enter' && commitCost()}
-            />
-          </label>
-        ) : null}
+    <div className="iv2-calc iv2-calc-grid">
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Selling Price</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          className="iv2-calc-input"
+          placeholder="0.00"
+          value={draftPrice}
+          onChange={(e) => setDraftPrice(e.target.value)}
+          onBlur={commitPrice}
+          onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
+        />
       </div>
-      <div className="iv2-calc-results">
-        <div className="iv2-calc-stat">
-          <span className="iv2-calc-k">COGS%</span>
-          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">COGS%</span>
+        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Weight (g)</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          className="iv2-calc-input"
+          placeholder="0"
+          value={draftWeightG}
+          onChange={(e) => setDraftWeightG(e.target.value)}
+          onBlur={commitWeight}
+          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+        />
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Margin</span>
+        <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
+      </div>
+      {showCostInput ? (
+        <div className="iv2-calc-cell">
+          <span className="iv2-calc-k">Cost (¥)</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            className="iv2-calc-input"
+            placeholder="0.00"
+            value={draftCostCny}
+            onChange={(e) => setDraftCostCny(e.target.value)}
+            onBlur={commitCost}
+            onKeyDown={(e) => e.key === 'Enter' && commitCost()}
+          />
         </div>
-        <div className="iv2-calc-stat">
-          <span className="iv2-calc-k">Margin</span>
-          <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
-        </div>
-        <div className="iv2-calc-stat">
-          <span className="iv2-calc-k">BEROAS</span>
-          <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
-        </div>
+      ) : (
+        <div className="iv2-calc-cell" />
+      )}
+      <div className="iv2-calc-cell iv2-calc-cell-beroas">
+        <span className="iv2-calc-k">BEROAS</span>
+        <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
         {bd ? (
           <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
         ) : null}
       </div>
       {bd && infoOpen ? (
         <div className="iv2-calc-breakdown">
-          <div className="iv2-calc-line"><span>Product ¥{bd.productCny.toFixed(2)}</span>{bd.domesticCny > 0 ? <span>Dom ¥{bd.domesticCny.toFixed(2)}</span> : null}<span>Freight ¥{bd.freightCny.toFixed(2)}</span><span>Plat ¥{bd.platformCny.toFixed(2)}</span><span className="iv2-calc-landed">Landed ${econ.landedUsd?.toFixed(2) ?? '—'}</span></div>
+          <span>Product ¥{bd.productCny.toFixed(2)}</span>
+          {bd.domesticCny > 0 ? <span>Dom ¥{bd.domesticCny.toFixed(2)}</span> : null}
+          <span>Freight ¥{bd.freightCny.toFixed(2)}</span>
+          <span>Plat ¥{bd.platformCny.toFixed(2)}</span>
+          <span className="iv2-calc-landed">Landed ${econ.landedUsd?.toFixed(2) ?? '—'}</span>
         </div>
       ) : null}
     </div>
@@ -1185,6 +1253,45 @@ function DescriptionAnglePills({ active, loading, onPick }) {
           {angle}
         </button>
       ))}
+    </div>
+  );
+}
+
+function SeoAlternates({ field, current, options, versions, loading, onPick, onRegen }) {
+  const [open, setOpen] = useState(false);
+  const items = [];
+  const seen = new Set();
+  const add = (body, id) => {
+    const text = optionBody(body);
+    if (!text || seen.has(text) || text === current) return;
+    seen.add(text);
+    items.push({ body: text, id });
+  };
+  (options || []).forEach((o) => add(o));
+  (versions || []).forEach((v) => add(v.body, v.id));
+  return (
+    <div className="iv2-seo-alts">
+      {items.length > 0 ? (
+        <button type="button" className="iv2-seo-more" onClick={() => setOpen((o) => !o)}>
+          {open ? 'fewer' : `${items.length} more`}
+        </button>
+      ) : null}
+      {onRegen ? (
+        <button type="button" className="iv2-icon-btn" onClick={onRegen} disabled={loading} title="Regenerate SEO title" aria-label="Regenerate SEO title">
+          {loading ? '…' : '↻'}
+        </button>
+      ) : null}
+      {open && items.length ? (
+        <ul className="iv2-seo-alt-list">
+          {items.map((it, i) => (
+            <li key={it.id || i}>
+              <button type="button" onClick={() => { onPick(it); setOpen(false); }}>
+                {plainText(it.body).slice(0, 120) || 'Option'}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }
