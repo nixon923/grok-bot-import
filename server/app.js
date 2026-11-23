@@ -1106,24 +1106,22 @@ export function createApp(db) {
     return pluginImport(req, res);
   });
   // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
-  app.get('/plugin/v1/import-check', intakeAuth, (req, res) => {
+  app.get('/plugin/v1/import-check', intakeAuth, async (req, res) => {
     const { storeId, offerId, spuCode } = req.query;
     const slug = String(storeId || 'adler-house');
     const code = String(spuCode || offerId || '');
     if (!code) return res.json({ imported: false });
-    // Look up by url LIKE %/offer/<code>% or url_key = offer:<code>
-    const row = db.prepare(`
-      SELECT id, lane, shopify_product_id FROM intake_jobs
-      WHERE store_slug = ? AND (url LIKE ? OR url_key = ?)
-      ORDER BY created_at DESC LIMIT 1
-    `).get(slug, `%/offer/${code}%`, `offer:${code}`);
-    if (!row) return res.json({ imported: false });
-    // Imported = exists in any lane except failed
-    const imported = row.lane !== 'failed' || !!row.shopify_product_id;
+    const { lookupImportedProduct } = await import('./importv2/importRegistry.js');
+    const hit = lookupImportedProduct(db, { store_slug: slug, offer_id: code });
+    if (!hit.imported) return res.json({ imported: false });
+    const storeRow = getStore(db, slug);
     return res.json({
-      imported,
-      status: row.lane,
-      shopifyProductId: row.shopify_product_id || null,
+      imported: true,
+      status: hit.status || 'pushed',
+      shopifyProductId: hit.shopify_product_id || null,
+      storeId: slug,
+      storeName: storeRow?.name || slug,
+      importedTo: storeRow?.name || slug,
     });
   });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.

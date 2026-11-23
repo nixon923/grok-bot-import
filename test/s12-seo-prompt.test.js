@@ -76,16 +76,18 @@ describe('S12 copy_prompts migration', () => {
     assert.equal(row.user_prompt, SEO_TITLE_SIMPLE_USER_PROMPT);
   });
 
-  it('leaves customized seo prompt unchanged', () => {
+  it('appends S12 buyer keywords to customized seo prompt', () => {
     const custom = 'CUSTOM SEO PROMPT';
     db.prepare(`UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = datetime('now') WHERE id = 'seo'`)
       .run(custom, custom);
     db.prepare("DELETE FROM settings WHERE key = 'migration_seo_prompt_s12'").run();
+    db.prepare("DELETE FROM settings WHERE key = 'migration_copy_prompt_append_s15'").run();
 
     db.close();
     db = openDatabase({ dataDir: dir });
 
     const row = db.prepare("SELECT system_prompt FROM copy_prompts WHERE id = 'seo'").get();
-    assert.equal(row.system_prompt, custom);
+    assert.ok(row.system_prompt.startsWith(custom));
+    assert.match(row.system_prompt, /BUYER KEYWORDS/);
   });
 });

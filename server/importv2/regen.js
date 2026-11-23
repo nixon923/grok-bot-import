@@ -4,6 +4,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { runWrite, regenDescriptionAtAngle, normalizeDescriptionAngle, DESCRIPTION_ANGLES } from './copyV2.js';
+import { loadCopyPromptsForV2 } from '../db.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
 
@@ -137,11 +138,7 @@ export async function regenField(db, jobId, field, hint = '', { vertex, geminiPo
   const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));
   const houseRules = storeRules.return_note || '';
   const brandName = existingCopy.brand_name || 'Elara';
-  let copyPrompts = {};
-  try {
-    const cpRows = db.prepare('SELECT id, system_prompt, user_prompt FROM copy_prompts WHERE store_slug = ?').all(storeSlug);
-    copyPrompts = Object.fromEntries(cpRows.map((r) => [r.id, r]));
-  } catch { /* ok */ }
+  const copyPrompts = loadCopyPromptsForV2(db);
   const productType = existingCopy.product_type || payload.product_type || '';
 
   // Add hint to house rules as an extra instruction

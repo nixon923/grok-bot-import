@@ -32,10 +32,15 @@ export function normalizeDescriptionAngle(raw) {
   return DESCRIPTION_ANGLES.includes(s) ? s : '';
 }
 
-function normalizeGmcDescription(text) {
+export function normalizeGmcDescription(text) {
   let s = String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  if (s.length > 750) s = s.slice(0, 750).trim();
-  return s;
+  if (s.length <= 750) return s;
+  const slice = s.slice(0, 750);
+  const punct = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (punct >= 400) return slice.slice(0, punct + 1).trim();
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace >= 500) return slice.slice(0, lastSpace).trim();
+  return slice.trim();
 }
 
 function pickAngleFromStats(toneStats) {

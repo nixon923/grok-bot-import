@@ -66,6 +66,16 @@ export function ensureImportV2Schema(db) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS import_registry (
+      store_slug TEXT NOT NULL,
+      url_key TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      offer_id TEXT NOT NULL DEFAULT '',
+      shopify_product_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, url_key)
+    );
+
     CREATE TABLE IF NOT EXISTS learn_rules (
       id TEXT PRIMARY KEY,
       store_slug TEXT NOT NULL DEFAULT '*',

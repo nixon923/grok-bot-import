@@ -676,10 +676,22 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const imageId = String(req.body.imageId || '').trim();
         if (!colour || !imageId) return res.status(400).json({ error: 'colour and imageId required' });
         const img = gallery.find((g) => g.id === imageId || g.filename === imageId || g.pipeline_url?.includes(imageId));
-        const pipelineUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '');
+        let pipelineUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '');
+        let mediaRef = img?.id || imageId;
+        if (!pipelineUrl) {
+          const generated = (payload.generated_images || []).find((g) => (
+            g.url === imageId
+            || imageId.includes(g.url || '')
+            || (g.url && imageId.includes(g.url.split('/').pop()))
+          ));
+          if (generated?.url) {
+            pipelineUrl = generated.url;
+            mediaRef = generated.url;
+          }
+        }
         if (!pipelineUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
         if (!pipeline.variantImages) pipeline.variantImages = {};
-        pipeline.variantImages[colour] = img.id || imageId;
+        pipeline.variantImages[colour] = mediaRef;
         const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
         if (colourOpt?.values) {
           colourOpt.values = colourOpt.values.map((v) => {

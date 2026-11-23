@@ -20,7 +20,7 @@ import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSize
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
-import { generatedUrlForOption } from './pipeline.js';
+import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
 function gidSuffix(gid) {
@@ -208,6 +208,17 @@ async function gqlV2(db, store, query, variables, fetchImpl) {
 
 // ── Variant parsing ───────────────────────────────────────────────────────────
 
+function variantPriceFromGroups(payload, variant) {
+  const vp = payload?.variant_pricing;
+  if (!vp?.groups?.length || vp.mode !== 'grouped') return null;
+  const sku = String(variant.sku_id || '').trim();
+  if (!sku) return null;
+  const group = vp.groups.find((g) => (g.sku_ids || []).includes(sku));
+  if (!group) return null;
+  const price = Number(group.price);
+  return price > 0 ? { price, cost_cny: group.cost_cny, weight_g: group.weight_g } : null;
+}
+
 function parseVariants(payload, stage1, lang = 'en') {
   const colourRenames = payload?._colourRenames || {};
   const renameColour = (raw) => {
@@ -386,7 +397,15 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         // Per-SKU pricing: if variant has its own cost, price from that.
         let price = basePrice;
         let vLandedCost = baseLanded;
-        if (v.costCny > 0 && store) {
+        const grouped = variantPriceFromGroups(payload, v);
+        if (grouped?.price > 0) {
+          price = String(grouped.price);
+          if (grouped.cost_cny > 0 && store) {
+            vLandedCost = landedFromSupplier(grouped.cost_cny, store, {
+              domesticCny, weightG: (grouped.weight_g || v.weightG || baseWeightG) || undefined, route,
+            });
+          }
+        } else if (v.costCny > 0 && store) {
           vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
           const vQuote = quoteFromCogsV2(vLandedCost, store);
           if (vQuote.price) price = String(vQuote.price);
@@ -919,11 +938,10 @@ async function fixAndVerify(db, storeRow, {
   const adminUrl = `https://${domain}/admin/products/${productId.replace(/[^0-9]/g, '')}`;
 
   if (verified) {
-    db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
-      .run(productId, stamp(), jobId);
     if (mediaTokensToDelete.length && dataDir) {
       deleteMediaTokens(dataDir, mediaTokensToDelete);
     }
+    finalizePushedImportJob(db, jobId, productId, { dataDir });
   } else {
     db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
       .run(productId, verifyErrors.join('; '), stamp(), jobId);
@@ -1130,12 +1148,10 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const combinedVerify = [...verifyErrors, ...taxonomyErrors];
 
     if (verified && !taxonomyErrors.length) {
-      db.prepare(`UPDATE intake_jobs SET stage='done', lane='done', shopify_product_id=?, shopify_push_error='', updated_at=? WHERE id=?`)
-        .run(productId, stamp(), jobId);
-      // Delete local media only after a verified push
       if (mediaTokensToDelete.length > 0) {
         deleteMediaTokens(dataDir, mediaTokensToDelete);
       }
+      finalizePushedImportJob(db, jobId, productId, { dataDir });
 
       // Add to matching collections (soft — errors don't fail the push)
       const storeRulesFull = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};

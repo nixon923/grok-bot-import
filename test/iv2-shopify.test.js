@@ -24,10 +24,12 @@ function cleanup(db, dir) {
 }
 
 function insertJob(db, { id = 'ij_test1', storeSlug = 'adler-house', payload = {} } = {}) {
+  const offer = payload.offer_id || payload.spuCode;
+  const urlKey = offer ? `offer:${offer}` : `key-${id}`;
   db.prepare(`
     INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, group_id, lane, payload_json, created_at, updated_at)
     VALUES (?, 'https://example.com', ?, ?, 'plugin', 'processed', 'ig_test', 'ready', ?, datetime('now'), datetime('now'))
-  `).run(id, `key-${id}`, storeSlug, JSON.stringify(payload));
+  `).run(id, urlKey, storeSlug, JSON.stringify(payload));
 }
 
 function makeStoreRow() {
@@ -716,11 +718,12 @@ describe('pushV2Job retry with existing product_id', () => {
     assert.ok(!noIdProductSetCalled, 'productSet must NEVER be called without an id (would create new product)');
     assert.equal(productSetInputId, existingProductId, 'productSet input.id must be the existing product id');
 
-    const job = db.prepare("SELECT stage, lane, shopify_product_id FROM intake_jobs WHERE id='ij_retry1'").get();
-    assert.equal(job.shopify_product_id, existingProductId, 'DB must retain the same product id');
-    // Verified (SEO matched)
-    assert.equal(job.stage, 'done');
-    assert.equal(job.lane, 'done');
+    const job = db.prepare("SELECT id FROM intake_jobs WHERE id='ij_retry1'").get();
+    assert.equal(job, undefined, 'job archived after successful push');
+    const reg = db.prepare(`
+      SELECT shopify_product_id FROM import_registry WHERE store_slug='adler-house' AND url_key='offer:off_retry1'
+    `).get();
+    assert.equal(reg?.shopify_product_id, existingProductId);
   });
 });
 
@@ -794,8 +797,11 @@ describe('pushV2Job idempotency check', () => {
     assert.equal(result.already_existed, true);
     assert.equal(result.verified, true);
 
-    const job = db.prepare("SELECT stage, lane FROM intake_jobs WHERE id='ij_idem1'").get();
-    assert.equal(job.stage, 'done');
-    assert.equal(job.lane, 'done');
+    const job = db.prepare("SELECT id FROM intake_jobs WHERE id='ij_idem1'").get();
+    assert.equal(job, undefined, 'job archived after successful push');
+    const reg = db.prepare(`
+      SELECT shopify_product_id FROM import_registry WHERE store_slug='adler-house' AND url_key='offer:off_idem'
+    `).get();
+    assert.equal(reg?.shopify_product_id, existingId);
   });
 });

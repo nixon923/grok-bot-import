@@ -2021,7 +2021,7 @@
       setTimeout(() => wrap.classList.remove('is-imported-pop'), 600);
     }
 
-    function setPillKnownImportedMode() {
+    function setPillKnownImportedMode(storeLabel) {
       dockState.knownImported = true;
       optionsHost.hidden = false;
       syncWarningsVisibility();
@@ -2033,7 +2033,7 @@
       pill.replaceChildren();
       insertPillCheck();
       pill.appendChild(labelSpan);
-      labelSpan.textContent = 'IMPORTED';
+      labelSpan.textContent = storeLabel ? `Imported to ${storeLabel}` : 'IMPORTED';
     }
 
     function clearKnownImportedMode() {

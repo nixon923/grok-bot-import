@@ -1,4 +1,7 @@
-import { detectShoeListing } from './shoeSizes.js';
+import { detectShoeListing, shoeSizeRangeSummary } from './shoeSizes.js';
+import { upsertImportRegistry } from './importRegistry.js';
+import { dataDirectory } from '../media.js';
+import { loadCopyPromptsForV2 } from '../db.js';
 /**
  * Import v2 — Unified pipeline.
  *
@@ -79,6 +82,24 @@ export function applyGeneratedVariantThumbs(payload, generatedImages) {
       }
       return v;
     });
+  }
+
+  for (const colourName of payload._cleanedColours || []) {
+    const url = generatedUrlForOption(colourName, generatedImages, renames);
+    if (!url) continue;
+    variantImages[colourName] = url;
+    for (const [from, to] of Object.entries(renames)) {
+      if (normColour(to) === normColour(colourName)) variantImages[from] = url;
+      if (normColour(from) === normColour(colourName)) variantImages[to] = url;
+    }
+    if (colorOpt?.values) {
+      for (const v of colorOpt.values) {
+        const n = v.name || v.value;
+        if (n === colourName || normColour(n) === normColour(colourName)) {
+          v.imageUrl = url;
+        }
+      }
+    }
   }
 
   pipe.variantImages = variantImages;
@@ -178,6 +199,7 @@ export function createImportGroup(db, params) {
     scraped = {},
     tags,
     note,
+    dataDir = dataDirectory(),
   } = params;
 
   if (!stores.length) throw new Error('At least one store is required.');
@@ -208,19 +230,11 @@ export function createImportGroup(db, params) {
     ).get(urlKey, storeSlug);
 
     if (existing) {
-      if (existing.lane === 'doubt' || existing.lane === 'failed') {
-        // Reset the existing job for re-processing
-        db.prepare(`
-          UPDATE intake_jobs SET stage = 'queued', lane = '', group_id = ?,
-            payload_json = ?, shopify_push_error = '', updated_at = ? WHERE id = ?
-        `).run(groupId, JSON.stringify(buildJobPayload({ scraped, settings, tags, note, source, offer_id })), stamp, existing.id);
-        // Clear any open doubts for the job
-        db.prepare("DELETE FROM import_doubts WHERE intake_job_id = ? AND status = 'open'").run(existing.id);
-        jobs.push({ id: existing.id, store_slug: storeSlug, deduped: false, rerun: true });
+      if (existing.lane === 'pushing') {
+        jobs.push({ id: existing.id, store_slug: storeSlug, deduped: true, busy: true });
         continue;
       }
-      jobs.push({ id: existing.id, store_slug: storeSlug, deduped: true });
-      continue;
+      deleteImportJob(db, existing.id, { dataDir });
     }
 
     db.prepare(`
@@ -433,11 +447,7 @@ export async function processV2Job(db, jobId, options = {}) {
   });
 
   // Load copy prompt overrides from DB
-  let copyPrompts = {};
-  try {
-    const cpRows = db.prepare('SELECT id, system_prompt, user_prompt FROM copy_prompts WHERE store_slug = ?').all(storeSlug);
-    copyPrompts = Object.fromEntries(cpRows.map((r) => [r.id, r]));
-  } catch { /* ok */ }
+  const copyPrompts = loadCopyPromptsForV2(db);
 
   // Stage 2 — Write
   let copyResult;
@@ -722,6 +732,11 @@ export async function processV2Job(db, jobId, options = {}) {
 
   const variantPricing = buildVariantPricing(payload, store, copyResult);
   if (variantPricing) payload.variant_pricing = variantPricing;
+  const shoeDisplay = shoeSizeRangeSummary(payload, store, stage1);
+  if (shoeDisplay) {
+    payload.shoe_size_display = shoeDisplay.display;
+    payload.shoe_size_summary = shoeDisplay;
+  }
 
   // Use stage1 size_chart info or AI-extracted HTML chart
   const effectiveSizeChart = payload.ai_size_chart_html || stage1?.size_chart || payload.size_chart || payload.size_chart_paste;
@@ -1043,19 +1058,64 @@ export function laneCountsV2(db, store) {
 }
 
 // Test-only exports
+function collectMediaTokensFromPayload(payload) {
+  const tokens = new Set();
+  for (const g of payload?.generated_images || []) {
+    const m = String(g.url || '').match(/\/m\/([^/?#]+)/);
+    if (m) tokens.add(m[1]);
+  }
+  for (const g of payload?.image_pipeline?.gallery || []) {
+    const m = String(g.pipeline_url || g.url || '').match(/\/m\/([^/?#]+)/);
+    if (m) tokens.add(m[1]);
+  }
+  return [...tokens];
+}
+
+function deleteLocalMediaTokens(dataDir, tokens) {
+  const root = path.resolve(dataDir || dataDirectory(), 'media');
+  for (const token of tokens || []) {
+    if (!token) continue;
+    try { fs.unlinkSync(path.join(root, `${token}.jpg`)); } catch { /* ignore */ }
+  }
+}
+
 export function deleteImportJob(db, jobId, { dataDir } = {}) {
+  const job = db.prepare('SELECT payload_json FROM intake_jobs WHERE id=?').get(jobId);
+  let payload = {};
+  try { payload = JSON.parse(job?.payload_json || '{}'); } catch { /* ok */ }
+  const mediaTokens = collectMediaTokensFromPayload(payload);
+
   db.prepare('DELETE FROM import_doubts WHERE intake_job_id = ?').run(jobId);
   db.prepare('DELETE FROM copy_versions WHERE job_id = ?').run(jobId);
   db.prepare('DELETE FROM edit_events WHERE intake_job_id = ?').run(jobId);
   const info = db.prepare('DELETE FROM intake_jobs WHERE id = ?').run(jobId);
-  if (dataDir && jobId) {
-    const root = path.resolve(dataDir, 'pipeline-images');
+  const baseDir = dataDir || dataDirectory();
+  if (baseDir && jobId) {
+    const root = path.resolve(baseDir, 'pipeline-images');
     const dir = path.resolve(root, path.basename(String(jobId)));
     if (dir.startsWith(root + path.sep) && fs.existsSync(dir)) {
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
+  if (baseDir) deleteLocalMediaTokens(baseDir, mediaTokens);
   return info.changes > 0;
+}
+
+/** Registry row stays; job row and local files go away (S15). */
+export function finalizePushedImportJob(db, jobId, shopifyProductId, { dataDir } = {}) {
+  const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
+  if (!job) return false;
+  let payload = {};
+  try { payload = JSON.parse(job.payload_json || '{}'); } catch { /* ok */ }
+  const offerId = payload.offer_id || payload.spuCode || '';
+  upsertImportRegistry(db, {
+    store_slug: job.store_slug,
+    url_key: job.url_key,
+    source_url: job.url || payload.url || '',
+    offer_id: String(offerId),
+    shopify_product_id: shopifyProductId || job.shopify_product_id || '',
+  });
+  return deleteImportJob(db, jobId, { dataDir: dataDir || dataDirectory() });
 }
 
 export const _test = { isFootwearOrBags, isApparelCategory, resolveShape, majorityShapeFromDimensions };

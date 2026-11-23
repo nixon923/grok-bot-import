@@ -67,7 +67,7 @@ function stageLabel(job) {
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [lane, setLane] = useState('review');
+  const [lane, setLane] = useState('all');
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -88,7 +88,7 @@ export function ImportsPage() {
     const params = store ? `?store=${store}` : '';
     api(`/api/v2/imports/counts${params}`)
       .then((body) => setCounts(body.counts || {}))
-      .catch(() => {});
+      .catch(() => { /* counts are non-blocking */ });
   }, [store]);
 
   // Load jobs
@@ -107,9 +107,10 @@ export function ImportsPage() {
           setJobs(body.jobs || []);
           setCursor(0);
           setSelected(new Set());
+          setError('');
         }
       } catch (err) {
-        if (!stop) setError(err.message);
+        if (!stop && err.message !== 'The desk API is not reachable.') setError(err.message);
       }
     }
     load();

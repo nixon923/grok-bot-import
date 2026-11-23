@@ -106,15 +106,17 @@ describe('S14 copy_prompts listing migration', () => {
     assert.equal(row.user_prompt, LISTING_ALL_IN_ONE_USER_PROMPT);
   });
 
-  it('leaves customized listing prompt unchanged', () => {
+  it('appends S14 gmc rules to customized listing prompt', () => {
     const custom = 'CUSTOM LISTING';
     db.prepare(`UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = datetime('now') WHERE id = 'listing'`)
       .run(custom, custom);
     db.prepare("DELETE FROM settings WHERE key = 'migration_listing_prompt_s14'").run();
+    db.prepare("DELETE FROM settings WHERE key = 'migration_copy_prompt_append_s15'").run();
     db.close();
     db = openDatabase({ dataDir: dir });
     const row = db.prepare("SELECT system_prompt FROM copy_prompts WHERE id = 'listing'").get();
-    assert.equal(row.system_prompt, custom);
+    assert.ok(row.system_prompt.startsWith(custom));
+    assert.match(row.system_prompt, /GMC_DESCRIPTION/);
   });
 });
 

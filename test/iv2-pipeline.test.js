@@ -259,8 +259,8 @@ describe('createImportGroup', () => {
       scraped: {},
     });
 
-    assert.equal(second.jobs[0].deduped, true);
-    assert.equal(second.jobs[0].id, first.jobs[0].id);
+    assert.equal(second.jobs[0].deduped, false);
+    assert.notEqual(second.jobs[0].id, first.jobs[0].id);
   });
 
   it('throws when no stores provided', () => {

@@ -285,8 +285,9 @@
         if (!res.ok) return { imported: false };
         data = await res.json();
       }
+      const storeName = data.importedTo || data.storeName || resolvedStoreId;
       const result = data?.imported
-        ? { imported: true, listingId: data.listingId || data.shopifyProductId, status: data.status }
+        ? { imported: true, listingId: data.listingId || data.shopifyProductId, status: data.status, storeName, importedTo: storeName }
         : { imported: false };
       importCheckCache.set(cacheKey, result);
       return result;
@@ -309,7 +310,7 @@
     if (gen !== importPillGen) return result;
     if (currentStoreId && currentStoreId !== resolvedStoreId) return result;
     if (result.imported) {
-      importDock?.setPillKnownImportedMode?.();
+      importDock?.setPillKnownImportedMode?.(result.importedTo || result.storeName);
     } else {
       importDock?.clearKnownImportedMode?.();
     }

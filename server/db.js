@@ -29,6 +29,10 @@ import {
   LISTING_ALL_IN_ONE_SYSTEM_PROMPT_LEGACY,
   LISTING_ALL_IN_ONE_USER_PROMPT_LEGACY,
 } from './listingPromptLegacy.js';
+import {
+  upgradeListingPromptPair,
+  upgradeSeoPromptPair,
+} from './copyPromptUpgrades.js';
 import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
@@ -453,6 +457,7 @@ function seed(db) {
   retireLegacyCopyPrompts(db);
   migrateSeoCopyPromptS12(db);
   migrateListingCopyPromptS14(db);
+  migrateCopyPromptAppendS15(db);
   ensureBotKey(db);
   failInterrupted(db);
   seedImageLibrary(db);
@@ -539,7 +544,20 @@ function migrateSeoCopyPromptS12(db) {
     );
     console.log('[db] migrated copy_prompts seo to S12 default');
   } else if (!alreadyNew) {
+    const up = upgradeSeoPromptPair(row.system_prompt, row.user_prompt);
+  if (up.system_prompt !== row.system_prompt || up.user_prompt !== row.user_prompt) {
+    run(
+      db,
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      up.system_prompt,
+      up.user_prompt,
+      stamp,
+      'seo',
+    );
+    console.log('[db] appended S12 buyer keywords to customized seo prompt');
+  } else {
     console.log('[db] copy_prompts seo left unchanged (custom Prompts tab edit)');
+  }
   }
   setSetting(db, 'migration_seo_prompt_s12', 'done');
 }
@@ -568,9 +586,59 @@ function migrateListingCopyPromptS14(db) {
     );
     console.log('[db] migrated copy_prompts listing to S14 default');
   } else if (!alreadyNew) {
-    console.log('[db] copy_prompts listing left unchanged (custom Prompts tab edit)');
+    const up = upgradeListingPromptPair(row.system_prompt, row.user_prompt);
+    if (up.system_prompt !== row.system_prompt || up.user_prompt !== row.user_prompt) {
+      run(
+        db,
+        'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+        up.system_prompt,
+        up.user_prompt,
+        stamp,
+        'listing',
+      );
+      console.log('[db] appended S14 listing/gmc rules to customized listing prompt');
+    } else {
+      console.log('[db] copy_prompts listing left unchanged (custom Prompts tab edit)');
+    }
   }
   setSetting(db, 'migration_listing_prompt_s14', 'done');
+}
+
+/** One-shot append S12/S14 blocks to customized prompts (after earlier migrations). */
+function migrateCopyPromptAppendS15(db) {
+  if (getSetting(db, 'migration_copy_prompt_append_s15') === 'done') return;
+  const stamp = now();
+  for (const id of ['seo', 'listing']) {
+    const row = get(db, 'SELECT system_prompt, user_prompt FROM copy_prompts WHERE id = ?', id);
+    if (!row) continue;
+    const up = id === 'seo'
+      ? upgradeSeoPromptPair(row.system_prompt, row.user_prompt)
+      : upgradeListingPromptPair(row.system_prompt, row.user_prompt);
+    if (up.system_prompt === row.system_prompt && up.user_prompt === row.user_prompt) continue;
+    run(
+      db,
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      up.system_prompt,
+      up.user_prompt,
+      stamp,
+      id,
+    );
+    console.log(`[db] S15 appended rules to customized copy_prompts.${id}`);
+  }
+  setSetting(db, 'migration_copy_prompt_append_s15', 'done');
+}
+
+/** v2 pipeline: desk copy_prompts + S12/S14 append + spy default. */
+export function loadCopyPromptsForV2(db) {
+  const { listing, seo } = readCopyPrompts(db);
+  const listingUp = upgradeListingPromptPair(listing.system_prompt, listing.user_prompt);
+  const seoUp = upgradeSeoPromptPair(seo.system_prompt, seo.user_prompt);
+  const spy = COPY_PROMPT_DEFAULTS.find((row) => row.id === 'spy_listing');
+  return {
+    listing: { system_prompt: listingUp.system_prompt, user_prompt: listingUp.user_prompt },
+    seo: { system_prompt: seoUp.system_prompt, user_prompt: seoUp.user_prompt },
+    spy_listing: spy ? { system_prompt: spy.system_prompt, user_prompt: spy.user_prompt } : undefined,
+  };
 }
 
 function parseJson(text, fallback) {

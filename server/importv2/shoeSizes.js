@@ -156,6 +156,36 @@ export function expandShoeVariantsToUs(rawSizes, market = 'US', gender = 'women'
 }
 
 /** Returns expanded size info if input variants look like EU shoe sizes, else null. */
+/** Compact size run for UI, e.g. US 5–11, UK 3–9, EU 36–42. */
+export function shoeSizeRangeSummary(payload, store = {}, stage1 = {}) {
+  const tags = payload?.tags || stage1?.tags || [];
+  if (!detectShoeListing(tags)) return null;
+  const sizeOpt = (payload?.shopifyOptions || []).find((o) => /size|尺码/i.test(o.name || ''));
+  const rawSizes = (sizeOpt?.values || []).map((v) => String(v.name || v.value || '').trim()).filter(Boolean);
+  if (!rawSizes.length) {
+    const fromVariants = [...new Set((payload?.variants || stage1?.variants || []).map((v) => v.size).filter(Boolean))];
+    rawSizes.push(...fromVariants);
+  }
+  const nums = rawSizes.map((s) => parseFloat(String(s).replace(/[^\d.]/g, ''))).filter((n) => Number.isFinite(n));
+  if (!nums.length) return null;
+  nums.sort((a, b) => a - b);
+  const min = fmtSize(nums[0]);
+  const max = fmtSize(nums[nums.length - 1]);
+  const market = String(store.market || 'US').toUpperCase();
+  const gender = String(stage1?.gender || payload?.tags?.find((t) => /^(women|men)$/i.test(t)) || 'women').toLowerCase();
+  let prefix = 'US';
+  if (market === 'UK') prefix = 'UK';
+  else if (market === 'DE' || market === 'EU') prefix = 'EU';
+  else if (market === 'CA') prefix = 'US';
+  return {
+    display: `${prefix} ${min}–${max}`,
+    prefix,
+    min,
+    max,
+    gender,
+  };
+}
+
 export function tryExpandShoeVariants(variants, market = 'US', gender = 'women') {
   if (!Array.isArray(variants) || !variants.length) return null;
   const euCounts = variants.filter((v) => parseCnSize(v.size) != null).length;
