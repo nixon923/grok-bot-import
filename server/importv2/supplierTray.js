@@ -10,18 +10,27 @@ export function isAmateurSupplierShot(img, opts = {}) {
   const supplierColours = (opts.supplierColours || opts.colourOptions || [])
     .map((c) => String(c || '').toLowerCase().trim())
     .filter(Boolean);
-  if (img.colour && supplierColours.length) {
+  const colourSet = new Set(supplierColours);
+  const renames = opts.colourRenames || opts.renames || {};
+  for (const [raw, clean] of Object.entries(renames)) {
+    if (raw) colourSet.add(String(raw).toLowerCase().trim());
+    if (clean) colourSet.add(String(clean).toLowerCase().trim());
+  }
+  if (img.colour && colourSet.size) {
     const c = String(img.colour).toLowerCase().trim();
-    if (!supplierColours.includes(c)) return true;
+    if (c && !colourSet.has(c)) return true;
   }
 
-  if (img.mannequin || img.hanger_shot || img.phone_shot) return true;
-  if (t === 'realistic' || t === 'store' || img.realistic_shot || img.store_shot) return true;
+  if (img.mannequin || img.hanger_shot || img.phone_shot || img.warehouse_shot) return true;
+  if (t === 'realistic' || t === 'store' || t === 'packaging' || t === 'other') return true;
+  if (img.realistic_shot || img.store_shot) return true;
   const bg = String(img.background || img.background_type || '').toLowerCase();
-  if (bg.includes('messy') || bg.includes('grey') || bg.includes('gray') || bg.includes('room')) return true;
+  if (bg.includes('messy') || bg.includes('grey') || bg.includes('gray') || bg.includes('room') || bg.includes('warehouse') || bg.includes('floor')) return true;
   if (t === 'lifestyle' && ((img.quality ?? 5) < 4 || img.phone_shot || img.realistic_shot)) return true;
-  if (t === 'on_model' && (img.hero_score ?? 5) < 4 && !(img.full_product_visible)) return true;
-  if (t === 'product_clean' && !img.full_product_visible && (img.quality ?? 5) < 4) return true;
+  if (t === 'on_model' && (img.mannequin || ((img.hero_score ?? 5) < 4 && !img.full_product_visible))) return true;
+  // Weak or incomplete "clean" shots are usually amateur phone / stall photos.
+  if (t === 'product_clean' && (img.quality ?? 5) < 4) return true;
+  if (t === 'product_clean' && img.full_product_visible === false) return true;
   if (img._amateur) return true;
   return false;
 }

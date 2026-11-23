@@ -120,11 +120,11 @@ describe('§2 collectCandidates', () => {
     assert.equal(collectCandidates(payload).length, 1);
   });
 
-  test('caps description images at 40', () => {
-    const descImages = Array.from({ length: 50 }, (_, i) => `https://cdn.com/desc${i}.jpg`);
+  test('caps description images at 80', () => {
+    const descImages = Array.from({ length: 90 }, (_, i) => `https://cdn.com/desc${i}.jpg`);
     const payload = { images: [], descriptionImages: descImages };
     const cands = collectCandidates(payload);
-    assert.equal(cands.filter((c) => c.source === 'description').length, 40);
+    assert.equal(cands.filter((c) => c.source === 'description').length, 80);
   });
 });
 

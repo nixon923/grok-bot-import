@@ -12,7 +12,7 @@
   const TARGET_DESC_URLS = 10;
   const MAX_DESC_URLS = 80;
   const DESC_DOM_TIMEOUT_MS = 1500;
-  const DESC_SCROLL_MAX_MS = 5000;
+  const DESC_SCROLL_MAX_MS = 8000;
 
   const MATERIAL_KEYS = [
     'fabric name',
@@ -150,6 +150,44 @@
     if (SIZE_URL_PATTERNS.some((p) => p.test(url))) return false;
     if (/icon|logo|avatar|badge|thumb/i.test(url)) return false;
     return url.length >= 30;
+  }
+
+  const LAZY_SRC_ATTRS = [
+    'src',
+    'data-src',
+    'data-original',
+    'data-lazy-src',
+    'data-lazyload-src',
+    'data-ks-lazyload',
+    'data-lazy',
+    'data-lazyload',
+  ];
+
+  function urlsFromSrcset(value) {
+    if (!value) return [];
+    return String(value)
+      .split(',')
+      .map((part) => part.trim().split(/\s+/)[0])
+      .filter(Boolean);
+  }
+
+  function imageUrlsFromElement(img) {
+    if (!img) return [];
+    const urls = [];
+    const attr = (name) => {
+      try {
+        return (img.getAttribute && img.getAttribute(name)) || img[name] || '';
+      } catch (_) {
+        return '';
+      }
+    };
+    for (const name of LAZY_SRC_ATTRS) {
+      const v = attr(name);
+      if (v && typeof v === 'string') urls.push(v);
+    }
+    urls.push(...urlsFromSrcset(attr('srcset')));
+    urls.push(...urlsFromSrcset(attr('data-srcset')));
+    return urls.filter(Boolean);
   }
 
   function vn() {
@@ -776,12 +814,26 @@
 
   function extractImagesFromHtml(html, addFn, rules) {
     if (!html || typeof html !== 'string') return;
-    const re = /(?:https?:)?\/\/[^"'\s]*(?:alicdn|1688img)\.com\/[^"'\s]+\.(jpg|jpeg|png|webp)/gi;
+    const decoded = html
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\\//g, '/');
+    const re = /(?:https?:)?\/\/[^"'\s>]*(?:alicdn|1688img)\.com\/[^"'\s>]+/gi;
     let m;
-    while ((m = re.exec(html)) !== null) {
-      let raw = m[0];
+    while ((m = re.exec(decoded)) !== null) {
+      let raw = m[0].replace(/[.,;)]+$/, '');
       if (raw.startsWith('//')) raw = `https:${raw}`;
+      if (!/\.(jpg|jpeg|png|webp)(\?|$)/i.test(raw) && !/\/img\//i.test(raw)) continue;
       if (!isUrlBlocked(raw, rules)) addFn(raw, { desc: true });
+    }
+    const attrRe = /(?:data-(?:src|original|lazy-src|lazyload-src|ks-lazyload|lazy|lazyload)|src(?:set)?)\s*=\s*(["'])([\s\S]*?)\1/gi;
+    while ((m = attrRe.exec(decoded)) !== null) {
+      const values = /srcset/i.test(m[0]) ? urlsFromSrcset(m[2]) : [m[2]];
+      values.forEach((raw) => {
+        let url = String(raw || '').trim();
+        if (url.startsWith('//')) url = `https:${url}`;
+        if (!is1688CdnUrl(url) || isUrlBlocked(url, rules)) return;
+        addFn(url, { desc: true });
+      });
     }
   }
 
@@ -804,8 +856,9 @@
       if (!root) return;
       try {
         root.querySelectorAll('img').forEach((img) => {
-          const src = img.src || img.getAttribute('data-src') || img.getAttribute('data-original');
-          if (src && !isUrlBlocked(src, rules)) addDescFn(src, { desc: true, el: img });
+          imageUrlsFromElement(img).forEach((src) => {
+            if (src && !isUrlBlocked(src, rules)) addDescFn(src, { desc: true, el: img });
+          });
         });
         root.querySelectorAll('*').forEach((el) => {
           if (el.shadowRoot) visitRoot(el.shadowRoot);
@@ -901,8 +954,9 @@
       try {
         if (sel.includes(':contains')) return;
         document.querySelectorAll(sel).forEach((img) => {
-          const src = img.src || img.getAttribute('data-src') || img.getAttribute('data-original');
-          if (src) addDescFn(src, { desc: true, el: img });
+          imageUrlsFromElement(img).forEach((src) => {
+            if (src) addDescFn(src, { desc: true, el: img });
+          });
         });
       } catch (_) {}
     });
@@ -1978,9 +2032,7 @@
       if (imageUrls.size < 2) {
         (rules.gallerySelectors || DEFAULT_RULES.gallerySelectors).forEach((selector) => {
           document.querySelectorAll(selector).forEach((img) => {
-            if (img.src) addGalleryUrl(img.src, { el: img });
-            const ds = img.getAttribute('data-src') || img.getAttribute('data-original');
-            if (ds) addGalleryUrl(ds, { el: img });
+            imageUrlsFromElement(img).forEach((src) => addGalleryUrl(src, { el: img }));
           });
         });
       }
@@ -2100,7 +2152,10 @@
 
   function needsDescriptionRefresh(productData) {
     if (!productData || productData.partialReason === 'login_wall') return false;
-    return (productData.descriptionImages || []).length < TARGET_DESC_URLS;
+    // Official detail HTML is the complete description set — stop retrying once it landed.
+    if (productData._detailHtmlComplete) return false;
+    // Do not stop at TARGET_DESC_URLS (10): later lazy images still need a retry pass.
+    return (productData.descriptionImages || []).length < MAX_DESC_URLS;
   }
 
   async function enrich1688(productData, userRules, opts) {
@@ -2132,6 +2187,9 @@
       })
     ]);
     const detailHtml = fetchedHtml;
+    if (fetchedHtml && String(fetchedHtml).length > 80) {
+      productData._detailHtmlComplete = true;
+    }
 
     productData.images = Array.from(imageUrls).slice(0, 50);
     productData.descriptionImages = Array.from(descUrls).slice(0, MAX_DESC_URLS);
@@ -2274,6 +2332,10 @@
     guessSizeChartIndex,
     normalize1688ImageUrl,
     isFullSized1688Image,
+    isDescriptionImage,
+    extractImagesFromHtml,
+    imageUrlsFromElement,
+    urlsFromSrcset,
     isInvalidVariantLabel,
     isUrlBlocked,
     detectLoginWall,
