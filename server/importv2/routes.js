@@ -14,6 +14,7 @@ import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggle
 import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
+import { getStore } from '../db.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
@@ -202,7 +203,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       if (!job || job.stage === 'done') continue;
 
       // Get the store row for Shopify push
-      const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+      const storeRow = getStore(db, job.store_slug);
+      if (!storeRow) continue;
 
       // Set to 'pushing' immediately so UI can show progress
       db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, id);
@@ -230,7 +232,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     if (!job) return res.status(404).json({ error: 'Job not found' });
     if (job.lane !== 'failed' && job.lane !== 'doubt') return res.status(400).json({ error: 'Job must be in failed or doubt state' });
 
-    const storeRow = db.prepare('SELECT * FROM stores WHERE slug = ?').get(job.store_slug);
+    const storeRow = getStore(db, job.store_slug);
+    if (!storeRow) return res.status(404).json({ error: 'Store not found' });
     const isMock = process.env.IMPORT_V2_MOCK === '1';
     const stamp = new Date().toISOString();
 

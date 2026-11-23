@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDatabase } from '../server/db.js';
+import { openDatabase, updateStore } from '../server/db.js';
 import { ensureImportV2Schema } from '../server/importv2/schema.js';
 import { pushV2Job, enqueueShopifyPush, resetStoreQueues } from '../server/importv2/shopifyPush.js';
 
@@ -34,6 +34,33 @@ function makeStoreRow() {
     shopify_domain: 'adler-house.myshopify.com',
     shopify_client_id: 'test_client_id',
     shopify_client_secret: 'test_client_secret',
+  };
+}
+
+/** Match production: push hydrates credentials from DB, not the passed row. */
+function ensurePushStore(db) {
+  if (!process.env.APP_SECRET) process.env.APP_SECRET = 'iv2-shopify-test-app-secret';
+  updateStore(db, 'adler-house', {
+    shopify_domain: 'adler-house.myshopify.com',
+    shopify_client_id: 'test_client_id',
+    shopify_client_secret: 'test_client_secret',
+  });
+}
+
+function withOAuthToken(fetchImpl) {
+  return async (url, init) => {
+    if (String(url).includes('/admin/oauth/access_token')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          access_token: 'shpat_test_token',
+          scope: 'write_products,read_products',
+          expires_in: 86399,
+        }),
+      };
+    }
+    return fetchImpl(url, init);
   };
 }
 
@@ -207,7 +234,10 @@ describe('pushV2Job IMPORT_V2_MOCK env', () => {
 
 describe('pushV2Job failed push', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('marks job lane=failed with reason when Shopify call throws', async () => {
@@ -226,7 +256,7 @@ describe('pushV2Job failed push', () => {
       shopify_domain: 'adler-house.myshopify.com',
     };
 
-    const failFetch = async () => { throw new Error('Network failure (test)'); };
+    const failFetch = withOAuthToken(async () => { throw new Error('Network failure (test)'); });
 
     let threw = false;
     try {
@@ -253,9 +283,9 @@ describe('pushV2Job failed push', () => {
       },
     });
 
-    const tokenFetch = async () => {
+    const tokenFetch = withOAuthToken(async () => {
       throw new Error('shpat_secretToken123 was rejected by Shopify');
-    };
+    });
     const badStore = { slug: 'adler-house', shopify_domain: 'test.myshopify.com' };
 
     try {
@@ -311,7 +341,10 @@ describe('enqueueShopifyPush per-store queue', () => {
 
 describe('pushV2Job GraphQL input shape', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('sends productSet with status DRAFT, descriptionHtml, seo.title, NO category, NO tags', async () => {
@@ -370,7 +403,7 @@ describe('pushV2Job GraphQL input shape', () => {
       shipping_local: 0, duty_pct: 0, vat_pct: 0,
     };
 
-    await pushV2Job(db, 'ij_gql1', storeRow, { mock: false, fetchImpl: captureFetch });
+    await pushV2Job(db, 'ij_gql1', storeRow, { mock: false, fetchImpl: withOAuthToken(captureFetch) });
 
     assert.ok(capturedInput, 'productSet input should have been captured');
     assert.equal(capturedInput.status, 'DRAFT', 'status must be DRAFT');
@@ -390,7 +423,10 @@ describe('pushV2Job GraphQL input shape', () => {
 
 describe('pushV2Job verify-fail keeps media', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('does not delete local media files when verify fails', async () => {
@@ -469,7 +505,7 @@ describe('pushV2Job verify-fail keeps media', () => {
     };
 
     // Should NOT throw even though verify fails
-    const result = await pushV2Job(db, 'ij_keepmedia', storeRow, { mock: false, fetchImpl: mockFetch, dataDir: dir });
+    const result = await pushV2Job(db, 'ij_keepmedia', storeRow, { mock: false, fetchImpl: withOAuthToken(mockFetch), dataDir: dir });
 
     assert.equal(result.verified, false, 'verify should fail (SEO mismatch)');
 
@@ -489,7 +525,10 @@ describe('pushV2Job verify-fail keeps media', () => {
 
 describe('pushV2Job image order by actual media IDs', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('flags image_order_mismatch when returned media IDs differ from attached order', async () => {
@@ -587,7 +626,7 @@ describe('pushV2Job image order by actual media IDs', () => {
       shipping_local: 0, duty_pct: 0, vat_pct: 0,
     };
 
-    const result = await pushV2Job(db, 'ij_imgorder', storeRow, { mock: false, fetchImpl: mockFetch, dataDir: dir });
+    const result = await pushV2Job(db, 'ij_imgorder', storeRow, { mock: false, fetchImpl: withOAuthToken(mockFetch), dataDir: dir });
 
     assert.equal(result.verified, false, 'should fail verify due to image order mismatch');
     assert.ok(reorderCalled, 'productReorderMedia should be called when order is wrong');
@@ -606,7 +645,10 @@ describe('pushV2Job image order by actual media IDs', () => {
 
 describe('pushV2Job retry with existing product_id', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('uses fixAndVerify (productSet with existing id), never creates a second product', async () => {
@@ -663,7 +705,7 @@ describe('pushV2Job retry with existing product_id', () => {
       access_token: 'shpat_test_token',
     };
 
-    const result = await pushV2Job(db, 'ij_retry1', storeRow, { mock: false, fetchImpl: mockFetch });
+    const result = await pushV2Job(db, 'ij_retry1', storeRow, { mock: false, fetchImpl: withOAuthToken(mockFetch) });
 
     // Should use the existing product id — no new product created
     assert.equal(result.shopify_product_id, existingProductId, 'must use existing product id');
@@ -683,7 +725,10 @@ describe('pushV2Job retry with existing product_id', () => {
 
 describe('pushV2Job idempotency check', () => {
   let db, dir;
-  before(() => ({ db, dir } = freshDb()));
+  before(() => {
+    ({ db, dir } = freshDb());
+    ensurePushStore(db);
+  });
   after(() => { cleanup(db, dir); resetStoreQueues(); });
 
   it('runs fixAndVerify on existing product — done only when verified', async () => {
@@ -741,7 +786,7 @@ describe('pushV2Job idempotency check', () => {
       access_token: 'shpat_test_token',
     };
 
-    const result = await pushV2Job(db, 'ij_idem1', storeRow, { mock: false, fetchImpl: mockFetch });
+    const result = await pushV2Job(db, 'ij_idem1', storeRow, { mock: false, fetchImpl: withOAuthToken(mockFetch) });
     assert.equal(result.shopify_product_id, existingId);
     assert.equal(result.already_existed, true);
     assert.equal(result.verified, true);

@@ -9,6 +9,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
+import { getStore } from '../db.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import { translateVariant } from './locale.js';
 import { quoteFromCogsV2 } from '../pricing.js';
@@ -783,7 +784,7 @@ async function retryVerify(db, job, storeRow, { payload, copy, stage1, offerId, 
  *
  * @param {Object} db
  * @param {string} jobId
- * @param {Object} storeRow  — full stores table row (needs shopify_domain + credentials)
+ * @param {Object} storeRow  — ignored for credentials; reloaded via getStore(job.store_slug) each run
  * @param {Object} [options]
  * @param {Function} [options.fetchImpl]
  * @param {string}  [options.dataDir]
@@ -797,6 +798,10 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
   const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
   if (!job) throw new Error(`Job not found: ${jobId}`);
+
+  // Always hydrate from DB (decrypt client id/secret) — same path as Settings Test connection.
+  storeRow = getStore(db, job.store_slug);
+  if (!storeRow) throw new Error(`Store not found: ${job.store_slug}`);
 
   let payload;
   try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
