@@ -162,10 +162,11 @@ test('bot key and plugin token auth, then a shopify product.js read', async () =
     assert.equal(shopify.status, 201);
     const id = shopify.data.jobs[0].id;
     let job = null;
-    for (let i = 0; i < 40; i += 1) {
+    const inFlight = new Set(['queued', 'reading', 'images', 'copy', 'processing', 'cropping', 'fetching']);
+    for (let i = 0; i < 80; i += 1) {
       const listed = await json(`${base}/bot/v1/queue?filter=all`, { headers: { authorization: 'Bearer test-bot-key' } });
       job = listed.data.jobs.find((item) => item.id === id);
-      if (job && job.stage !== 'queued' && job.stage !== 'reading') break;
+      if (job && !inFlight.has(job.stage)) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(job.stage, 'failed');
