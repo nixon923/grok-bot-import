@@ -257,6 +257,22 @@ describe('§2 Listing prompt and parse', () => {
     assert.equal(result.seo_titles.length, 6);
   });
 
+  it('parseListingResult S14 single description + gmc', () => {
+    const json = {
+      product_titles: ['Brand Warm Puffer', 'B', 'C', 'D', 'E', 'F'],
+      description: 'Cold days, zero bulk.\n\nLightweight fill and a clean zip front.',
+      bullets: ['Lightweight fill', 'Zip front', 'Hooded collar', 'Side pockets'],
+      description_angle: 'Comfort',
+      gmc_description: "Women's lightweight hooded puffer jacket with zip front and side pockets. Insulated for fall and winter wear. Regular fit for layering. Suitable for casual outdoor use.",
+      seo_titles: ['SEO'],
+      seo_best_index: 0,
+    };
+    const result = parseListingResult(JSON.stringify(json), 'Brand', {});
+    assert.equal(result.description_angle, 'Comfort');
+    assert.equal(result.description_options.length, 0);
+    assert.ok(result.gmc_description.includes('puffer'));
+  });
+
   it('buildDescriptionBodyHtml: correct format with no trailing periods', () => {
     const html = buildDescriptionBodyHtml(
       'Your feet called.\n\nA chunky platform [BRAND] loafer.',

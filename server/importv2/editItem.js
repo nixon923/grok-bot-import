@@ -38,6 +38,14 @@ export function patchImportItem(db, jobId, fields = {}) {
   setCopy('title', fields.title);
   setCopy('seo_title', fields.seo_title);
   if (fields.description !== undefined) setCopy('description', fields.description, 'description_html');
+  if (fields.gmc_description !== undefined) setCopy('gmc_description', String(fields.gmc_description || '').trim());
+  if (fields.description_angle !== undefined) {
+    const angle = String(fields.description_angle || '').trim();
+    if (angle) {
+      copy.description_angle = angle;
+      copy.description_tone = angle;
+    }
+  }
   if (fields.price !== undefined) setCopy('price', coerceMoney(fields.price));
   if (fields.compare_at !== undefined) setCopy('compare_at', coerceMoney(fields.compare_at));
   if (fields.keywords !== undefined) copy.keyword_phrase = fields.keywords;

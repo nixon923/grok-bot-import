@@ -3,7 +3,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { runWrite, expandToneV2 } from './copyV2.js';
+import { runWrite, regenDescriptionAtAngle, normalizeDescriptionAngle, DESCRIPTION_ANGLES } from './copyV2.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
 
@@ -89,6 +89,13 @@ export function chooseVersion(db, versionId, jobId, field) {
     // Map field names to payload_json copy keys
     const fieldKey = field === 'description' ? 'description_html' : field;
     payload.copy[fieldKey] = version.body;
+    if (field === 'description' && version.tone) {
+      const angle = normalizeDescriptionAngle(version.tone);
+      if (angle) {
+        payload.copy.description_angle = angle;
+        payload.copy.description_tone = angle;
+      }
+    }
 
     db.prepare('UPDATE intake_jobs SET payload_json=?, updated_at=? WHERE id=?')
       .run(JSON.stringify(payload), now(), jobId);
@@ -130,36 +137,66 @@ export async function regenField(db, jobId, field, hint = '', { vertex, geminiPo
   const toneStats = Object.fromEntries(toneRows.map((r) => [r.tone, r.total]));
   const houseRules = storeRules.return_note || '';
   const brandName = existingCopy.brand_name || 'Elara';
+  let copyPrompts = {};
+  try {
+    const cpRows = db.prepare('SELECT id, system_prompt, user_prompt FROM copy_prompts WHERE store_slug = ?').all(storeSlug);
+    copyPrompts = Object.fromEntries(cpRows.map((r) => [r.id, r]));
+  } catch { /* ok */ }
+  const productType = existingCopy.product_type || payload.product_type || '';
 
   // Add hint to house rules as an extra instruction
   const houseRulesWithHint = hint ? `${houseRules}\nHINT: ${hint}`.trim() : houseRules;
 
-  const result = await runWrite({
-    stage1,
-    store,
-    storeRules,
-    brandName,
-    learnRules,
-    examples,
-    toneStats,
-    houseRules: houseRulesWithHint,
-    vertex,
-    geminiPool,
-  });
-
-  // Extract the specific field
   let body;
-  if (field === 'title') {
-    body = result.title || '';
-  } else if (field === 'description') {
-    body = result.description_html || '';
-  } else if (field === 'seo_title') {
-    body = result.seo_title || '';
+  let tone = '';
+
+  if (field === 'description') {
+    const angle = normalizeDescriptionAngle(existingCopy.description_angle || existingCopy.description_tone) || 'Persuasive';
+    const desc = await regenDescriptionAtAngle({
+      stage1,
+      store,
+      storeRules,
+      brandName,
+      angle,
+      hint: houseRulesWithHint !== houseRules ? houseRulesWithHint : hint,
+      vertex,
+      geminiPool,
+    });
+    body = desc.description_html || '';
+    tone = desc.description_angle || angle;
+    if (!payload.copy) payload.copy = {};
+    payload.copy.description_html = body;
+    payload.copy.description_angle = tone;
+    payload.copy.description_tone = tone;
+    db.prepare('UPDATE intake_jobs SET payload_json=?, updated_at=? WHERE id=?')
+      .run(JSON.stringify(payload), now(), jobId);
+    recordToneChoice(db, jobId, tone);
   } else {
-    throw new Error(`Unknown field for regen: ${field}`);
+    const result = await runWrite({
+      stage1,
+      payload,
+      productType,
+      store,
+      storeRules,
+      brandName,
+      learnRules,
+      examples,
+      toneStats,
+      houseRules: houseRulesWithHint,
+      copyPrompts,
+      vertex,
+      geminiPool,
+    });
+    if (field === 'title') {
+      body = result.title || '';
+    } else if (field === 'seo_title') {
+      body = result.seo_title || '';
+    } else {
+      throw new Error(`Unknown field for regen: ${field}`);
+    }
   }
 
-  const versionId = saveVersion(db, { jobId, field, body, hint });
+  const versionId = saveVersion(db, { jobId, field, body, tone, hint });
   return { versionId, body };
 }
 
@@ -180,6 +217,11 @@ export async function expandTone(db, jobId, tone, hint = '', { vertex, geminiPoo
   const job = db.prepare('SELECT * FROM intake_jobs WHERE id=?').get(jobId);
   if (!job) throw new Error(`Job not found: ${jobId}`);
 
+  const angle = normalizeDescriptionAngle(tone);
+  if (!angle || !DESCRIPTION_ANGLES.includes(angle)) {
+    throw new Error(`tone must be one of: ${DESCRIPTION_ANGLES.join(', ')}`);
+  }
+
   let payload;
   try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
 
@@ -187,19 +229,30 @@ export async function expandTone(db, jobId, tone, hint = '', { vertex, geminiPoo
   const storeSlug = job.store_slug;
   const store = db.prepare('SELECT * FROM stores WHERE slug=?').get(storeSlug) || { name: storeSlug, market: 'US' };
   const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(storeSlug) || {};
+  const brandName = payload.copy?.brand_name || 'Elara';
 
-  const body = await expandToneV2({
+  const desc = await regenDescriptionAtAngle({
     stage1,
     store,
     storeRules,
-    tone,
+    brandName,
+    angle,
     hint,
     vertex,
     geminiPool,
   });
+  const body = desc.description_html || '';
 
-  const versionId = saveVersion(db, { jobId, field: 'description', body, tone, hint });
-  return { versionId, body };
+  if (!payload.copy) payload.copy = {};
+  payload.copy.description_html = body;
+  payload.copy.description_angle = desc.description_angle || angle;
+  payload.copy.description_tone = payload.copy.description_angle;
+  db.prepare('UPDATE intake_jobs SET payload_json=?, updated_at=? WHERE id=?')
+    .run(JSON.stringify(payload), now(), jobId);
+  recordToneChoice(db, jobId, payload.copy.description_angle);
+
+  const versionId = saveVersion(db, { jobId, field: 'description', body, tone: payload.copy.description_angle, hint });
+  return { versionId, body, description_angle: payload.copy.description_angle };
 }
 
 // ── Shuffle brand ─────────────────────────────────────────────────────────────

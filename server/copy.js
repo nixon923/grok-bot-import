@@ -349,7 +349,13 @@ export function listingToCopy(json, { category, brandName }) {
   ];
   const descriptions = Array.isArray(json?.descriptions) ? json.descriptions : [];
   const first = descriptions.find((row) => row && typeof row === 'object' && (row.description || row.description_html)) || {};
-  const prose = descriptionProse(json).trim();
+  let prose = descriptionProse(json).trim();
+  if (!prose && json?.description) {
+    const bullets = Array.isArray(json.bullets) ? json.bullets : [];
+    prose = bullets.length
+      ? `${json.description}\n\n${bullets.map((b) => `• ${b}`).join('\n')}`
+      : String(json.description);
+  }
   const chosen = shapeProductTitle(titles[0], brandName);
   if (!chosen || !prose) throw new Error('Listing JSON is missing a title or a description.');
   const seoList = (Array.isArray(json?.seo_titles) ? json.seo_titles : [])
@@ -366,11 +372,13 @@ export function listingToCopy(json, { category, brandName }) {
     description_html: collapseCopyWhitespace(/<[a-z][\s\S]*>/i.test(prose)
       ? sanitizeHtml(prose)
       : sanitizeHtml(proseToHtml(prose, first.bullets, brandName))),
-    description_options: descriptions.slice(0, 6).map((row) => ({
+    description_options: descriptions.length > 1 ? descriptions.slice(0, 6).map((row) => ({
       label: String(row?.label || '').slice(0, 40),
       description: String(row?.description || '').slice(0, 2000),
       bullets: (Array.isArray(row?.bullets) ? row.bullets : []).map((bullet) => String(bullet).slice(0, 80)).slice(0, 6),
-    })),
+    })) : [],
+    description_angle: String(json?.description_angle || json?.description_tone || first?.label || '').slice(0, 40),
+    gmc_description: clip(String(json?.gmc_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 750),
     seo_title: seoTitle,
     seo_titles: seoList,
     seo_description: clip(prose.replace(/\s+/g, ' ').trim(), 155),

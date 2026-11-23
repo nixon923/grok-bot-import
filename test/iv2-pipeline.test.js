@@ -198,7 +198,8 @@ describe('stubV2Copy', () => {
     });
     assert.ok(result.title.startsWith('Elara'));
     assert.ok(result.description_html);
-    assert.equal(result.hooks.length, 3);
+    assert.equal(result.description_angle, 'Craftsmanship');
+    assert.ok(result.gmc_description);
     assert.ok(result.seo_title);
     assert.equal(result.mock, true);
     assert.equal(result.confidence, 0.85);

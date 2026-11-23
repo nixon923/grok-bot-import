@@ -422,6 +422,15 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     metafields.push({ namespace: 'moar', key: 'supplier_url', value: supplierUrl, type: 'url' });
     metafields.push({ namespace: 'custom', key: 'source_url', value: supplierUrl, type: 'url' });
   }
+  const gmcDescription = String(copy.gmc_description || '').trim();
+  if (gmcDescription) {
+    metafields.push({
+      namespace: 'custom',
+      key: 'gmc_description',
+      value: gmcDescription,
+      type: 'multi_line_text_field',
+    });
+  }
 
   const descriptionHtml = (copy.description_html || '') + (extraChartHtml ? `\n${extraChartHtml}` : '');
 
@@ -525,13 +534,13 @@ const METAFIELD_DEF_MUTATION = `
   }
 `;
 
-async function ensureSourceUrlMetafieldDefinition(db, store, fetchImpl) {
+async function ensureMetafieldDefinition(db, store, { name, key, type }, fetchImpl) {
   const { data } = await gqlV2(db, store, METAFIELD_DEF_MUTATION, {
     definition: {
-      name: 'Source URL',
+      name,
       namespace: 'custom',
-      key: 'source_url',
-      type: 'url',
+      key,
+      type,
       ownerType: 'PRODUCT',
     },
   }, fetchImpl);
@@ -541,6 +550,18 @@ async function ensureSourceUrlMetafieldDefinition(db, store, fetchImpl) {
   if (!ignorable) {
     throw new Error(`metafieldDefinitionCreate: ${errors.map((e) => e.message).join('; ')}`);
   }
+}
+
+async function ensureSourceUrlMetafieldDefinition(db, store, fetchImpl) {
+  await ensureMetafieldDefinition(db, store, { name: 'Source URL', key: 'source_url', type: 'url' }, fetchImpl);
+}
+
+async function ensureGmcDescriptionMetafieldDefinition(db, store, fetchImpl) {
+  await ensureMetafieldDefinition(db, store, {
+    name: 'GMC description',
+    key: 'gmc_description',
+    type: 'multi_line_text_field',
+  }, fetchImpl);
 }
 
 const VARIANT_APPEND_MEDIA_MUTATION = `
@@ -1032,6 +1053,9 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
       await ensureSourceUrlMetafieldDefinition(db, storeRow, fetchImpl);
     }
+    if (String(copy.gmc_description || '').trim()) {
+      await ensureGmcDescriptionMetafieldDefinition(db, storeRow, fetchImpl);
+    }
 
     // If no variant has a price, pricing failed — go to failed lane.
     if (variantInputs.some((v) => !v.price)) {
@@ -1167,4 +1191,5 @@ export const _test = {
   buildReviewMediaQueue,
   buildColourToMediaMap,
   mediaTokenFromReference,
+  ensureGmcDescriptionMetafieldDefinition,
 };

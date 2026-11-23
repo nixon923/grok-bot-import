@@ -1688,6 +1688,40 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-field-with-compare .iv2-copy-list { left: auto; right: 0; }
 .iv2-shop-title, .iv2-seo-input { padding-right: 56px; }
 .iv2-desc-with-compare { padding-top: 28px; }
+.iv2-desc-toolbar {
+  position: absolute;
+  top: 4px;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.iv2-angle-pills { display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end; flex: 1; }
+.iv2-angle-pill {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, #333);
+  background: transparent;
+  color: var(--text-muted, #aaa);
+  cursor: pointer;
+}
+.iv2-angle-pill.active { border-color: var(--accent, #7dd3fc); color: var(--text, #eee); }
+.iv2-angle-pill:disabled { opacity: 0.5; cursor: wait; }
+.iv2-gmc-collapse { margin-top: 8px; font-size: 12px; }
+.iv2-gmc-count { margin-left: 8px; font-size: 11px; color: var(--text-muted, #999); font-variant-numeric: tabular-nums; }
+.iv2-gmc-text {
+  width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 72px;
+}
 .iv2-shop-price-row .iv2-tier-pill { margin-left: 2px; }
 .iv2-copy-list {
   list-style: none; margin: 0; padding: 6px; position: absolute; z-index: 8; top: 100%; left: 0;

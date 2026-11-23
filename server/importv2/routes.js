@@ -271,8 +271,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     try {
       const { tone, hint = '' } = req.body || {};
       if (!tone) return res.status(400).json({ error: 'tone required' });
-      const { versionId, body } = await expandTone(db, req.params.id, tone, hint, { vertex, geminiPool });
-      res.json({ version_id: versionId, body });
+      const { versionId, body, description_angle } = await expandTone(db, req.params.id, tone, hint, { vertex, geminiPool });
+      res.json({ version_id: versionId, body, description_angle });
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

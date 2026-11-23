@@ -15,7 +15,36 @@ import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
 import { generateBrandName } from './brandName.js';
 import { translateKeywords, CN_COLOUR } from './locale.js';
 
-const TONES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Style', 'Comfort'];
+/** Storefront description angles (S14 single-description listing). */
+export const DESCRIPTION_ANGLES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Fashion', 'Comfort'];
+
+const TONES = DESCRIPTION_ANGLES;
+
+export function normalizeDescriptionAngle(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const key = s.toLowerCase().replace(/[^a-z]/g, '');
+  const map = {
+    witty: 'Witty', luxury: 'Luxury', persuasive: 'Persuasive', emotional: 'Emotional',
+    craftsmanship: 'Craftsmanship', fashion: 'Fashion', style: 'Fashion', comfort: 'Comfort',
+  };
+  if (map[key]) return map[key];
+  return DESCRIPTION_ANGLES.includes(s) ? s : '';
+}
+
+function normalizeGmcDescription(text) {
+  let s = String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (s.length > 750) s = s.slice(0, 750).trim();
+  return s;
+}
+
+function pickAngleFromStats(toneStats) {
+  const ranked = Object.entries(toneStats || {})
+    .filter(([, c]) => c > 0)
+    .sort(([, a], [, b]) => b - a);
+  if (!ranked.length) return 'Persuasive';
+  return normalizeDescriptionAngle(ranked[0][0]) || 'Persuasive';
+}
 
 const UNDERSTAND_MODEL = 'gemini-2.5-flash';
 const WRITE_MODEL = 'gemini-2.5-flash-lite';
@@ -552,57 +581,89 @@ export function buildDescriptionBodyHtml(description, bullets, brandName) {
 // Parse listing result (original format)
 // ---------------------------------------------------------------------------
 
+function parseListingTitlesSeo(raw, brandName) {
+  const titles = (raw.product_titles || []).map((t) => clip(String(t || ''), 80)).filter(Boolean);
+  if (!titles.length) throw new Error('Listing JSON has no product_titles');
+  const title = shapeProductTitle(titles[0], brandName);
+  const seoTitles = (raw.seo_titles || []).map((t) => clip(String(t || ''), 150)).filter(Boolean);
+  const seoBestIndex = Number(raw.seo_best_index) || 0;
+  const seoTitle = seoTitles[seoBestIndex] || seoTitles[0] || '';
+  const brandSuggestions = (raw.brand_suggestions || []).map((b) => String(b)).filter(Boolean);
+  const confidence = Math.max(0, Math.min(1, Number(raw.seo_best_score || 0.7) / 100 || 0.7));
+  return {
+    title, titles, seoTitles, seoBestIndex, seoTitle, brandSuggestions, confidence,
+  };
+}
+
 /**
- * Parse the original listing JSON format (6 titles, 6 descriptions, 6 SEO titles).
- * Picks the preferred description by tone_stats.
+ * Parse listing JSON: S14 single description + gmc, or legacy six description options.
  */
 export function parseListingResult(text, brandName, toneStats = {}) {
   const jsonMatch = String(text || '').match(/\{[\s\S]*\}/);
   if (!jsonMatch) throw new Error('No JSON found in listing response');
   const raw = JSON.parse(jsonMatch[0]);
+  const base = parseListingTitlesSeo(raw, brandName);
 
-  // Titles
-  const titles = (raw.product_titles || []).map((t) => clip(String(t || ''), 80)).filter(Boolean);
-  if (!titles.length) throw new Error('Listing JSON has no product_titles');
-  const title = shapeProductTitle(titles[0], brandName);
+  const legacyList = Array.isArray(raw.descriptions) ? raw.descriptions : [];
+  const useLegacy = legacyList.length > 1
+    || (legacyList.length === 1 && legacyList[0]?.label && raw.description === undefined);
 
-  // Descriptions (6 options with fixed labels)
-  const descriptions = (raw.descriptions || []).slice(0, 6);
-  const descriptionOptions = descriptions.map((d) => ({
-    label: String(d?.label || ''),
-    description: String(d?.description || ''),
-    bullets: (d?.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6),
-  }));
+  if (useLegacy) {
+    const descriptions = legacyList.slice(0, 6);
+    const descriptionOptions = descriptions.map((d) => ({
+      label: String(d?.label || ''),
+      description: String(d?.description || ''),
+      bullets: (d?.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6),
+    }));
+    const preferredTone = pickAngleFromStats(toneStats);
+    const chosenDesc = descriptions.find((d) => d?.label === preferredTone)
+      || descriptions.find((d) => normalizeDescriptionAngle(d?.label) === preferredTone)
+      || descriptions[0]
+      || {};
+    const angle = normalizeDescriptionAngle(chosenDesc.label) || preferredTone;
+    const descHtml = buildDescriptionBodyHtml(chosenDesc.description, chosenDesc.bullets, brandName);
+    return {
+      title: base.title,
+      description_html: descHtml,
+      description_tone: angle,
+      description_angle: angle,
+      title_options: base.titles,
+      description_options: descriptionOptions,
+      seo_title: base.seoTitle,
+      seo_titles: base.seoTitles,
+      seo_best_index: base.seoBestIndex,
+      keyword_phrase: String(raw.keyword_phrase || base.titles[0] || ''),
+      confidence: base.confidence,
+      brand_name: brandName,
+      brand_suggestions: base.brandSuggestions,
+      gmc_description: normalizeGmcDescription(raw.gmc_description || ''),
+    };
+  }
 
-  // Pick preferred tone
-  const preferredTone = Object.entries(toneStats)
-    .filter(([, c]) => c > 0)
-    .sort(([, a], [, b]) => b - a)
-    .map(([t]) => t)[0] || 'Persuasive';
-  const chosenDesc = descriptions.find((d) => d?.label === preferredTone) || descriptions[0] || {};
-  const descHtml = buildDescriptionBodyHtml(chosenDesc.description, chosenDesc.bullets, brandName);
-
-  // SEO titles
-  const seoTitles = (raw.seo_titles || []).map((t) => clip(String(t || ''), 150)).filter(Boolean);
-  const seoBestIndex = Number(raw.seo_best_index) || 0;
-  const seoTitle = seoTitles[seoBestIndex] || seoTitles[0] || '';
-
-  // Brand suggestions
-  const brandSuggestions = (raw.brand_suggestions || []).map((b) => String(b)).filter(Boolean);
+  const angle = normalizeDescriptionAngle(raw.description_angle) || pickAngleFromStats(toneStats);
+  const bullets = (raw.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6);
+  const descHtml = sanitizeHtml(
+    raw.description_html
+      ? String(raw.description_html)
+      : buildDescriptionBodyHtml(raw.description, bullets, brandName),
+  );
+  const gmc = normalizeGmcDescription(raw.gmc_description || '');
 
   return {
-    title,
+    title: base.title,
     description_html: descHtml,
-    description_tone: chosenDesc.label || 'Persuasive',
-    title_options: titles,
-    description_options: descriptionOptions,
-    seo_title: seoTitle,
-    seo_titles: seoTitles,
-    seo_best_index: seoBestIndex,
-    keyword_phrase: String(raw.keyword_phrase || titles[0] || ''),
-    confidence: Math.max(0, Math.min(1, Number(raw.seo_best_score || 0.7) / 100 || 0.7)),
+    description_tone: angle,
+    description_angle: angle,
+    title_options: base.titles,
+    description_options: [],
+    seo_title: base.seoTitle,
+    seo_titles: base.seoTitles,
+    seo_best_index: base.seoBestIndex,
+    keyword_phrase: String(raw.keyword_phrase || base.titles[0] || ''),
+    confidence: base.confidence,
     brand_name: brandName,
-    brand_suggestions: brandSuggestions,
+    brand_suggestions: base.brandSuggestions,
+    gmc_description: gmc,
   };
 }
 
@@ -789,17 +850,19 @@ export function stubV2Copy({ product, store, brandName }) {
   const keyword = product.keyword_phrase || product.keyword_title || 'Product';
   const title = clip(`${brandName} ${applyMarketLanguage(titleCase(keyword), market)}`, 80);
   const seoTitle = clip(applyMarketLanguage(titleCase(keyword), market), 70);
+  const gmc = clip(
+    `Women's ${applyMarketLanguage(titleCase(keyword), market)} with quality construction and comfortable fit. `
+      + 'Designed for everyday wear with durable materials and easy layering. Suitable for casual and smart-casual outfits.',
+    750,
+  );
 
   return {
     source: 'mock',
     title,
-    description_html: `<p>${title}.</p><ul><li>Quality construction</li><li>Comfortable fit</li><li>Versatile style</li></ul>`,
+    description_html: `<p>${title}.</p><ul><li>Quality construction</li><li>Comfortable fit</li><li>Easy layering</li><li>Everyday wear</li></ul>`,
     description_tone: 'Craftsmanship',
-    hooks: [
-      { tone: 'Witty', hook: 'The one your wardrobe has been waiting for.' },
-      { tone: 'Comfort', hook: 'Soft enough to forget you are wearing it.' },
-      { tone: 'Style', hook: 'Pairs with everything already in your closet.' },
-    ],
+    description_angle: 'Craftsmanship',
+    gmc_description: gmc,
     seo_title: seoTitle,
     keyword_phrase: keyword,
     brand_name: brandName,
@@ -822,26 +885,31 @@ export function stubV2Copy({ product, store, brandName }) {
  * @param {Object|null} params.geminiPool
  * @returns {Promise<string>} — description HTML
  */
-export async function expandToneV2({ stage1, store, storeRules, tone, hint = '', vertex, geminiPool }) {
+export async function expandToneV2({
+  stage1, store, storeRules, tone, brandName = '', hint = '', vertex, geminiPool,
+}) {
   const keyword = stage1?.keyword_phrase || '';
   const features = (stage1?.features || []).map((f) => f.name).join(', ') || 'none';
   const market = store?.market || 'US';
   const lang = storeRules?.language || store?.language || 'en';
+  const angle = normalizeDescriptionAngle(tone) || 'Persuasive';
 
-  const systemText = `You write one Shopify product description. Return ONLY valid JSON.
-OUTPUT JSON: { "description": "<full HTML description in the requested tone>" }
+  const systemText = `You write one Shopify product-page description. Return ONLY valid JSON.
+OUTPUT JSON: { "description": "hook and body prose", "bullets": ["","","",""] }
 RULES:
-- Write a full hook-first body in the specified tone: one opening paragraph + a bullet list.
-- Use <p> and <ul><li> HTML.
+- Write in the ${angle} angle only (same hook-first layout as our listing writer).
+- description: Line 1 short hook, blank line, then 2–3 sentences (~180–420 chars after hook). Use [BRAND] at most once if needed (not the real brand name).
+- bullets: exactly 4, each 3–6 words, no trailing period.
+- Do NOT return gmc_description or change the title.
 - Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Elevate, Timeless, Chic, Versatile, emojis, em dashes.
 - Language: ${lang}. Market: ${market}.`;
 
-  const userText = `Tone: ${tone}
+  const userText = `Angle: ${angle}
 Product: ${keyword}
 Features: ${features}
 ${hint ? `Extra instruction: ${hint}` : ''}
 
-Write the full description in the ${tone} tone.`;
+Write description + bullets in the ${angle} angle.`;
 
   const data = await callV2Model({
     vertex,
@@ -852,6 +920,14 @@ Write the full description in the ${tone} tone.`;
     temperature: 0.75,
   });
 
-  const raw = JSON.parse(textFrom(data) || '{}');
-  return sanitizeHtml(String(raw.description || ''));
+  const jsonMatch = String(textFrom(data) || '').match(/\{[\s\S]*\}/);
+  const raw = jsonMatch ? JSON.parse(jsonMatch[0]) : {};
+  return buildDescriptionBodyHtml(raw.description, raw.bullets, brandName);
+}
+
+/** Regenerate description HTML only at a chosen angle (no full listing call). */
+export async function regenDescriptionAtAngle(params) {
+  const angle = normalizeDescriptionAngle(params.angle) || 'Persuasive';
+  const description_html = await expandToneV2({ ...params, tone: angle });
+  return { description_html, description_angle: angle, description_tone: angle };
 }

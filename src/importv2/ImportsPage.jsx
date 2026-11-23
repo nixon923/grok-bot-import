@@ -372,6 +372,8 @@ export function ImportsPage() {
 
 const REGEN_INIT = { loading: false, hint: '', versions: [], showHint: false };
 
+const DESCRIPTION_ANGLES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Fashion', 'Comfort'];
+
 function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
@@ -402,6 +404,9 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     description: { ...REGEN_INIT },
     seo_title: { ...REGEN_INIT },
   });
+  const [draftGmc, setDraftGmc] = useState(copy.gmc_description || '');
+  const legacyDescOptions = (copy.description_options || []).length > 1;
+  const activeDescAngle = copy.description_angle || copy.description_tone || 'Persuasive';
   const prevJobIdRef = useRef(job.id);
   const shotRef = useRef(0);
   shotRef.current = shot;
@@ -427,6 +432,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
     setDraftCostCny(String(copy.cost_cny || payload.cost_cny || payload.unitPriceRMB || ''));
     setDraftWeightG(String(econ.weightG || ''));
+    setDraftGmc(copy.gmc_description || '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
@@ -481,6 +487,29 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       setSaveState({ status: 'error', message: err.message || 'Shuffle failed' });
     }
     setShuffling(false);
+  }
+
+  async function doAngleRegen(angle) {
+    const target = String(angle || '').trim();
+    if (!target || target === activeDescAngle) return;
+    setRegen((s) => ({ ...s, description: { ...s.description, loading: true } }));
+    try {
+      const r = await api(`/api/v2/regen/${job.id}/tone`, { method: 'POST', body: { tone: target } });
+      const body = r.body || '';
+      setRegen((s) => ({
+        ...s,
+        description: {
+          ...s.description,
+          loading: false,
+          versions: [...(s.description.versions || []), { id: r.version_id, body, chosen: false, tone: r.description_angle || target }],
+        },
+      }));
+      await persistFields({ description: body, description_angle: r.description_angle || target });
+      onRefresh?.();
+    } catch (err) {
+      setRegen((s) => ({ ...s, description: { ...s.description, loading: false } }));
+      setSaveState({ status: 'error', message: err.message || 'Angle regen failed' });
+    }
   }
 
   async function doRegen(field) {
@@ -707,19 +736,55 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
           <div className="iv2-field-with-compare iv2-desc-with-compare">
-            <CopyCompare
-              field="description"
-              current={getActiveBody('description')}
-              options={copy.description_options}
-              versions={regen.description.versions}
-              loading={regen.description.loading}
-              onPick={(item) => pickCopy('description', item)}
-              onRegen={() => doRegen('description')}
-            />
+            {legacyDescOptions ? (
+              <CopyCompare
+                field="description"
+                current={getActiveBody('description')}
+                options={copy.description_options}
+                versions={regen.description.versions}
+                loading={regen.description.loading}
+                onPick={(item) => pickCopy('description', item)}
+                onRegen={() => doRegen('description')}
+              />
+            ) : (
+              <div className="iv2-desc-toolbar">
+                <DescriptionAnglePills
+                  active={activeDescAngle}
+                  loading={regen.description.loading}
+                  onPick={doAngleRegen}
+                />
+                <button
+                  type="button"
+                  className="iv2-icon-btn"
+                  onClick={() => doRegen('description')}
+                  disabled={regen.description.loading}
+                  title="Regenerate description in this angle"
+                  aria-label="Regenerate description"
+                >
+                  {regen.description.loading ? '…' : '↻'}
+                </button>
+              </div>
+            )}
             <article
               className="iv2-product-desc"
               dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
             />
+            {copy.gmc_description != null || draftGmc ? (
+              <details className="iv2-collapsible iv2-gmc-collapse">
+                <summary>
+                  GMC description
+                  <span className="iv2-gmc-count">{draftGmc.length}/750</span>
+                </summary>
+                <textarea
+                  className="iv2-gmc-text"
+                  rows={5}
+                  value={draftGmc}
+                  onChange={(e) => setDraftGmc(e.target.value)}
+                  onBlur={() => persistFields({ gmc_description: draftGmc })}
+                  aria-label="Google Merchant Center description"
+                />
+              </details>
+            ) : null}
           </div>
 
           <SizeChartRepick
@@ -1099,6 +1164,25 @@ function CompareTierPill({ tier, onTier }) {
           aria-pressed={active === t.key}
         >
           {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function DescriptionAnglePills({ active, loading, onPick }) {
+  return (
+    <div className="iv2-angle-pills" role="radiogroup" aria-label="Description angle">
+      {DESCRIPTION_ANGLES.map((angle) => (
+        <button
+          key={angle}
+          type="button"
+          className={`iv2-angle-pill${active === angle ? ' active' : ''}`}
+          disabled={loading}
+          aria-pressed={active === angle}
+          onClick={() => onPick(angle)}
+        >
+          {angle}
         </button>
       ))}
     </div>

@@ -16,6 +16,8 @@ import { defaultBrand, MARKETS } from './markets.js';
 import { pickRandomName, resolveNamePool } from './names.js';
 import {
   COPY_PROMPT_DEFAULTS,
+  LISTING_ALL_IN_ONE_SYSTEM_PROMPT,
+  LISTING_ALL_IN_ONE_USER_PROMPT,
   SEO_TITLE_SIMPLE_SYSTEM_PROMPT,
   SEO_TITLE_SIMPLE_USER_PROMPT,
 } from './pipelinePrompts.js';
@@ -23,6 +25,10 @@ import {
   SEO_TITLE_SIMPLE_SYSTEM_PROMPT_LEGACY,
   SEO_TITLE_SIMPLE_USER_PROMPT_LEGACY,
 } from './seoPromptLegacy.js';
+import {
+  LISTING_ALL_IN_ONE_SYSTEM_PROMPT_LEGACY,
+  LISTING_ALL_IN_ONE_USER_PROMPT_LEGACY,
+} from './listingPromptLegacy.js';
 import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
@@ -446,6 +452,7 @@ function seed(db) {
   upgradeLegacyBrands(db);
   retireLegacyCopyPrompts(db);
   migrateSeoCopyPromptS12(db);
+  migrateListingCopyPromptS14(db);
   ensureBotKey(db);
   failInterrupted(db);
   seedImageLibrary(db);
@@ -535,6 +542,35 @@ function migrateSeoCopyPromptS12(db) {
     console.log('[db] copy_prompts seo left unchanged (custom Prompts tab edit)');
   }
   setSetting(db, 'migration_seo_prompt_s12', 'done');
+}
+
+/** Upgrade copy_prompts.listing when still the pre-S14 code default; leave customized prompts. */
+function migrateListingCopyPromptS14(db) {
+  if (getSetting(db, 'migration_listing_prompt_s14') === 'done') return;
+  const row = get(db, 'SELECT system_prompt, user_prompt FROM copy_prompts WHERE id = ?', 'listing');
+  const stamp = now();
+  if (!row) {
+    setSetting(db, 'migration_listing_prompt_s14', 'done');
+    return;
+  }
+  const legacyOk = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT_LEGACY
+    && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT_LEGACY;
+  const alreadyNew = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT
+    && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT;
+  if (legacyOk) {
+    run(
+      db,
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      LISTING_ALL_IN_ONE_SYSTEM_PROMPT,
+      LISTING_ALL_IN_ONE_USER_PROMPT,
+      stamp,
+      'listing',
+    );
+    console.log('[db] migrated copy_prompts listing to S14 default');
+  } else if (!alreadyNew) {
+    console.log('[db] copy_prompts listing left unchanged (custom Prompts tab edit)');
+  }
+  setSetting(db, 'migration_listing_prompt_s14', 'done');
 }
 
 function parseJson(text, fallback) {
