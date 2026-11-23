@@ -91,10 +91,13 @@
     return out;
   }
 
-  function looksLikeShoeEuSizes(values) {
-    const nums = (values || []).map((v) => parseFloat(String(v.value || '').replace(/[^\d.]/g, ''))).filter((n) => Number.isFinite(n));
-    if (nums.length < 2) return false;
-    return nums.every((n) => n >= 33 && n <= 50);
+  const ShoeEu = () => global.ShoeEuParse || null;
+
+  function isShoeSizeOption(opt, tags) {
+    if (!opt || !isSizeOptionName(opt.name)) return false;
+    const api = ShoeEu();
+    if (!api) return false;
+    return api.shouldUseShoeEuUi(tags || [], opt.values);
   }
 
   function setThumbImageSrc(img, url) {
@@ -169,6 +172,9 @@
       colorOrderDirty: false,
       /** Color valueId whose low-stock SKUs are highlighted on size chips. */
       lowStockFocusColorId: null,
+      /** EU integers selected in shoe picker (35–47). */
+      shoeEuSelected: new Set(),
+      shoeEuDragFrom: null,
       productKey: '',
       expanded: true,
       showAll: false
@@ -903,21 +909,117 @@
       notifyChange();
     }
 
-    function applyShoeEuRange(opt, minEu, maxEu) {
-      const lo = Number(minEu);
-      const hi = Number(maxEu);
-      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+    function syncShoeSupplierExclusions(opt, valueEuMap) {
+      const selected = state.shoeEuSelected;
       for (const v of opt.values) {
-        const n = parseFloat(String(v.value || '').replace(/[^\d.]/g, ''));
-        if (!Number.isFinite(n)) continue;
-        if (n < lo || n > hi) state.excluded.add(v.id);
+        const eu = valueEuMap.get(String(v.id)) || [];
+        const keep = eu.length > 0 && eu.some((n) => selected.has(n));
+        if (!keep) state.excluded.add(v.id);
         else state.excluded.delete(v.id);
       }
-      render();
-      notifyChange();
     }
 
-    function renderChipRow(opt, lowStockByValueId) {
+    function initShoeEuSelectionFromSupplier(opt) {
+      const api = ShoeEu();
+      if (!api) return;
+      const { map, all } = api.buildSupplierValueEuMap(opt.values);
+      state.shoeSupplierEuMap = map;
+      const { min, max } = api.inferAutoEuRange(all);
+      state.shoeEuSelected = new Set();
+      for (let eu = min; eu <= max; eu++) state.shoeEuSelected.add(eu);
+      syncShoeSupplierExclusions(opt, map);
+    }
+
+    function renderShoeEuChipRow(opt) {
+      const api = ShoeEu();
+      const wrap = document.createElement('div');
+      wrap.className = 'agent-import-variant-chip-row';
+      const minEu = api?.EU_SHOE_CHIP_MIN ?? 35;
+      const maxEu = api?.EU_SHOE_CHIP_MAX ?? 47;
+
+      const labelRow = document.createElement('div');
+      labelRow.className = 'agent-import-variant-chip-label-row';
+      const label = document.createElement('div');
+      label.className = 'agent-import-variant-chip-label';
+      label.textContent = `${opt.name} (EU)`;
+      labelRow.appendChild(label);
+      wrap.appendChild(labelRow);
+
+      const chips = document.createElement('div');
+      chips.className = 'agent-import-variant-chips agent-import-shoe-eu-chips';
+
+      const valueEuMap = state.shoeSupplierEuMap || api?.buildSupplierValueEuMap(opt.values)?.map;
+
+      function euList() {
+        const out = [];
+        for (let e = minEu; e <= maxEu; e++) out.push(e);
+        return out;
+      }
+
+      function paintChips() {
+        [...chips.children].forEach((el) => {
+          const eu = Number(el.dataset.eu);
+          el.classList.toggle('is-excluded', !state.shoeEuSelected.has(eu));
+          el.setAttribute('aria-pressed', String(state.shoeEuSelected.has(eu)));
+        });
+      }
+
+      function applyEuRange(loIdx, hiIdx) {
+        const list = euList();
+        const lo = Math.min(loIdx, hiIdx);
+        const hi = Math.max(loIdx, hiIdx);
+        state.shoeEuSelected = new Set(list.slice(lo, hi + 1));
+        syncShoeSupplierExclusions(opt, valueEuMap);
+        paintChips();
+        notifyChange();
+      }
+
+      chips.addEventListener('mousedown', (e) => {
+        const chip = e.target.closest('.agent-import-variant-chip');
+        if (!chip) return;
+        state.shoeEuDragFrom = [...chips.children].indexOf(chip);
+        const onUp = () => {
+          state.shoeEuDragFrom = null;
+          window.removeEventListener('mouseup', onUp);
+        };
+        window.addEventListener('mouseup', onUp);
+      });
+      chips.addEventListener('mouseover', (e) => {
+        if (state.shoeEuDragFrom == null || (e.buttons & 1) !== 1) return;
+        const chip = e.target.closest('.agent-import-variant-chip');
+        if (!chip) return;
+        const idx = [...chips.children].indexOf(chip);
+        applyEuRange(state.shoeEuDragFrom, idx);
+      });
+
+      for (let eu = minEu; eu <= maxEu; eu++) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'agent-import-variant-chip';
+        chip.dataset.eu = String(eu);
+        chip.textContent = String(eu);
+        if (!state.shoeEuSelected.has(eu)) chip.classList.add('is-excluded');
+        chip.setAttribute('aria-pressed', String(state.shoeEuSelected.has(eu)));
+        chip.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (state.shoeEuDragFrom != null) return;
+          if (state.shoeEuSelected.has(eu)) state.shoeEuSelected.delete(eu);
+          else state.shoeEuSelected.add(eu);
+          syncShoeSupplierExclusions(opt, valueEuMap);
+          paintChips();
+          notifyChange();
+        });
+        chips.appendChild(chip);
+      }
+      wrap.appendChild(chips);
+      return wrap;
+    }
+
+    function renderChipRow(opt, lowStockByValueId, tags) {
+      if (isShoeSizeOption(opt, tags)) {
+        return renderShoeEuChipRow(opt);
+      }
+
       const wrap = document.createElement('div');
       wrap.className = 'agent-import-variant-chip-row';
       if (lowStockByValueId?.size) wrap.classList.add('is-showing-low-stock');
@@ -930,32 +1032,7 @@
       label.textContent = opt.name;
       labelRow.appendChild(label);
 
-      if (isSizeOptionName(opt.name) && looksLikeShoeEuSizes(opt.values)) {
-        const shoeRow = document.createElement('div');
-        shoeRow.className = 'agent-import-shoe-eu-range';
-        const minIn = document.createElement('input');
-        minIn.type = 'number';
-        minIn.min = '33';
-        minIn.max = '50';
-        minIn.placeholder = 'EU min';
-        minIn.value = '35';
-        const maxIn = document.createElement('input');
-        maxIn.type = 'number';
-        maxIn.min = '33';
-        maxIn.max = '50';
-        maxIn.placeholder = 'EU max';
-        maxIn.value = '42';
-        const applyBtn = document.createElement('button');
-        applyBtn.type = 'button';
-        applyBtn.textContent = 'EU range';
-        applyBtn.title = 'Keep only sizes in this EU range';
-        applyBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          applyShoeEuRange(opt, minIn.value, maxIn.value);
-        });
-        shoeRow.append(minIn, document.createTextNode('–'), maxIn, applyBtn);
-        labelRow.appendChild(shoeRow);
-      } else if (isSizeOptionName(opt.name)) {
+      if (isSizeOptionName(opt.name)) {
         const shiftBtns = document.createElement('div');
         shiftBtns.className = 'agent-import-size-shift-btns';
 
@@ -1013,39 +1090,6 @@
 
       const chips = document.createElement('div');
       chips.className = 'agent-import-variant-chips';
-      const isEuShoe = isSizeOptionName(opt.name) && looksLikeShoeEuSizes(opt.values);
-      let euDragFrom = null;
-
-      if (isEuShoe) {
-        chips.addEventListener('mousedown', (e) => {
-          const chip = e.target.closest('.agent-import-variant-chip');
-          if (!chip) return;
-          euDragFrom = [...chips.children].indexOf(chip);
-          const onUp = () => {
-            euDragFrom = null;
-            window.removeEventListener('mouseup', onUp);
-            notifyChange();
-          };
-          window.addEventListener('mouseup', onUp);
-        });
-        chips.addEventListener('mouseover', (e) => {
-          if (euDragFrom == null || (e.buttons & 1) !== 1) return;
-          const chip = e.target.closest('.agent-import-variant-chip');
-          if (!chip) return;
-          const idx = [...chips.children].indexOf(chip);
-          const lo = Math.min(euDragFrom, idx);
-          const hi = Math.max(euDragFrom, idx);
-          opt.values.forEach((v, i) => {
-            if (i >= lo && i <= hi) state.excluded.delete(v.id);
-            else if (canExclude(opt, v.id)) state.excluded.add(v.id);
-          });
-          [...chips.children].forEach((el, i) => {
-            const v = opt.values[i];
-            if (!v) return;
-            el.classList.toggle('is-excluded', state.excluded.has(v.id));
-          });
-        });
-      }
 
       for (const v of opt.values) {
         const chip = document.createElement('button');
@@ -1135,8 +1179,9 @@
         body.appendChild(more);
       }
 
+      const tags = cbs.getTags?.() || [];
       for (const opt of rest) {
-        sizeBody.appendChild(renderChipRow(opt, lowStockByValueId));
+        sizeBody.appendChild(renderChipRow(opt, lowStockByValueId, tags));
       }
       sizeSection.hidden = rest.length === 0;
       sizeHeadLabel.textContent = rest.length === 1 ? (rest[0].name || 'Size') : 'Size';
@@ -1245,10 +1290,25 @@
         state.sizeShiftDown2 = false;
         state.sizeShiftDown2Ids = new Set();
         state.lowStockFocusColorId = null;
+        state.shoeEuSelected = new Set();
+        state.shoeSupplierEuMap = null;
         for (const opt of state.options) {
           for (const v of opt.values) {
             if (v.suspect && canExclude(opt, v.id)) state.excluded.add(v.id);
           }
+        }
+      }
+      const tags = cbs.getTags?.() || [];
+      for (const opt of state.options) {
+        if (isShoeSizeOption(opt, tags)) {
+          if (!sameProduct || !state.shoeEuSelected.size) initShoeEuSelectionFromSupplier(opt);
+          state.sizeShiftDown1 = false;
+          state.sizeShiftDown2 = false;
+          state.sizeShiftDown3 = false;
+          state.sizeShiftDown1Ids = new Set();
+          state.sizeShiftDown2Ids = new Set();
+          state.sizeShiftDown3Ids = new Set();
+          break;
         }
       }
       hideGallery();
@@ -1268,6 +1328,8 @@
       state.sizeShiftDown2Ids = new Set();
       state.colorOrderDirty = false;
       state.lowStockFocusColorId = null;
+      state.shoeEuSelected = new Set();
+      state.shoeSupplierEuMap = null;
       state.productKey = '';
       state.expanded = true;
       state.showAll = false;
@@ -1305,7 +1367,28 @@
           out.colorValueOrder = colorOpt.values.map((v) => v.id);
         }
       }
+      if (state.shoeEuSelected?.size) {
+        const nums = [...state.shoeEuSelected].sort((a, b) => a - b);
+        out.shoeEuMin = nums[0];
+        out.shoeEuMax = nums[nums.length - 1];
+      }
       return out;
+    }
+
+    function getShoeEuRange() {
+      if (!state.shoeEuSelected?.size) return null;
+      const nums = [...state.shoeEuSelected].sort((a, b) => a - b);
+      return { min: nums[0], max: nums[nums.length - 1] };
+    }
+
+    function renderVariants() {
+      const tags = cbs.getTags?.() || [];
+      for (const opt of state.options) {
+        if (isShoeSizeOption(opt, tags) && !state.shoeEuSelected.size) {
+          initShoeEuSelectionFromSupplier(opt);
+        }
+      }
+      render();
     }
 
     return {
@@ -1313,9 +1396,11 @@
       setProductData,
       clear,
       getVariantEdits,
+      renderVariants,
       getSizeShiftDown1: () => !!state.sizeShiftDown1,
       getSizeShiftDown2: () => !!state.sizeShiftDown2,
       getSizeShiftDown3: () => !!state.sizeShiftDown3,
+      getShoeEuRange,
       hasVariants: () => state.options.length > 0
     };
   }

@@ -905,7 +905,9 @@
     const variantsHost = document.createElement('div');
     variantsHost.className = 'agent-import-variants-host';
     expandedSection.appendChild(variantsHost);
-    const variantsSection = global.ImportDockVariants?.createVariantsSection?.(variantsHost) || null;
+    const variantsSection = global.ImportDockVariants?.createVariantsSection?.(variantsHost, {
+      getTags: () => tagEditor?.getTags?.() || dockState.tags || [],
+    }) || null;
 
     const sizeChartSection = document.createElement('div');
     sizeChartSection.className = 'agent-import-size-chart-section';
@@ -1411,6 +1413,7 @@
           const path = meta?.category || (global.ImportDockTags.toFixedCategory?.(tags) || '');
           if (path) loadScenesForPath(path);
           else tagEditor?.setScenes?.([]);
+          variantsSection?.renderVariants?.();
         }
       });
       const initialPath = global.ImportDockTags.toFixedCategory?.(dockState.tags) || '';
@@ -2187,6 +2190,7 @@
       getSizeShiftDown2: () => !!variantsSection?.getSizeShiftDown2?.(),
       getSizeShiftDown1: () => !!variantsSection?.getSizeShiftDown1?.(),
       getSizeShiftDown3: () => !!variantsSection?.getSizeShiftDown3?.(),
+      getShoeEuRange: () => variantsSection?.getShoeEuRange?.() || null,
       getSizeChartImageIndex: () => {
         if (dockState.sizeChartMode === 'none') return null;
         if (isPastedSizeChartActive()) return null;

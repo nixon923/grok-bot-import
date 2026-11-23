@@ -58,6 +58,11 @@ export function parseCnSize(raw) {
   // Strip suffix: 码, yards (1688 translate renders 码 as "yards")
   s = s.replace(/\s*yards$/i, '').replace(/码$/, '');
   s = s.trim();
+  const range = s.match(/^(\d{2}(?:\.\d)?)\s*[-–—~/～至]\s*(\d{2}(?:\.\d)?)/);
+  if (range) {
+    const n = parseFloat(range[1]);
+    if (Number.isFinite(n) && n >= 20 && n <= 50) return n;
+  }
   const n = parseFloat(s);
   if (!Number.isFinite(n)) return null;
   if (n < 20 || n > 50) return null;

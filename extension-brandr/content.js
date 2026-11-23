@@ -360,6 +360,11 @@
     if (importDock?.getSizeShiftDown3?.()) {
       extras.sizeShiftDown3 = true;
     }
+    const shoeEu = importDock?.getShoeEuRange?.();
+    if (shoeEu && Number.isFinite(shoeEu.min) && Number.isFinite(shoeEu.max)) {
+      extras.shoeEuMin = shoeEu.min;
+      extras.shoeEuMax = shoeEu.max;
+    }
     extras.extensionPrepared = true;
     const titleSource = productData || lastPreviewProductData || bgExtract.productData || {};
     const productTitle = titleSource?.title || titleSource?.productName || '';

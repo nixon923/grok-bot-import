@@ -427,6 +427,8 @@
       sizeShiftDown1: !!(ds.sizeShiftDown1 || pd.sizeShiftDown1),
       sizeShiftDown2: !!(ds.sizeShiftDown2 || pd.sizeShiftDown2),
       sizeShiftDown3: !!(ds.sizeShiftDown3 || pd.sizeShiftDown3),
+      shoeEuMin: ds.shoeEuMin ?? pd.shoeEuMin ?? null,
+      shoeEuMax: ds.shoeEuMax ?? pd.shoeEuMax ?? null,
       variantImageMap: pd.variantImageMap || null,
     };
 

@@ -112,6 +112,7 @@ test('BRANDR extension targets the hub by default and keeps the original local p
   assert.ok(manifest.host_permissions.includes('https://moarbrands.com/*'));
   assert.ok(manifest.host_permissions.includes('http://localhost:3002/*'));
   const scripts = manifest.content_scripts[1].js;
+  assert.ok(scripts.includes('shoe-eu-parse.js'), 'shoe EU parser script loaded');
   assert.ok(scripts.indexOf('brandr-api.js') < scripts.indexOf('import-dock-tags.js'));
   assert.ok(scripts.indexOf('brandr-api.js') < scripts.indexOf('content.js'));
 

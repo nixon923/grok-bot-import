@@ -1,5 +1,5 @@
 /**
- * Plugin 1.7.4 — compact tag pills, readable dropdown, background scene pill.
+ * Plugin tag pills UI (manifest version tracked in s13-shoe-eu-parse.test.js).
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -13,11 +13,7 @@ const tagsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-tag
 const dockJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 
-describe('plugin 1.7.4 tag pills', () => {
-  it('manifest is 1.7.4', () => {
-    assert.equal(manifest.version, '1.7.4');
-  });
-
+describe('plugin tag pills', () => {
   it('tag pills use their own classes, not the Import button class', () => {
     assert.match(tagsJs, /className = 'agent-import-tag-pill'/);
     assert.match(tagsJs, /agent-import-tag-pill-btn/);
