@@ -148,9 +148,10 @@ test('out of stock variants are skipped and the rest are stocked at 300', () => 
     pricing: { retail: 40 },
   });
   assert.equal(payload.product.variants.length, 2);
-  assert.equal(payload.product.variants[0].inventory_quantity, 300);
+  // Supplier stock (4, 8) is under 300 → use supplier stock per variant
+  assert.equal(payload.product.variants[0].inventory_quantity, 4);
   assert.equal(payload.product.variants[0].inventory_management, 'shopify');
-  assert.equal(payload.product.variants[1].inventory_quantity, 300);
+  assert.equal(payload.product.variants[1].inventory_quantity, 8);
   assert.equal(payload.skippedOos, 2);
 
   const custom = buildProductPayload({

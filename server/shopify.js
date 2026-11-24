@@ -148,13 +148,19 @@ export function planVariants(candidate, brand, store) {
   }
   const names = expanded.options.map((option) => option.name);
   const kept = [];
+  const variantStockMap = new Map();
   let skipped = 0;
   for (const combo of expanded.variants) {
     const spec = Object.fromEntries(names.map((name, index) => [name, combo[index]]));
     const key = stockLookupKey(spec);
     const row = stock.find((item) => stockLookupKey(item.options) === key);
-    if (rowOutOfStock(row)) skipped += 1;
-    else kept.push(combo);
+    if (rowOutOfStock(row)) { skipped += 1; continue; }
+    kept.push(combo);
+    // Per-variant supplier stock: use supplier qty when known and under store default.
+    const supplierQty = row?.qty;
+    if (supplierQty != null && Number.isFinite(Number(supplierQty)) && Number(supplierQty) < inventoryQty) {
+      variantStockMap.set(combo, Math.round(Number(supplierQty)));
+    }
   }
   return {
     options: optionsStillUsed(expanded.options, kept),
@@ -164,6 +170,7 @@ export function planVariants(candidate, brand, store) {
     skipped,
     allOos: kept.length === 0,
     inventoryQty,
+    variantStockMap,
   };
 }
 
@@ -184,7 +191,9 @@ export function buildProductPayload({ candidate, store, brand, copy, pricing }) 
       sku: `${store.slug}-${String(candidate.id).slice(-4)}-${index + 1}`.slice(0, 40),
       inventory_management: 'shopify',
       inventory_policy: 'deny',
-      inventory_quantity: plan.inventoryQty,
+      inventory_quantity: plan.variantStockMap?.has(combo)
+        ? plan.variantStockMap.get(combo)
+        : plan.inventoryQty,
     };
     combo.forEach((value, i) => {
       variant[`option${i + 1}`] = value;

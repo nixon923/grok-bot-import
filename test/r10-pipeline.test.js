@@ -69,11 +69,11 @@ describe('shoe size conversion on the import', () => {
 });
 
 describe('shoe chart contrast', () => {
-  it('uses dark text and is appended as a plain table', () => {
+  it('uses class-based table with no inline styles', () => {
     const html = shoeSizeChartHtml({ gender: 'women', market: 'US' });
     assert.doesNotMatch(html, /<details/);
-    assert.match(html, /color:#222/);
-    assert.match(html, /background:#f3f3f3/);
+    assert.ok(html.includes('class="shoes-size-chart"'), 'has table class');
+    assert.ok(!html.includes('style='), 'no inline styles');
   });
 });
 

@@ -263,26 +263,34 @@ describe('§4a tryExpandShoeVariants', () => {
 });
 
 describe('§4a shoe chart HTML', () => {
-  test('women chart has h3 heading', () => {
-    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes("Women's Size Chart"), 'missing h3');
+  test('women chart has h3 heading and class', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes("<h3>Women's Size Chart</h3>"), 'missing h3');
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('class="shoes-size-chart"'), 'missing table class');
   });
 
   test('women chart has EU 35 row', () => {
     assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('>35<'), 'missing EU35');
   });
 
-  test('women chart EU35 row shows US range 4–4.5', () => {
-    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('4 – 4.5'), 'missing 4–4.5 range');
+  test('women chart has individual half-size rows (US 4 and US 4.5 on separate rows)', () => {
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('>4<'), 'missing US 4');
+    assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('>4.5<'), 'missing US 4.5');
   });
 
-  test('men chart has EU 44 row with US 10–10.5', () => {
+  test('men chart has EU 44 row with US 10 and 10.5', () => {
     assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('>44<'), 'missing EU44');
-    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('10 – 10.5'), 'missing 10–10.5');
+    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('>10<'), 'missing US 10');
+    assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('>10.5<'), 'missing US 10.5');
   });
 
   test('charts have UK column', () => {
     assert.ok(WOMEN_SHOE_SIZE_CHART_HTML.includes('UK'), 'missing UK column');
     assert.ok(MEN_SHOE_SIZE_CHART_HTML.includes('UK'), 'missing UK column');
+  });
+
+  test('no inline styles', () => {
+    assert.ok(!WOMEN_SHOE_SIZE_CHART_HTML.includes('style='), 'has inline style');
+    assert.ok(!MEN_SHOE_SIZE_CHART_HTML.includes('style='), 'has inline style');
   });
 });
 

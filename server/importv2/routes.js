@@ -245,6 +245,15 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         continue;
       }
 
+      // Re-push: when job already has a product_id, store it in history and clear
+      // so pushV2Job creates a NEW Shopify draft instead of updating the old one.
+      if (job.shopify_product_id) {
+        const history = JSON.parse(job.push_history_json || '[]');
+        history.push({ product_id: job.shopify_product_id, pushed_at: job.updated_at || stamp });
+        db.prepare("UPDATE intake_jobs SET push_history_json=?, shopify_product_id='', shopify_push_error='', updated_at=? WHERE id=?")
+          .run(JSON.stringify(history), stamp, id);
+      }
+
       // Set to 'pushing' immediately so UI can show progress
       db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, id);
       approved++;
@@ -591,19 +600,20 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const idx = dropped.findIndex((d) => d.id === imageId);
         if (idx >= 0) {
           const restored = dropped.splice(idx, 1)[0];
-          gallery.push({ id: restored.id, url: restored.url, type: restored.type || 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+          gallery.push({ id: restored.id, url: restored.url, source_url: restored.source_url || restored.url || '', type: restored.type || 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
           learn('photo_swap', 'keep', restored.type || restored.id || 'detail');
         }
       } else if (action === 'drop' && imageId) {
         const idx = gallery.findIndex((g) => g.id === imageId);
         if (idx >= 0) {
           const removed = gallery.splice(idx, 1)[0];
-          dropped.push({ id: removed.id, url: removed.url || '', reason: 'manual_drop' });
+          dropped.push({ id: removed.id, url: removed.url || '', source_url: removed.source_url || removed.url || '', reason: 'manual_drop' });
           if (!Array.isArray(pipeline.supplier_tray)) pipeline.supplier_tray = [];
           if (!pipeline.supplier_tray.some((t) => t.id === removed.id)) {
             pipeline.supplier_tray.push({
               id: removed.id,
               url: removed.source_url || removed.url || removed.pipeline_url || '',
+              source_url: removed.source_url || removed.url || '',
               type: removed.type || 'product',
               file: removed.file || '',
               filename: removed.filename || '',
@@ -828,33 +838,49 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
         pFs.mkdirSync(outDir, { recursive: true });
 
+        // Load source: prefer local file (already cropped), then fetch original URL
         let srcBuf;
-        try {
-          const resp = await fetch(entry.url, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          srcBuf = Buffer.from(await resp.arrayBuffer());
-        } catch (dlErr) {
-          return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
+        const alreadyCropped = entry.file && pFs.existsSync(entry.file) && entry.crop_rev;
+        if (entry.file && pFs.existsSync(entry.file)) {
+          try { srcBuf = pFs.readFileSync(entry.file); } catch { /* fall through to fetch */ }
+        }
+        if (!srcBuf) {
+          const fetchUrl = entry.source_url || entry.url;
+          if (!/^https?:\/\//i.test(fetchUrl)) {
+            return res.status(400).json({ error: 'No fetchable source URL for tray image' });
+          }
+          try {
+            const resp = await fetch(fetchUrl, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            srcBuf = Buffer.from(await resp.arrayBuffer());
+          } catch (dlErr) {
+            return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
+          }
         }
 
-        const { buf: croppedBuf, dropped } = await smartCrop(srcBuf, sharp, {
-          productBox: entry.product_box || [0.05, 0.05, 0.9, 0.9],
-          type: entry.type || 'product_clean',
-          targetWidth: tw,
-          targetHeight: th,
-          coverProduct: true,
-        });
-        if (!croppedBuf || dropped) {
-          return res.status(400).json({ error: dropped || 'crop_failed' });
+        let finalBuf = srcBuf;
+        if (!alreadyCropped) {
+          const { buf: croppedBuf, dropped } = await smartCrop(srcBuf, sharp, {
+            productBox: entry.product_box || [0.05, 0.05, 0.9, 0.9],
+            type: entry.type || 'product_clean',
+            targetWidth: tw,
+            targetHeight: th,
+            coverProduct: true,
+          });
+          if (!croppedBuf || dropped) {
+            return res.status(400).json({ error: dropped || 'crop_failed' });
+          }
+          finalBuf = croppedBuf;
         }
 
         const filename = `${imageId}-tray.jpg`;
         const filePath = pPath.join(outDir, filename);
-        pFs.writeFileSync(filePath, croppedBuf);
+        pFs.writeFileSync(filePath, finalBuf);
+        const sourceUrl = entry.source_url || ((/^https?:\/\//i.test(entry.url)) ? entry.url : '');
         gallery.push({
           id: imageId,
-          url: entry.url,
-          source_url: entry.source_url || entry.url,
+          url: sourceUrl || entry.url,
+          source_url: sourceUrl,
           file: filePath,
           filename,
           pipeline_url: `/m/pipeline/${job.id}/${filename}`,

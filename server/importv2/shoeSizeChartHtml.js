@@ -1,10 +1,13 @@
 /**
  * Static shoe size chart HTML for appending to product descriptions.
- * Women: EU 35–43 → US 4–12.5, UK 2–10.5
- * Men: EU 40–48 → US 6–14, UK 5–13
+ * Women: US 4–12.5 / UK 2–10.5 / EU 35–43
+ * Men:   US 6–14   / UK 5–13   / EU 40–48
  *
- * `shoeSizeChartHtml` builds the same conversion with one row per half size
- * (Size (US) / Size (UK)), and puts the shop's size column first.
+ * One row per half-size. No inline styles — uses `class="shoes-size-chart"`.
+ * Column order depends on the store's market:
+ *   US or CA: US, UK, EU
+ *   UK:       UK, US, EU
+ *   DE/EU:    EU, UK, US
  */
 import { detectShoeListing, SHOE_SIZE_CHART_MEN, SHOE_SIZE_CHART_WOMEN } from './shoeSizes.js';
 
@@ -12,16 +15,41 @@ function fmtHalf(n) {
   return n % 1 === 0 ? String(n) : n.toFixed(1);
 }
 
-function shoeRows(gender) {
-  const chart = gender === 'men' ? SHOE_SIZE_CHART_MEN : SHOE_SIZE_CHART_WOMEN;
+/** Source-of-truth women's data: each entry is { us, uk, eu }. */
+export const WOMEN_ROWS = [
+  { us: 4,    uk: 2,    eu: 35 },
+  { us: 4.5,  uk: 2.5,  eu: 35 },
+  { us: 5,    uk: 3,    eu: 36 },
+  { us: 5.5,  uk: 3.5,  eu: 36 },
+  { us: 6,    uk: 4,    eu: 37 },
+  { us: 6.5,  uk: 4.5,  eu: 37 },
+  { us: 7,    uk: 5,    eu: 38 },
+  { us: 7.5,  uk: 5.5,  eu: 38 },
+  { us: 8,    uk: 6,    eu: 39 },
+  { us: 8.5,  uk: 6.5,  eu: 39 },
+  { us: 9,    uk: 7,    eu: 40 },
+  { us: 9.5,  uk: 7.5,  eu: 40 },
+  { us: 10,   uk: 8,    eu: 41 },
+  { us: 10.5, uk: 8.5,  eu: 41 },
+  { us: 11,   uk: 9,    eu: 42 },
+  { us: 11.5, uk: 9.5,  eu: 42 },
+  { us: 12,   uk: 10,   eu: 43 },
+  { us: 12.5, uk: 10.5, eu: 43 },
+];
+
+/** Men's data derived from SHOE_SIZE_CHART_MEN: one row per half-size. */
+export function menRows() {
   const rows = [];
-  for (const [eu, usList] of Object.entries(chart)) {
+  for (const [eu, usList] of Object.entries(SHOE_SIZE_CHART_MEN)) {
     for (const us of usList) {
-      const uk = gender === 'men' ? us - 1 : us - 2;
-      rows.push({ eu: String(eu), us: fmtHalf(us), uk: fmtHalf(uk) });
+      rows.push({ us, uk: us - 1, eu: Number(eu) });
     }
   }
   return rows;
+}
+
+function shoeRows(gender) {
+  return gender === 'men' ? menRows() : [...WOMEN_ROWS];
 }
 
 function isUkMarket(market, locale) {
@@ -30,77 +58,69 @@ function isUkMarket(market, locale) {
   return m === 'UK' || m === 'GB' || loc.includes('en-gb') || loc === 'gb';
 }
 
+function isEuMarket(market) {
+  const m = String(market || '').toUpperCase();
+  return m === 'DE' || m === 'EU' || m === 'AT' || m === 'FR' || m === 'IT' || m === 'ES' || m === 'NL';
+}
+
 /**
- * @param {{ gender?: 'women'|'men', market?: string, locale?: string }} opts
+ * Column order by market. Returns array of [key, header].
  */
-export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = '' } = {}) {
+export function columnOrder(market, locale) {
+  if (isUkMarket(market, locale)) return [['uk', 'UK'], ['us', 'US'], ['eu', 'EU']];
+  if (isEuMarket(market)) return [['eu', 'EU'], ['uk', 'UK'], ['us', 'US']];
+  return [['us', 'US'], ['uk', 'UK'], ['eu', 'EU']];
+}
+
+/**
+ * Filter rows to only include sizes covering the product's actual range.
+ * sizeRange is { min, max } in the market's primary size system,
+ * or null to include all rows.
+ */
+function filterRows(rows, sizeRange, primaryKey) {
+  if (!sizeRange) return rows;
+  const lo = Number(sizeRange.min);
+  const hi = Number(sizeRange.max);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return rows;
+  return rows.filter((row) => row[primaryKey] >= lo && row[primaryKey] <= hi);
+}
+
+/**
+ * @param {{ gender?: 'women'|'men', market?: string, locale?: string, sizeRange?: {min:number,max:number} }} opts
+ */
+export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = '', sizeRange = null } = {}) {
   const g = gender === 'men' ? 'men' : 'women';
-  const ukFirst = isUkMarket(market, locale);
-  const cols = ukFirst
-    ? [['uk', 'Size (UK)'], ['eu', 'EU'], ['us', 'Size (US)']]
-    : [['us', 'Size (US)'], ['eu', 'EU'], ['uk', 'Size (UK)']];
+  const cols = columnOrder(market, locale);
+  const primaryKey = cols[0][0]; // first column is the primary size system
+  let rows = shoeRows(g);
+  rows = filterRows(rows, sizeRange, primaryKey);
+  if (!rows.length) rows = shoeRows(g); // fallback to full chart
   const title = g === 'men' ? "Men's Size Chart" : "Women's Size Chart";
-  const th = 'border:1px solid #ccc;padding:6px 10px;background:#f3f3f3;color:#222;font-weight:600';
-  const td = 'border:1px solid #ccc;padding:5px 10px;text-align:center;color:#222;background:#fff';
-  const head = cols.map(([_, label]) => `<th style="${th}">${label}</th>`).join('');
-  const body = shoeRows(g).map((row) => {
-    const cells = cols.map(([key]) => `<td style="${td}">${row[key]}</td>`).join('');
-    return `<tr>${cells}</tr>`;
-  }).join('');
-  return `<h3 style="color:#222;margin:8px 0">${title}</h3>
-<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:420px;color:#222;background:#fff">
-<thead><tr>${head}</tr></thead>
-<tbody>${body}</tbody>
+  const head = cols.map(([, label]) => `<th>${label}</th>`).join('');
+  const body = rows.map((row) => {
+    const cells = cols.map(([key]) => `<td>${fmtHalf(row[key])}</td>`).join('');
+    return `    <tr>${cells}</tr>`;
+  }).join('\n');
+  return `<h3>${title}</h3>
+<table class="shoes-size-chart">
+  <thead><tr>${head}</tr></thead>
+  <tbody>
+${body}
+  </tbody>
 </table>`.trim();
 }
 
 /** Chart HTML when tags or category say WOMEN>SHOES / MEN>SHOES, else ''. */
-export function shoeChartForListing({ tags, category, market, locale, gender } = {}) {
+export function shoeChartForListing({ tags, category, market, locale, gender, sizeRange } = {}) {
   const list = Array.isArray(tags) ? tags : String(tags || '').split(/[>,]/);
   const blob = [...list, category, gender].filter(Boolean).join(' ').toUpperCase();
   const shoe = detectShoeListing(list) || blob.includes('SHOES') || blob.includes('FOOTWEAR');
   if (!shoe) return '';
   const men = /\bMEN\b/.test(blob) && !/\bWOMEN\b/.test(blob);
   const g = gender === 'men' || gender === 'women' ? gender : (men ? 'men' : 'women');
-  return shoeSizeChartHtml({ gender: g, market, locale });
+  return shoeSizeChartHtml({ gender: g, market, locale, sizeRange });
 }
 
-export const WOMEN_SHOE_SIZE_CHART_HTML = `<h3>Women's Size Chart</h3>
-<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:360px">
-<thead><tr style="background:#f4f4f4">
-<th style="border:1px solid #ddd;padding:6px 10px">EU</th>
-<th style="border:1px solid #ddd;padding:6px 10px">US</th>
-<th style="border:1px solid #ddd;padding:6px 10px">UK</th>
-</tr></thead>
-<tbody>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">35</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">4 – 4.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">2 – 2.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">36</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">5 – 5.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">3 – 3.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">37</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">6 – 6.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">4 – 4.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">38</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">7 – 7.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">5 – 5.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">39</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">8 – 8.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">6 – 6.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">40</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">9 – 9.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">7 – 7.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">41</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">10 – 10.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">8 – 8.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">42</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">11 – 11.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">9 – 9.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">43</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">12 – 12.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">10 – 10.5</td></tr>
-</tbody>
-</table>`.trim();
-
-export const MEN_SHOE_SIZE_CHART_HTML = `<h3>Men's Size Chart</h3>
-<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:360px">
-<thead><tr style="background:#f4f4f4">
-<th style="border:1px solid #ddd;padding:6px 10px">EU</th>
-<th style="border:1px solid #ddd;padding:6px 10px">US</th>
-<th style="border:1px solid #ddd;padding:6px 10px">UK</th>
-</tr></thead>
-<tbody>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">40</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">6 – 6.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">5 – 5.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">41</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">7 – 7.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">6 – 6.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">42</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">8 – 8.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">7 – 7.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">43</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">9 – 9.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">8 – 8.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">44</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">10 – 10.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">9 – 9.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">45</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">11 – 11.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">10 – 10.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">46</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">12 – 12.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">11 – 11.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">47</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">13 – 13.5</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">12 – 12.5</td></tr>
-<tr><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">48</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">14</td><td style="border:1px solid #ddd;padding:5px 10px;text-align:center">13</td></tr>
-</tbody>
-</table>`.trim();
+/** Backward-compat aliases — old code may import these. */
+export const WOMEN_SHOE_SIZE_CHART_HTML = shoeSizeChartHtml({ gender: 'women', market: 'US' });
+export const MEN_SHOE_SIZE_CHART_HTML = shoeSizeChartHtml({ gender: 'men', market: 'US' });

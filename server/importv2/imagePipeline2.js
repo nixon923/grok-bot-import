@@ -993,9 +993,12 @@ export async function runImagePipeline2(params) {
   ];
 
   return {
-    gallery: gallery.map((img, i) => ({
+    gallery: gallery.map((img, i) => {
+      const origUrl = img.url || afterCheap.find((a) => a.id === img.id)?.url || '';
+      return {
       id: img.id,
-      url: img.url || afterCheap.find((a) => a.id === img.id)?.url || '',
+      url: origUrl,
+      source_url: origUrl,
       file: files[i]?.path || null,
       filename: files[i]?.filename || null,
       pipeline_url: files[i]?.filename && jobId ? `/m/pipeline/${jobId}/${files[i].filename}` : null,
@@ -1013,7 +1016,8 @@ export async function runImagePipeline2(params) {
       frameContainsProduct: img.frameContainsProduct !== false,
       upscale: img.upscale ?? null,
       source: img.source || null,
-    })),
+    };
+    }),
     variantImages: Object.fromEntries(variantImages),
     hero: hero ? { id: hero.id, type: hero.type, view: hero.view, score: hero.hero_score } : null,
     sizeCharts: sizeCharts.map((s) => ({

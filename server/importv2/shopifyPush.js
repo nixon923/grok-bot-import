@@ -574,7 +574,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
         const weightG = Number(v.weightG || payload.weight_g || payload.weightG || 0);
-        const quantities = inventoryQuantityInput(opts.locationId, opts.stock);
+        // Per-variant stock: use supplier stock when known and under the default (300).
+        const storeDefault = defaultStockQuantity(opts.stock);
+        const supplierStock = v.stock != null && Number.isFinite(Number(v.stock)) ? Math.round(Number(v.stock)) : null;
+        const variantQty = supplierStock != null && supplierStock < storeDefault ? supplierStock : storeDefault;
+        const quantities = inventoryQuantityInput(opts.locationId, variantQty);
         const inventoryItem = {
           sku,
           tracked: true,
@@ -1240,37 +1244,43 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
   // ── Real push ──────────────────────────────────────────────────────────────
   db.prepare("UPDATE intake_jobs SET lane='pushing', updated_at=? WHERE id=?").run(stamp(), jobId);
 
-  try {
-    // Re-push updates the live draft. A missing product id falls through and creates a new draft.
-    const liveId = await liveShopifyProductId(db, job, storeRow, offerId, fetchImpl);
-    if (liveId) {
-      return await fixAndVerify(db, storeRow, {
-        jobId,
-        storeSlug: job.store_slug,
-        productId: liveId,
-        productHandle: '',
-        payload, copy, stage1, offerId,
-        uploadedMedia: [],
-        dataDir,
-      }, fetchImpl, stamp);
-    }
-    if (job.shopify_product_id) {
-      db.prepare("UPDATE intake_jobs SET shopify_product_id='', updated_at=? WHERE id=?").run(stamp(), jobId);
-    }
+  // Re-push detection: the route clears shopify_product_id and writes push_history.
+  // When push_history is non-empty, this is a re-push — always create a NEW product.
+  const pushHistory = JSON.parse(job.push_history_json || '[]');
+  const isRepush = Array.isArray(pushHistory) && pushHistory.length > 0;
 
-    // Idempotency: check if product already exists on this store
-    const existing = await findExistingProduct(db, storeRow, offerId, fetchImpl);
-    if (existing) {
-      // Don't blindly mark done — fix and verify (never mark done before verify finishes)
-      return await fixAndVerify(db, storeRow, {
-        jobId,
-        storeSlug: job.store_slug,
-        productId: existing.id,
-        productHandle: existing.handle,
-        payload, copy, stage1, offerId,
-        uploadedMedia: [],
-        dataDir,
-      }, fetchImpl, stamp);
+  try {
+    if (!isRepush) {
+      // First push: check for existing product (idempotency).
+      const liveId = await liveShopifyProductId(db, job, storeRow, offerId, fetchImpl);
+      if (liveId) {
+        return await fixAndVerify(db, storeRow, {
+          jobId,
+          storeSlug: job.store_slug,
+          productId: liveId,
+          productHandle: '',
+          payload, copy, stage1, offerId,
+          uploadedMedia: [],
+          dataDir,
+        }, fetchImpl, stamp);
+      }
+      if (job.shopify_product_id) {
+        db.prepare("UPDATE intake_jobs SET shopify_product_id='', updated_at=? WHERE id=?").run(stamp(), jobId);
+      }
+
+      // Idempotency: check if product already exists on this store
+      const existing = await findExistingProduct(db, storeRow, offerId, fetchImpl);
+      if (existing) {
+        return await fixAndVerify(db, storeRow, {
+          jobId,
+          storeSlug: job.store_slug,
+          productId: existing.id,
+          productHandle: existing.handle,
+          payload, copy, stage1, offerId,
+          uploadedMedia: [],
+          dataDir,
+        }, fetchImpl, stamp);
+      }
     }
 
     // Build input (no category)

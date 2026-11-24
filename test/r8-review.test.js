@@ -84,10 +84,10 @@ describe('shoe size chart column order', () => {
   it('puts US first for a US shop and UK first for Adler Bay', () => {
     const us = shoeSizeChartHtml({ gender: 'women', market: 'US' });
     const uk = shoeSizeChartHtml({ gender: 'women', market: 'UK', locale: 'en-GB' });
-    assert.deepEqual(headers(us), ['Size (US)', 'EU', 'Size (UK)']);
-    assert.deepEqual(headers(uk), ['Size (UK)', 'EU', 'Size (US)']);
-    assert.deepEqual(firstRow(us), ['4', '35', '2']);
-    assert.deepEqual(firstRow(uk), ['2', '35', '4']);
+    assert.deepEqual(headers(us), ['US', 'UK', 'EU']);
+    assert.deepEqual(headers(uk), ['UK', 'US', 'EU']);
+    assert.deepEqual(firstRow(us), ['4', '2', '35']);
+    assert.deepEqual(firstRow(uk), ['2', '4', '35']);
     assert.ok(us.includes('>4.5<'), 'half sizes are their own rows');
     assert.ok(us.includes("Women's Size Chart"));
   });
@@ -95,11 +95,11 @@ describe('shoe size chart column order', () => {
   it('uses the men chart for MEN>SHOES and the women chart for WOMEN>SHOES', () => {
     const men = shoeChartForListing({ category: 'MEN>SHOES', market: 'US' });
     const women = shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market: 'UK' });
-    assert.ok(men.includes("<h3 style=\"color:#222;margin:8px 0\">Men's Size Chart</h3>"));
-    assert.deepEqual(firstRow(men), ['5', '39', '4']);
+    assert.ok(men.includes("<h3>Men's Size Chart</h3>"));
+    assert.deepEqual(firstRow(men), ['5', '4', '39']);
     assert.ok(women.includes("Women's Size Chart"));
     assert.ok(!women.includes('<details'));
-    assert.deepEqual(headers(women), ['Size (UK)', 'EU', 'Size (US)']);
+    assert.deepEqual(headers(women), ['UK', 'US', 'EU']);
     assert.equal(shoeChartForListing({ tags: ['WOMEN', 'CLOTHING'], market: 'US' }), '');
   });
 
@@ -125,9 +125,9 @@ describe('shoe size chart column order', () => {
     );
     assert.equal(us.input.status, 'DRAFT');
     assert.ok(us.input.descriptionHtml.includes('<p>Leather heel.</p>'));
-    assert.deepEqual(headers(us.input.descriptionHtml), ['Size (US)', 'EU', 'Size (UK)']);
+    assert.deepEqual(headers(us.input.descriptionHtml), ['US', 'UK', 'EU']);
     assert.ok(us.input.descriptionHtml.includes("Women's Size Chart"));
-    assert.deepEqual(headers(uk.input.descriptionHtml), ['Size (UK)', 'EU', 'Size (US)']);
+    assert.deepEqual(headers(uk.input.descriptionHtml), ['UK', 'US', 'EU']);
     assert.ok(uk.input.descriptionHtml.includes("Men's Size Chart"));
     assert.equal(uk.input.vendor, 'Adler Bay');
   });

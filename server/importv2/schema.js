@@ -207,6 +207,9 @@ export function ensureImportV2Schema(db) {
   // --- Additive columns on intake_jobs (collections tracking) ---
   ensureColumn(db, 'intake_jobs', 'collections_added_json', "TEXT NOT NULL DEFAULT '[]'");
 
+  // --- Push history: list of previous Shopify product IDs on re-push ---
+  ensureColumn(db, 'intake_jobs', 'push_history_json', "TEXT NOT NULL DEFAULT '[]'");
+
   // --- BOTTOM → BOTTOMS migration (real tables; merges when both exist) ---
   migrateBottomPaths(db);
 

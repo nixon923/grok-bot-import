@@ -38,8 +38,10 @@ export function currentImageUrl(url, payload = {}) {
     ...(payload.generated_images || []),
     ...(payload.image_pipeline?.supplier_tray || []),
   ];
-  const hit = images.find((img) => [img?.url, img?.source_url, img?.pipeline_url, img?.filename]
-    .some((item) => sourceKey(item) === key));
+  const hit = images.find((img) =>
+    (img?.id && img.id === url) ||
+    [img?.url, img?.source_url, img?.pipeline_url, img?.filename]
+      .some((item) => sourceKey(item) === key));
   if (!hit) return url || '';
   return hit.pipeline_url || hit.url || url || '';
 }

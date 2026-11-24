@@ -821,9 +821,10 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import">Delete</button>
           {job.lane === 'pushing' ? (
             <button type="button" className="ui-btn solid iv2-panel-approve" disabled>Pushing…</button>
-          ) : job.lane === 'done' && job.shopify_product_id ? (
+          ) : job.lane === 'done' && job.shopify_product_id ? (<>
             <a className="ui-btn iv2-panel-approve" href={shopAdminUrl(store, job.shopify_product_id)} target="_blank" rel="noreferrer">Open in Shopify</a>
-          ) : onApprove ? (
+            {onApprove ? <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Create a new Shopify draft">Re-push</button> : null}
+          </>) : onApprove ? (
             <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy || job.lane === 'pushing'} onClick={onApprove} title="Approve → Shopify draft">
               {job.shopify_product_id ? 'Re-push' : 'Approve'}
             </button>
@@ -2438,6 +2439,16 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
 
       {cropMode ? (
         <div className="iv2-bulk-bar iv2-crop-mode-bar">
+          <button
+            type="button"
+            className="iv2-shape-pill"
+            onClick={() => {
+              const allIds = [...panelImages, ...supplierTray].map((img) => mediaKey(img)).filter(Boolean);
+              setPicked((prev) => prev.size >= allIds.length ? new Set() : new Set(allIds));
+            }}
+          >
+            {picked.size >= [...panelImages, ...supplierTray].filter((img) => mediaKey(img)).length ? 'Deselect all' : 'Select all'}
+          </button>
           {SHAPES.map((s) => (
             <button
               key={s}
@@ -2482,8 +2493,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
           disabled={busy}
           onClick={() => {
             setCropMode((on) => {
-              if (on) setPicked(new Set());
-              else setShowTray(true);
+              if (on) { setPicked(new Set()); setBulkShape(''); }
+              else { setShowTray(true); if (!bulkShape) setBulkShape('4:5'); }
               return !on;
             });
           }}

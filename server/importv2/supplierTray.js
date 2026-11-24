@@ -36,9 +36,11 @@ export function isAmateurSupplierShot(img, opts = {}) {
 }
 
 export function trayRow(img, reason, extra = {}) {
+  const url = img.url || extra.url || '';
   return {
     id: img.id,
-    url: img.url || extra.url || '',
+    url,
+    source_url: img.source_url || url,
     reason,
     type: img.type || null,
     view: img.view || null,
