@@ -232,6 +232,7 @@ function migrate(db) {
       label TEXT NOT NULL,
       system_prompt TEXT NOT NULL,
       user_prompt TEXT NOT NULL,
+      user_edited INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -334,6 +335,7 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'shopify_token_expires_at', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_scopes', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'feed_domain', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'copy_prompts', 'user_edited', 'INTEGER NOT NULL DEFAULT 0');
   void addedCogs;
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
@@ -515,12 +517,17 @@ function retireLegacyCopyPrompts(db) {
   }
 }
 
-/** Upgrade DB copy_prompts.seo when still the pre-S12 code default; leave customized prompts. */
+/** Upgrade DB copy_prompts.seo when still the pre-S12 code default; leave customized/user-edited prompts. */
 function migrateSeoCopyPromptS12(db) {
   if (getSetting(db, 'migration_seo_prompt_s12') === 'done') return;
-  const row = get(db, 'SELECT system_prompt, user_prompt FROM copy_prompts WHERE id = ?', 'seo');
+  const row = get(db, 'SELECT system_prompt, user_prompt, user_edited FROM copy_prompts WHERE id = ?', 'seo');
   const stamp = now();
   if (!row) {
+    setSetting(db, 'migration_seo_prompt_s12', 'done');
+    return;
+  }
+  if (row.user_edited) {
+    console.log('[db] copy_prompts seo left unchanged (user_edited flag set)');
     setSetting(db, 'migration_seo_prompt_s12', 'done');
     return;
   }
@@ -531,7 +538,7 @@ function migrateSeoCopyPromptS12(db) {
   if (legacyOk) {
     run(
       db,
-      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ? AND user_edited = 0',
       SEO_TITLE_SIMPLE_SYSTEM_PROMPT,
       SEO_TITLE_SIMPLE_USER_PROMPT,
       stamp,
@@ -544,12 +551,17 @@ function migrateSeoCopyPromptS12(db) {
   setSetting(db, 'migration_seo_prompt_s12', 'done');
 }
 
-/** Upgrade copy_prompts.listing when still the pre-S14 code default; leave customized prompts. */
+/** Upgrade copy_prompts.listing when still the pre-S14 code default; leave customized/user-edited prompts. */
 function migrateListingCopyPromptS14(db) {
   if (getSetting(db, 'migration_listing_prompt_s14') === 'done') return;
-  const row = get(db, 'SELECT system_prompt, user_prompt FROM copy_prompts WHERE id = ?', 'listing');
+  const row = get(db, 'SELECT system_prompt, user_prompt, user_edited FROM copy_prompts WHERE id = ?', 'listing');
   const stamp = now();
   if (!row) {
+    setSetting(db, 'migration_listing_prompt_s14', 'done');
+    return;
+  }
+  if (row.user_edited) {
+    console.log('[db] copy_prompts listing left unchanged (user_edited flag set)');
     setSetting(db, 'migration_listing_prompt_s14', 'done');
     return;
   }
@@ -560,7 +572,7 @@ function migrateListingCopyPromptS14(db) {
   if (legacyOk) {
     run(
       db,
-      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ? AND user_edited = 0',
       LISTING_ALL_IN_ONE_SYSTEM_PROMPT,
       LISTING_ALL_IN_ONE_USER_PROMPT,
       stamp,
@@ -1002,12 +1014,13 @@ export function readCopyPrompts(db) {
   const pack = (id) => {
     const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
     const saved = byId[id];
-    if (!saved) return { ...fallback, updated_at: null };
+    if (!saved) return { ...fallback, user_edited: false, updated_at: null };
     return {
       id: saved.id,
       label: saved.label || fallback.label,
       system_prompt: saved.system_prompt,
       user_prompt: saved.user_prompt,
+      user_edited: Boolean(saved.user_edited),
       updated_at: saved.updated_at,
     };
   };
@@ -1026,12 +1039,13 @@ export function updateCopyPrompts(db, patch) {
     if (system.length > 200000 || user.length > 200000) throw new Error(`${fallback.label} prompt is too long.`);
     run(
       db,
-      `INSERT INTO copy_prompts (id, label, system_prompt, user_prompt, updated_at)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO copy_prompts (id, label, system_prompt, user_prompt, user_edited, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?)
        ON CONFLICT(id) DO UPDATE SET
          label = excluded.label,
          system_prompt = excluded.system_prompt,
          user_prompt = excluded.user_prompt,
+         user_edited = 1,
          updated_at = excluded.updated_at`,
       id,
       String(next.label || fallback.label).slice(0, 40),
@@ -1046,7 +1060,24 @@ export function updateCopyPrompts(db, patch) {
 export function restoreCopyPrompt(db, id) {
   const fallback = COPY_PROMPT_DEFAULTS.find((row) => row.id === id);
   if (!fallback) throw new Error('Unknown copy prompt.');
-  return updateCopyPrompts(db, { [id]: fallback });
+  const stamp = now();
+  run(
+    db,
+    `INSERT INTO copy_prompts (id, label, system_prompt, user_prompt, user_edited, updated_at)
+     VALUES (?, ?, ?, ?, 0, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       label = excluded.label,
+       system_prompt = excluded.system_prompt,
+       user_prompt = excluded.user_prompt,
+       user_edited = 0,
+       updated_at = excluded.updated_at`,
+    id,
+    fallback.label,
+    fallback.system_prompt,
+    fallback.user_prompt,
+    stamp,
+  );
+  return readCopyPrompts(db);
 }
 
 function hydratePrompt(row) {

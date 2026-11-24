@@ -15,6 +15,22 @@ import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
 import { generateBrandName } from './brandName.js';
 import { translateKeywords, CN_COLOUR } from './locale.js';
 
+/**
+ * S15: Merge plugin keywords with existing keyword phrase (supplemental).
+ * Plugin keywords are added to the base, not replacing it.
+ */
+function mergeKeywords(basePhrase, pluginKeywords) {
+  const parts = [];
+  if (basePhrase) parts.push(String(basePhrase).trim());
+  for (const kw of pluginKeywords || []) {
+    const trimmed = String(kw).trim();
+    if (trimmed && !parts.some((p) => p.toLowerCase().includes(trimmed.toLowerCase()))) {
+      parts.push(trimmed);
+    }
+  }
+  return parts.join(', ');
+}
+
 /** Storefront description angles (S14 single-description listing). */
 export const DESCRIPTION_ANGLES = ['Witty', 'Luxury', 'Persuasive', 'Emotional', 'Craftsmanship', 'Fashion', 'Comfort'];
 
@@ -495,7 +511,7 @@ export function buildV2ListingPrompt({
     MAX_TITLE_CHARS: String(bounds.max),
     PRODUCT_TITLE: product?.keyword_phrase || product?.keyword_title || '',
     RAW_TITLE: payload?.title || '',
-    TITLE_KEYWORDS: (payload?.titleKeywords || []).join(', '),
+    TITLE_KEYWORDS: mergeKeywords(product?.keyword_phrase, payload?.titleKeywords),
     CATEGORY: productType || product?.category || '',
     TAGS: (payload?.tags || []).join(', '),
     MATERIAL: payload?.materialAttrs || '',
@@ -683,9 +699,14 @@ export async function runSeoTitle({
   const lang = storeRules?.language || store?.language || 'en';
   const market = store?.market || 'US';
 
-  // Build title keywords from plugin + CN keyword map
-  const rawKeywords = payload?.titleKeywords || [];
-  const enKeywords = translateKeywords(rawKeywords);
+  // S15: merge plugin keywords with stage1 keyword phrase (supplemental, not replacement)
+  const rawPluginKeywords = payload?.titleKeywords || [];
+  const enKeywords = translateKeywords(rawPluginKeywords);
+  // Add stage1 keyword phrase tokens as base keywords (plugin supplements these)
+  const basePhrase = stage1?.keyword_phrase || '';
+  if (basePhrase && !enKeywords.some((k) => basePhrase.toLowerCase().includes(k.toLowerCase()))) {
+    enKeywords.unshift(basePhrase);
+  }
 
   // Add "Winter" if any variant colour contains 加绒 or fleece
   const variants = stage1?.variants || [];

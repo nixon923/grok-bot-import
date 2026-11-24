@@ -701,7 +701,11 @@
         setPillState(wrap, pill, 'loading');
         importDock?.setLoadingLabel('Finishing…');
         if (bgExtract.url === currentUrl && bgExtract.status === 'loading' && bgExtract.promise) {
-          await bgExtract.promise;
+          // S15: add 30s timeout so the plugin doesn't hang on "Finishing…" forever
+          await Promise.race([
+            bgExtract.promise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Extract timed out')), 30000)),
+          ]).catch(() => { /* use whatever data is available */ });
           productData = bgExtract.productData;
         } else {
           await startBackgroundExtract(wrap, pill, importSettings, { force: true });

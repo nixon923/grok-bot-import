@@ -991,6 +991,23 @@
         const idx = [...chips.children].indexOf(chip);
         applyEuRange(state.shoeEuDragFrom, idx);
       });
+      chips.addEventListener('touchstart', (e) => {
+        const chip = e.target.closest('.agent-import-variant-chip');
+        if (!chip) return;
+        e.preventDefault();
+        state.shoeEuDragFrom = [...chips.children].indexOf(chip);
+      }, { passive: false });
+      chips.addEventListener('touchmove', (e) => {
+        if (state.shoeEuDragFrom == null) return;
+        e.preventDefault();
+        const touch = e.touches[0];
+        const el = document.elementFromPoint(touch.clientX, touch.clientY);
+        const chip = el && el.closest('.agent-import-variant-chip');
+        if (!chip || !chips.contains(chip)) return;
+        const idx = [...chips.children].indexOf(chip);
+        applyEuRange(state.shoeEuDragFrom, idx);
+      }, { passive: false });
+      chips.addEventListener('touchend', () => { state.shoeEuDragFrom = null; });
 
       for (let eu = minEu; eu <= maxEu; eu++) {
         const chip = document.createElement('button');

@@ -327,6 +327,9 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const hasWomen = tags.some((t) => /^WOMEN$/i.test(t));
     const hasMen = tags.some((t) => /^MEN$/i.test(t));
     const shoeGender = hasMen && !hasWomen ? 'men' : hasWomen ? 'women' : null;
+    // S15: shoe size option label — "Size (US)" or "Size (UK)" per market
+    const isUkMarket = market === 'UK';
+    sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
     if (!shoeGender) {
       // Cannot expand without knowing gender — will be surfaced as a doubt upstream
       // Still append the women chart as a fallback
@@ -430,6 +433,13 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
       value: gmcDescription,
       type: 'multi_line_text_field',
     });
+  }
+  // S15: store original EU shoe sizes in metafield for reference
+  if (shoeListing) {
+    const euSizes = [...new Set(variants.map((v) => v._eu).filter((e) => e != null))].sort((a, b) => a - b);
+    if (euSizes.length) {
+      metafields.push({ namespace: 'moar', key: 'shoe_eu_sizes', value: euSizes.join(','), type: 'single_line_text_field' });
+    }
   }
 
   const descriptionHtml = (copy.description_html || '') + (extraChartHtml ? `\n${extraChartHtml}` : '');

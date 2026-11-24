@@ -247,8 +247,16 @@ export function ImportsPage() {
     const price = copy.price || payload.price || '';
     const compareAt = copy.compare_at || '';
     const panelImages = buildPanelImages(payload, job.id);
-    const image = panelImages[0]?.url || payload.image_url || job.image_url || '';
-    return { title, price, compareAt, image, panelImages, copy, payload };
+    const supplierThumb =
+      panelImages[0]?.url ||
+      payload.image_url ||
+      job.image_url ||
+      (Array.isArray(payload.images) ? (typeof payload.images[0] === 'string' ? payload.images[0] : payload.images[0]?.url) : '') ||
+      payload.hero_image_url ||
+      payload.mainImage ||
+      (Array.isArray(payload.mainImages) ? payload.mainImages[0] : '') ||
+      '';
+    return { title, price, compareAt, image: supplierThumb, panelImages, copy, payload };
   }
 
   async function deleteJobs(ids) {
@@ -401,16 +409,19 @@ function AgentSteps({ job, compact }) {
   if (state.current === 'ready' && compact) {
     return <span className="iv2-step-done-label">{job.store_slug}</span>;
   }
-  const currentIdx = state.idx ?? -1;
+  const currentIdx = state.idx ?? 0;
   const isFailed = state.failed;
 
   if (compact) {
     const activeStep = AGENT_STEPS[currentIdx] || AGENT_STEPS[0];
+    const pct = isFailed ? 100 : Math.round((currentIdx / (AGENT_STEPS.length - 1)) * 100);
     return (
-      <span className={`iv2-step-compact ${isFailed ? 'failed' : ''}`}>
-        {isFailed ? <span className="iv2-step-icon retry" /> : <span className="iv2-step-icon spin" />}
-        {isFailed ? 'Failed' : activeStep.label}
-      </span>
+      <>
+        <div className="iv2-card-progress">
+          <div className={`iv2-card-progress-bar ${isFailed ? 'failed' : ''}`} style={{ width: `${pct}%` }} />
+        </div>
+        <p className="iv2-card-step">{isFailed ? 'Failed' : activeStep.label}</p>
+      </>
     );
   }
 
@@ -792,6 +803,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             setDraftPrice={setDraftPrice}
             persistFields={persistFields}
             showCostInput={!!(job.source === 'spy' || copy.needs_cost || payload.needs_cost) || econ.costCny > 0}
+            store={store}
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
@@ -917,7 +929,7 @@ function beroasBand(b) {
   return 'red';
 }
 
-function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, showCostInput }) {
+function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, showCostInput, store }) {
   const bd = econ.breakdown;
   const [infoOpen, setInfoOpen] = useState(false);
 
@@ -937,6 +949,13 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
   const cb = cogsBand(econ.cogsPct);
   const mb = cb;
   const bb = beroasBand(econ.beroas);
+  const isUK = store?.market === 'UK';
+  const currencySym = isUK ? '£' : '$';
+  const FX_DEFAULT = 6.858;
+  const cnyPerStoreCurrency = store?.cny_per_currency || FX_DEFAULT;
+  const landedDisplay = econ.landedUsd != null
+    ? (econ.landedUsd * (FX_DEFAULT / cnyPerStoreCurrency)).toFixed(2)
+    : null;
 
   return (
     <div className="iv2-calc iv2-calc-grid">
@@ -974,23 +993,25 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
         <span className="iv2-calc-k">Margin</span>
         <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
       </div>
-      {showCostInput ? (
-        <div className="iv2-calc-cell">
-          <span className="iv2-calc-k">Cost (¥)</span>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Landed Cost</span>
+        {landedDisplay != null
+          ? <span className="iv2-calc-v">{currencySym}{landedDisplay}</span>
+          : <span className="iv2-calc-v" style={{ opacity: 0.4 }}>—</span>}
+        {showCostInput ? (
           <input
             type="text"
             inputMode="decimal"
             className="iv2-calc-input"
-            placeholder="0.00"
+            placeholder="¥ cost"
             value={draftCostCny}
             onChange={(e) => setDraftCostCny(e.target.value)}
             onBlur={commitCost}
             onKeyDown={(e) => e.key === 'Enter' && commitCost()}
+            style={{ marginTop: 4 }}
           />
-        </div>
-      ) : (
-        <div className="iv2-calc-cell" />
-      )}
+        ) : null}
+      </div>
       <div className="iv2-calc-cell iv2-calc-cell-beroas">
         <span className="iv2-calc-k">BEROAS</span>
         <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
@@ -1676,31 +1697,33 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   const label = shapeLabel ? `${shapeLabel} locked` : 'Ratio locked';
 
   return createPortal(
-    <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop">
-      <div className="iv2-crop-toolbar">
-        <span className="iv2-crop-shape-label">{label}</span>
-        <span style={{ flex: 1 }} />
-        <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
-        <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save crop</button>
-      </div>
-      <div className="iv2-crop-canvas">
-        <div ref={stageRef} className="iv2-crop-stage">
-          <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
-          {box ? (
-            <div
-              className="iv2-crop-box"
-              style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
-              onPointerDown={(e) => onPointerDown(e, 'move')}
-            >
-              {HANDLES.map((h) => (
-                <div
-                  key={h}
-                  className={`iv2-crop-handle iv2-crop-handle-${h}`}
-                  onPointerDown={(e) => onPointerDown(e, h)}
-                />
-              ))}
-            </div>
-          ) : null}
+    <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop" onClick={onCancel}>
+      <div className="iv2-crop-inner" onClick={(e) => e.stopPropagation()}>
+        <div className="iv2-crop-toolbar">
+          <span className="iv2-crop-shape-label">{label}</span>
+          <span style={{ flex: 1 }} />
+          <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
+          <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save crop</button>
+        </div>
+        <div className="iv2-crop-canvas">
+          <div ref={stageRef} className="iv2-crop-stage">
+            <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
+            {box ? (
+              <div
+                className="iv2-crop-box"
+                style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
+                onPointerDown={(e) => onPointerDown(e, 'move')}
+              >
+                {HANDLES.map((h) => (
+                  <div
+                    key={h}
+                    className={`iv2-crop-handle iv2-crop-handle-${h}`}
+                    onPointerDown={(e) => onPointerDown(e, h)}
+                  />
+                ))}
+              </div>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>,
