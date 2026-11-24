@@ -16,10 +16,12 @@ export const SHOE_SIZE_CHART_WOMEN = {
   41: [10, 10.5],
   42: [11, 11.5],
   43: [12, 12.5],
+  44: [13, 13.5],
 };
 
 // Men: EU → [US_low, US_high] (EU 48 has only one size)
 export const SHOE_SIZE_CHART_MEN = {
+  39: [5, 5.5],
   40: [6, 6.5],
   41: [7, 7.5],
   42: [8, 8.5],
@@ -42,9 +44,76 @@ const SHOE_TAGS = new Set([
 export function detectShoeListing(tags) {
   if (!Array.isArray(tags)) return false;
   for (const t of tags) {
-    if (SHOE_TAGS.has(String(t).toUpperCase())) return true;
+    const parts = String(t).toUpperCase().split(/[^A-Z0-9\u4e00-\u9fff]+/).filter(Boolean);
+    for (const part of (parts.length ? parts : [String(t).toUpperCase()])) {
+      if (SHOE_TAGS.has(part)) return true;
+    }
   }
   return false;
+}
+
+/**
+ * Rewrite EU/CN shoe sizes on the stored options and combinations for this shop.
+ * US shops get Size (US) half sizes; UK shops get Size (UK). Safe to call twice.
+ */
+export function applyMarketShoeSizes(payload, store = {}) {
+  if (!payload || payload._shoe_market) return { applied: false };
+  const tags = payload.tags || payload.stage1?.tags || [];
+  const category = [payload.category, payload.category_path, payload.stage1?.category].filter(Boolean).join(' ');
+  if (!detectShoeListing(tags) && !/SHOES|FOOTWEAR/i.test(category)) return { applied: false };
+  const opts = payload.shopifyOptions || [];
+  const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  if (sizeIdx < 0 || !Array.isArray(payload.variantCombinations) || !payload.variantCombinations.length) {
+    return { applied: false };
+  }
+  const market = String(store.market || '').toUpperCase() === 'UK' ? 'UK' : 'US';
+  const blob = [...tags, category].join(' ').toUpperCase();
+  const gender = /\bMEN\b/.test(blob) && !/\bWOMEN\b/.test(blob) ? 'men' : 'women';
+  const chart = gender === 'men' ? SHOE_SIZE_CHART_MEN : SHOE_SIZE_CHART_WOMEN;
+  const expanded = [];
+  const seen = new Set();
+  let any = false;
+  for (const combo of payload.variantCombinations) {
+    const parts = [...(combo.optionValues || [])];
+    const eu = parseCnSize(parts[sizeIdx]);
+    const pair = eu != null ? chart[Math.round(eu)] : null;
+    if (!pair) {
+      const key = parts.join('\0');
+      if (!seen.has(key)) { seen.add(key); expanded.push(combo); }
+      continue;
+    }
+    any = true;
+    for (const us of pair) {
+      const label = market === 'UK' ? fmtSize(gender === 'men' ? us - 1 : us - 2) : fmtSize(us);
+      const nextParts = parts.slice();
+      nextParts[sizeIdx] = label;
+      const key = nextParts.join('\0');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      expanded.push({
+        ...combo,
+        optionValues: nextParts,
+        label: nextParts.filter(Boolean).join(' / '),
+        skuId: combo.skuId ? `${combo.skuId}-${market}${label}` : `${market}${label}`,
+      });
+    }
+  }
+  if (!any) return { applied: false };
+  const sizeValues = [];
+  const seenSize = new Set();
+  for (const combo of expanded) {
+    const size = String((combo.optionValues || [])[sizeIdx] || '');
+    if (!size || seenSize.has(size)) continue;
+    seenSize.add(size);
+    sizeValues.push({ name: size, value: size });
+  }
+  sizeValues.sort((a, b) => parseFloat(a.value) - parseFloat(b.value));
+  opts[sizeIdx] = { ...opts[sizeIdx], name: market === 'UK' ? 'Size (UK)' : 'Size (US)', values: sizeValues };
+  payload.shopifyOptions = opts;
+  payload.variantCombinations = expanded;
+  payload._shoe_market = market;
+  payload._shoe_gender = gender;
+  return { applied: true, market, gender, count: expanded.length };
 }
 
 /**

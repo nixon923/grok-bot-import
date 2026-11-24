@@ -166,11 +166,11 @@ describe('s9 A3 amateur / raw photo filter', () => {
     ), true);
   });
 
-  it('trays weak product_clean quality and incomplete frames', () => {
+  it('keeps a decent product_clean and trays incomplete frames', () => {
     assert.equal(isAmateurSupplierShot(
       { type: 'product_clean', colour: 'Brown', full_product_visible: true, quality: 3 },
       colours,
-    ), true);
+    ), false);
     assert.equal(isAmateurSupplierShot(
       { type: 'product_clean', colour: 'Black', full_product_visible: false, quality: 5 },
       colours,

@@ -206,8 +206,8 @@ export async function cheapFilter(img, sharpFn) {
   const h = meta.height || 0;
   const shortEdge = Math.min(w, h);
 
-  // §1.1: Only hard reject is too_small (short side < 500 px)
-  if (shortEdge < 500) {
+  // Tiny images only. Aspect ratio is cropped to the store shape, never a reason to drop.
+  if (shortEdge > 0 && shortEdge < 200) {
     return { reason: 'too_small', stats: { width: w, height: h, shortEdge } };
   }
 

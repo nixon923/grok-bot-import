@@ -1,4 +1,5 @@
-import { detectShoeListing, shoeSizeRangeSummary } from './shoeSizes.js';
+import { detectShoeListing, shoeSizeRangeSummary, applyMarketShoeSizes } from './shoeSizes.js';
+import { englishizeListing } from './listingText.js';
 import { upsertImportRegistry } from './importRegistry.js';
 import { dataDirectory } from '../media.js';
 import { loadCopyPromptsForV2 } from '../db.js';
@@ -187,6 +188,19 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'pl
   };
 }
 
+const groupMediaInflight = new Map();
+
+/** One supplier scan / crop / image generation per import group. Copy stays per store. */
+export function oncePerGroup(groupId, run) {
+  if (!groupId) return Promise.resolve().then(run);
+  if (!groupMediaInflight.has(groupId)) {
+    const pending = Promise.resolve().then(run);
+    pending.catch(() => { groupMediaInflight.delete(groupId); });
+    groupMediaInflight.set(groupId, pending);
+  }
+  return groupMediaInflight.get(groupId);
+}
+
 export function createImportGroup(db, params) {
   const {
     url = '',
@@ -352,6 +366,8 @@ export async function processV2Job(db, jobId, options = {}) {
 
   const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
   const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
+  englishizeListing(payload);
+  applyMarketShoeSizes(payload, store || {});
 
   const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
 
@@ -659,6 +675,7 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Image pipeline (§1-11): collect, filter, vision, crop, colour-map, order
   // S15: reuse shared images from group if another job already processed them
+  const sharedMedia = await oncePerGroup(options.imageResult ? '' : job.group_id, async () => {
   let imageResult = options.imageResult || null;
   if (!imageResult && group) {
     try {
@@ -732,9 +749,6 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
-  // Image flags (from pipeline or pre-computed)
-  const pipelineImageFlags = imageResult?.flags || [];
-
   // Kie image generation (only when explicitly enabled in settings)
   let kieImages = null;
   if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate)) {
@@ -751,6 +765,12 @@ export async function processV2Job(db, jobId, options = {}) {
       kieImages = { urls: [], errors: [err.message] };
     }
   }
+  return { imageResult, kieImages };
+  });
+  const imageResult = sharedMedia.imageResult;
+  const kieImages = sharedMedia.kieImages;
+  if (imageResult) payload.image_pipeline = imageResult;
+  const pipelineImageFlags = imageResult?.flags || [];
 
   const spyRetailOnly = (job.source === 'spy' || payload.source === 'spy') && copyResult?.needs_cost && copyResult?.provisional;
   applyPipelineEconomics(db, store, payload, copyResult, {

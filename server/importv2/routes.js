@@ -240,7 +240,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
       // Get the store row for Shopify push
       const storeRow = getStore(db, job.store_slug);
-      if (!storeRow) continue;
+      if (!storeRow) {
+        db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=?").run('Store not found', stamp, id);
+        continue;
+      }
 
       // Set to 'pushing' immediately so UI can show progress
       db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, id);
@@ -595,7 +598,18 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const idx = gallery.findIndex((g) => g.id === imageId);
         if (idx >= 0) {
           const removed = gallery.splice(idx, 1)[0];
-          dropped.push({ id: removed.id, url: '', reason: 'manual_drop' });
+          dropped.push({ id: removed.id, url: removed.url || '', reason: 'manual_drop' });
+          if (!Array.isArray(pipeline.supplier_tray)) pipeline.supplier_tray = [];
+          if (!pipeline.supplier_tray.some((t) => t.id === removed.id)) {
+            pipeline.supplier_tray.push({
+              id: removed.id,
+              url: removed.source_url || removed.url || removed.pipeline_url || '',
+              type: removed.type || 'product',
+              file: removed.file || '',
+              filename: removed.filename || '',
+              reason: 'removed_from_gallery',
+            });
+          }
           learn('photo_drop_reason', removed.type || 'unknown', 'drop');
         }
       } else if (action === 'hero' && imageId) {

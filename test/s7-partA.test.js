@@ -127,7 +127,7 @@ describe('s7 part A', () => {
         quality: 5,
       }));
       const { gallery, uncapped } = orderAndCap(imgs, new Map(), ['Black']);
-      assert.equal(gallery.length, 10);
+      assert.equal(gallery.length, 12);
       assert.ok(uncapped.length >= 1);
     });
 

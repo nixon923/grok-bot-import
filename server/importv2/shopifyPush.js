@@ -47,10 +47,17 @@ export function resetStoreQueues() {
 export function enqueueShopifyPush(db, jobId, storeRow, options = {}) {
   const slug = storeRow?.slug || 'default';
   const existing = _storeQueues.get(slug) ?? Promise.resolve();
-  const next = existing.then(
-    () => pushV2Job(db, jobId, storeRow, options),
-    () => pushV2Job(db, jobId, storeRow, options),
-  );
+  const run = () => pushV2Job(db, jobId, storeRow, options).catch((err) => {
+    const reason = safeErr(err?.message) || 'push_failed';
+    try {
+      const row = db.prepare('SELECT shopify_product_id, lane FROM intake_jobs WHERE id=?').get(jobId);
+      if (row && !row.shopify_product_id) {
+        db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=?").run(reason, new Date().toISOString(), jobId);
+      }
+    } catch { /* the push itself already records failures */ }
+    throw err;
+  });
+  const next = existing.then(run, run);
   _storeQueues.set(slug, next.catch(() => {}));
   return next;
 }
@@ -482,13 +489,19 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const file = opts.withFiles && v.imageUrl && isRealUrl(v.imageUrl)
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
+        const weightG = Number(v.weightG || payload.weight_g || payload.weightG || 0);
         const inventoryItem = {
           sku,
+          tracked: true,
           ...(vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : {}),
+          ...(weightG > 0 ? { measurement: { weight: { value: weightG, unit: 'GRAMS' } } } : {}),
         };
+        const compareAt = Number(copy.compare_at || copy.compareAt || 0);
         return {
           price: price || basePrice,
           sku,
+          inventoryPolicy: 'DENY',
+          ...(compareAt > Number(price || basePrice) ? { compareAtPrice: compareAt.toFixed(2) } : {}),
           ...(optionValues.length ? { optionValues } : {}),
           ...(file ? { file } : {}),
           inventoryItem,
@@ -529,7 +542,14 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     status: 'DRAFT',
     // Vendor = the store's own name (the invented brand stays in the title).
     vendor: store?.name || copy.brand_name || '',
-    seo: { title: copy.seo_title || copy.title || '' },
+    seo: {
+      title: copy.seo_title || copy.title || '',
+      ...(copy.seo_description || copy.gmc_description ? { description: String(copy.seo_description || copy.gmc_description).slice(0, 320) } : {}),
+    },
+    ...((() => {
+      const type = String(copy.product_type || '').trim();
+      return type && !type.includes('>') ? { productType: type.slice(0, 255) } : {};
+    })()),
     metafields,
     ...(productOptions.length ? { productOptions } : {}),
     variants: variantInputs,
@@ -623,6 +643,10 @@ const METAFIELD_DEF_MUTATION = `
   }
 `;
 
+export function metafieldErrorIsIdempotent(errors) {
+  return (errors || []).every((e) => /taken|already|exists|duplicate|in use/i.test(`${e.message || ''} ${e.code || ''}`));
+}
+
 async function ensureMetafieldDefinition(db, store, { name, key, type }, fetchImpl) {
   const { data } = await gqlV2(db, store, METAFIELD_DEF_MUTATION, {
     definition: {
@@ -635,7 +659,7 @@ async function ensureMetafieldDefinition(db, store, { name, key, type }, fetchIm
   }, fetchImpl);
   const errors = data?.metafieldDefinitionCreate?.userErrors || [];
   if (!errors.length) return;
-  const ignorable = errors.every((e) => /taken|already|exists|duplicate/i.test(String(e.message || e.code || '')));
+  const ignorable = metafieldErrorIsIdempotent(errors);
   if (!ignorable) {
     throw new Error(`metafieldDefinitionCreate: ${errors.map((e) => e.message).join('; ')}`);
   }
@@ -1298,6 +1322,7 @@ export const _test = {
   buildTaxonomyUpdateInput,
   buildReviewMediaQueue,
   skusPresent,
+  metafieldErrorIsIdempotent,
   buildColourToMediaMap,
   mediaTokenFromReference,
   ensureGmcDescriptionMetafieldDefinition,

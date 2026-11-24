@@ -852,8 +852,6 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         </div>
 
         <div className="iv2-shop-info">
-          <NeedsYourEye jobId={job.id} flags={flags} onRefresh={onRefresh} />
-
           <div className="iv2-shop-brand-row">
             <span className="iv2-shop-brand">{brandName || 'Brand'}</span>
             <button type="button" className="iv2-icon-btn" disabled={shuffling} onClick={doShuffle} title="Shuffle brand" aria-label="Shuffle brand">↺</button>
@@ -2464,22 +2462,22 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                   <div
                     key={img.id}
                     className={`iv2-tray-thumb${on ? ' picked' : ''}`}
-                    onClick={() => { if (cropMode && img.id) togglePick(img.id); }}
+                    onClick={() => {
+                      if (cropMode && img.id) togglePick(img.id);
+                      else if (img.id) addFromTray(img.id);
+                    }}
                   >
                     <img src={pipelineImgUrl(img, jobId) || img.url} alt="" loading="lazy" />
                     {on ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                     {!cropMode ? (
-                      <>
-                        <button type="button" className="iv2-tray-add" disabled={busy} onClick={() => addFromTray(img.id)} title="Add to gallery">+</button>
-                        <button
-                          type="button"
-                          className="iv2-tray-crop"
-                          disabled={busy}
-                          onClick={() => setCropTarget({ img, src: img.source_url || img.url, cropBox: img.crop_box || null })}
-                          title="Crop"
-                          aria-label="Crop"
-                        ><CropIcon /></button>
-                      </>
+                      <button
+                        type="button"
+                        className="iv2-tray-crop"
+                        disabled={busy}
+                        onClick={(e) => { e.stopPropagation(); setCropTarget({ img, src: img.source_url || img.url, cropBox: img.crop_box || null }); }}
+                        title="Crop"
+                        aria-label="Crop"
+                      ><CropIcon /></button>
                     ) : null}
                   </div>
                 );

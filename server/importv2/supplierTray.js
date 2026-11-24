@@ -29,7 +29,7 @@ export function isAmateurSupplierShot(img, opts = {}) {
   if (t === 'lifestyle' && ((img.quality ?? 5) < 4 || img.phone_shot || img.realistic_shot)) return true;
   if (t === 'on_model' && (img.mannequin || ((img.hero_score ?? 5) < 4 && !img.full_product_visible))) return true;
   // Weak or incomplete "clean" shots are usually amateur phone / stall photos.
-  if (t === 'product_clean' && (img.quality ?? 5) < 4) return true;
+  if (t === 'product_clean' && (img.quality ?? 5) < 2) return true;
   if (t === 'product_clean' && img.full_product_visible === false) return true;
   if (img._amateur) return true;
   return false;

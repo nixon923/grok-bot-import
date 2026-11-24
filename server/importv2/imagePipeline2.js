@@ -268,7 +268,7 @@ export function applyKeepDropRules(visionResults) {
       dropped.push({ ...img, drop_reason: img.type });
       continue;
     }
-    if (img.quality < 3) {
+    if (img.quality != null && img.quality < 2) {
       dropped.push({ ...img, drop_reason: 'low_quality' });
       continue;
     }
@@ -426,12 +426,12 @@ export function orderAndCap(keptImages, variantImages, colourOptions, opts = {})
     .filter((i) => !used.has(i.id) && i.type === 'product_clean')
     .sort((a, b) => (b.hero_score - a.hero_score) || (rank(a) - rank(b)) || String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
   for (const img of leftovers) {
-    if (gallery.length >= 10) break;
+    if (gallery.length >= 12) break;
     gallery.push(img); used.add(img.id);
   }
 
   // At most one on-model or lifestyle, after the product shots.
-  if (gallery.length < 10) {
+  if (gallery.length < 12) {
     const lived = keptImages
       .filter((i) => (i.type === 'on_model' || i.type === 'lifestyle') && !used.has(i.id))
       .sort((a, b) => b.hero_score - a.hero_score)[0];
@@ -441,7 +441,7 @@ export function orderAndCap(keptImages, variantImages, colourOptions, opts = {})
   const uncapped = keptImages.filter((i) => !used.has(i.id));
 
   // Cap at 10
-  return { gallery: gallery.slice(0, 10), hero, uncapped };
+  return { gallery: gallery.slice(0, 12), hero, uncapped };
 }
 
 // ---------------------------------------------------------------------------
@@ -729,7 +729,7 @@ export async function runImagePipeline2(params) {
       for (const r of panelResults) {
         const textReason = r.chinese_text ? 'chinese_text' : (r.other_text_or_logo ? 'other_text_or_logo' : null);
         const textBlocks = textReason && textHitsProduct(r.text_box, r.product_box);
-        if (textBlocks || r.type === 'text_graphic' || r.type === 'packaging' || r.type === 'other' || r.quality < 3) {
+        if (textBlocks || r.type === 'text_graphic' || r.type === 'packaging' || r.type === 'other' || (r.quality != null && r.quality < 2)) {
           droppedVision.push({ ...r, drop_reason: textBlocks ? textReason : (r.type === 'text_graphic' ? 'text_graphic' : r.type) });
         } else if (r.type !== 'size_chart') {
           keptVision.push(r);
@@ -904,6 +904,7 @@ export async function runImagePipeline2(params) {
     ...droppedFromFilter.map((d) => trayRow(d, `filtered:${d.reason || 'filter'}`, { url: d.url || '' })),
     ...droppedFromDedupe.map((d) => trayRow(d, 'deduped', { url: d.url || '' })),
     ...droppedFromFetch.map((d) => trayRow(d, 'dropped:fetch_failed', { url: d.url || '' })),
+    ...candidates.filter((c) => c.source === 'description').map((c) => trayRow(c, 'description', { url: c.url || '' })),
   ]);
   supplierTray = ensureTrayCoverage({
     candidates,

@@ -40,16 +40,21 @@ export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = ''
     ? [['uk', 'Size (UK)'], ['eu', 'EU'], ['us', 'Size (US)']]
     : [['us', 'Size (US)'], ['eu', 'EU'], ['uk', 'Size (UK)']];
   const title = g === 'men' ? "Men's Size Chart" : "Women's Size Chart";
-  const head = cols.map(([_, label]) => `<th style="border:1px solid #ddd;padding:6px 10px">${label}</th>`).join('');
+  const th = 'border:1px solid #ccc;padding:6px 10px;background:#f3f3f3;color:#222;font-weight:600';
+  const td = 'border:1px solid #ccc;padding:5px 10px;text-align:center;color:#222;background:#fff';
+  const head = cols.map(([_, label]) => `<th style="${th}">${label}</th>`).join('');
   const body = shoeRows(g).map((row) => {
-    const cells = cols.map(([key]) => `<td style="border:1px solid #ddd;padding:5px 10px;text-align:center">${row[key]}</td>`).join('');
+    const cells = cols.map(([key]) => `<td style="${td}">${row[key]}</td>`).join('');
     return `<tr>${cells}</tr>`;
   }).join('');
-  return `<h3>${title}</h3>
-<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:360px">
-<thead><tr style="background:#f4f4f4">${head}</tr></thead>
+  return `<details style="color:#222">
+<summary style="cursor:pointer;color:#222;font-weight:600">Size chart</summary>
+<h3 style="color:#222;margin:8px 0">${title}</h3>
+<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:420px;color:#222;background:#fff">
+<thead><tr>${head}</tr></thead>
 <tbody>${body}</tbody>
-</table>`.trim();
+</table>
+</details>`.trim();
 }
 
 /** Chart HTML when tags or category say WOMEN>SHOES / MEN>SHOES, else ''. */

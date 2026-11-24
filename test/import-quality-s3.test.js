@@ -184,14 +184,14 @@ describe('§1.1 cheapFilter (round 2)', () => {
     sharp = (await import('sharp')).default;
   });
 
-  test('too_small: short side < 500 px is rejected', async () => {
-    const buf = await sharp({ create: { width: 499, height: 800, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
+  test('too_small: short side under 200 px is rejected', async () => {
+    const buf = await sharp({ create: { width: 180, height: 400, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
     const { reason } = await cheapFilter({ buf, source: 'gallery', sourceIndex: 0 }, sharp);
     assert.equal(reason, 'too_small');
   });
 
-  test('500 px passes (not rejected)', async () => {
-    const buf = await sharp({ create: { width: 500, height: 800, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
+  test('200 px passes (not rejected)', async () => {
+    const buf = await sharp({ create: { width: 200, height: 800, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
     const { reason } = await cheapFilter({ buf, source: 'gallery', sourceIndex: 0 }, sharp);
     assert.equal(reason, null);
   });
@@ -310,13 +310,14 @@ describe('§1.2 applyKeepDropRules (round 2 types)', () => {
     assert.equal(dropped[0].drop_reason, 'other_text_or_logo');
   });
 
-  test('drops quality < 3', () => {
+  test('drops quality under 2', () => {
     const { kept, dropped } = applyKeepDropRules([
-      { id: '1', type: 'product_clean', quality: 2 },
-      { id: '2', type: 'product_clean', quality: 3 },
+      { id: '1', type: 'product_clean', quality: 1 },
+      { id: '2', type: 'product_clean', quality: 2 },
     ]);
     assert.equal(kept.length, 1);
     assert.equal(kept[0].id, '2');
+    assert.equal(dropped[0].id, '1');
   });
 
   test('routes size_chart to sizeCharts array', () => {
@@ -694,7 +695,7 @@ describe('S3r2 box fixes (Tony)', () => {
     const imgs = Array.from({ length: 12 }, (_, i) => ({ id: `img_${i}`, type: i === 11 ? 'lifestyle' : 'product_clean', view: i === 0 ? 'front' : 'na', hero_score: 5, full_product_visible: true, source: 'gallery' }));
     imgs.push({ id: 'img_12', type: 'lifestyle', view: 'na', hero_score: 4, source: 'gallery' });
     const { gallery } = orderAndCap(imgs, new Map(), []);
-    assert.equal(gallery.length, 10);
+    assert.equal(gallery.length, 12);
     assert.ok(gallery.filter((g) => g.type === 'lifestyle').length <= 1);
   });
 });

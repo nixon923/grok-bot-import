@@ -58,15 +58,18 @@ export function createModelClient({ gemini, vertex, visionModel, imageModel }) {
   }
 
   async function endpointOnce(model, body) {
+    const modelName = String(model || '');
     if (source === 'gemini') {
-      return postJson(geminiUrl(model), { apiKey: gemini.apiKey, body });
+      return postJson(geminiUrl(modelName), { apiKey: gemini.apiKey, body });
     }
+    const project = vertex.project;
+    const location = vertex.location || 'us-central1';
     const bearer = vertex.credentials ? await mintServiceAccountToken(vertex.credentials) : '';
-    return postJson(vertexUrl({
-      project: vertex.project,
-      location: vertex.location || 'us-central1',
-      model,
-    }), { apiKey: vertex.apiKey, bearer, body });
+    return postJson(vertexUrl({ project, location, model: modelName }), {
+      apiKey: vertex.apiKey,
+      bearer,
+      body,
+    });
   }
 
   return {

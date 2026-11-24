@@ -2915,8 +2915,9 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 .iv2-crop-aspect-btn.active { background: rgba(255,255,255,0.12); color: var(--ink); }
 
 /* ── R5: Supplier tray crop icon ── */
+.iv2-tray-thumb { cursor: pointer; }
 .iv2-tray-crop {
-  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
+  position: absolute; top: 2px; right: 2px; z-index: 3; width: 18px; height: 18px; padding: 0;
   border: 0; background: transparent; color: #fff; cursor: pointer;
   display: flex; align-items: center; justify-content: center;
   opacity: 0; transition: opacity 0.15s;

@@ -17,7 +17,7 @@ function backoffMs(attempt) {
 
 export function isRetryableModelError(error) {
   const text = String(error?.message || error || '');
-  return /\b(429|503)\b|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded/i.test(text);
+  return /\b(404|429|503)\b|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|not found/i.test(text);
 }
 
 async function acquire() {

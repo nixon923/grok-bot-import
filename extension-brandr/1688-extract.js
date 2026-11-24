@@ -1502,6 +1502,58 @@
     return combos;
   }
 
+  const CJK_RE = /[\u3400-\u9fff]/;
+
+  function preferVisibleText(raw, visible) {
+    const r = String(raw || '').trim();
+    const v = String(visible || '').trim().slice(0, 250);
+    if (v && (!r || (CJK_RE.test(r) && !CJK_RE.test(v)))) return v;
+    return r || v;
+  }
+
+  function visibleTitleText(rules) {
+    for (const selector of rules?.titleSelectors || DEFAULT_RULES.titleSelectors) {
+      const el = document.querySelector(selector);
+      const text = (el?.innerText || el?.textContent || '').trim();
+      if (text) return text.slice(0, 250);
+    }
+    return '';
+  }
+
+  function visibleLabels(selector) {
+    return Array.from(document.querySelectorAll(selector))
+      .map((el) => (el.innerText || el.textContent || '').trim())
+      .filter((text) => text && text.length < 40);
+  }
+
+  function overlayVisibleOptionLabels(productData, rules) {
+    const colorSel = rules.colorSelector || DEFAULT_RULES.colorSelector;
+    const sizeSel = rules.sizeSelector || DEFAULT_RULES.sizeSelector;
+    for (const opt of productData.shopifyOptions || []) {
+      const isSize = /size|尺码|尺寸/i.test(opt.name || '');
+      const isColor = /color|colour|颜色/i.test(opt.name || '');
+      if (!isSize && !isColor) continue;
+      const labels = visibleLabels(isSize ? sizeSel : colorSel);
+      const values = opt.values || [];
+      if (!labels.length || labels.length !== values.length) continue;
+      const rawCjk = values.some((v) => CJK_RE.test(v.value || v.name || ''));
+      const domCjk = labels.some((label) => CJK_RE.test(label));
+      if (rawCjk && !domCjk) {
+        values.forEach((v, i) => { v.value = labels[i]; if (v.name) v.name = labels[i]; });
+      }
+    }
+  }
+
+  function listingStillCjk(productData) {
+    if (CJK_RE.test(productData.title || '')) return true;
+    for (const opt of productData.shopifyOptions || []) {
+      for (const v of opt.values || []) {
+        if (CJK_RE.test(v.value || v.name || '')) return true;
+      }
+    }
+    return false;
+  }
+
   function buildOptionsFromSkuProps(skuProps) {
     if (!skuProps || !skuProps.length) return [];
     const V = vn();
@@ -1867,7 +1919,8 @@
         const temp = root.tempModel || {};
 
         const titleFromCtx = (galleryFields.subject || pt.title || temp.offerTitle || root.offerTitle || '').trim();
-        if (titleFromCtx) productData.title = titleFromCtx;
+        const visible = visibleTitleText(rules);
+        productData.title = preferVisibleText(titleFromCtx, visible);
 
         productData.spuCode = extractSpuCode(ctxData);
 
@@ -2006,14 +2059,10 @@
     collectShadowDescriptionImages(addDescUrl, rules);
 
     if (!productData.title || productData.title === '1688 Product') {
-      for (const selector of rules.titleSelectors || DEFAULT_RULES.titleSelectors) {
-        const el = document.querySelector(selector);
-        if (el?.textContent?.trim()) {
-          productData.title = el.textContent.trim().slice(0, 250);
-          break;
-        }
-      }
+      const visible = visibleTitleText(rules);
+      if (visible) productData.title = visible;
     }
+    overlayVisibleOptionLabels(productData, rules);
 
     const hasSkus = (productData.variantCombinations || []).length > 0;
     const hasEnoughImages = imageUrls.size >= 2;
@@ -2102,6 +2151,7 @@
     );
 
     applyFastSizeChart(productData, Array.from(descUrls), productData.title, null);
+    productData.needsEnglish = listingStillCjk(productData);
 
     productData.__1688ExtractSession = session;
     return productData;
