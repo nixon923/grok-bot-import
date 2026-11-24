@@ -22,6 +22,7 @@ import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
+import { stampColourPicks } from './colourMatch.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
 function gidSuffix(gid) {
@@ -228,6 +229,7 @@ function pipelineFileFromUrl(url) {
  * Review order: the same list the desk shows (generated, crops, then supplier), not raw gallery-then-generated.
  */
 export function buildReviewMediaQueue(payload, jobId = '') {
+  stampColourPicks(payload);
   const rows = [...buildPanelImages(payload, jobId)];
   const seen = new Set(rows.map((img) => img.file || img.url || img.id));
   for (const img of [...(payload?.image_pipeline?.gallery || []), ...(payload?.generated_images || [])]) {
@@ -1198,6 +1200,15 @@ async function retryVerify(db, job, storeRow, { payload, copy, stage1, offerId, 
  * @param {string}  [options.dataDir]
  * @param {boolean} [options.mock]
  */
+async function liveShopifyProductId(db, job, store, offerId, fetchImpl) {
+  if (job.shopify_product_id) {
+    const product = await readProductBack(db, store, job.shopify_product_id, fetchImpl).catch(() => null);
+    if (product?.id) return product.id;
+  }
+  const found = await findExistingProduct(db, store, offerId, fetchImpl).catch(() => null);
+  return found?.id || '';
+}
+
 export async function pushV2Job(db, jobId, storeRow, options = {}) {
   const isMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
   const fetchImpl = options.fetchImpl || fetch;
@@ -1230,9 +1241,21 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
   db.prepare("UPDATE intake_jobs SET lane='pushing', updated_at=? WHERE id=?").run(stamp(), jobId);
 
   try {
-    // Retry path: job already has a product ID from a previous attempt
+    // Re-push updates the live draft. A missing product id falls through and creates a new draft.
+    const liveId = await liveShopifyProductId(db, job, storeRow, offerId, fetchImpl);
+    if (liveId) {
+      return await fixAndVerify(db, storeRow, {
+        jobId,
+        storeSlug: job.store_slug,
+        productId: liveId,
+        productHandle: '',
+        payload, copy, stage1, offerId,
+        uploadedMedia: [],
+        dataDir,
+      }, fetchImpl, stamp);
+    }
     if (job.shopify_product_id) {
-      return await retryVerify(db, job, storeRow, { payload, copy, stage1, offerId, dataDir, fetchImpl, stamp });
+      db.prepare("UPDATE intake_jobs SET shopify_product_id='', updated_at=? WHERE id=?").run(stamp(), jobId);
     }
 
     // Idempotency: check if product already exists on this store

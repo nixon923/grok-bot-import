@@ -27,6 +27,7 @@ const COLOUR_ALIASES = new Map([
   ['olive', 'Green'],
   ['apricot', 'Beige'],
   ['coffee', 'Brown'],
+  ['wine', 'Burgundy'],
 ]);
 
 function applyColourAlias(name) {

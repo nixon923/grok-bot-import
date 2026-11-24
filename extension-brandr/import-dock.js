@@ -724,6 +724,33 @@
         });
         storeChipsHost.appendChild(chip);
       });
+      paintStorePushBadges();
+    }
+
+    function paintStorePushBadges() {
+      const pushed = new Set((dockState.pushedStores || []).map((row) => String(row.storeId || row.slug || '')));
+      storeChipsHost.querySelectorAll('.agent-import-store-chip').forEach((chip) => {
+        const on = pushed.has(chip.dataset.storeId);
+        chip.classList.toggle('is-pushed', on);
+        const badge = chip.querySelector('.agent-import-pushed-badge');
+        if (on && !badge) {
+          const mark = document.createElement('span');
+          mark.className = 'agent-import-pushed-badge';
+          const name = chip.childNodes[0]?.textContent || chip.dataset.storeId;
+          mark.textContent = 'Pushed';
+          mark.title = `Pushed: ${name}`;
+          chip.appendChild(mark);
+        } else if (!on && badge) {
+          badge.remove();
+        }
+      });
+    }
+
+    function setOfferStatus(stores) {
+      dockState.pushedStores = (stores || []).filter((row) => row.pushed || row.shopifyProductId);
+      paintStorePushBadges();
+      const names = dockState.pushedStores.map((row) => row.storeName || row.name).filter(Boolean);
+      if (names.length) setPillKnownImportedMode(names.join(', '));
     }
 
     function loadDockStores() {
@@ -2014,7 +2041,7 @@
       pill.replaceChildren();
       insertPillCheck();
       pill.appendChild(labelSpan);
-      labelSpan.textContent = storeLabel ? `Imported to ${storeLabel}` : 'IMPORTED';
+      labelSpan.textContent = storeLabel ? `Pushed: ${storeLabel}` : 'IMPORTED';
     }
 
     function clearKnownImportedMode() {
@@ -2213,6 +2240,7 @@
       setPillIdleMode,
       setPillImportedMode,
       setPillKnownImportedMode,
+      setOfferStatus,
       clearKnownImportedMode,
       setLoadingLabel,
       setPillLabel,

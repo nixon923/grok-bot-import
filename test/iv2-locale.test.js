@@ -80,7 +80,7 @@ describe('translateVariant', () => {
 
   it('en-GB uses the same English cleanup', () => {
     assert.equal(translateVariant('green', 'en-GB'), 'Green');
-    assert.equal(translateVariant('wine red', 'en-GB'), 'Wine');
+    assert.equal(translateVariant('wine red', 'en-GB'), 'Burgundy');
   });
 });
 

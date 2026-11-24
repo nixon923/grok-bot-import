@@ -1,4 +1,5 @@
 import { detectShoeListing, shoeSizeRangeSummary, applyMarketShoeSizes } from './shoeSizes.js';
+import { jobTab } from './reviewQueue.js';
 import { englishizeListing } from './listingText.js';
 import { upsertImportRegistry } from './importRegistry.js';
 import { dataDirectory } from '../media.js';
@@ -1099,32 +1100,19 @@ export function laneCountsV2(db, store) {
     where.push('store_slug = ?');
     params.push(store);
   }
-  const sql = `SELECT lane, stage, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane, stage`;
+  const sql = `SELECT lane, stage, flags_json FROM intake_jobs WHERE ${where.join(' AND ')}`;
   const rows = db.prepare(sql).all(...params);
   const counts = {
-    // Detailed lanes (backwards compat)
     ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0, processing: 0,
-    // Two-bucket model
     in_progress: 0, review: 0,
   };
   for (const row of rows) {
-    if (row.lane === 'pushing') {
-      counts.ready += row.count;
-      counts.pushing += row.count;
-      counts.in_progress += row.count;
-    } else if (!row.lane) {
-      counts.processing += row.count;
-      counts.in_progress += row.count;
-    } else if (row.lane === 'failed') {
-      counts.failed += row.count;
-      counts.in_progress += row.count;
-    } else if (row.lane === 'done') {
-      counts.done += row.count;
-    } else {
-      // ready, check, doubt → review
-      counts[row.lane] = (counts[row.lane] || 0) + row.count;
-      counts.review += row.count;
-    }
+    const lane = row.lane || '';
+    if (lane) counts[lane] = (counts[lane] || 0) + 1;
+    else counts.processing += 1;
+    const tab = jobTab(row);
+    if (tab === 'review') counts.review += 1;
+    else if (tab === 'progress') counts.in_progress += 1;
   }
   counts.all = counts.in_progress + counts.review + counts.done;
   return counts;

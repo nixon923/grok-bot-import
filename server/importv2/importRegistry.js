@@ -76,4 +76,30 @@ export function lookupImportedProduct(db, { store_slug, offer_id, url }) {
   return { imported: false };
 }
 
-export const _test = { upsertImportRegistry, getImportRegistry, lookupImportedProduct };
+export function lookupOfferStores(db, offerId) {
+  const code = String(offerId || '').trim();
+  if (!code) return [];
+  const key = `offer:${code}`;
+  const jobs = db.prepare(`
+    SELECT store_slug, lane, shopify_product_id FROM intake_jobs
+    WHERE url_key = ?
+  `).all(key);
+  const regs = db.prepare(`
+    SELECT store_slug, shopify_product_id FROM import_registry
+    WHERE url_key = ? OR offer_id = ?
+  `).all(key, code);
+  const byStore = new Map();
+  for (const row of [...jobs, ...regs]) {
+    const slug = row.store_slug;
+    if (!slug) continue;
+    const prev = byStore.get(slug) || { store_slug: slug, lane: '', shopify_product_id: '' };
+    byStore.set(slug, {
+      store_slug: slug,
+      lane: row.lane || prev.lane || (row.shopify_product_id ? 'done' : ''),
+      shopify_product_id: row.shopify_product_id || prev.shopify_product_id || '',
+    });
+  }
+  return [...byStore.values()];
+}
+
+export const _test = { upsertImportRegistry, getImportRegistry, lookupImportedProduct, lookupOfferStores };

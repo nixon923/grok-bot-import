@@ -270,12 +270,14 @@
       const mode = await globalThis.BrandrApi.getMode();
       let data;
       if (mode === 'hub') {
-        const params = new URLSearchParams({ storeId: resolvedStoreId });
+        const params = new URLSearchParams();
+        if (resolvedStoreId) params.set('storeId', resolvedStoreId);
         if (offerId) params.set('offerId', offerId);
         if (spuCode) params.set('spuCode', spuCode);
         const res = await globalThis.BrandrApi.hubFetch(`/plugin/v1/import-check?${params.toString()}`);
         if (!res.ok) return { imported: false };
         data = res.data || res;
+        if (Array.isArray(data.stores)) importDock?.setOfferStatus?.(data.stores);
       } else {
         const params = new URLSearchParams({ storeId: resolvedStoreId, spuCode: spuCode || offerId });
         const res = await globalThis.BrandrApi.localFetch(`${IMPORT_CHECK_API}?${params.toString()}`, {
@@ -746,6 +748,7 @@
           uniqueImagesPerStore: importDock?.getUniqueImagesPerStore?.() || false,
           tags: extras.tags || [],
           note: importDock?.getInstructions?.() || '',
+          variantEdits: importDock?.getVariantEdits?.() || extras.variantEdits || null,
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
           aspect: importSettings.imageAspectRatio || 'auto',

@@ -317,6 +317,16 @@
       return state.renames.get(v.id) || v.value;
     }
 
+    function shownName(v) {
+      const stored = displayName(v);
+      let node = null;
+      const id = String(v.id).replace(/"/g, '');
+      try { node = section.querySelector(`[data-value-id="${id}"] .agent-import-variant-name`); } catch { node = null; }
+      const shown = String(node?.innerText || node?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (shown && !/[\u3400-\u9fff]/.test(shown)) return shown;
+      return stored;
+    }
+
     function displayImageUrl(v) {
       return state.imageOverrides.get(v.id) || v.imageUrl;
     }
@@ -1371,7 +1381,7 @@
         for (const v of opt.values) {
           // Cleaned display name differs from the raw extracted value →
           // treat as a rename so the payload carries the clean name.
-          const name = displayName(v);
+          const name = shownName(v);
           if (name && name !== v.original) renames[v.id] = name;
           const url = state.imageOverrides.get(v.id);
           if (url) imageOverrides[v.id] = url;

@@ -236,7 +236,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
     for (const id of ids) {
       const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(id);
-      if (!job || job.stage === 'done') continue;
+      if (!job || job.lane === 'pushing') continue;
 
       // Get the store row for Shopify push
       const storeRow = getStore(db, job.store_slug);
@@ -854,6 +854,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         gallery.push({
           id: imageId,
           url: entry.url,
+          source_url: entry.source_url || entry.url,
           file: filePath,
           filename,
           pipeline_url: `/m/pipeline/${job.id}/${filename}`,
@@ -865,6 +866,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           product_box: entry.product_box || [0.05, 0.05, 0.9, 0.9],
           source: 'tray',
         });
+        pipeline.supplier_tray = tray.filter((t) => t.id !== imageId);
       } else {
         return res.status(400).json({ error: 'Invalid action' });
       }

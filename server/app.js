@@ -1264,20 +1264,32 @@ export function createApp(db) {
   // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
   app.get('/plugin/v1/import-check', intakeAuth, async (req, res) => {
     const { storeId, offerId, spuCode } = req.query;
-    const slug = String(storeId || 'adler-house');
     const code = String(spuCode || offerId || '');
-    if (!code) return res.json({ imported: false });
-    const { lookupImportedProduct } = await import('./importv2/importRegistry.js');
-    const hit = lookupImportedProduct(db, { store_slug: slug, offer_id: code });
-    if (!hit.imported) return res.json({ imported: false });
-    const storeRow = getStore(db, slug);
+    if (!code) return res.json({ imported: false, stores: [] });
+    const { lookupOfferStores } = await import('./importv2/importRegistry.js');
+    const found = lookupOfferStores(db, code).map((row) => {
+      const storeRow = getStore(db, row.store_slug);
+      const pushed = Boolean(row.shopify_product_id) || row.lane === 'done';
+      return {
+        storeId: row.store_slug,
+        storeName: storeRow?.name || row.store_slug,
+        status: pushed ? 'pushed' : (row.lane || 'imported'),
+        pushed,
+        shopifyProductId: row.shopify_product_id || null,
+      };
+    });
+    const slug = String(storeId || '');
+    const one = slug ? found.find((row) => row.storeId === slug) : null;
+    const pushedNames = found.filter((row) => row.pushed).map((row) => row.storeName);
     return res.json({
-      imported: true,
-      status: hit.status || 'pushed',
-      shopifyProductId: hit.shopify_product_id || null,
-      storeId: slug,
-      storeName: storeRow?.name || slug,
-      importedTo: storeRow?.name || slug,
+      imported: one ? Boolean(one.pushed || one.status) : found.length > 0,
+      status: one?.status || (one?.pushed ? 'pushed' : ''),
+      shopifyProductId: one?.shopifyProductId || null,
+      storeId: slug || null,
+      storeName: one?.storeName || '',
+      importedTo: one?.storeName || pushedNames[0] || '',
+      stores: found,
+      pushed: pushedNames,
     });
   });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.

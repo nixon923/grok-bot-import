@@ -68,19 +68,30 @@ export function englishizeListing(payload) {
   for (const opt of payload.shopifyOptions || []) {
     for (const value of opt.values || []) {
       const name = value?.name || value?.value || '';
-      if (!hasCjk(name)) continue;
       const next = translateVariant(name, 'en');
       if (next && next !== name) writeName(value, next);
     }
   }
   for (const combo of payload.variantCombinations || []) {
-    combo.optionValues = (combo.optionValues || []).map((part) => (
-      hasCjk(part) ? (translateVariant(part, 'en') || part) : part
-    ));
+    combo.optionValues = (combo.optionValues || []).map((part) => translateVariant(part, 'en') || part);
     combo.label = (combo.optionValues || []).filter(Boolean).join(' / ');
   }
   const still = hasCjk(payload.title)
     || (payload.shopifyOptions || []).some((opt) => (opt.values || []).some((v) => hasCjk(v.name || v.value)));
+  for (const opt of payload.shopifyOptions || []) {
+    opt.values = (opt.values || []).filter((value) => {
+      const name = value?.name || value?.value || '';
+      return name && !hasCjk(name);
+    });
+  }
+  payload.shopifyOptions = (payload.shopifyOptions || []).filter((opt) => (opt.values || []).length);
+  for (const combo of payload.variantCombinations || []) {
+    if ((combo.optionValues || []).some((part) => hasCjk(part))) {
+      combo.optionValues = (combo.optionValues || []).map((part) => (hasCjk(part) ? '' : part));
+    }
+    combo.label = (combo.optionValues || []).filter(Boolean).join(' / ');
+  }
+  payload.variantCombinations = (payload.variantCombinations || []).filter((combo) => (combo.optionValues || []).some(Boolean) && !(combo.optionValues || []).some((part) => hasCjk(part)));
   if (payload.needsEnglish || still) payload.needs_english = true;
   return payload;
 }

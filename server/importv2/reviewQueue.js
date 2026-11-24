@@ -16,6 +16,16 @@ export function jobIsFlagged(job) {
   return parseJobFlags(job).length > 0;
 }
 
+const REVIEW_LANES = new Set(['check', 'doubt', 'ready']);
+
+/** Same bucket the Review and In Progress lists use. Flagged review jobs are In Progress. */
+export function jobTab(job) {
+  const lane = String(job?.lane || '');
+  if (lane === 'done') return 'done';
+  if (REVIEW_LANES.has(lane) && !jobIsFlagged(job)) return 'review';
+  return 'progress';
+}
+
 function flagRank(job) {
   const flags = parseJobFlags(job);
   if (flags.some((f) => f && f.type === 'hard')) return 0;

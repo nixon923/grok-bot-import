@@ -11,7 +11,6 @@ document.addEventListener('DOMContentLoaded', function () {
   let cfg = C.normalize({});
 
   if (location.search.includes('page') || window.innerWidth > 420) document.body.classList.add('is-page');
-  document.body.classList.add('is-side');
 
   // Background worker owns the network calls (same code path as the panel).
   function api(target, path) {

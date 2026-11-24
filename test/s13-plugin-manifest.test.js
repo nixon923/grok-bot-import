@@ -8,11 +8,11 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 const variantsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-variants.js'), 'utf8');
 
-describe('plugin 1.7.9 side panel', () => {
-  it('manifest is 1.7.9 and loads shoe-eu-parse.js', () => {
-    assert.equal(manifest.version, '1.7.9');
-    assert.equal(manifest.side_panel.default_path, 'popup.html');
-    assert.ok(manifest.permissions.includes('sidePanel'));
+describe('plugin 1.7.10 product sidebar', () => {
+  it('manifest is 1.7.10 and loads shoe-eu-parse.js', () => {
+    assert.equal(manifest.version, '1.7.10');
+    assert.equal(manifest.action.default_popup, 'popup.html');
+    assert.equal(manifest.side_panel, undefined);
     assert.ok(manifest.content_scripts[1].js.includes('shoe-eu-parse.js'));
   });
 

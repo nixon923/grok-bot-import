@@ -7,13 +7,13 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
-import { queueReviewJobs, jobIsFlagged } from '../../server/importv2/reviewQueue.js';
+import { queueReviewJobs, jobIsFlagged, jobTab } from '../../server/importv2/reviewQueue.js';
 import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 import { FX_DEFAULT } from '../../server/charmPricing.js';
-import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
+import { deriveSupplierTray, swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
@@ -371,11 +371,8 @@ export function ImportsPage() {
   // Filter jobs by tab — flagged review items go to In Progress
   const REVIEW_LANE_SET = new Set(['check', 'doubt', 'ready']);
   const displayJobs = tab === 'review'
-    ? queueReviewJobs(jobs).filter((j) => !jobIsFlagged(j))
-    : [
-        ...jobs.filter((j) => !REVIEW_LANE_SET.has(j.lane) && j.lane !== 'done'),
-        ...jobs.filter((j) => REVIEW_LANE_SET.has(j.lane) && jobIsFlagged(j)),
-      ];
+    ? queueReviewJobs(jobs).filter((j) => jobTab(j) === 'review')
+    : jobs.filter((j) => jobTab(j) === 'progress');
 
   function setView(v) {
     setViewMode(v);
@@ -601,7 +598,13 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   const [panelImages, setPanelImages] = useState(initialImages || []);
   const [shot, setShot] = useState(0);
   const activeImg = panelImages[shot]?.url || image;
-  const sizeChartHtml = sanitizeSizeChartHtml(payload.ai_size_chart_html || copy.size_chart_html || '');
+  const shoeChart = shoeChartForListing({
+    tags: payload?.tags || payload?.stage1?.tags || [],
+    category: [payload?.stage1?.category, payload?.category, copy?.product_type].filter(Boolean).join(' '),
+    market: store?.market,
+    locale: store?.locale || store?.lang,
+  });
+  const sizeChartHtml = shoeChart || sanitizeSizeChartHtml(payload.ai_size_chart_html || copy.size_chart_html || '');
   const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl || '';
   const compareAt = Number(copy.compare_at || displayCompare || 0);
   const taxonomyGid = job.suggested_taxonomy_gid || payload.suggested_taxonomy_gid || '';
@@ -816,14 +819,19 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
           <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
           <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import">Delete</button>
-          {onApprove && job.lane !== 'done' && job.lane !== 'pushing' ? (
-            <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Approve → Shopify draft">
-              Approve
+          {job.lane === 'pushing' ? (
+            <button type="button" className="ui-btn solid iv2-panel-approve" disabled>Pushing…</button>
+          ) : job.lane === 'done' && job.shopify_product_id ? (
+            <a className="ui-btn iv2-panel-approve" href={shopAdminUrl(store, job.shopify_product_id)} target="_blank" rel="noreferrer">Open in Shopify</a>
+          ) : onApprove ? (
+            <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy || job.lane === 'pushing'} onClick={onApprove} title="Approve → Shopify draft">
+              {job.shopify_product_id ? 'Re-push' : 'Approve'}
             </button>
           ) : null}
         </div>
       </header>
 
+      {job.shopify_push_error && job.lane === 'failed' ? <p className="iv2-eye-error">{job.shopify_push_error}</p> : null}
       <div className="iv2-panel-body iv2-panel-shopify">
         <div className="iv2-shop-media">
           {activeImg ? (
@@ -1069,6 +1077,13 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       <ReviewQueueStrip items={queueItems} currentId={job.id} onJump={onJump} />
     </section>
   );
+}
+
+function shopAdminUrl(store, productId) {
+  const domain = String(store?.shopify_domain || store?.shop_domain || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+  const num = String(productId || '').replace(/\D/g, '');
+  if (!domain || !num) return '#';
+  return `https://${domain}/admin/products/${num}`;
 }
 
 function descriptionWithShoeChart(html, payload, store) {
@@ -2191,7 +2206,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
 
   const gallery = pipeline?.gallery || [];
   const dropped = pipeline?.dropped || [];
-  const supplierTray = pipeline?.supplier_tray || [];
+  const supplierTray = deriveSupplierTray(pipeline?.supplier_tray || [], pipeline?.gallery || []);
   const currentShape = pipeline?.shape || '1:1';
   const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
   // Parse aspect ratio for crop lock and thumbnail styling
@@ -2246,6 +2261,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       setCropMode(false);
       onRefresh?.();
     } catch {}
+    setCropMode(false);
+    setPicked(new Set());
     setBusy(false);
   }
 

@@ -374,8 +374,8 @@
    * @returns {Object} payload for POST /api/v2/import
    */
   function buildV2DockPayload(productData, url, platform, dockState) {
-    const pd = productData || {};
     const ds = dockState || {};
+    const pd = applyVariantEdits(productData || {}, ds.variantEdits);
 
     const stores = Array.isArray(ds.stores) && ds.stores.length
       ? ds.stores.map(String).filter(Boolean)
