@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { generatedUrlForOption } from '../server/importv2/pipeline.js';
 import { swatchUrlForColour, normColour } from '../server/importv2/colourMatch.js';
+import { setColourVariantImage } from '../server/importv2/variantEdit.js';
 
 describe('swatchUrlForColour', () => {
   it('links cleaned chip names to generated thumbs via renames (Army Green → Green, Beige → Cream)', () => {
@@ -52,5 +53,31 @@ describe('swatchUrlForColour', () => {
   it('unifies grey and gray spelling', () => {
     assert.equal(normColour('Light Grey'), 'light gray');
     assert.equal(normColour('Light Gray'), 'light gray');
+  });
+});
+
+describe('setColourVariantImage', () => {
+  it('writes the URL onto option values, variantImages aliases, and matching combos', () => {
+    const payload = {
+      _colourRenames: { 'Army Green': 'Green' },
+      _cleanedColours: ['Green'],
+      shopifyOptions: [{
+        name: 'Color',
+        values: [{ name: 'Army Green', value: 'Army Green' }],
+      }, {
+        name: 'Size',
+        values: [{ name: 'M', value: 'M' }],
+      }],
+      variantCombinations: [
+        { skuId: '1', optionValues: ['Army Green', 'M'], label: 'Army Green / M' },
+      ],
+    };
+    const result = setColourVariantImage(payload, { colour: 'Green', imageUrl: '/m/green.jpg' });
+    assert.equal(result.ok, true);
+    assert.equal(payload.image_pipeline.variantImages.Green, '/m/green.jpg');
+    assert.equal(payload.image_pipeline.variantImages['Army Green'], '/m/green.jpg');
+    assert.equal(payload.shopifyOptions[0].values[0].imageUrl, '/m/green.jpg');
+    assert.equal(payload.variantCombinations[0].imageUrl, '/m/green.jpg');
+    assert.equal(swatchUrlForColour('Green', payload), '/m/green.jpg');
   });
 });

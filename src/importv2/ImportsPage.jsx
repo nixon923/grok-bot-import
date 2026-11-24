@@ -1665,6 +1665,8 @@ function VariantChips({ job, payload, onRefresh }) {
   const [adding, setAdding] = useState('');
   const [addName, setAddName] = useState('');
   const [pickingSku, setPickingSku] = useState('');
+  const [pickingColour, setPickingColour] = useState(null);
+  const [swatchOverrides, setSwatchOverrides] = useState({});
   const [renaming, setRenaming] = useState(null);
   const [busy, setBusy] = useState(false);
   const view = editing && draft ? draft : payload;
@@ -1678,7 +1680,47 @@ function VariantChips({ job, payload, onRefresh }) {
     setDraft(null);
     setVariantError('');
     setAdding('');
+    setPickingColour(null);
+    setSwatchOverrides({});
   }, [job.id]);
+
+  useEffect(() => {
+    if (!pickingColour) return undefined;
+    function onDoc(e) {
+      if (!e.target.closest?.('.iv2-variant-chip.colour')) setPickingColour(null);
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') setPickingColour(null);
+    }
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [pickingColour]);
+
+  async function pickColourThumb(colour, img) {
+    const imageId = img.id || img.filename || img.url;
+    const url = img.url || img.pipeline_url;
+    if (!imageId || !url) return;
+    setSwatchOverrides((current) => ({ ...current, [colour]: url }));
+    setPickingColour(null);
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, {
+        method: 'POST',
+        body: { action: 'set_variant_image', colour, imageId },
+      });
+      onRefresh?.();
+    } catch (err) {
+      setSwatchOverrides((current) => {
+        const next = { ...current };
+        delete next[colour];
+        return next;
+      });
+      setVariantError(err.message || 'Could not set thumbnail');
+    }
+  }
 
   function mutate(fn) {
     setDraft((current) => {
@@ -1857,11 +1899,33 @@ function VariantChips({ job, payload, onRefresh }) {
               <span className="iv2-field-label">Colour</span>
               <div className="iv2-variant-chips">
                 {colours.map((name) => {
-                  const thumb = swatchUrlForColour(name, payload);
+                  const thumb = swatchOverrides[name] || swatchUrlForColour(name, view);
                   return (
-                    <span key={name} className="iv2-variant-chip">
-                      <span className="iv2-variant-swatch">{thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}</span>
-                      {name}
+                    <span key={name} className="iv2-variant-chip colour">
+                      <button
+                        type="button"
+                        className="iv2-variant-swatch"
+                        title="Set colour thumbnail"
+                        aria-label={`Set thumbnail for ${name}`}
+                        onClick={() => setPickingColour(pickingColour === name ? null : name)}
+                      >
+                        {thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}
+                      </button>
+                      <span className="iv2-variant-chip-name">{name}</span>
+                      {pickingColour === name && gallery.length ? (
+                        <div className="iv2-swatch-pop" role="listbox" aria-label={`Choose thumbnail for ${name}`}>
+                          {gallery.slice(0, 16).map((img) => (
+                            <button
+                              key={img.url}
+                              type="button"
+                              className={`iv2-swatch-pop-btn ${thumb === img.url ? 'on' : ''}`}
+                              onClick={() => pickColourThumb(name, img)}
+                            >
+                              <img src={img.url} alt="" loading="lazy" />
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
                     </span>
                   );
                 })}

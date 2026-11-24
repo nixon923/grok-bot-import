@@ -412,6 +412,40 @@ export function setComboImage(payload, { skuId, imageUrl } = {}) {
   return { ok: true };
 }
 
+/** Set the Review/push thumbnail for a colour (and renamed aliases). */
+export function setColourVariantImage(payload, { colour, imageUrl } = {}) {
+  materialize(payload);
+  const name = String(colour || '').trim();
+  const url = String(imageUrl || '').trim();
+  if (!name || !url) return { error: 'colour and imageUrl required' };
+  const colourIdx = findOptionIndex(payload.shopifyOptions, 'colour');
+  const keys = new Set([name]);
+  for (const [from, to] of Object.entries(payload._colourRenames || {})) {
+    if (from.toLowerCase() === name.toLowerCase()) keys.add(to);
+    if (to.toLowerCase() === name.toLowerCase()) keys.add(from);
+  }
+  const wanted = new Set([...keys].map((k) => String(k).trim().toLowerCase()).filter(Boolean));
+  payload.image_pipeline = payload.image_pipeline || {};
+  const variantImages = { ...(payload.image_pipeline.variantImages || {}) };
+  for (const key of keys) variantImages[key] = url;
+  payload.image_pipeline.variantImages = variantImages;
+  if (colourIdx >= 0) {
+    const opt = payload.shopifyOptions[colourIdx];
+    opt.values = (opt.values || []).map((v) => {
+      const n = optionValueName(v);
+      if (!wanted.has(n.toLowerCase())) return v;
+      return { ...v, name: n, value: v.value || n, imageUrl: url };
+    });
+  }
+  if (colourIdx >= 0) {
+    for (const combo of payload.variantCombinations || []) {
+      const cname = String((combo.optionValues || [])[colourIdx] || '').trim();
+      if (wanted.has(cname.toLowerCase())) combo.imageUrl = url;
+    }
+  }
+  return { ok: true };
+}
+
 /** Replace the variant slice the review editor sends. Push reads these fields. */
 export function applyVariantDraft(payload, draft = {}) {
   if (!draft || typeof draft !== 'object') return { error: 'Draft required' };

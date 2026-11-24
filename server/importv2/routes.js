@@ -13,7 +13,7 @@ import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { loadImageBuffer, mediaTokenFromUrl, planMaxCrop, writeReviewCrop } from './manualCrop.js';
-import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant } from './variantEdit.js';
+import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant, setColourVariantImage } from './variantEdit.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { getStore } from '../db.js';
@@ -740,16 +740,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           }
         }
         if (!pipelineUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
-        if (!pipeline.variantImages) pipeline.variantImages = {};
-        pipeline.variantImages[colour] = mediaRef;
-        const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
-        if (colourOpt?.values) {
-          colourOpt.values = colourOpt.values.map((v) => {
-            const n = v.name || v.value;
-            if (n === colour) return { ...v, imageUrl: pipelineUrl };
-            return v;
-          });
-        }
+        const painted = setColourVariantImage(payload, { colour, imageUrl: pipelineUrl });
+        if (painted.error) return res.status(400).json({ error: painted.error });
       } else if (action === 'shape' && req.body.shape) {
         const newShape = req.body.shape;
         if (!/^[0-9]+:[0-9]+$/.test(newShape)) {

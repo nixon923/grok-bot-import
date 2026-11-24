@@ -2196,8 +2196,8 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-variant-swatch {
   display: inline-block;
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 1px solid var(--line, #333);
   border-radius: 0;
@@ -2206,35 +2206,75 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
   cursor: pointer;
   vertical-align: middle;
 }
-.iv2-variant-swatch img {
-  width: 22px;
-  height: 22px;
-  max-width: 22px;
-  max-height: 22px;
+.iv2-variant-swatch img,
+.iv2-variant-swatch .iv2-swatch-empty {
+  width: 44px;
+  height: 44px;
+  max-width: 44px;
+  max-height: 44px;
   object-fit: cover;
   display: block;
+  background: #222;
 }
-.iv2-swatch-empty { display: block; width: 22px; height: 22px; background: #222; }
 .iv2-colour-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .iv2-colour-picker-btn { width: 40px; height: 40px; padding: 0; border: 1px solid var(--line, #333); border-radius: 0; overflow: hidden; cursor: pointer; }
 .iv2-colour-picker-btn img { width: 100%; height: 100%; object-fit: cover; }
 .iv2-variant-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 28px;
+  gap: 8px;
+  height: 52px;
   box-sizing: border-box;
-  padding: 0 8px 0 4px;
+  padding: 4px 10px 4px 4px;
   border-radius: 0;
   border: 1px solid var(--line);
   background: rgba(255,255,255,0.04);
   color: var(--ink);
   font-size: 13px;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
   max-width: 100%;
+  position: relative;
 }
-.iv2-variant-chip.size { cursor: default; padding: 0 10px; }
+.iv2-variant-chip.size {
+  height: 28px;
+  padding: 0 10px;
+  cursor: default;
+  gap: 0;
+}
+.iv2-swatch-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 64px);
+  gap: 4px;
+  width: 280px;
+  padding: 6px;
+  background: #161618;
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+}
+.iv2-swatch-pop-btn {
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #111;
+  overflow: hidden;
+  cursor: pointer;
+}
+.iv2-swatch-pop-btn img {
+  width: 64px;
+  height: 64px;
+  max-width: 64px;
+  max-height: 64px;
+  object-fit: cover;
+  display: block;
+}
+.iv2-swatch-pop-btn.on { border-color: #fff; }
 .iv2-variant-chip.learned { border-color: rgba(99,102,241,0.45); }
 .iv2-chip-input {
   min-width: 88px; padding: 7px 12px; border-radius: 0; border: 1px solid var(--accent, #6366f1);
