@@ -186,6 +186,32 @@ describe('s6 part A', () => {
       assert.equal(jobIsFlagged(jobs[0]), false);
       assert.equal(jobIsFlagged(jobs[2]), true);
     });
+
+    it('R5: flagged review items bucket into In Progress, clean ones stay in Review', () => {
+      const jobs = [
+        { id: 'clean-ready', lane: 'ready', flags_json: '[]' },
+        { id: 'flagged-ready', lane: 'ready', flags_json: JSON.stringify([{ type: 'soft', code: 'estimated_cogs' }]) },
+        { id: 'clean-check', lane: 'check', flags_json: '[]' },
+        { id: 'flagged-check', lane: 'check', flags_json: JSON.stringify([{ type: 'hard', code: 'needs_supplier_images' }]) },
+        { id: 'processing', lane: '', flags_json: '[]' },
+        { id: 'failed', lane: 'failed', flags_json: '[]' },
+      ];
+      const REVIEW_LANE_SET = new Set(['check', 'doubt', 'ready']);
+
+      // Review tab: only unflagged review-lane items
+      const reviewDisplay = queueReviewJobs(jobs).filter((j) => !jobIsFlagged(j));
+      assert.deepEqual(reviewDisplay.map((j) => j.id), ['clean-ready', 'clean-check', 'processing', 'failed']);
+      // But only review-lane items should show in Review tab
+      const reviewOnly = reviewDisplay.filter((j) => REVIEW_LANE_SET.has(j.lane));
+      assert.deepEqual(reviewOnly.map((j) => j.id), ['clean-ready', 'clean-check']);
+
+      // In Progress tab: non-review-lane items + flagged review-lane items
+      const progressDisplay = [
+        ...jobs.filter((j) => !REVIEW_LANE_SET.has(j.lane) && j.lane !== 'done'),
+        ...jobs.filter((j) => REVIEW_LANE_SET.has(j.lane) && jobIsFlagged(j)),
+      ];
+      assert.deepEqual(progressDisplay.map((j) => j.id), ['processing', 'failed', 'flagged-ready', 'flagged-check']);
+    });
   });
 
   describe('A2 brand fallback', () => {

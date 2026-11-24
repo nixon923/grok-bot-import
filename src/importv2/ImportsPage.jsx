@@ -14,10 +14,10 @@ import { clampCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 
-// Two-tab system: In Progress and Review
+// Two-tab system: Review first (default), then In Progress
 const TABS = [
-  ['progress', 'In Progress'],
   ['review', 'Review'],
+  ['progress', 'In Progress'],
 ];
 
 // review = check + doubt in the DB (kept for compat)
@@ -65,7 +65,7 @@ function stageLabel(job) {
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [tab, setTab] = useState('progress'); // 'progress' | 'review'
+  const [tab, setTab] = useState('review'); // 'review' | 'progress'
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -74,6 +74,9 @@ export function ImportsPage() {
   const [selected, setSelected] = useState(() => new Set());
   const [cursor, setCursor] = useState(0);
   const [openJob, setOpenJob] = useState(null);
+  const [viewMode, setViewMode] = useState(() => {
+    try { return localStorage.getItem('iv2-view') || 'gallery'; } catch { return 'gallery'; }
+  });
   const listRef = useRef(null);
 
   // Load stores
@@ -232,13 +235,10 @@ export function ImportsPage() {
     }
   }
 
-  // Auto-check ready cards in review tab
+  // Clear selection on tab change
   useEffect(() => {
-    if (tab === 'review' && jobs.length) {
-      const readyIds = jobs.filter((j) => j.lane === 'ready').map((j) => j.id);
-      if (readyIds.length) setSelected(new Set(readyIds));
-    }
-  }, [tab, jobs]);
+    setSelected(new Set());
+  }, [tab]);
 
   // Parse job payload for display
   function jobDisplay(job) {
@@ -289,20 +289,50 @@ export function ImportsPage() {
   const progressCount = (counts.processing || 0) + (counts.failed || 0);
   const storeOptions = [['', 'All'], ...stores.map((s) => [s.slug, s.name])];
 
-  // Filter jobs by tab
+  // Filter jobs by tab — flagged review items go to In Progress
   const REVIEW_LANE_SET = new Set(['check', 'doubt', 'ready']);
   const displayJobs = tab === 'review'
-    ? queueReviewJobs(jobs)
-    : jobs.filter((j) => !REVIEW_LANE_SET.has(j.lane) && j.lane !== 'done');
+    ? queueReviewJobs(jobs).filter((j) => !jobIsFlagged(j))
+    : [
+        ...jobs.filter((j) => !REVIEW_LANE_SET.has(j.lane) && j.lane !== 'done'),
+        ...jobs.filter((j) => REVIEW_LANE_SET.has(j.lane) && jobIsFlagged(j)),
+      ];
+
+  function setView(v) {
+    setViewMode(v);
+    try { localStorage.setItem('iv2-view', v); } catch {}
+  }
+
+  function needsAttentionReason(job) {
+    const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
+    if (job.lane === 'failed' || job.stage === 'failed') return 'Failed';
+    if (flags.some((f) => f.code === 'estimated_cogs')) return 'Est. COGS';
+    if (flags.some((f) => f.code === 'needs_supplier_images')) return 'No supplier imgs';
+    if (flags.length) return flags[0].message || flags[0].code;
+    return '';
+  }
+
+  function timeAgo(d) {
+    if (!d) return '';
+    const ms = Date.now() - new Date(d).getTime();
+    const h = Math.floor(ms / 3600000);
+    if (h < 1) return `${Math.max(1, Math.floor(ms / 60000))}m`;
+    if (h < 24) return `${h}h`;
+    return `${Math.floor(h / 24)}d`;
+  }
 
   return (
     <div className="iv2-page">
-      {/* Store segmented control */}
+      {/* Store segmented control + view toggle */}
       <div className="iv2-controls">
         <Tabs label="Store" value={store} options={storeOptions} onChange={setStore} />
+        <div className="iv2-view-toggle">
+          <button type="button" className={`iv2-view-btn ${viewMode === 'gallery' ? 'on' : ''}`} onClick={() => setView('gallery')} title="Gallery">▦</button>
+          <button type="button" className={`iv2-view-btn ${viewMode === 'list' ? 'on' : ''}`} onClick={() => setView('list')} title="List">☰</button>
+        </div>
       </div>
 
-      {/* Two tabs: In Progress / Review */}
+      {/* Two tabs: Review / In Progress */}
       <div className="iv2-lanes">
         {TABS.map(([id, label]) => {
           const count = id === 'review' ? reviewCount : progressCount;
@@ -320,27 +350,51 @@ export function ImportsPage() {
       <Banner kind="ok">{notice}</Banner>
 
       <div className={`iv2-body ${openJob ? 'panel-open' : ''}`}>
-        {/* Card grid (always visible) */}
-        <div className="iv2-grid" ref={listRef}>
+        {/* Card grid / list */}
+        <div className={viewMode === 'list' ? 'iv2-list' : 'iv2-grid'} ref={listRef}>
           {!displayJobs.length ? <p className="empty subtle">No imports here.</p> : null}
           {displayJobs.map((job, i) => {
-            const { title, price, compareAt: cardCompare, image } = jobDisplay(job);
+            const { title, price, compareAt: cardCompare, image, copy, payload } = jobDisplay(job);
             const on = i === cursor;
-            const checked = selected.has(job.id);
-            const jobFlags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
-            const hasEstCogs = jobFlags.some((f) => f.code === 'estimated_cogs');
-            const hasNoImgs = jobFlags.some((f) => f.code === 'needs_supplier_images');
+            const isFlagged = jobIsFlagged(job);
+            const warn = needsAttentionReason(job);
+            const storeDot = stores.find((s) => s.slug === job.store_slug);
+
+            if (viewMode === 'list') {
+              const econPreview = (() => {
+                try { return computeReviewEconomics(payload, copy, undefined, storeDot || { shipping_local: 0, market: 'US', cny_per_currency: 6.858 }); } catch { return {}; }
+              })();
+              return (
+                <div
+                  key={job.id}
+                  className={`iv2-list-row ${on ? 'focused' : ''}`}
+                  tabIndex={on ? 0 : -1}
+                  onFocus={() => setCursor(i)}
+                  onClick={() => setOpenJob(job)}
+                >
+                  {image ? (
+                    <img className="iv2-list-thumb" src={image} alt="" loading="lazy" />
+                  ) : (
+                    <div className="iv2-list-thumb ph">{(title || '?')[0]}</div>
+                  )}
+                  <span className="iv2-list-title">{title}</span>
+                  <span className="iv2-list-store">{storeDot?.name || job.store_slug || ''}</span>
+                  <span className="iv2-list-price">{price ? `$${price}` : '—'}</span>
+                  <span className="iv2-list-cogs">{econPreview.cogsPct != null ? `${econPreview.cogsPct}%` : '—'}</span>
+                  <span className="iv2-list-status">{warn ? <span className="iv2-list-warn">⚠ {warn}</span> : stageLabel(job)}</span>
+                  <span className="iv2-list-age">{timeAgo(job.created_at)}</span>
+                </div>
+              );
+            }
+
             return (
               <article
                 key={job.id}
-                className={`iv2-card ${on ? 'focused' : ''} ${checked ? 'checked' : ''}`}
+                className={`iv2-card ${on ? 'focused' : ''}`}
                 tabIndex={on ? 0 : -1}
                 onFocus={() => setCursor(i)}
                 onClick={() => setOpenJob(job)}
               >
-                <label className="iv2-card-check" onClick={(e) => e.stopPropagation()}>
-                  <input type="checkbox" checked={checked} onChange={() => toggleSelect(job.id)} />
-                </label>
                 {image ? (
                   <img className="iv2-card-img" src={image} alt="" loading="lazy" />
                 ) : (
@@ -351,17 +405,12 @@ export function ImportsPage() {
                   <div className="iv2-card-price-row">
                     {price ? <span className="iv2-card-price">${price}</span> : null}
                     {cardCompare && Number(cardCompare) > Number(price) ? <span className="iv2-card-compare">${cardCompare}</span> : null}
+                    {storeDot ? <span className="iv2-card-store-dot" title={storeDot.name} /> : null}
+                    {isFlagged ? <span className="iv2-card-warn" title={warn}>⚠</span> : null}
                   </div>
-                  {/* Flag badges for Review tab */}
-                  {tab === 'review' && (hasEstCogs || hasNoImgs) ? (
-                    <div className="iv2-flag-row">
-                      {hasEstCogs ? <span className="iv2-flag-chip iv2-flag-cogs">Est. COGS</span> : null}
-                      {hasNoImgs ? <span className="iv2-flag-chip iv2-flag-imgs">No supplier imgs</span> : null}
-                    </div>
-                  ) : null}
-                  {/* Retry button for failed jobs in progress tab */}
-                  {tab === 'progress' && (job.lane === 'failed' || job.stage === 'failed') ? (
-                    <div className="iv2-card-retry-row">
+                  {/* In progress: warning reason + retry */}
+                  {tab === 'progress' && warn ? (
+                    <p className="iv2-card-warn-line">{warn}{(job.lane === 'failed' || job.stage === 'failed') ? (
                       <button
                         type="button"
                         className="iv2-retry-btn"
@@ -371,8 +420,8 @@ export function ImportsPage() {
                             .then(() => loadJobs.current?.())
                             .catch((err) => setError(err.message));
                         }}
-                      >Retry</button>
-                    </div>
+                      > Retry</button>
+                    ) : null}</p>
                   ) : null}
                   <AgentSteps job={job} compact />
                 </div>
@@ -400,18 +449,6 @@ export function ImportsPage() {
           />
         ) : null}
       </div>
-
-      {/* Approve bar — only in Review tab */}
-      {tab === 'review' && selected.size > 0 && !openJob ? (
-        <div className="iv2-approve-bar">
-          <strong>{selected.size} selected</strong>
-          <button className="ui-btn solid" type="button" disabled={busy} onClick={approveSelected}>
-            Approve {selected.size} → Shopify drafts
-          </button>
-          <button className="ui-btn ghost" type="button" onClick={() => setSelected(new Set())}>Clear</button>
-          <button className="ui-btn ghost" type="button" disabled={busy} onClick={() => deleteJobs([...selected])}>Delete</button>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -746,7 +783,6 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         </div>
 
         <div className="iv2-shop-info">
-          <AgentSteps job={job} />
           <NeedsYourEye jobId={job.id} flags={flags} onRefresh={onRefresh} />
 
           <div className="iv2-shop-brand-row">
@@ -996,40 +1032,6 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
   return (
     <div className="iv2-calc iv2-calc-grid">
       <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Selling Price</span>
-        <input
-          type="text"
-          inputMode="decimal"
-          className="iv2-calc-input"
-          placeholder="0.00"
-          value={draftPrice}
-          onChange={(e) => setDraftPrice(e.target.value)}
-          onBlur={commitPrice}
-          onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
-        />
-      </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">COGS%</span>
-        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
-      </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Weight (g)</span>
-        <input
-          type="text"
-          inputMode="decimal"
-          className="iv2-calc-input"
-          placeholder="0"
-          value={draftWeightG}
-          onChange={(e) => setDraftWeightG(e.target.value)}
-          onBlur={commitWeight}
-          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
-        />
-      </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Margin</span>
-        <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `$${econ.margin.toFixed(2)}` : '—'}</span>
-      </div>
-      <div className="iv2-calc-cell">
         <span className="iv2-calc-k">Landed Cost</span>
         {landedDisplay != null
           ? <span className="iv2-calc-v">{currencySym}{landedDisplay}</span>
@@ -1038,15 +1040,35 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
           <input
             type="text"
             inputMode="decimal"
-            className="iv2-calc-input"
+            className="iv2-calc-input iv2-calc-input-sm"
             placeholder="¥ cost"
             value={draftCostCny}
             onChange={(e) => setDraftCostCny(e.target.value)}
             onBlur={commitCost}
             onKeyDown={(e) => e.key === 'Enter' && commitCost()}
-            style={{ marginTop: 4 }}
           />
         ) : null}
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Weight (g)</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          className="iv2-calc-input iv2-calc-input-sm"
+          placeholder="0"
+          value={draftWeightG}
+          onChange={(e) => setDraftWeightG(e.target.value)}
+          onBlur={commitWeight}
+          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+        />
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">COGS%</span>
+        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Margin</span>
+        <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
       </div>
       <div className="iv2-calc-cell iv2-calc-cell-beroas">
         <span className="iv2-calc-k">BEROAS</span>
@@ -1297,20 +1319,17 @@ function CompareTierPill({ tier, onTier }) {
 
 function DescriptionAnglePills({ active, loading, onPick }) {
   return (
-    <div className="iv2-angle-pills" role="radiogroup" aria-label="Description angle">
+    <select
+      className="iv2-angle-select"
+      value={active || 'Persuasive'}
+      disabled={loading}
+      onChange={(e) => onPick(e.target.value)}
+      aria-label="Description tone"
+    >
       {DESCRIPTION_ANGLES.map((angle) => (
-        <button
-          key={angle}
-          type="button"
-          className={`iv2-angle-pill${active === angle ? ' active' : ''}`}
-          disabled={loading}
-          aria-pressed={active === angle}
-          onClick={() => onPick(angle)}
-        >
-          {angle}
-        </button>
+        <option key={angle} value={angle}>{angle}</option>
       ))}
-    </div>
+    </select>
   );
 }
 
@@ -1631,7 +1650,7 @@ function VariantChips({ job, payload, onRefresh }) {
   );
 }
 
-/** Inline crop overlay — rendered absolute inside the gallery tile wrapper. */
+/** Crop modal — centred popup showing the image large (80vh). */
 function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   const stageRef = useRef(null);
   const imgRef = useRef(null);
@@ -1752,35 +1771,72 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
 
   useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
 
-  const label = shapeLabel ? `${shapeLabel} locked` : 'Ratio locked';
+  const ASPECT_PRESETS = [
+    { label: '1:1', value: 1 },
+    { label: '4:5', value: 4 / 5 },
+    { label: '2:3', value: 2 / 3 },
+    { label: '3:4', value: 3 / 4 },
+  ];
+
+  const [localAR, setLocalAR] = useState(aspectRatio);
+  function switchAR(ar) {
+    setLocalAR(ar);
+    imgLoadedRef.current = false;
+    const nw = imgRef.current?.naturalWidth || 1;
+    const nh = imgRef.current?.naturalHeight || 1;
+    const imgAr = nw / nh;
+    imageAspectRef.current = imgAr;
+    let w = 0.7;
+    let h = (w * imgAr) / ar;
+    if (h > 0.7) { h = 0.7; w = (h * ar) / imgAr; }
+    if (w > 1) { w = 1; h = (w * imgAr) / ar; }
+    if (h > 1) { h = 1; w = (h * ar) / imgAr; }
+    const initial = clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr);
+    committedBoxRef.current = initial;
+    setBox(initial);
+    imgLoadedRef.current = true;
+  }
 
   return (
-    <div className="iv2-crop-inline" role="dialog" aria-modal="true" aria-label="Adjust crop">
-      <div className="iv2-crop-stage" ref={stageRef}>
-        <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
-        {box ? (
-          <div
-            ref={boxRef}
-            className="iv2-crop-box"
-            style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
-            onPointerDown={onPointerDownMove}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-          >
-            <div
-              className="iv2-crop-handle iv2-crop-handle-se"
-              onPointerDown={onPointerDownSE}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-            />
+    <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
+      <div className="iv2-crop-inner">
+        <div className="iv2-crop-toolbar">
+          {ASPECT_PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              className={`iv2-crop-aspect-btn${Math.abs(localAR - p.value) < 0.01 ? ' active' : ''}`}
+              onClick={() => switchAR(p.value)}
+            >
+              {p.label}
+            </button>
+          ))}
+          <span style={{ flex: 1 }} />
+          <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
+          <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save</button>
+        </div>
+        <div className="iv2-crop-canvas" ref={stageRef}>
+          <div className="iv2-crop-stage">
+            <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
+            {box ? (
+              <div
+                ref={boxRef}
+                className="iv2-crop-box"
+                style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
+                onPointerDown={onPointerDownMove}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerUp}
+              >
+                <div
+                  className="iv2-crop-handle iv2-crop-handle-se"
+                  onPointerDown={onPointerDownSE}
+                  onPointerMove={onPointerMove}
+                  onPointerUp={onPointerUp}
+                />
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
-      <div className="iv2-crop-toolbar-inline">
-        <span className="iv2-crop-shape-label">{label}</span>
-        <span style={{ flex: 1 }} />
-        <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
-        <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save</button>
+        </div>
       </div>
     </div>
   );
@@ -1851,6 +1907,12 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
   async function saveCrop(imageId, cropBox) {
     setBusy(true);
     try {
+      // If the image is from the supplier tray (not in gallery), add it first
+      const inGallery = gallery.some((g) => g.id === imageId);
+      const inTray = supplierTray.some((t) => t.id === imageId);
+      if (!inGallery && inTray) {
+        await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId } });
+      }
       await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop', imageId, cropBox } });
       setCropTarget(null);
       onRefresh?.();
@@ -1958,7 +2020,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                 >
                   ✕
                 </button>
-                {/* Crop icon — top-right, always visible */}
+                {/* Crop icon — top-right (square icon) */}
                 {originalUrl ? (
                   <button
                     type="button"
@@ -1970,23 +2032,24 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                       setCropTarget(cropTarget?.img?.id === (galleryImg || img).id ? null : { img: galleryImg || img, src: originalUrl });
                     }}
                   >
-                    ✂
+                    ⊡
                   </button>
-                ) : null}
-                {/* Inline crop overlay */}
-                {cropTarget && cropTarget.img && (cropTarget.img.id === (galleryImg || img).id) ? (
-                  <CropOverlay
-                    src={cropTarget.src}
-                    aspectRatio={aspectRatio}
-                    shapeLabel={currentShape}
-                    onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
-                    onCancel={() => setCropTarget(null)}
-                  />
                 ) : null}
               </div>
             );
           })}
         </div>
+      ) : null}
+
+      {/* Crop modal — portaled outside tiles */}
+      {cropTarget ? (
+        <CropOverlay
+          src={cropTarget.src}
+          aspectRatio={aspectRatio}
+          shapeLabel={currentShape}
+          onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
+          onCancel={() => setCropTarget(null)}
+        />
       ) : null}
 
       {pipeline ? <div className="iv2-shape-row">
@@ -2026,6 +2089,13 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                 <div key={img.id} className="iv2-tray-thumb">
                   <img src={img.url} alt="" loading="lazy" />
                   <button type="button" className="iv2-tray-add" disabled={busy} onClick={() => addFromTray(img.id)} title="Add to gallery">+</button>
+                  <button
+                    type="button"
+                    className="iv2-tray-crop"
+                    disabled={busy}
+                    onClick={() => setCropTarget({ img, src: img.url })}
+                    title="Crop"
+                  >⊡</button>
                 </div>
               ))}
             </div>
