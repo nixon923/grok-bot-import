@@ -16,7 +16,7 @@ import { quoteFromCogsV2 } from '../pricing.js';
 import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
 import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
-import { WOMEN_SHOE_SIZE_CHART_HTML, MEN_SHOE_SIZE_CHART_HTML } from './shoeSizeChartHtml.js';
+import { shoeChartForListing } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
@@ -283,13 +283,14 @@ function parseVariants(payload, stage1, lang = 'en') {
       const skuId = String(combo.skuId || ps.skuId || '').trim();
       // Per-SKU supplier price first (the combo's own price), then the price/stock table.
       const costCny = Number(combo.price) || Number(ps.price) || Number(ps.costCny) || 0;
+      const salePrice = Number(combo.sale_price) > 0 ? Number(combo.sale_price) : null;
       const weightG = Number(combo.weight) || Number(ps.weight) || 0;
       const stock = combo.inventory != null ? Number(combo.inventory) : (ps.stock != null ? Number(ps.stock) : null);
       const imageUrl = combo.imageUrl
         || colorImageMap[normalizeCnVariant(rawColor)]
         || generatedUrlForOption(rawColor, generated, colourRenames)
         || '';
-      return { color, size, sku_id: skuId || String(i + 1), price: null, costCny, weightG, stock, imageUrl, rawColor };
+      return { color, size, sku_id: skuId || String(i + 1), price: null, salePrice, costCny, weightG, stock, imageUrl, rawColor };
     });
   }
 
@@ -357,25 +358,28 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const market = String(store?.market || 'US').toUpperCase();
   const tags = payload?.tags || stage1?.tags || [];
   let variants = parseVariants(payload, stage1, lang);
-  const shoeListing = detectShoeListing(tags);
+  const categoryBlob = [stage1?.category, stage1?.department, payload?.category, payload?.category_path].filter(Boolean).join(' ');
+  const locale = store?.locale || store?.lang || store?._lang || '';
+  const shoeChart = shoeChartForListing({ tags, category: categoryBlob, market, locale });
+  let shoeListing = detectShoeListing(tags) || Boolean(shoeChart);
 
   // Shoe size expansion: EU/CN → US or UK labels per market
   let extraChartHtml = '';
   if (shoeListing) {
-    const hasWomen = tags.some((t) => /^WOMEN$/i.test(t));
-    const hasMen = tags.some((t) => /^MEN$/i.test(t));
-    const shoeGender = hasMen && !hasWomen ? 'men' : hasWomen ? 'women' : null;
+    const hasWomen = tags.some((t) => /^WOMEN$/i.test(t)) || /\bWOMEN\b/.test(categoryBlob.toUpperCase());
+    const hasMen = (tags.some((t) => /^MEN$/i.test(t)) || /\bMEN\b/.test(categoryBlob.toUpperCase())) && !hasWomen;
+    const shoeGender = hasMen ? 'men' : hasWomen ? 'women' : null;
     // S15: shoe size option label — "Size (US)" or "Size (UK)" per market
-    const isUkMarket = market === 'UK';
+    const isUkMarket = market === 'UK' || String(locale).toLowerCase().includes('en-gb');
     sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
     if (!shoeGender) {
-      // Cannot expand without knowing gender — will be surfaced as a doubt upstream
-      // Still append the women chart as a fallback
-      extraChartHtml = WOMEN_SHOE_SIZE_CHART_HTML;
+      // Cannot expand without knowing gender — will be surfaced as a doubt upstream.
+      // Still append the women's chart as a fallback.
+      extraChartHtml = shoeChart || shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market, locale });
     } else {
-      const expandedVariants = expandShoeVariants(variants, market, shoeGender, offerId);
+      const expandedVariants = expandShoeVariants(variants, isUkMarket ? 'UK' : market, shoeGender, offerId);
       if (expandedVariants.length) variants = expandedVariants;
-      extraChartHtml = shoeGender === 'men' ? MEN_SHOE_SIZE_CHART_HTML : WOMEN_SHOE_SIZE_CHART_HTML;
+      extraChartHtml = shoeChart || shoeChartForListing({ tags, category: categoryBlob, gender: shoeGender, market, locale });
     }
   } else if (isClothingProduct(tags)) {
     // Apply sizeShiftDown1/2 — CN runs small, shift labels up in Western sizing
@@ -430,21 +434,22 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     ? variants.map((v, i) => {
         const sku = v.sku_id ? `${offerId}-${v.sku_id}` : `${offerId}-${i + 1}`;
         // Per-SKU pricing: if variant has its own cost, price from that.
-        let price = basePrice;
+        const editedSale = v.salePrice != null && Number(v.salePrice) > 0;
+        let price = editedSale ? String(v.salePrice) : basePrice;
         let vLandedCost = baseLanded;
         const grouped = variantPriceFromGroups(payload, v);
-        if (grouped?.price > 0) {
+        if (!editedSale && grouped?.price > 0) {
           price = String(grouped.price);
           if (!landedOverride && grouped.cost_cny > 0 && store) {
             vLandedCost = landedFromSupplier(grouped.cost_cny, store, {
               domesticCny, weightG: (grouped.weight_g || v.weightG || baseWeightG) || undefined, route,
             });
           }
-        } else if (!landedOverride && v.costCny > 0 && store) {
+        } else if (!editedSale && !landedOverride && v.costCny > 0 && store) {
           vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
           const vQuote = quoteFromCogsV2(vLandedCost, store);
           if (vQuote.price) price = String(vQuote.price);
-        } else if (v.price != null) {
+        } else if (!editedSale && v.price != null) {
           price = String(v.price);
         }
         const optionValues = [];

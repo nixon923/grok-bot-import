@@ -1004,7 +1004,13 @@ export function createApp(db) {
     const costCny = req.body?.cost_cny;
     const { buildSpyV2Import } = await import('./spy/v2Import.js');
     const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
-    const { params, warnings } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, { costCny });
+    const { params, warnings } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, {
+      costCny,
+      supplierUrl: req.body?.supplier_url || req.body?.link_1688 || null,
+      generateImages: req.body?.generate_images === true,
+      tags: Array.isArray(req.body?.tags) ? req.body.tags : [],
+      sizeChartText: req.body?.size_chart_text || null,
+    });
     const result = createImportGroup(db, params);
     setSpyProductStatus(db, Number(req.params.id), 'approved');
     // Attach spy warnings as flags on jobs so incomplete data surfaces in UI

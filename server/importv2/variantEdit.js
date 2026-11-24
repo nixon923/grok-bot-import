@@ -292,6 +292,72 @@ export function removeOptionValue(payload, { option, value } = {}) {
   return { ok: true, removed: removed.length };
 }
 
+export function updateVariantFields(payload, { skuId, salePrice, sku } = {}) {
+  materialize(payload);
+  const want = String(skuId || '').trim();
+  const combo = (payload.variantCombinations || []).find((c) => String(c.skuId || '') === want);
+  if (!combo) return { error: 'Variant not found' };
+  if (salePrice != null && salePrice !== '') {
+    const n = Number(salePrice);
+    if (!(n > 0)) return { error: 'Price required' };
+    combo.sale_price = Math.round(n * 100) / 100;
+  }
+  if (sku != null) {
+    const next = String(sku).trim();
+    if (!next) return { error: 'SKU required' };
+    const clash = (payload.variantCombinations || []).some((c) => c !== combo && String(c.skuId || '') === next);
+    if (clash) return { error: 'SKU already used' };
+    const prev = String(combo.skuId || '');
+    combo.skuId = next;
+    for (const group of payload.variant_pricing?.groups || []) {
+      if (!Array.isArray(group.sku_ids)) continue;
+      group.sku_ids = group.sku_ids.map((id) => (String(id) === prev ? next : id));
+    }
+  }
+  syncFallbackVariants(payload);
+  return { ok: true, skuId: combo.skuId, salePrice: combo.sale_price ?? null };
+}
+
+export function setComboImage(payload, { skuId, imageUrl } = {}) {
+  materialize(payload);
+  const want = String(skuId || '').trim();
+  const combo = (payload.variantCombinations || []).find((c) => String(c.skuId || '') === want);
+  if (!combo) return { error: 'Variant not found' };
+  const url = String(imageUrl || '').trim();
+  combo.imageUrl = url;
+  const colourIdx = findOptionIndex(payload.shopifyOptions, 'colour');
+  if (colourIdx >= 0) {
+    const colour = String((combo.optionValues || [])[colourIdx] || '').trim();
+    const opt = payload.shopifyOptions[colourIdx];
+    opt.values = (opt.values || []).map((v) => {
+      if (optionValueName(v).toLowerCase() !== colour.toLowerCase()) return v;
+      const name = optionValueName(v);
+      return { ...v, name, value: v.value || name, imageUrl: url };
+    });
+    if (colour && url) {
+      payload.image_pipeline = payload.image_pipeline || {};
+      payload.image_pipeline.variantImages = { ...(payload.image_pipeline.variantImages || {}), [colour]: url };
+    }
+  }
+  return { ok: true };
+}
+
+/** Replace the variant slice the review editor sends. Push reads these fields. */
+export function applyVariantDraft(payload, draft = {}) {
+  if (!draft || typeof draft !== 'object') return { error: 'Draft required' };
+  if (Array.isArray(draft.shopifyOptions)) payload.shopifyOptions = draft.shopifyOptions;
+  if (Array.isArray(draft.variantCombinations)) payload.variantCombinations = draft.variantCombinations;
+  if (Array.isArray(draft._cleanedColours)) payload._cleanedColours = draft._cleanedColours;
+  if (draft.variant_pricing) payload.variant_pricing = draft.variant_pricing;
+  if (draft.variantPricesStock) payload.variantPricesStock = draft.variantPricesStock;
+  if (draft._colourRenames) payload._colourRenames = draft._colourRenames;
+  if (draft.image_pipeline?.variantImages) {
+    payload.image_pipeline = { ...(payload.image_pipeline || {}), variantImages: draft.image_pipeline.variantImages };
+  }
+  syncFallbackVariants(payload);
+  return { ok: true, count: (payload.variantCombinations || []).length };
+}
+
 export function removeVariant(payload, { label, skuId } = {}) {
   materialize(payload);
   const wantLabel = String(label || '').trim();

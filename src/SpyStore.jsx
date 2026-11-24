@@ -7,36 +7,68 @@ const SEASONS = [['', 'Any'], ['winter', 'Winter'], ['summer', 'Summer'], ['ever
 const DEPARTMENTS = [['', 'All'], ['women', 'Women'], ['men', 'Men'], ['home', 'Home'], ['misc', 'Misc']];
 const GRID = [['s', 'Small'], ['m', 'Medium'], ['l', 'Large']];
 
-const TAG_RULES = [
-  // Department
-  [/\bwomen'?s?\b/i, 'WOMEN'],
-  [/\bmen'?s?\b/i, 'MEN'],
-  [/\bkids?\b|\bchildren'?s?\b/i, 'KIDS'],
-  // Type
-  [/\bboot(s|ie)?\b/i, 'SHOES'],
-  [/\bshoe(s)?\b|\bsneaker(s)?\b|\bsandal(s)?\b|\bloafer(s)?\b|\bheel(s)?\b|\bflat(s)?\b/i, 'SHOES'],
-  [/\bjacket(s)?\b|\bcoat(s)?\b|\bblazer(s)?\b|\bparka(s)?\b|\bouterwear\b/i, 'OUTERWEAR'],
-  [/\bdress(es)?\b/i, 'DRESSES'],
-  [/\bskirt(s)?\b/i, 'SKIRTS'],
-  [/\bjeans?\b|\bpant(s)?\b|\btrouser(s)?\b|\bshort(s)?\b|\bjogger(s)?\b|\bbottom(s)?\b/i, 'BOTTOMS'],
-  [/\bbag(s)?\b|\bhandbag(s)?\b|\btote(s)?\b|\bclutch(es)?\b|\bpurse(s)?\b/i, 'BAGS'],
-  [/\btop(s)?\b|\bblouse(s)?\b|\bshirt(s)?\b|\btee(s)?\b|\bt-shirt(s)?\b|\bsweat(er|shirt)(s)?\b|\bhoodie(s)?\b|\bknit(s)?\b/i, 'CLOTHING'],
-  [/\bset(s)?\b|\bjumpsuit(s)?\b|\bromper(s)?\b|\bplaysuit(s)?\b/i, 'CLOTHING'],
-  [/\bswim(wear|suit)?\b|\bbikini(s)?\b/i, 'SWIMWEAR'],
-  [/\bjewel(le)?ry\b|\bnecklace(s)?\b|\bbracelet(s)?\b|\bearring(s)?\b|\bring(s)?\b/i, 'ACCESSORIES'],
-  [/\bhat(s)?\b|\bscarf?\b|\bscarves\b|\bbelt(s)?\b|\bwatch(es)?\b|\bsunglasses\b|\bglasses\b/i, 'ACCESSORIES'],
-];
+/** Same fixed paths as the Chrome plugin tag pills. */
+const GROUPS = ['WOMEN', 'MEN', 'HOME', 'MISC'];
+const TYPES = ['CLOTHING', 'BOTTOMS', 'SHOES', 'BAGS', 'ACCESSORIES'];
 
-const ALL_TAGS = [...new Set(TAG_RULES.map(([, tag]) => tag))];
-
-function autoTags(title) {
+function suggestTags(title) {
   const t = String(title || '');
-  const out = [];
-  const seen = new Set();
-  for (const [re, tag] of TAG_RULES) {
-    if (re.test(t) && !seen.has(tag)) { out.push(tag); seen.add(tag); }
-  }
-  return out;
+  if (/\bhome\b|\bcushion\b|\bblanket\b|\bpillow\b|\bcandle\b/i.test(t)) return ['HOME'];
+  let group = '';
+  if (/\bwomen'?s?\b|\bladies\b/i.test(t)) group = 'WOMEN';
+  else if (/\bmen'?s?\b/i.test(t)) group = 'MEN';
+  let dept = '';
+  if (/\bboot|shoe|sneaker|sandal|loafer|heel|flat|footwear/i.test(t)) dept = 'SHOES';
+  else if (/\bskirt|jean|pant|trouser|short|jogger/i.test(t)) dept = 'BOTTOMS';
+  else if (/\bbag|handbag|tote|clutch|purse/i.test(t)) dept = 'BAGS';
+  else if (/\bjewel|necklace|bracelet|earring|\bring\b|hat|scarf|belt|watch|sunglass/i.test(t)) dept = 'ACCESSORIES';
+  else if (/\bjacket|coat|dress|top|blouse|shirt|tee|sweater|hoodie|knit|swim/i.test(t)) dept = 'CLOTHING';
+  if (!group && dept) group = 'WOMEN';
+  if (group === 'HOME' || group === 'MISC') return [group];
+  if (group && dept) return [group, dept];
+  if (group) return [group, 'CLOTHING'];
+  return [];
+}
+
+function TagPill({ value, options, onPick }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    function onDoc(e) {
+      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
+    }
+    document.addEventListener('pointerdown', onDoc);
+    return () => document.removeEventListener('pointerdown', onDoc);
+  }, [open]);
+  return (
+    <div className="spy2-tag-pill" ref={ref}>
+      <button
+        type="button"
+        className={value ? 'on' : ''}
+        aria-expanded={open ? 'true' : 'false'}
+        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+      >
+        [{value || 'TAG'}]
+      </button>
+      {open ? (
+        <div className="spy2-tag-menu" role="listbox">
+          {options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              className={opt === value ? 'on' : ''}
+              onClick={(e) => {
+                e.stopPropagation();
+                onPick(opt === value ? '' : opt);
+                setOpen(false);
+              }}
+            >{opt}</button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function savedInto() {
@@ -168,7 +200,8 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       };
       const cny = Number(cardData.cogs);
       if (Number.isFinite(cny) && cny > 0) body.cost_cny = cny;
-      if (cardData.link1688) body.link_1688 = cardData.link1688;
+      const supplier = String(cardData.supplierUrl || cardData.link1688 || '').trim();
+      if (supplier) body.supplier_url = supplier;
       for (const store of bulkInto) {
         try {
           await api(`/api/spy/products/${product.id}/import`, { method: 'POST', body: { ...body, store } });
@@ -190,8 +223,8 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   function getCardData(id) {
     if (bulkCardData[id]) return bulkCardData[id];
     const product = (products || []).find((p) => p.id === id);
-    const tags = product ? autoTags(product.title) : [];
-    return { tags, genImages: false, cogs: '', link1688: '', sizeChart: '', expanded: false };
+    const tags = product ? suggestTags(product.title) : [];
+    return { tags, genImages: false, cogs: '', supplierUrl: '', link1688: '' };
   }
 
   function setCardData(id, patch) {
@@ -297,7 +330,8 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
           if (bulkMode) {
             const on = bulkPicked.has(product.id);
             const cd = getCardData(product.id);
-            const availTags = ALL_TAGS.filter((t) => !(cd.tags || []).includes(t));
+            const group = cd.tags?.[0] || '';
+            const dept = cd.tags?.[1] || '';
             return (
               <article key={product.id} className={`spy2-card ${on ? 'bulk-picked' : ''}`}>
                 <button
@@ -317,77 +351,56 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                 <p className="spy2-name">{product.title}</p>
                 {/* Bulk strip */}
                 <div className="spy2-bulk-strip">
-                  {/* Row 1: tags */}
-                  <div className="spy2-bulk-row spy2-bulk-row-tags">
-                    <div className="spy2-bulk-tags">
-                      {(cd.tags || []).map((tag, ti) => (
-                        <span key={ti} className="spy2-tag-chip">
-                          {tag}
-                          <button type="button" className="spy2-tag-remove" onClick={() => setCardData(product.id, { tags: cd.tags.filter((_, j) => j !== ti) })}>×</button>
-                        </span>
-                      ))}
-                      {availTags.length > 0 ? (
-                        <select
-                          className="spy2-tag-select"
-                          value=""
-                          onChange={(e) => { if (e.target.value) setCardData(product.id, { tags: [...(cd.tags || []), e.target.value] }); }}
-                        >
-                          <option value="">+</option>
-                          {availTags.map((t) => <option key={t} value={t}>{t}</option>)}
-                        </select>
-                      ) : null}
-                    </div>
+                  <div className="spy2-tag-pills">
+                    <TagPill
+                      value={group}
+                      options={GROUPS}
+                      onPick={(next) => {
+                        if (!next || next === 'HOME' || next === 'MISC') setCardData(product.id, { tags: next ? [next] : [] });
+                        else setCardData(product.id, { tags: [next, dept || 'CLOTHING'] });
+                      }}
+                    />
+                    {group && group !== 'HOME' && group !== 'MISC' ? (
+                      <TagPill
+                        value={dept}
+                        options={TYPES}
+                        onPick={(next) => setCardData(product.id, { tags: next ? [group, next] : [group] })}
+                      />
+                    ) : null}
                   </div>
-                  {/* Row 2: gen-images toggle + COGS + expand */}
-                  <div className="spy2-bulk-row spy2-bulk-row-cogs">
+                  <div className="spy2-igen">
+                    <span>Image generation</span>
                     <button
                       type="button"
-                      className={`spy2-gen-toggle ${cd.genImages ? 'on' : 'off'}`}
-                      title={cd.genImages ? 'Generate images: on' : 'Generate images: off'}
+                      role="switch"
+                      aria-checked={cd.genImages ? 'true' : 'false'}
+                      aria-label="Image generation"
+                      className={`spy2-switch${cd.genImages ? ' on' : ''}`}
                       onClick={() => setCardData(product.id, { genImages: !cd.genImages })}
                     >
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                        <circle cx="5.5" cy="6.5" r="1.2" />
-                        <path d="M2 11l3-3 2.5 2.5 2-2 4.5 4.5" />
-                      </svg>
+                      <i />
                     </button>
+                  </div>
+                  <label className="spy2-field">
+                    <span>COGS</span>
                     <input
                       type="text"
                       inputMode="decimal"
-                      className="spy2-cogs-input"
-                      placeholder={product.currency === 'CNY' ? '¥0.00' : '$0.00'}
+                      aria-label="COGS"
                       value={cd.cogs || ''}
                       onChange={(e) => setCardData(product.id, { cogs: e.target.value })}
                     />
-                    <button
-                      type="button"
-                      className="spy2-expand-chevron"
-                      onClick={() => setCardData(product.id, { expanded: !cd.expanded })}
-                      aria-label="Expand"
-                    >
-                      {cd.expanded ? '▾' : '▸'}
-                    </button>
-                  </div>
-                  {/* Expanded fields */}
-                  {cd.expanded ? (
-                    <div className="spy2-expanded-fields">
-                      <input
-                        type="url"
-                        className="spy2-cogs-input"
-                        placeholder="1688 link"
-                        value={cd.link1688 || ''}
-                        onChange={(e) => setCardData(product.id, { link1688: e.target.value })}
-                      />
-                      <textarea
-                        className="spy2-size-chart-input"
-                        placeholder="Paste size chart"
-                        rows={3}
-                        value={cd.sizeChart || ''}
-                        onChange={(e) => setCardData(product.id, { sizeChart: e.target.value })}
-                      />
-                    </div>
-                  ) : null}
+                  </label>
+                  <label className="spy2-field">
+                    <span>Additional supplier link</span>
+                    <input
+                      type="url"
+                      aria-label="Additional supplier link"
+                      placeholder="1688 or other URL"
+                      value={cd.supplierUrl || cd.link1688 || ''}
+                      onChange={(e) => setCardData(product.id, { supplierUrl: e.target.value })}
+                    />
+                  </label>
                 </div>
               </article>
             );

@@ -5,22 +5,56 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { clampCropBox, maxFitCropBox } from './cropMath.js';
 import { aspectToDimensions } from './imageCrop.js';
-import { dataDirectory } from '../media.js';
+import { bytesForToken, dataDirectory } from '../media.js';
+
+/** `/m/<token>` media file, not a pipeline derivative. */
+export function mediaTokenFromUrl(url) {
+  const value = String(url || '').split('?')[0];
+  if (value.includes('/m/pipeline/')) return '';
+  const match = value.match(/\/m\/([a-f0-9]{20,64})$/i);
+  return match ? match[1] : '';
+}
+
+function bufferFromLocalUrl(url) {
+  const value = String(url || '').split('?')[0];
+  const token = mediaTokenFromUrl(value);
+  if (token) {
+    const bytes = bytesForToken(dataDirectory(), token);
+    if (bytes) return bytes;
+  }
+  const pipe = value.match(/^\/m\/pipeline\/([^/]+)\/([^/]+)$/);
+  if (!pipe) return null;
+  const root = path.join(dataDirectory(), 'pipeline-images');
+  const file = path.join(root, pipe[1], pipe[2]);
+  if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) return null;
+  return fs.readFileSync(file);
+}
 
 export function bustPipelineUrl(jobId, filename, rev) {
   const base = `/m/pipeline/${jobId}/${filename}`;
   return rev ? `${base}?v=${rev}` : base;
 }
 
+async function bufferFromRemote(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  try {
+    const resp = await fetch(url, {
+      signal: AbortSignal.timeout(10000),
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+    if (resp.ok) return Buffer.from(await resp.arrayBuffer());
+  } catch { /* try the next source */ }
+  return null;
+}
+
 export async function loadImageBuffer(img) {
-  if (img?.url && /^https?:\/\//i.test(img.url)) {
-    try {
-      const resp = await fetch(img.url, {
-        signal: AbortSignal.timeout(10000),
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-      if (resp.ok) return Buffer.from(await resp.arrayBuffer());
-    } catch { /* fall through to the stored file */ }
+  // source_url is the untouched original, so a second crop does not crop the crop.
+  const candidates = [img?.source_url, img?.url, img?.pipeline_url];
+  for (const url of candidates) {
+    const remote = await bufferFromRemote(url);
+    if (remote) return remote;
+    const local = bufferFromLocalUrl(url);
+    if (local) return local;
   }
   if (img?.file && fs.existsSync(img.file)) return fs.readFileSync(img.file);
   return null;

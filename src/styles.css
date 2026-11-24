@@ -1985,14 +1985,45 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 /* §7 — Compare icon button */
 .iv2-compare-icon { font-size: 12px; letter-spacing: -0.02em; }
 
-/* Cost calculator — fields left, readouts right */
+/* Cost calculator — 2×3 hairline grid */
 .iv2-calc {
-  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(76px, 0.7fr); gap: 8px 12px;
-  padding: 8px 10px; border-radius: 0; background: rgba(255,255,255,0.03);
-  border: 1px solid var(--line, #333);
+  position: relative;
+  display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, minmax(36px, auto));
+  gap: 0; padding: 0; border-radius: 0; background: transparent;
+  border: 1px solid rgba(255,255,255,0.16);
 }
-.iv2-calc-fields { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.iv2-calc-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv2-calc-cell {
+  min-width: 0; padding: 5px 8px 6px;
+  border-right: 1px solid rgba(255,255,255,0.16);
+  border-bottom: 1px solid rgba(255,255,255,0.16);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.iv2-calc-cell:nth-child(3),
+.iv2-calc-cell:nth-child(5),
+.iv2-calc-cell:nth-child(7) { border-right: 0; }
+.iv2-calc-cell:nth-child(6),
+.iv2-calc-cell:nth-child(7) { border-bottom: 0; }
+.iv2-calc-val { display: flex; align-items: baseline; gap: 3px; min-width: 0; }
+.iv2-calc-val input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink);
+  font-size: 13px; font-weight: 600; padding: 0; outline: none; font-variant-numeric: tabular-nums;
+}
+.iv2-calc-sym { font-size: 11px; color: var(--soft); flex: none; }
+.iv2-calc-info {
+  position: absolute; top: 3px; right: 4px; z-index: 2;
+  width: 14px; height: 14px; padding: 0; border-radius: 0;
+  border: 1px solid rgba(255,255,255,0.45); background: transparent;
+  color: rgba(255,255,255,0.8); font-family: Georgia, "Iowan Old Style", serif;
+  font-style: italic; font-size: 10px; line-height: 12px; cursor: pointer;
+}
+.iv2-calc-info:hover { color: #fff; border-color: #fff; }
+.iv2-calc-pop {
+  position: absolute; top: 20px; right: 0; z-index: 6;
+  min-width: 132px; padding: 6px 8px; border-radius: 0;
+  background: #1c1c1e; border: 1px solid rgba(255,255,255,0.16);
+  display: flex; flex-direction: column; gap: 2px;
+  font-size: 11px; color: var(--soft);
+}
 .iv2-money {
   display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px;
   background: rgba(255,255,255,0.06); border: 1px solid var(--line); border-radius: 0; min-width: 0;
@@ -2625,7 +2656,41 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 }
 .spy2-mode-btn.active { background: rgba(255,255,255,0.14); color: var(--ink); }
 
-.spy2-bulk-strip { padding: 0 4px 4px; display: flex; flex-direction: column; gap: 4px; }
+.spy2-bulk-strip { padding: 0 6px 8px; display: flex; flex-direction: column; gap: 6px; }
+.spy2-tag-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.spy2-tag-pill { position: relative; }
+.spy2-tag-pill > button {
+  font-size: 10px; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 0;
+  border: 1px solid rgba(255,255,255,0.18); background: transparent; color: var(--soft); cursor: pointer;
+}
+.spy2-tag-pill > button.on { color: var(--ink); border-color: rgba(255,255,255,0.45); background: rgba(255,255,255,0.08); }
+.spy2-tag-menu {
+  position: absolute; z-index: 8; top: calc(100% + 2px); left: 0; min-width: 120px;
+  background: #1c1c1e; border: 1px solid rgba(255,255,255,0.16); display: flex; flex-direction: column;
+}
+.spy2-tag-menu button {
+  text-align: left; background: transparent; border: 0; color: var(--ink);
+  font-size: 11px; padding: 5px 8px; cursor: pointer;
+}
+.spy2-tag-menu button.on, .spy2-tag-menu button:hover { background: rgba(255,255,255,0.08); }
+.spy2-igen { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.spy2-igen span, .spy2-field > span {
+  font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--soft);
+}
+.spy2-switch {
+  width: 28px; height: 16px; padding: 1px; border-radius: 0; cursor: pointer;
+  border: 1px solid rgba(255,255,255,0.28); background: transparent;
+  display: flex; align-items: center;
+}
+.spy2-switch i { width: 12px; height: 12px; background: rgba(255,255,255,0.35); display: block; transition: transform 0.15s ease; }
+.spy2-switch.on { border-color: #fff; }
+.spy2-switch.on i { background: #fff; transform: translateX(12px); }
+.spy2-field { display: flex; flex-direction: column; gap: 2px; }
+.spy2-field input {
+  width: 100%; font-size: 12px; padding: 4px 6px; border-radius: 0;
+  background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12); color: var(--ink);
+}
+.spy2-field input:focus { outline: none; border-color: rgba(255,255,255,0.35); }
 .spy2-bulk-row { display: flex; align-items: center; gap: 4px; }
 .spy2-bulk-row-tags { flex-wrap: wrap; }
 .spy2-bulk-tags {
@@ -2823,7 +2888,26 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
 .iv2-gallery-grid.is-selecting .iv2-tile-check,
 .iv2-tile-check.on { opacity: 1; }
 .iv2-tile-check.on { background: #fff; }
-.iv2-gallery-tile.picked { border-color: #fff; }
+.iv2-gallery-tile.picked,
+.iv2-tray-thumb.picked {
+  outline: 1px solid #fff; outline-offset: -2px;
+}
+.iv2-pick-badge {
+  position: absolute; top: 4px; right: 4px; z-index: 3;
+  width: 16px; height: 16px; border-radius: 0;
+  background: #fff; color: #111; font-size: 11px; font-weight: 700;
+  display: grid; place-items: center; pointer-events: none;
+  animation: iv2-pick-in 0.16s ease;
+}
+@keyframes iv2-pick-in { from { transform: scale(0.7); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.iv2-crop-mode-bar { margin-top: 2px; }
+.iv2-crop-done {
+  height: 24px; padding: 0 8px; border: 0; border-radius: 0; background: transparent;
+  color: var(--soft); font-size: 12px; cursor: pointer;
+}
+.iv2-crop-done:hover { color: var(--ink); }
+.iv2-tray-thumb.picked img { opacity: 1; }
+.iv2-gallery-grid.is-crop-mode .iv2-gallery-tile { cursor: pointer; }
 .iv2-bulk-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .iv2-bulk-go {
   height: 24px; padding: 0 10px; border: 0; border-radius: 0; cursor: pointer;
@@ -2852,6 +2936,37 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
   height: 26px; padding: 0 8px; border-radius: 0; border: 1px solid var(--line);
   background: rgba(255,255,255,0.06); color: var(--ink); font-size: 12px; cursor: pointer;
 }
-.iv2-variant-add-btn:disabled { opacity: 0.4; cursor: default; }
+.iv2-var-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.iv2-var-actions { display: flex; align-items: center; gap: 8px; }
+.iv2-var-text, .iv2-value-add {
+  border: 0; background: transparent; color: var(--soft); font-size: 12px; cursor: pointer; padding: 0;
+}
+.iv2-var-text:hover, .iv2-value-add:hover { color: var(--ink); }
+.iv2-var-done {
+  height: 22px; padding: 0 8px; border: 0; border-radius: 0; cursor: pointer;
+  background: #f5f5f7; color: #111; font-size: 12px; font-weight: 600;
+}
+.iv2-var-done:disabled { opacity: 0.4; }
+.iv2-opt-row { display: flex; align-items: flex-start; gap: 8px; }
+.iv2-opt-k { width: 48px; flex: none; font-size: 11px; color: var(--soft); padding-top: 4px; }
+.iv2-value-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 6px; border: 1px solid rgba(255,255,255,0.16);
+  font-size: 12px; background: rgba(255,255,255,0.04);
+}
+.iv2-value-chip button {
+  border: 0; background: transparent; color: var(--soft); cursor: pointer; padding: 0; font-size: 13px; line-height: 1;
+}
+.iv2-var-read td, .iv2-var-edit td { padding: 4px 6px 4px 0; vertical-align: middle; }
+.iv2-var-swatch { width: 28px; }
+.iv2-var-swatch img, .iv2-var-swatch .iv2-swatch-empty { width: 22px; height: 22px; object-fit: cover; display: block; }
+.iv2-var-sizes, .iv2-var-sku-cell { color: var(--soft); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv2-var-name { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv2-var-input {
+  width: 72px; height: 22px; border: 1px solid rgba(255,255,255,0.14); border-radius: 0;
+  background: transparent; color: var(--ink); font-size: 12px; padding: 0 4px;
+}
+.iv2-var-sku { width: 88px; }
+.iv2-var-table-wrap { max-height: 220px; }
 .iv2-colour-picker-btn.on { border-color: #fff; }
 

@@ -67,7 +67,9 @@ export function buildPanelImages(payload, jobId) {
     if (!url || seen.has(url)) return;
     if (isSizeChartEntry({ ...meta, url }, payload)) return;
     seen.add(url);
-    out.push({ ...meta, url });
+    const token = String(url).match(/\/m\/([a-f0-9]{20,64})(?:\?|$)/i);
+    const id = meta.id || (token && !String(url).includes('/m/pipeline/') ? token[1] : '');
+    out.push({ ...meta, ...(id ? { id } : {}), url });
   };
 
   for (const g of payload.generated_images || []) {

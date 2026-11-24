@@ -14,6 +14,8 @@ import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 import { FX_DEFAULT } from '../../server/charmPricing.js';
 import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
+import { addOptionValue, removeOptionValue, removeVariant, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
+import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -785,14 +787,21 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               alt=""
               style={{ aspectRatio: (() => { const p = (payload.image_pipeline?.shape || '1:1').split(':').map(Number); return `${p[0] || 1}/${p[1] || 1}`; })() }}
               onDoubleClick={() => {
-                if (job.source === 'plugin') {
-                  const galleryImg = (payload.image_pipeline?.gallery || []).find(
-                    (g) => (g.id && g.id === panelImages[shot]?.id) || pipelineImgUrl(g, job.id) === activeImg,
-                  );
-                  if (galleryImg?.url) {
-                    // Trigger crop overlay via a custom event (MediaShapeAndDropped listens)
-                    window.dispatchEvent(new CustomEvent('iv2-open-crop', { detail: { img: galleryImg, src: galleryImg.url, cropBox: galleryImg.crop_box || null } }));
-                  }
+                const current = panelImages[shot];
+                if (!current) return;
+                const galleryImg = (payload.image_pipeline?.gallery || []).find(
+                  (g) => (g.id && g.id === current.id) || pipelineImgUrl(g, job.id) === current.url,
+                );
+                const src = galleryImg?.source_url || galleryImg?.url || current.source_url || current.url;
+                const generated = current.type === 'generated' || /\/m\/[a-f0-9]{20,}/i.test(String(src || ''));
+                if ((job.source === 'plugin' || generated) && src) {
+                  window.dispatchEvent(new CustomEvent('iv2-open-crop', {
+                    detail: {
+                      img: { ...(galleryImg || current), id: galleryImg?.id || current.id },
+                      src,
+                      cropBox: galleryImg?.crop_box || current.crop_box || null,
+                    },
+                  }));
                 }
               }}
             />
@@ -809,8 +818,14 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             onCropped={(pairs) => {
               if (!pairs?.length) return;
               setPanelImages((imgs) => imgs.map((im) => {
-                const hit = pairs.find((p) => p.id && (p.id === im.id || p.id === im.filename));
-                return hit ? { ...im, url: hit.url, crop_rev: hit.rev } : im;
+                const hit = pairs.find((p) => {
+                  if (!p?.id) return false;
+                  if (p.id === im.id || p.id === im.filename) return true;
+                  const url = String(im.url || '');
+                  return url.includes(`/m/${p.id}`) || url.includes(`/${p.id}`);
+                });
+                if (!hit?.url) return im;
+                return { ...im, id: im.id || hit.id, url: hit.url, crop_rev: hit.rev };
               }));
             }}
           />
@@ -912,7 +927,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
-          <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
+          <VariantChips job={job} payload={payload} store={store} onRefresh={onRefresh} />
 
           <div className="iv2-desc-block">
             {legacyDescOptions ? (
@@ -948,7 +963,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             )}
             <article
               className="iv2-product-desc"
-              dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
+              dangerouslySetInnerHTML={{ __html: descriptionWithShoeChart(getActiveBody('description'), payload, store) }}
             />
             {copy.gmc_description != null || draftGmc ? (
               <details className="iv2-collapsible iv2-gmc-collapse">
@@ -1011,6 +1026,18 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   );
 }
 
+function descriptionWithShoeChart(html, payload, store) {
+  const body = String(html || '');
+  const chart = shoeChartForListing({
+    tags: payload?.tags || payload?.stage1?.tags || [],
+    category: [payload?.stage1?.category, payload?.category, payload?.category_path].filter(Boolean).join(' '),
+    market: store?.market,
+    locale: store?.locale || store?.lang,
+  });
+  if (!chart || /size chart/i.test(body)) return body || '<p class="subtle">No description yet.</p>';
+  return `${body}${body ? '\n' : ''}${chart}`;
+}
+
 function optionBody(option) {
   if (!option) return '';
   if (typeof option === 'string') return option;
@@ -1059,77 +1086,77 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
 
   return (
     <div className="iv2-calc">
-      <div className="iv2-calc-fields">
-        <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Price</span>
-          <span className="iv2-money">
-            <span className="iv2-money-sym">{currencySym}</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              aria-label="Price"
-              value={draftPrice}
-              onChange={(e) => setDraftPrice(e.target.value)}
-              onBlur={commitPrice}
-              onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
-            />
-            <span className="iv2-money-code">{currencyCode}</span>
-          </span>
-        </label>
-        <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Weight</span>
-          <span className="iv2-money">
-            <input
-              type="text"
-              inputMode="decimal"
-              aria-label="Weight"
-              value={draftWeightG}
-              onChange={(e) => setDraftWeightG(e.target.value)}
-              onBlur={commitWeight}
-              onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
-            />
-            <span className="iv2-money-code">g</span>
-          </span>
-        </label>
-        <label className="iv2-calc-field">
-          <span className="iv2-calc-k">Landed Cost</span>
-          <span className="iv2-money">
-            <span className="iv2-money-sym">{currencySym}</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              aria-label="Landed Cost"
-              value={draftLanded}
-              onChange={(e) => setDraftLanded(e.target.value)}
-              onBlur={commitLanded}
-              onKeyDown={(e) => e.key === 'Enter' && commitLanded()}
-            />
-            <span className="iv2-money-code">{currencyCode}</span>
-          </span>
-        </label>
+      <button
+        type="button"
+        className="iv2-calc-info"
+        onClick={() => bd && setInfoOpen((o) => !o)}
+        title="Cost breakdown"
+        aria-label="Cost breakdown"
+      >i</button>
+      <label className="iv2-calc-cell">
+        <span className="iv2-calc-k">Price</span>
+        <span className="iv2-calc-val">
+          <span className="iv2-calc-sym">{currencySym}</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label="Price"
+            value={draftPrice}
+            onChange={(e) => setDraftPrice(e.target.value)}
+            onBlur={commitPrice}
+            onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
+          />
+        </span>
+      </label>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">COGS%</span>
+        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
       </div>
-      <div className="iv2-calc-readouts">
-        <div className="iv2-calc-read">
-          <span className="iv2-calc-k">COGS%</span>
-          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
-        </div>
-        <div className="iv2-calc-read">
-          <span className="iv2-calc-k">BEROAS {bd ? (
-            <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
-          ) : null}</span>
-          <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
-        </div>
-        <div className="iv2-calc-read">
-          <span className="iv2-calc-k">Margin</span>
-          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
-        </div>
+      <label className="iv2-calc-cell">
+        <span className="iv2-calc-k">Weight</span>
+        <span className="iv2-calc-val">
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label="Weight"
+            value={draftWeightG}
+            onChange={(e) => setDraftWeightG(e.target.value)}
+            onBlur={commitWeight}
+            onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+          />
+          <span className="iv2-calc-sym">g</span>
+        </span>
+      </label>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">BEROAS</span>
+        <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
+      </div>
+      <label className="iv2-calc-cell">
+        <span className="iv2-calc-k">Landed Cost</span>
+        <span className="iv2-calc-val">
+          <span className="iv2-calc-sym">{currencySym}</span>
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label="Landed Cost"
+            value={draftLanded}
+            onChange={(e) => setDraftLanded(e.target.value)}
+            onBlur={commitLanded}
+            onKeyDown={(e) => e.key === 'Enter' && commitLanded()}
+          />
+        </span>
+      </label>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Margin</span>
+        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
       </div>
       {bd && infoOpen ? (
-        <div className="iv2-calc-breakdown">
+        <div className="iv2-calc-pop">
           <span>Product ¥{bd.productCny.toFixed(2)}</span>
           {bd.domesticCny > 0 ? <span>Dom ¥{bd.domesticCny.toFixed(2)}</span> : null}
           <span>Freight ¥{bd.freightCny.toFixed(2)}</span>
           <span>Plat ¥{bd.platformCny.toFixed(2)}</span>
+          <span>{currencyCode}</span>
         </div>
       ) : null}
     </div>
@@ -1580,241 +1607,264 @@ function NeedsYourEye({ jobId, flags, onRefresh }) {
   );
 }
 
-function VariantChips({ job, payload, onRefresh }) {
-  const colours = payload._cleanedColours || [];
-  const chips = payload.learned_chips || [];
-  const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
-  const sizes = sizeOpt ? (sizeOpt.values || []).map((v) => v.name || v.value).filter(Boolean) : [];
-  const [colourDrafts, setColourDrafts] = useState(colours);
-  const [editingColour, setEditingColour] = useState(-1);
+function optionNames(payload, kind) {
+  const idx = (payload.shopifyOptions || []).findIndex((o) => (
+    kind === 'size' ? /size|尺码|尺寸/i.test(o.name || '') : /color|colour|颜色/i.test(o.name || '')
+  ));
+  if (idx < 0) return [];
+  return (payload.shopifyOptions[idx].values || []).map((v) => (typeof v === 'string' ? v : (v.name || v.value || ''))).filter(Boolean);
+}
+
+function groupPrice(payload, skuId) {
+  const groups = payload.variant_pricing?.groups || [];
+  const hit = groups.find((g) => (g.sku_ids || []).map(String).includes(String(skuId || '')));
+  const n = Number(hit?.price);
+  return n > 0 ? n : null;
+}
+
+function variantSlice(payload) {
+  return {
+    shopifyOptions: payload.shopifyOptions || [],
+    variantCombinations: payload.variantCombinations || [],
+    _cleanedColours: payload._cleanedColours || [],
+    variant_pricing: payload.variant_pricing || null,
+    variantPricesStock: payload.variantPricesStock || {},
+    _colourRenames: payload._colourRenames || {},
+    generated_images: payload.generated_images || [],
+    image_pipeline: { variantImages: { ...(payload.image_pipeline?.variantImages || {}) } },
+    stage1: payload.stage1,
+    cost_cny: payload.cost_cny,
+    weight_g: payload.weight_g,
+  };
+}
+
+function moneySpan(sym, values) {
+  const nums = (values || []).filter((n) => n > 0);
+  if (!nums.length) return '—';
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  if (min === max) return `${sym}${min.toFixed(2)}`;
+  return `${sym}${min.toFixed(2)}–${max.toFixed(2)}`;
+}
+
+function VariantChips({ job, payload, store, onRefresh }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(null);
   const [variantError, setVariantError] = useState('');
-  const [pickerColour, setPickerColour] = useState(null);
-  const [addKind, setAddKind] = useState('colour');
+  const [adding, setAdding] = useState('');
   const [addName, setAddName] = useState('');
-  const [addImageId, setAddImageId] = useState('');
-  const [addPicking, setAddPicking] = useState(false);
+  const [pickingSku, setPickingSku] = useState('');
+  const [busy, setBusy] = useState(false);
+  const sym = store?.currency_symbol || (store?.market === 'UK' ? '£' : '$');
+  const view = editing && draft ? draft : payload;
   const gallery = buildPanelImages(payload, job.id);
-  const combos = payload.variantCombinations || [];
+  const colours = optionNames(view, 'colour');
+  const sizes = optionNames(view, 'size');
+  const colourIdx = (view.shopifyOptions || []).findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
+  const sizeIdx = (view.shopifyOptions || []).findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const combos = view.variantCombinations || [];
 
-  const swatchFor = (name) => swatchUrlForColour(name, payload);
-
-  useEffect(() => { setColourDrafts(colours); }, [job.id, colours.join('|')]);
-
-  async function setColourThumb(colour, imageId) {
+  useEffect(() => {
+    setEditing(false);
+    setDraft(null);
     setVariantError('');
-    try {
-      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'set_variant_image', colour, imageId } });
-      setPickerColour(null);
-      onRefresh?.();
-    } catch (err) {
-      setVariantError(err.message || 'Could not set colour image');
-    }
+    setAdding('');
+  }, [job.id]);
+
+  function mutate(fn) {
+    setDraft((current) => {
+      const next = structuredClone(current || variantSlice(payload));
+      const result = fn(next);
+      if (result?.error) {
+        setVariantError(result.error);
+        return current;
+      }
+      setVariantError('');
+      return next;
+    });
+    setEditing(true);
   }
 
-  async function variantAction(body) {
+  function beginEdit() {
+    setDraft(variantSlice(payload));
+    setEditing(true);
     setVariantError('');
-    try {
-      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body });
-      onRefresh?.();
-    } catch (err) {
-      setVariantError(err.message || 'Could not update variants');
-    }
+    setAdding('');
+    setAddName('');
   }
 
-  async function commitColour(index) {
-    const before = colours[index];
-    const after = String(colourDrafts[index] ?? '').trim();
-    setEditingColour(-1);
-    if (!before || !after || before === after) return;
-    setVariantError('');
-    try {
-      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'rename_variant', before, after } });
-      onRefresh?.();
-    } catch (err) {
-      setVariantError(err.message || 'Could not rename colour');
-    }
-  }
-
-  async function addOptionValue() {
+  function addValue(kind) {
     const name = addName.trim();
     if (!name) return;
-    await variantAction({
-      action: 'add_option_value',
-      option: addKind,
-      name,
-      imageId: addKind === 'colour' ? addImageId : '',
-    });
+    mutate((next) => addOptionValue(next, { option: kind, name }));
     setAddName('');
-    setAddImageId('');
-    setAddPicking(false);
+    setAdding('');
   }
 
-  if (!colours.length && !sizes.length && !combos.length) {
-    return (
-      <div className="iv2-variant-block">
-        {variantError ? <p className="iv2-eye-error">{variantError}</p> : null}
-        <VariantAdd
-          addKind={addKind}
-          setAddKind={setAddKind}
-          addName={addName}
-          setAddName={setAddName}
-          addPicking={addPicking}
-          setAddPicking={setAddPicking}
-          addImageId={addImageId}
-          setAddImageId={setAddImageId}
-          gallery={gallery}
-          onAdd={addOptionValue}
-        />
-      </div>
-    );
+  async function saveEdit() {
+    if (!draft) { setEditing(false); return; }
+    setBusy(true);
+    setVariantError('');
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body: { action: 'replace_variants', draft } });
+      setEditing(false);
+      setDraft(null);
+      onRefresh?.();
+    } catch (err) {
+      setVariantError(err.message || 'Could not save variants');
+    }
+    setBusy(false);
+  }
+
+  const groups = [];
+  if (!editing) {
+    const byColour = new Map();
+    for (const combo of combos) {
+      const parts = combo.optionValues || [];
+      const colour = colourIdx >= 0 ? (parts[colourIdx] || 'Default') : (parts[0] || combo.label || 'Default');
+      const size = sizeIdx >= 0 ? (parts[sizeIdx] || '') : '';
+      if (!byColour.has(colour)) byColour.set(colour, { colour, sizes: [], prices: [], skus: [] });
+      const row = byColour.get(colour);
+      if (size && !row.sizes.includes(size)) row.sizes.push(size);
+      const price = Number(combo.sale_price) > 0 ? Number(combo.sale_price) : groupPrice(payload, combo.skuId);
+      if (price) row.prices.push(price);
+      if (combo.skuId) row.skus.push(String(combo.skuId));
+    }
+    groups.push(...byColour.values());
   }
 
   return (
     <div className="iv2-variant-block">
+      <div className="iv2-var-head">
+        <span className="iv2-field-label">Variants</span>
+        {editing ? (
+          <span className="iv2-var-actions">
+            <button type="button" className="iv2-var-text" onClick={() => { setEditing(false); setDraft(null); setVariantError(''); }}>Cancel</button>
+            <button type="button" className="iv2-var-done" disabled={busy} onClick={saveEdit}>Done</button>
+          </span>
+        ) : (
+          <button type="button" className="iv2-var-text" onClick={beginEdit}>Edit variants</button>
+        )}
+      </div>
       {variantError ? <p className="iv2-eye-error">{variantError}</p> : null}
-      {colours.length ? (
-        <div className="iv2-variant-group">
-          <span className="iv2-field-label">Colour</span>
-          <div className="iv2-variant-chips">
-            {colours.map((name, i) => {
-              const learned = chips.some((c) => c.kind === 'variant_rename' && (c.to === name || c.from === name));
-              if (editingColour === i) {
-                return (
-                  <input
-                    key={`${name}-edit`}
-                    className="iv2-chip-input"
-                    autoFocus
-                    value={colourDrafts[i] ?? name}
-                    onChange={(e) => setColourDrafts((rows) => rows.map((row, j) => (j === i ? e.target.value : row)))}
-                    onBlur={() => commitColour(i)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                  />
-                );
-              }
-              const thumb = swatchFor(name);
-              return (
-                <span key={`${name}-${i}`} className="iv2-variant-chip-wrap">
-                  <button
-                    type="button"
-                    className="iv2-variant-swatch"
-                    title="Set colour thumbnail"
-                    onClick={() => setPickerColour(pickerColour === name ? null : name)}
-                  >
-                    {thumb ? <img src={thumb} alt="" loading="lazy" /> : <span className="iv2-swatch-empty" />}
-                  </button>
-                  <button
-                    type="button"
-                    className={`iv2-variant-chip ${learned ? 'learned' : ''}`}
-                    onClick={() => setEditingColour(i)}
-                  >
-                    {colourDrafts[i] ?? name}
-                  </button>
-                  <button type="button" className="iv2-variant-x" aria-label={`Remove ${name}`} onClick={() => variantAction({ action: 'remove_option_value', option: 'colour', value: name })}>×</button>
-                </span>
-              );
-            })}
+      {editing ? (
+        <>
+          {['colour', 'size'].map((kind) => {
+            const values = kind === 'size' ? sizes : colours;
+            const label = kind === 'size' ? 'Size' : 'Colour';
+            return (
+              <div key={kind} className="iv2-opt-row">
+                <span className="iv2-opt-k">{label}</span>
+                <div className="iv2-variant-chips">
+                  {values.map((name) => (
+                    <span key={name} className="iv2-value-chip">
+                      {name}
+                      <button type="button" aria-label={`Remove ${name}`} onClick={() => mutate((next) => removeOptionValue(next, { option: kind, value: name }))}>×</button>
+                    </span>
+                  ))}
+                  {adding === kind ? (
+                    <input
+                      className="iv2-chip-input"
+                      autoFocus
+                      aria-label={`Add ${label}`}
+                      value={addName}
+                      placeholder="Add"
+                      onChange={(e) => setAddName(e.target.value)}
+                      onBlur={() => { if (!addName.trim()) setAdding(''); }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); addValue(kind); }
+                        if (e.key === 'Escape') setAdding('');
+                      }}
+                    />
+                  ) : (
+                    <button type="button" className="iv2-value-add" onClick={() => { setAdding(kind); setAddName(''); }}>+ add</button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          <div className="iv2-var-table-wrap">
+            <table className="iv2-var-table iv2-var-edit">
+              <tbody>
+                {combos.map((combo) => {
+                  const parts = combo.optionValues || [];
+                  const label = combo.label || parts.filter(Boolean).join(' / ');
+                  const price = combo.sale_price ?? groupPrice(view, combo.skuId) ?? '';
+                  return (
+                    <tr key={combo.skuId || label}>
+                      <td className="iv2-var-name">{label}</td>
+                      <td>
+                        <input
+                          aria-label={`Price ${label}`}
+                          className="iv2-var-input"
+                          inputMode="decimal"
+                          defaultValue={price}
+                          key={`${combo.skuId}-price-${price}`}
+                          onBlur={(e) => mutate((next) => updateVariantFields(next, { skuId: combo.skuId, salePrice: e.target.value }))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          aria-label={`SKU ${label}`}
+                          className="iv2-var-input iv2-var-sku"
+                          defaultValue={combo.skuId || ''}
+                          key={`${combo.skuId}-sku`}
+                          onBlur={(e) => {
+                            if (e.target.value.trim() && e.target.value.trim() !== combo.skuId) {
+                              mutate((next) => updateVariantFields(next, { skuId: combo.skuId, sku: e.target.value }));
+                            }
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <button type="button" className="iv2-var-text" onClick={() => setPickingSku(pickingSku === combo.skuId ? '' : combo.skuId)}>Image</button>
+                      </td>
+                      <td>
+                        <button type="button" className="iv2-variant-x" aria-label={`Remove ${label}`} onClick={() => mutate((next) => removeVariant(next, { label, skuId: combo.skuId }))}>×</button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-          {pickerColour && gallery.length ? (
+          {pickingSku && gallery.length ? (
             <div className="iv2-colour-picker">
               {gallery.slice(0, 12).map((img) => (
                 <button
                   key={img.url}
                   type="button"
                   className="iv2-colour-picker-btn"
-                  onClick={() => setColourThumb(pickerColour, img.id || img.filename || img.url)}
+                  onClick={() => {
+                    mutate((next) => setComboImage(next, { skuId: pickingSku, imageUrl: img.url }));
+                    setPickingSku('');
+                  }}
                 >
                   <img src={img.url} alt="" loading="lazy" />
                 </button>
               ))}
             </div>
           ) : null}
-        </div>
-      ) : null}
-      {sizes.length ? (
-        <div className="iv2-variant-group">
-          <span className="iv2-field-label">Size</span>
-          <div className="iv2-variant-chips">
-            {sizes.map((s) => (
-              <span key={s} className="iv2-variant-chip-wrap">
-                <span className="iv2-variant-chip size">{s}</span>
-                <button type="button" className="iv2-variant-x" aria-label={`Remove ${s}`} onClick={() => variantAction({ action: 'remove_option_value', option: 'size', value: s })}>×</button>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {combos.length ? (
-        <div className="iv2-var-table-wrap">
-          <table className="iv2-var-table">
-            <tbody>
-              {combos.map((combo) => {
-                const label = combo.label || (combo.optionValues || []).filter(Boolean).join(' / ');
-                return (
-                  <tr key={combo.skuId || label}>
-                    <td>{label}</td>
-                    <td>
-                      <button type="button" className="iv2-variant-x" aria-label={`Remove ${label}`} onClick={() => variantAction({ action: 'remove_variant', label, skuId: combo.skuId })}>×</button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-      <VariantAdd
-        addKind={addKind}
-        setAddKind={setAddKind}
-        addName={addName}
-        setAddName={setAddName}
-        addPicking={addPicking}
-        setAddPicking={setAddPicking}
-        addImageId={addImageId}
-        setAddImageId={setAddImageId}
-        gallery={gallery}
-        onAdd={addOptionValue}
-      />
-    </div>
-  );
-}
-
-function VariantAdd({ addKind, setAddKind, addName, setAddName, addPicking, setAddPicking, addImageId, setAddImageId, gallery, onAdd }) {
-  return (
-    <div className="iv2-variant-add">
-      <div className="iv2-variant-add-row">
-        <select aria-label="Option" value={addKind} onChange={(e) => { setAddKind(e.target.value); setAddImageId(''); setAddPicking(false); }}>
-          <option value="colour">Colour</option>
-          <option value="size">Size</option>
-        </select>
-        <input
-          aria-label="New option value"
-          value={addName}
-          placeholder="Name"
-          onChange={(e) => setAddName(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAdd(); } }}
-        />
-        {addKind === 'colour' ? (
-          <button type="button" className="iv2-variant-img-btn" onClick={() => setAddPicking((open) => !open)}>Image</button>
-        ) : null}
-        <button type="button" className="iv2-variant-add-btn" disabled={!addName.trim()} onClick={onAdd}>Add</button>
-      </div>
-      {addPicking && gallery.length ? (
-        <div className="iv2-colour-picker">
-          {gallery.slice(0, 12).map((img) => {
-            const id = img.id || img.filename || img.url;
-            return (
-              <button
-                key={img.url}
-                type="button"
-                className={`iv2-colour-picker-btn${addImageId === id ? ' on' : ''}`}
-                onClick={() => setAddImageId(id)}
-              >
-                <img src={img.url} alt="" loading="lazy" />
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+        </>
+      ) : (
+        <table className="iv2-var-table iv2-var-read">
+          <tbody>
+            {(groups.length ? groups : [{ colour: '—', sizes: [], prices: [], skus: [] }]).map((row) => {
+              const thumb = row.colour && row.colour !== '—' ? swatchUrlForColour(row.colour, payload) : '';
+              const sku = row.skus.length <= 1 ? (row.skus[0] || '—') : `${row.skus[0]} +${row.skus.length - 1}`;
+              return (
+                <tr key={row.colour}>
+                  <td className="iv2-var-swatch">{thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}</td>
+                  <td>{row.colour}</td>
+                  <td className="iv2-var-sizes">{row.sizes.join(', ') || '—'}</td>
+                  <td>{moneySpan(sym, row.prices)}</td>
+                  <td className="iv2-var-sku-cell">{sku}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
@@ -2024,7 +2074,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   const [showDropped, setShowDropped] = useState(false);
   const [showTray, setShowTray] = useState(false);
   const [cropTarget, setCropTarget] = useState(null); // { img, src, cropBox }
-  const [selecting, setSelecting] = useState(false);
+  const [cropMode, setCropMode] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
   const [bulkShape, setBulkShape] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -2056,15 +2106,30 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     setBusy(false);
   }
 
+  function mediaKey(img) {
+    if (!img) return '';
+    if (img.id) return String(img.id);
+    const url = String(img.url || img.pipeline_url || '');
+    const token = url.match(/\/m\/([a-f0-9]{20,64})/i);
+    if (token && !url.includes('/pipeline/')) return token[1];
+    return url;
+  }
+
   function togglePick(id) {
     if (!id) return;
-    setSelecting(true);
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  }
+
+  function croppedPairs(res, imageIds) {
+    if (Array.isArray(res?.cropped) && res.cropped.length) return res.cropped;
+    return (res?.gallery || [])
+      .filter((g) => imageIds.includes(g.id) && g.pipeline_url)
+      .map((g) => ({ id: g.id, url: g.pipeline_url, rev: g.crop_rev }));
   }
 
   async function cropSelected() {
@@ -2074,12 +2139,9 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     setBusy(true);
     try {
       const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop_many', imageIds, shape } });
-      const pairs = (res.gallery || [])
-        .filter((g) => imageIds.includes(g.id) && g.pipeline_url)
-        .map((g) => ({ id: g.id, url: g.pipeline_url, rev: g.crop_rev }));
-      onCropped?.(pairs);
+      onCropped?.(croppedPairs(res, imageIds));
       setPicked(new Set());
-      setSelecting(false);
+      setCropMode(false);
       onRefresh?.();
     } catch {}
     setBusy(false);
@@ -2115,8 +2177,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         method: 'POST',
         body: { action: 'crop', imageId, cropBox, shape: shape || currentShape },
       });
-      const updated = (res.gallery || []).find((g) => g.id === imageId);
-      if (updated?.pipeline_url) onCropped?.([{ id: imageId, url: updated.pipeline_url, rev: updated.crop_rev }]);
+      onCropped?.(croppedPairs(res, [imageId]));
       setCropTarget(null);
       onRefresh?.();
     } catch {}
@@ -2196,45 +2257,41 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     <div className="iv2-media-tools">
       {/* Gallery grid — thumbnails follow selected ratio */}
       {panelImages && panelImages.length > 0 ? (
-        <div className={`iv2-gallery-grid${selecting ? ' is-selecting' : ''}`} style={{ '--tile-aspect': tileAspect }}>
+        <div className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
           {panelImages.map((img, i) => {
             const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
-            const originalUrl = galleryImg?.url || img.url || '';
-            const pickId = galleryImg?.id || img.id || '';
+            const originalUrl = galleryImg?.source_url || galleryImg?.url || img.source_url || img.url || '';
+            const pickId = mediaKey(galleryImg || img);
             const isFocused = i === shot;
             const isPicked = pickId && picked.has(pickId);
             return (
               <div
                 key={img.id || img.url || i}
                 className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragOverIdx === i ? ' drag-over' : ''}${dragIdx === i ? ' dragging' : ''}`}
-                draggable={!selecting}
+                draggable={!cropMode}
                 onDragStart={(e) => onDragStart(e, i)}
                 onDragOver={(e) => onDragOver(e, i)}
                 onDragEnd={onDragEnd}
                 onDrop={(e) => onDrop(e, i)}
                 onClick={() => {
-                  if (selecting && pickId) togglePick(pickId);
-                  setShot(i);
+                  if (cropMode && pickId) togglePick(pickId);
+                  else setShot(i);
                 }}
               >
                 <img src={img.url || ''} alt="" loading="lazy" draggable={false} />
-                <button
-                  type="button"
-                  className={`iv2-tile-check${isPicked ? ' on' : ''}`}
-                  aria-label={isPicked ? 'Deselect image' : 'Select image'}
-                  aria-pressed={isPicked ? 'true' : 'false'}
-                  onClick={(e) => { e.stopPropagation(); if (pickId) togglePick(pickId); }}
-                />
-                <button
-                  type="button"
-                  className="iv2-gallery-remove iv2-gallery-remove-tl"
-                  title="Remove (X)"
-                  disabled={busy}
-                  onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('drop', galleryImg.id); }}
-                >
-                  ✕
-                </button>
-                {originalUrl ? (
+                {isPicked ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
+                {!cropMode ? (
+                  <button
+                    type="button"
+                    className="iv2-gallery-remove iv2-gallery-remove-tl"
+                    title="Remove (X)"
+                    disabled={busy}
+                    onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('drop', galleryImg.id); }}
+                  >
+                    ✕
+                  </button>
+                ) : null}
+                {!cropMode && originalUrl ? (
                   <button
                     type="button"
                     className="iv2-gallery-crop-btn iv2-gallery-crop-tr"
@@ -2243,10 +2300,11 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                     disabled={busy}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setCropTarget(cropTarget?.img?.id === (galleryImg || img).id ? null : {
-                        img: galleryImg || img,
+                      const target = { ...(galleryImg || img), id: pickId };
+                      setCropTarget(cropTarget?.img?.id === pickId ? null : {
+                        img: target,
                         src: originalUrl,
-                        cropBox: galleryImg?.crop_box || null,
+                        cropBox: galleryImg?.crop_box || img.crop_box || null,
                       });
                     }}
                   >
@@ -2259,9 +2317,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         </div>
       ) : null}
 
-      {/* Crop modal — portaled outside tiles */}
-      {picked.size > 0 ? (
-        <div className="iv2-bulk-bar">
+      {cropMode ? (
+        <div className="iv2-bulk-bar iv2-crop-mode-bar">
           {SHAPES.map((s) => (
             <button
               key={s}
@@ -2272,7 +2329,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
               {s}
             </button>
           ))}
-          <button type="button" className="iv2-bulk-go" disabled={busy} onClick={cropSelected}>Crop {picked.size}</button>
+          <button type="button" className="iv2-bulk-go" disabled={busy || !picked.size} onClick={cropSelected}>Crop {picked.size}</button>
+          <button type="button" className="iv2-crop-done" onClick={() => { setCropMode(false); setPicked(new Set()); }}>Done</button>
         </div>
       ) : null}
 
@@ -2287,8 +2345,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         />
       ) : null}
 
-      {pipeline ? <div className="iv2-shape-row">
-        {SHAPES.map((s) => (
+      {(pipeline || panelImages?.length || supplierTray.length) ? <div className="iv2-shape-row">
+        {pipeline && !cropMode ? SHAPES.map((s) => (
           <button
             key={s}
             type="button"
@@ -2298,19 +2356,20 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
           >
             {s}
           </button>
-        ))}
+        )) : null}
         <button
           type="button"
-          className={`iv2-shape-pill${selecting ? ' active' : ''}`}
+          className={`iv2-shape-pill${cropMode ? ' active' : ''}`}
           disabled={busy}
           onClick={() => {
-            setSelecting((on) => {
+            setCropMode((on) => {
               if (on) setPicked(new Set());
+              else setShowTray(true);
               return !on;
             });
           }}
         >
-          Select
+          Crop
         </button>
       </div> : null}
 
@@ -2322,20 +2381,32 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
           </button>
           {showTray ? (
             <div className="iv2-tray-grid">
-              {supplierTray.map((img) => (
-                <div key={img.id} className="iv2-tray-thumb">
-                  <img src={img.url} alt="" loading="lazy" />
-                  <button type="button" className="iv2-tray-add" disabled={busy} onClick={() => addFromTray(img.id)} title="Add to gallery">+</button>
-                  <button
-                    type="button"
-                    className="iv2-tray-crop"
-                    disabled={busy}
-                    onClick={() => setCropTarget({ img, src: img.url, cropBox: img.crop_box || null })}
-                    title="Crop"
-                    aria-label="Crop"
-                  ><CropIcon /></button>
-                </div>
-              ))}
+              {supplierTray.map((img) => {
+                const on = picked.has(img.id);
+                return (
+                  <div
+                    key={img.id}
+                    className={`iv2-tray-thumb${on ? ' picked' : ''}`}
+                    onClick={() => { if (cropMode && img.id) togglePick(img.id); }}
+                  >
+                    <img src={pipelineImgUrl(img, jobId) || img.url} alt="" loading="lazy" />
+                    {on ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
+                    {!cropMode ? (
+                      <>
+                        <button type="button" className="iv2-tray-add" disabled={busy} onClick={() => addFromTray(img.id)} title="Add to gallery">+</button>
+                        <button
+                          type="button"
+                          className="iv2-tray-crop"
+                          disabled={busy}
+                          onClick={() => setCropTarget({ img, src: img.source_url || img.url, cropBox: img.crop_box || null })}
+                          title="Crop"
+                          aria-label="Crop"
+                        ><CropIcon /></button>
+                      </>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
         </>

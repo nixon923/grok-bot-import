@@ -2,7 +2,66 @@
  * Static shoe size chart HTML for appending to product descriptions.
  * Women: EU 35–43 → US 4–12.5, UK 2–10.5
  * Men: EU 40–48 → US 6–14, UK 5–13
+ *
+ * `shoeSizeChartHtml` builds the same conversion with one row per half size
+ * (Size (US) / Size (UK)), and puts the shop's size column first.
  */
+import { detectShoeListing, SHOE_SIZE_CHART_MEN, SHOE_SIZE_CHART_WOMEN } from './shoeSizes.js';
+
+function fmtHalf(n) {
+  return n % 1 === 0 ? String(n) : n.toFixed(1);
+}
+
+function shoeRows(gender) {
+  const chart = gender === 'men' ? SHOE_SIZE_CHART_MEN : SHOE_SIZE_CHART_WOMEN;
+  const rows = [];
+  for (const [eu, usList] of Object.entries(chart)) {
+    for (const us of usList) {
+      const uk = gender === 'men' ? us - 1 : us - 2;
+      rows.push({ eu: String(eu), us: fmtHalf(us), uk: fmtHalf(uk) });
+    }
+  }
+  return rows;
+}
+
+function isUkMarket(market, locale) {
+  const m = String(market || '').toUpperCase();
+  const loc = String(locale || '').toLowerCase();
+  return m === 'UK' || m === 'GB' || loc.includes('en-gb') || loc === 'gb';
+}
+
+/**
+ * @param {{ gender?: 'women'|'men', market?: string, locale?: string }} opts
+ */
+export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = '' } = {}) {
+  const g = gender === 'men' ? 'men' : 'women';
+  const ukFirst = isUkMarket(market, locale);
+  const cols = ukFirst
+    ? [['uk', 'Size (UK)'], ['eu', 'EU'], ['us', 'Size (US)']]
+    : [['us', 'Size (US)'], ['eu', 'EU'], ['uk', 'Size (UK)']];
+  const title = g === 'men' ? "Men's Size Chart" : "Women's Size Chart";
+  const head = cols.map(([_, label]) => `<th style="border:1px solid #ddd;padding:6px 10px">${label}</th>`).join('');
+  const body = shoeRows(g).map((row) => {
+    const cells = cols.map(([key]) => `<td style="border:1px solid #ddd;padding:5px 10px;text-align:center">${row[key]}</td>`).join('');
+    return `<tr>${cells}</tr>`;
+  }).join('');
+  return `<h3>${title}</h3>
+<table style="border-collapse:collapse;font-size:13px;width:100%;max-width:360px">
+<thead><tr style="background:#f4f4f4">${head}</tr></thead>
+<tbody>${body}</tbody>
+</table>`.trim();
+}
+
+/** Chart HTML when tags or category say WOMEN>SHOES / MEN>SHOES, else ''. */
+export function shoeChartForListing({ tags, category, market, locale, gender } = {}) {
+  const list = Array.isArray(tags) ? tags : String(tags || '').split(/[>,]/);
+  const blob = [...list, category, gender].filter(Boolean).join(' ').toUpperCase();
+  const shoe = detectShoeListing(list) || blob.includes('SHOES') || blob.includes('FOOTWEAR');
+  if (!shoe) return '';
+  const men = /\bMEN\b/.test(blob) && !/\bWOMEN\b/.test(blob);
+  const g = gender === 'men' || gender === 'women' ? gender : (men ? 'men' : 'women');
+  return shoeSizeChartHtml({ gender: g, market, locale });
+}
 
 export const WOMEN_SHOE_SIZE_CHART_HTML = `<h3>Women's Size Chart</h3>
 <table style="border-collapse:collapse;font-size:13px;width:100%;max-width:360px">

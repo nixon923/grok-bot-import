@@ -12,8 +12,8 @@ import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
-import { loadImageBuffer, planMaxCrop, writeReviewCrop } from './manualCrop.js';
-import { addOptionValue, removeOptionValue, removeVariant } from './variantEdit.js';
+import { loadImageBuffer, mediaTokenFromUrl, planMaxCrop, writeReviewCrop } from './manualCrop.js';
+import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant } from './variantEdit.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { getStore } from '../db.js';
@@ -21,6 +21,40 @@ import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, reco
 import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
 import { getLibraryCategory } from '../promptLibrary.js';
+
+function imageRefHits(img, ref) {
+  if (!img || !ref) return false;
+  const id = String(img.id || '');
+  const url = String(img.url || '');
+  const pipe = String(img.pipeline_url || '');
+  const file = String(img.filename || '');
+  if (id && id === ref) return true;
+  if (file && (file === ref || file.replace(/\.[a-z0-9]+$/i, '') === ref)) return true;
+  if (url && (url === ref || url.split('?')[0] === ref || url.includes(ref))) return true;
+  if (pipe && (pipe === ref || pipe.includes(ref))) return true;
+  const token = mediaTokenFromUrl(url) || mediaTokenFromUrl(img.source_url);
+  return Boolean(token && token === ref);
+}
+
+function isGeneratedImage(img) {
+  if (!img) return false;
+  if (String(img.type || '') === 'generated') return true;
+  return Boolean(mediaTokenFromUrl(img.url) || mediaTokenFromUrl(img.source_url));
+}
+
+function applyWrittenCrop(img, written, { showCrop } = {}) {
+  const original = String(img.source_url || img.url || '').split('?')[0];
+  const keepSource = /^https?:\/\//i.test(original) || Boolean(mediaTokenFromUrl(original));
+  const next = {
+    ...img,
+    ...written.image,
+    id: img.id || mediaTokenFromUrl(img.url) || written.image.filename,
+    type: img.type || written.image.type,
+    source_url: img.source_url || (keepSource ? original : ''),
+  };
+  if (showCrop && next.pipeline_url) next.url = next.pipeline_url;
+  return next;
+}
 
 /**
  * POST handler shared by the desk (/api/v2/import, admin password) and the
@@ -538,6 +572,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       const dropped = pipeline.dropped || [];
 
       const { action, imageId, order } = req.body || {};
+      const cropped = [];
       const learn = (kind, key, value) => {
         try {
           recordLearnedDefault(db, {
@@ -595,10 +630,6 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         gallery.length = 0;
         gallery.push(...reordered);
       } else if (action === 'crop' && imageId) {
-        // Interactive re-crop from the original source image (1688 / plugin only)
-        if (String(job.source || '') !== 'plugin') {
-          return res.status(400).json({ error: 'Crop editor is only for 1688 / plugin imports' });
-        }
         const cropBox = req.body.cropBox;
         if (!cropBox || typeof cropBox.left !== 'number' || typeof cropBox.top !== 'number'
           || typeof cropBox.width !== 'number' || typeof cropBox.height !== 'number') {
@@ -609,34 +640,65 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           return res.status(400).json({ error: 'cropBox out of bounds' });
         }
         const shape = /^[0-9]+:[0-9]+$/.test(req.body.shape || '') ? req.body.shape : (pipeline.shape || '1:1');
-        const gIdx = gallery.findIndex((g) => g.id === imageId);
-        const dIdx = gIdx < 0 ? dropped.findIndex((d) => d.id === imageId) : -1;
-        const img = gIdx >= 0 ? gallery[gIdx] : (dIdx >= 0 ? dropped[dIdx] : null);
+        const ref = String(imageId);
+        const generated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+        const tray = Array.isArray(pipeline.supplier_tray) ? pipeline.supplier_tray : [];
+        const gIdx = gallery.findIndex((g) => imageRefHits(g, ref));
+        const dIdx = gIdx < 0 ? dropped.findIndex((d) => imageRefHits(d, ref)) : -1;
+        const tIdx = gIdx < 0 && dIdx < 0 ? tray.findIndex((t) => imageRefHits(t, ref)) : -1;
+        const genIdx = generated.findIndex((g) => imageRefHits(g, ref));
+        const img = gIdx >= 0 ? gallery[gIdx] : dIdx >= 0 ? dropped[dIdx] : tIdx >= 0 ? tray[tIdx] : genIdx >= 0 ? generated[genIdx] : null;
         if (!img) return res.status(404).json({ error: 'Image not found in pipeline' });
+        const generatedShot = genIdx >= 0 || isGeneratedImage(img);
+        // Supplier crops stay on 1688 / plugin imports. Generated /m/ files crop on any source.
+        if (String(job.source || '') !== 'plugin' && !generatedShot) {
+          return res.status(400).json({ error: 'Crop editor is only for 1688 / plugin imports' });
+        }
         const written = await writeReviewCrop(job, img, cropBox, shape);
         if (written.error) return res.status(400).json({ error: written.error });
-        if (gIdx >= 0) gallery[gIdx] = written.image;
-        else dropped[dIdx] = written.image;
+        const next = applyWrittenCrop(img, written, { showCrop: generatedShot || tIdx >= 0 });
+        if (gIdx >= 0) gallery[gIdx] = next;
+        else if (dIdx >= 0) dropped[dIdx] = next;
+        else if (tIdx >= 0) tray[tIdx] = next;
+        if (genIdx >= 0) generated[genIdx] = applyWrittenCrop(generated[genIdx], written, { showCrop: true });
+        else if (generatedShot && gIdx < 0 && dIdx < 0 && tIdx < 0) {
+          payload.generated_images = [next];
+        }
+        if (genIdx >= 0) payload.generated_images = generated;
+        if (tIdx >= 0) pipeline.supplier_tray = tray;
         pipeline.shape = shape;
+        const shown = (genIdx >= 0 ? generated[genIdx] : next);
+        cropped.push({ id: shown.id || ref, url: shown.pipeline_url || shown.url, rev: shown.crop_rev });
 
       } else if (action === 'crop_many') {
         const ids = Array.isArray(req.body.imageIds) ? req.body.imageIds.map(String) : [];
         const shape = /^[0-9]+:[0-9]+$/.test(req.body.shape || '') ? req.body.shape : (pipeline.shape || '1:1');
         if (!ids.length) return res.status(400).json({ error: 'imageIds required' });
+        const generated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+        const tray = Array.isArray(pipeline.supplier_tray) ? pipeline.supplier_tray : [];
         let applied = 0;
         for (const id of ids) {
-          const gIdx = gallery.findIndex((g) => g.id === id);
-          if (gIdx < 0) continue;
-          const img = gallery[gIdx];
+          const gIdx = gallery.findIndex((g) => imageRefHits(g, id));
+          const genIdx = generated.findIndex((g) => imageRefHits(g, id));
+          const tIdx = tray.findIndex((t) => imageRefHits(t, id));
+          const img = gIdx >= 0 ? gallery[gIdx] : genIdx >= 0 ? generated[genIdx] : tIdx >= 0 ? tray[tIdx] : null;
+          if (!img) continue;
           const srcBuf = await loadImageBuffer(img);
           if (!srcBuf) continue;
           const box = await planMaxCrop(srcBuf, shape, img.product_box);
           const written = await writeReviewCrop(job, img, box, shape, srcBuf);
-          if (written.image) {
-            gallery[gIdx] = written.image;
-            applied += 1;
-          }
+          if (!written.image) continue;
+          const showCrop = genIdx >= 0 || isGeneratedImage(img) || tIdx >= 0;
+          const next = applyWrittenCrop(img, written, { showCrop });
+          if (gIdx >= 0) gallery[gIdx] = applyWrittenCrop(gallery[gIdx], written, { showCrop: false });
+          if (genIdx >= 0) generated[genIdx] = applyWrittenCrop(generated[genIdx], written, { showCrop: true });
+          if (tIdx >= 0) tray[tIdx] = applyWrittenCrop(tray[tIdx], written, { showCrop: true });
+          const shown = genIdx >= 0 ? generated[genIdx] : next;
+          cropped.push({ id: shown.id || id, url: shown.pipeline_url || shown.url, rev: shown.crop_rev });
+          applied += 1;
         }
+        if (generated.length) payload.generated_images = generated;
+        if (tray.length) pipeline.supplier_tray = tray;
         if (!applied) return res.status(400).json({ error: 'No selected images could be cropped' });
         pipeline.shape = shape;
 
@@ -653,6 +715,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           : action === 'remove_option_value'
             ? removeOptionValue(payload, { option: req.body.option, value: req.body.value })
             : removeVariant(payload, { label: req.body.label, skuId: req.body.skuId });
+        if (result.error) return res.status(400).json({ error: result.error });
+
+      } else if (action === 'replace_variants') {
+        const result = applyVariantDraft(payload, req.body.draft || {});
         if (result.error) return res.status(400).json({ error: result.error });
 
       } else if (action === 'set_variant_image') {
@@ -804,7 +870,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(payload), new Date().toISOString(), job.id);
 
-      res.json({ ok: true, gallery, dropped });
+      res.json({ ok: true, gallery, dropped, cropped });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
