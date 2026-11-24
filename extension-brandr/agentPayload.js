@@ -280,7 +280,9 @@
         name: cleanString(opt.name || 'Option'),
         values: (opt.values || []).map((v) => ({
           id: cleanString(String(v.id || '')),
-          value: cleanString(v.value || 'Value'),
+          value: cleanString(v.display || v.value || 'Value'),
+          raw: cleanString(v.raw || ''),
+          display: cleanString(v.display || ''),
           imageUrl: v.imageUrl || null
         }))
       })),
@@ -396,7 +398,9 @@
         name: cleanString(opt.name || 'Option'),
         values: (opt.values || []).map((v) => ({
           id: cleanString(String(v.id || '')),
-          value: cleanString(v.value || 'Value'),
+          value: cleanString(v.display || v.value || 'Value'),
+          raw: cleanString(v.raw || ''),
+          display: cleanString(v.display || ''),
           imageUrl: v.imageUrl || null,
         })),
       })),

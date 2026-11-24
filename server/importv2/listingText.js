@@ -23,8 +23,44 @@ function writeName(entry, name) {
   if (entry.value != null || entry.name == null) entry.value = name;
 }
 
+/**
+ * Keep the English names the page was showing. A Chinese SKU prop must not
+ * replace a display value that is already English.
+ */
+export function preferDisplayedOptions(payload) {
+  if (!payload) return payload;
+  const maps = [];
+  for (const opt of payload.shopifyOptions || []) {
+    const map = new Map();
+    for (const value of opt.values || []) {
+      const raw = String(value.raw || '').trim();
+      const display = String(value.display || '').trim();
+      const current = String(value.value || value.name || '').trim();
+      const shown = display && !hasCjk(display) ? display : (!hasCjk(current) ? current : '');
+      if (raw && shown) map.set(raw, shown);
+      if (shown) writeName(value, shown);
+    }
+    maps.push(map);
+  }
+  for (const combo of payload.variantCombinations || []) {
+    const displayParts = Array.isArray(combo.displayValues) ? combo.displayValues : null;
+    if (displayParts && displayParts.some((part) => part && !hasCjk(part))) {
+      combo.optionValues = displayParts.map((part) => String(part));
+    } else {
+      combo.optionValues = (combo.optionValues || []).map((part, index) => {
+        const key = String(part || '').trim();
+        if (!hasCjk(key)) return key;
+        return maps[index]?.get(key) || key;
+      });
+    }
+    combo.label = (combo.optionValues || []).filter(Boolean).join(' / ');
+  }
+  return payload;
+}
+
 export function englishizeListing(payload) {
   if (!payload) return payload;
+  preferDisplayedOptions(payload);
   if (payload.title) {
     const next = hasCjk(payload.title) ? translateVariant(payload.title, 'en') : payload.title;
     if (next) payload.title = next;

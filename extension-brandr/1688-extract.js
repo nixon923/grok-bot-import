@@ -1529,17 +1529,37 @@
   function overlayVisibleOptionLabels(productData, rules) {
     const colorSel = rules.colorSelector || DEFAULT_RULES.colorSelector;
     const sizeSel = rules.sizeSelector || DEFAULT_RULES.sizeSelector;
+    const maps = [];
     for (const opt of productData.shopifyOptions || []) {
       const isSize = /size|尺码|尺寸/i.test(opt.name || '');
       const isColor = /color|colour|颜色/i.test(opt.name || '');
-      if (!isSize && !isColor) continue;
-      const labels = visibleLabels(isSize ? sizeSel : colorSel);
-      const values = opt.values || [];
-      if (!labels.length || labels.length !== values.length) continue;
-      const rawCjk = values.some((v) => CJK_RE.test(v.value || v.name || ''));
-      const domCjk = labels.some((label) => CJK_RE.test(label));
-      if (rawCjk && !domCjk) {
-        values.forEach((v, i) => { v.value = labels[i]; if (v.name) v.name = labels[i]; });
+      const map = new Map();
+      if (isSize || isColor) {
+        const labels = visibleLabels(isSize ? sizeSel : colorSel);
+        const values = opt.values || [];
+        const rawCjk = values.some((v) => CJK_RE.test(v.value || v.name || ''));
+        const domCjk = labels.some((label) => CJK_RE.test(label));
+        if (labels.length && labels.length === values.length && rawCjk && !domCjk) {
+          values.forEach((v, i) => {
+            const raw = String(v.raw || v.value || v.name || '').trim();
+            v.raw = raw;
+            v.display = labels[i];
+            v.value = labels[i];
+            if (v.name) v.name = labels[i];
+            if (raw) map.set(raw, labels[i]);
+          });
+        }
+      }
+      maps.push(map);
+    }
+    for (const combo of productData.variantCombinations || []) {
+      const parts = combo.optionValues || [];
+      const next = parts.map((part, i) => maps[i]?.get(String(part || '').trim()) || part);
+      if (next.some((part, i) => part !== parts[i])) {
+        combo.rawValues = parts.slice();
+        combo.displayValues = next.slice();
+        combo.optionValues = next;
+        combo.label = next.filter(Boolean).join(' / ');
       }
     }
   }
@@ -2111,7 +2131,7 @@
         if (!group) return;
         (prop.value || []).forEach((val) => {
           const variantName = String(val.name || val.value || '').trim();
-          const entry = group.values.find((v) => v.value === variantName);
+          const entry = group.values.find((v) => v.value === variantName || v.raw === variantName || v.name === variantName);
           if (!entry) return;
           const raw = val.imageUrl || val.img || val.image || val.picUrl || val.skuPropertyImagePath;
           if (!entry.imageUrl && raw) {

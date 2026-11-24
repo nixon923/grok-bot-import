@@ -47,14 +47,11 @@ export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = ''
     const cells = cols.map(([key]) => `<td style="${td}">${row[key]}</td>`).join('');
     return `<tr>${cells}</tr>`;
   }).join('');
-  return `<details style="color:#222">
-<summary style="cursor:pointer;color:#222;font-weight:600">Size chart</summary>
-<h3 style="color:#222;margin:8px 0">${title}</h3>
+  return `<h3 style="color:#222;margin:8px 0">${title}</h3>
 <table style="border-collapse:collapse;font-size:13px;width:100%;max-width:420px;color:#222;background:#fff">
 <thead><tr>${head}</tr></thead>
 <tbody>${body}</tbody>
-</table>
-</details>`.trim();
+</table>`.trim();
 }
 
 /** Chart HTML when tags or category say WOMEN>SHOES / MEN>SHOES, else ''. */

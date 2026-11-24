@@ -21,7 +21,7 @@ import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
-import { generateBrandName, loadRecentBrands, recordBrandUsage } from './brandName.js';
+import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
@@ -459,9 +459,12 @@ export async function processV2Job(db, jobId, options = {}) {
   const productType = deriveProductType(payload.tags, stage1?.category);
   const taxonomyGid = suggestedTaxonomyGid(stage1?.category);
 
-  // Derive gender from tags, then stage1
-  const tagGender = (payload.tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t));
-  const brandGender = tagGender ? tagGender.toLowerCase() : (stage1?.gender || 'unisex');
+  // WOMEN>* and MEN>* on the tags or category, including shoes and bags.
+  const brandGender = listingAudience({
+    tags: payload.tags,
+    category: [payload.category, payload.category_path, stage1?.category].filter(Boolean).join(' '),
+    productType,
+  });
   const brandDept = productType.split('>')[1]?.toLowerCase() || '';
   const recentBrands = loadRecentBrands(db, storeSlug);
   const brandName = payload.brand_name || generateBrandName({

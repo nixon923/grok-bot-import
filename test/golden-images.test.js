@@ -33,10 +33,18 @@ describe('golden loafer images', () => {
   });
 
   it('fallback mode keeps six clean shots and maps every colour', async () => {
-    const { failures, summary, result } = await runGolden({
-      mode: 'fallback',
-      outPath: 'tmp/contact-733419122555-fallback.png',
-    });
+    const previous = process.env.IMAGE_SCAN_ENABLED;
+    process.env.IMAGE_SCAN_ENABLED = '1';
+    let failures; let summary; let result;
+    try {
+      ({ failures, summary, result } = await runGolden({
+        mode: 'fallback',
+        outPath: 'tmp/contact-733419122555-fallback.png',
+      }));
+    } finally {
+      if (previous == null) delete process.env.IMAGE_SCAN_ENABLED;
+      else process.env.IMAGE_SCAN_ENABLED = previous;
+    }
     assert.deepEqual(failures, [], failures.join('; '));
     assert.equal(summary.kept >= 4, true);
     assert.equal(summary.hero.type, 'product_clean');

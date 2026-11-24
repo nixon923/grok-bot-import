@@ -68,7 +68,15 @@ function buildPrompt(inputText, extra, count, systemPrompt, brandList, examples)
 
 // ── Context menu ──────────────────────────────────────────────────────────────
 
+function openSettingsInSidePanel() {
+  try {
+    chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true });
+  } catch (_) {}
+}
+
+openSettingsInSidePanel();
 chrome.runtime.onInstalled.addListener(() => {
+  openSettingsInSidePanel();
   chrome.contextMenus.create({
     id: 'generate-names',
     title: '✨ Generate Product Names',

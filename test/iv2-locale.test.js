@@ -37,20 +37,22 @@ describe('optionLabels', () => {
 });
 
 describe('translateVariant', () => {
-  it('green → Olive in English', () => {
-    assert.equal(translateVariant('green', 'en'), 'Olive');
+  it('green → Green in English', () => {
+    assert.equal(translateVariant('green', 'en'), 'Green');
   });
 
-  it('army green → Olive in English', () => {
-    assert.equal(translateVariant('army green', 'en'), 'Olive');
+  it('army green and Olive → Green', () => {
+    assert.equal(translateVariant('army green', 'en'), 'Green');
+    assert.equal(translateVariant('Olive', 'en'), 'Green');
+    assert.equal(translateVariant('Khaki color', 'en'), 'Khaki');
   });
 
   it('Black → Schwarz in German', () => {
     assert.equal(translateVariant('Black', 'de'), 'Schwarz');
   });
 
-  it('green → Oliv in German', () => {
-    assert.equal(translateVariant('green', 'de'), 'Oliv');
+  it('green → Grün in German', () => {
+    assert.equal(translateVariant('green', 'de'), 'Grün');
   });
 
   it('one size → Einheitsgröße in German', () => {
@@ -77,7 +79,7 @@ describe('translateVariant', () => {
   });
 
   it('en-GB uses the same English cleanup', () => {
-    assert.equal(translateVariant('green', 'en-GB'), 'Olive');
+    assert.equal(translateVariant('green', 'en-GB'), 'Green');
     assert.equal(translateVariant('wine red', 'en-GB'), 'Wine');
   });
 });

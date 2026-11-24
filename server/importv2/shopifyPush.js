@@ -84,6 +84,88 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+export const DEFAULT_CHANNEL_NAMES = ['Online Store', 'Point of Sale', 'Shop', 'Google & YouTube'];
+
+export function defaultStockQuantity(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n) : 300;
+}
+
+export function inventoryQuantityInput(locationId, quantity) {
+  if (!locationId) return null;
+  return [{ locationId, name: 'available', quantity: defaultStockQuantity(quantity) }];
+}
+
+export function parseChannelList(value) {
+  const names = String(value || '').split(',').map((part) => part.trim()).filter(Boolean);
+  return names.length ? names : DEFAULT_CHANNEL_NAMES.slice();
+}
+
+export function pickPublicationIds(nodes, wanted = DEFAULT_CHANNEL_NAMES) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const ids = [];
+  for (const want of wanted) {
+    const key = String(want || '').toLowerCase();
+    const hit = list.find((node) => {
+      const name = String(node?.name || '').toLowerCase();
+      if (key === 'shop') return name === 'shop';
+      if (key.includes('google')) return name.includes('google') || name.includes('youtube');
+      return key && name.includes(key);
+    });
+    if (hit?.id && !ids.includes(hit.id)) ids.push(hit.id);
+  }
+  return ids;
+}
+
+export function publicationScopeMissing(error) {
+  return /publication|access denied|not authorized|scope|read_publications|write_publications/i.test(String(error?.message || error || ''));
+}
+
+const locationCache = new Map();
+const publicationCache = new Map();
+
+function recordPushWarning(db, jobId, message) {
+  try {
+    const row = db.prepare('SELECT flags_json FROM intake_jobs WHERE id=?').get(jobId);
+    const flags = JSON.parse(row?.flags_json || '[]');
+    const list = Array.isArray(flags) ? flags : [];
+    list.push({ type: 'soft', code: 'shopify_warning', message: String(message || '').slice(0, 300) });
+    db.prepare('UPDATE intake_jobs SET flags_json=? WHERE id=?').run(JSON.stringify(list), jobId);
+  } catch { /* the push still continues */ }
+}
+
+async function storeLocationId(db, store, fetchImpl) {
+  const key = store?.slug || store?.shopify_domain || 'store';
+  if (locationCache.has(key)) return locationCache.get(key);
+  const { data } = await gqlV2(db, store, `query { locations(first: 5) { nodes { id isActive } } }`, {}, fetchImpl);
+  const nodes = data?.locations?.nodes || [];
+  const id = (nodes.find((node) => node.isActive) || nodes[0])?.id || '';
+  if (id) locationCache.set(key, id);
+  return id;
+}
+
+async function publishDefaultChannels(db, store, productId, channelList, fetchImpl) {
+  const key = store?.slug || store?.shopify_domain || 'store';
+  let nodes = publicationCache.get(key);
+  if (!nodes) {
+    const { data } = await gqlV2(db, store, `query { publications(first: 25) { nodes { id name } } }`, {}, fetchImpl);
+    nodes = data?.publications?.nodes || [];
+    publicationCache.set(key, nodes);
+  }
+  const ids = pickPublicationIds(nodes, parseChannelList(channelList));
+  if (!ids.length || !productId) return;
+  const { data: published } = await gqlV2(db, store, `mutation publishablePublish($id: ID!, $input: [PublicationInput!]!) {
+    publishablePublish(id: $id, input: $input) {
+      userErrors { field message }
+    }
+  }`, {
+    id: productId,
+    input: ids.map((publicationId) => ({ publicationId })),
+  }, fetchImpl);
+  const errors = published?.publishablePublish?.userErrors || [];
+  if (errors.length) throw new Error(errors.map((e) => e.message).join('; '));
+}
+
 function isRealUrl(s) {
   return /^https?:\/\/.{4,}/.test(String(s || ''));
 }
@@ -490,6 +572,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
         const weightG = Number(v.weightG || payload.weight_g || payload.weightG || 0);
+        const quantities = inventoryQuantityInput(opts.locationId, opts.stock);
         const inventoryItem = {
           sku,
           tracked: true,
@@ -504,10 +587,16 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ...(compareAt > Number(price || basePrice) ? { compareAtPrice: compareAt.toFixed(2) } : {}),
           ...(optionValues.length ? { optionValues } : {}),
           ...(file ? { file } : {}),
+          ...(quantities ? { inventoryQuantities: quantities } : {}),
           inventoryItem,
         };
       })
-    : [{ price: basePrice, sku: `${offerId}-1`, inventoryItem: { sku: `${offerId}-1`, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) } }];
+    : [{
+      price: basePrice,
+      sku: `${offerId}-1`,
+      ...(inventoryQuantityInput(opts.locationId, opts.stock) ? { inventoryQuantities: inventoryQuantityInput(opts.locationId, opts.stock) } : {}),
+      inventoryItem: { sku: `${offerId}-1`, tracked: true, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) },
+    }];
 
   const metafields = [
     { namespace: 'moar', key: 'offer_id', value: offerId, type: 'single_line_text_field' },
@@ -1162,7 +1251,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     }
 
     // Build input (no category)
-    const storeRules = db.prepare('SELECT color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+    const storeRules = db.prepare('SELECT color_option_label, size_option_label, default_stock, default_channels FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
     const colorLabel = storeRules.color_option_label || 'Color';
     const sizeLabel = storeRules.size_option_label || 'Size';
 
@@ -1171,8 +1260,18 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
+    let locationId = '';
+    try {
+      locationId = await storeLocationId(db, storeRow, fetchImpl);
+    } catch (locErr) {
+      recordPushWarning(db, jobId, `Stock was not set: ${safeErr(locErr.message)}`);
+    }
     const { input: productSetInput, variantInputs } = buildProductSetInput(
-      payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { withFiles: useSupplierFiles },
+      payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
+        withFiles: useSupplierFiles,
+        locationId,
+        stock: storeRules.default_stock,
+      },
     );
 
     if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
@@ -1200,6 +1299,15 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const created = setData?.productSet?.product;
     if (!created?.id) throw new Error('productSet returned no product id');
     const productId = created.id;
+
+    try {
+      await publishDefaultChannels(db, storeRow, productId, storeRules.default_channels, fetchImpl);
+    } catch (channelErr) {
+      const message = publicationScopeMissing(channelErr)
+        ? 'Sales channels were not set. The Shopify token needs read_publications and write_publications.'
+        : `Sales channels were not set: ${safeErr(channelErr.message)}`;
+      recordPushWarning(db, jobId, message);
+    }
 
     const storedTaxonomy = job.suggested_taxonomy_gid
       || payload.suggested_taxonomy_gid

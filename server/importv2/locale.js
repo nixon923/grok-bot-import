@@ -25,7 +25,7 @@ export const CN_COLOUR = {
   '白色': 'White', '白': 'White', '米白': 'Ivory', '奶白': 'Cream',
   '红色': 'Red', '红': 'Red', '酒红': 'Wine', '枣红': 'Burgundy', '玫红': 'Rose',
   '蓝色': 'Blue', '蓝': 'Blue', '深蓝': 'Navy', '浅蓝': 'Sky Blue', '宝蓝': 'Royal Blue', '湖蓝': 'Teal',
-  '绿色': 'Green', '绿': 'Green', '军绿': 'Olive', '墨绿': 'Forest', '浅绿': 'Sage', '草绿': 'Green',
+  '绿色': 'Green', '绿': 'Green', '军绿': 'Green', '墨绿': 'Forest', '浅绿': 'Sage', '草绿': 'Green',
   '黄色': 'Yellow', '黄': 'Yellow',
   '粉色': 'Pink', '粉': 'Pink', '浅粉': 'Blush', '粉红': 'Pink',
   '紫色': 'Purple', '紫': 'Purple',
@@ -112,11 +112,13 @@ export function translateKeywords(keywords) {
 }
 
 const EN_COLOUR_CLEANUP = {
-  'army green': 'Olive',
+  'army green': 'Green',
+  'olive green': 'Green',
+  olive: 'Green',
   'dark green': 'Forest',
   'light green': 'Sage',
   'grass green': 'Green',
-  green: 'Olive',
+  green: 'Green',
   'wine red': 'Wine',
   'dark red': 'Burgundy',
   'light blue': 'Sky Blue',
@@ -280,9 +282,17 @@ export function translateCnCompound(name) {
   return parts.length ? parts.join(' ') : null;
 }
 
+export function stripColourWord(name) {
+  return String(name || '')
+    .replace(/颜色/g, ' ')
+    .replace(/\bcolou?rs?\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function translateVariant(name, lang = 'en', learnedAliases = []) {
   if (!name) return name;
-  const trimmed = String(name).trim();
+  const trimmed = stripColourWord(name);
   const lower = trimmed.toLowerCase();
 
   // Learned aliases always win

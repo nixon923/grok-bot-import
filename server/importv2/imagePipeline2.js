@@ -27,6 +27,29 @@ const DOWNLOAD_CONCURRENCY = 6;
 const DOWNLOAD_TIMEOUT = 8000;
 const MAX_DESCRIPTION_IMAGES = 80;
 
+/** Vision keep/drop is off unless IMAGE_SCAN_ENABLED=1. Crops and thumbs still run. */
+export function imageScanEnabled() {
+  const value = String(process.env.IMAGE_SCAN_ENABLED || '').trim().toLowerCase();
+  return value === '1' || value === 'true' || value === 'yes';
+}
+
+function sortOnlyVision(images) {
+  return images.map((img) => ({
+    id: img.id,
+    type: 'product_clean',
+    quality: 4,
+    hero_score: 4,
+    url: img.url,
+    source: img.source,
+    colour: img.colourKey ? translateVariant(img.colourKey, 'en') : '',
+    product_box: [0.04, 0.04, 0.92, 0.92],
+    full_product_visible: true,
+    view: 'front',
+    chinese_text: false,
+    other_text_or_logo: false,
+  }));
+}
+
 // ---------------------------------------------------------------------------
 // §2 — Intake: collect + normalize + dedupe URLs
 // ---------------------------------------------------------------------------
@@ -304,7 +327,7 @@ const COMPOUND_STRIP_RE = /\s+(Fleece-Lined|Plush|Velvet|Lined|Thick|Warm)$/i;
 /**
  * Map each colour option to its best image.
  */
-export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
+export function mapColourImages(keptImages, colourOptions, skuImageMap = {}, opts = {}) {
   const variantImages = new Map();
   const flags = [];
 
@@ -345,7 +368,13 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}) {
       }
     }
 
-    // 4. No image → doubt
+    // 4. First kept image when the quality scan is off.
+    if (opts.fallbackFirst && keptImages[0]) {
+      variantImages.set(colour, keptImages[0].id);
+      flags.push(`variant_image_fallback:${colour}`);
+      continue;
+    }
+
     flags.push(`variant_no_image:${colour}`);
   }
 
@@ -641,6 +670,9 @@ export async function runImagePipeline2(params) {
       };
     }).filter(Boolean);
     visionMode = 'mock';
+  } else if (!imageScanEnabled()) {
+    visionResults = sortOnlyVision(afterCheap);
+    visionMode = 'sort_only';
   } else if (vertex || geminiPool) {
     try {
       const batch1 = await runVisionTriage({
@@ -846,7 +878,9 @@ export async function runImagePipeline2(params) {
     }
     if (img.colour && colourRenames?.[img.colour]) img.colour = colourRenames[img.colour];
   }
-  const { variantImages, flags: colourFlags } = mapColourImages(croppedImages, colourOptions, skuImageMap);
+  const { variantImages, flags: colourFlags } = mapColourImages(croppedImages, colourOptions, skuImageMap, {
+    fallbackFirst: visionMode === 'sort_only',
+  });
   timings.colourMap = Date.now() - t;
 
   // ---------------------------------------------------------------------------
@@ -854,9 +888,16 @@ export async function runImagePipeline2(params) {
   // ---------------------------------------------------------------------------
   t = Date.now();
   const amateurOpts = { supplierColours: colourOptions, colourRenames: colourRenames || {} };
-  const proImages = croppedImages.filter((img) => !isAmateurSupplierShot(img, amateurOpts));
-  const amateurTray = croppedImages.filter((img) => isAmateurSupplierShot(img, amateurOpts));
-  const { gallery, hero, uncapped } = orderAndCap(proImages, variantImages, colourOptions, { heroPreference });
+  const proImages = visionMode === 'sort_only'
+    ? croppedImages
+    : croppedImages.filter((img) => !isAmateurSupplierShot(img, amateurOpts));
+  const amateurTray = visionMode === 'sort_only'
+    ? []
+    : croppedImages.filter((img) => isAmateurSupplierShot(img, amateurOpts));
+  const ordered = visionMode === 'sort_only'
+    ? { gallery: proImages.slice(0, 12), hero: proImages[0] || null, uncapped: proImages.slice(12) }
+    : orderAndCap(proImages, variantImages, colourOptions, { heroPreference });
+  const { gallery, hero, uncapped } = ordered;
   const gallerySorted = sortPanelImages(gallery.map((g) => ({ ...g, url: g.url || '' })));
   if (hero?.id) {
     const hi = gallerySorted.findIndex((g) => g.id === hero.id);

@@ -98,7 +98,7 @@ describe('shoe size chart column order', () => {
     assert.ok(men.includes("<h3 style=\"color:#222;margin:8px 0\">Men's Size Chart</h3>"));
     assert.deepEqual(firstRow(men), ['5', '39', '4']);
     assert.ok(women.includes("Women's Size Chart"));
-    assert.ok(women.includes('<summary'));
+    assert.ok(!women.includes('<details'));
     assert.deepEqual(headers(women), ['Size (UK)', 'EU', 'Size (US)']);
     assert.equal(shoeChartForListing({ tags: ['WOMEN', 'CLOTHING'], market: 'US' }), '');
   });

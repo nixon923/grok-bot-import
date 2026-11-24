@@ -17,6 +17,7 @@ import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
+import { importHash, importRouteFromHash } from './importRoute.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -91,10 +92,19 @@ function stageLabel(job) {
   return stage || job.lane || '—';
 }
 
+function importRoute() {
+  return importRouteFromHash(window.location.hash);
+}
+
+function writeImportHash(tab, jobId) {
+  const next = importHash(tab, jobId);
+  if (window.location.hash !== next) window.location.hash = next;
+}
+
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [tab, setTab] = useState('review'); // 'review' | 'progress'
+  const [tab, setTabState] = useState(() => importRoute().tab); // 'review' | 'progress'
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -107,6 +117,22 @@ export function ImportsPage() {
     try { return localStorage.getItem('iv2-view') || 'gallery'; } catch { return 'gallery'; }
   });
   const listRef = useRef(null);
+
+  function setTab(next) {
+    setTabState(next);
+    writeImportHash(next, '');
+    setOpenJob(null);
+  }
+
+  useEffect(() => {
+    function onHash() {
+      const route = importRoute();
+      setTabState(route.tab);
+      if (!route.jobId) setOpenJob(null);
+    }
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
 
   // Load stores
   useEffect(() => {
@@ -171,6 +197,7 @@ export function ImportsPage() {
 
       if (e.key === 'Escape') {
         e.preventDefault();
+        writeImportHash(tab, '');
         setOpenJob(null);
         return;
       }
@@ -192,7 +219,7 @@ export function ImportsPage() {
         if (job) toggleSelect(job.id);
       } else if (e.key === 'Enter') {
         const job = jobs[cursor];
-        if (job) setOpenJob(job);
+        if (job) { writeImportHash(tab, job.id); setOpenJob(job); }
       } else if (e.key === 'a') {
         approveSelected();
       }
@@ -406,7 +433,7 @@ export function ImportsPage() {
           job={openJob}
           store={stores.find((s) => s.slug === openJob.store_slug)}
           display={jobDisplay(openJob)}
-          onClose={() => setOpenJob(null)}
+          onClose={() => { writeImportHash(tab, ''); setOpenJob(null); }}
           onPrev={() => stepPanel(-1)}
           onNext={() => stepPanel(1)}
           onJump={setOpenJob}
@@ -440,7 +467,7 @@ export function ImportsPage() {
                   className={`iv2-list-row ${on ? 'focused' : ''}`}
                   tabIndex={on ? 0 : -1}
                   onFocus={() => setCursor(i)}
-                  onClick={() => setOpenJob(job)}
+                  onClick={() => { writeImportHash(tab, job.id); setOpenJob(job); }}
                 >
                   {image ? (
                     <img className="iv2-list-thumb" src={image} alt="" loading="lazy" />
@@ -463,7 +490,7 @@ export function ImportsPage() {
                 className={`iv2-card ${on ? 'focused' : ''}`}
                 tabIndex={on ? 0 : -1}
                 onFocus={() => setCursor(i)}
-                onClick={() => setOpenJob(job)}
+                onClick={() => { writeImportHash(tab, job.id); setOpenJob(job); }}
               >
                 {image ? (
                   <img className="iv2-card-img" src={image} alt="" loading="lazy" />
@@ -1330,7 +1357,7 @@ function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayI
   const hasPicks = allCandidates.length > 0 || tray.length > 0;
 
   return (
-    <details className="iv2-collapsible" open={hasContent}>
+    <details className="iv2-collapsible">
       <summary>Size chart {busy ? <span className="iv2-sc-busy">…</span> : null}</summary>
       {hasContent ? (
         <div className="iv2-size-chart-body">

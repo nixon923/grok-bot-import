@@ -969,38 +969,8 @@
     sizeChartSection.appendChild(sizeChartPasteHint);
     expandedSection.appendChild(sizeChartSection);
 
-    const instructionsRow = document.createElement('div');
-    instructionsRow.className = 'agent-import-instructions-row';
-
-    const instructionsInput = document.createElement('textarea');
-    instructionsInput.className = 'agent-import-instructions-input';
-    instructionsInput.rows = 1;
-    instructionsInput.placeholder = 'Note to your employee…';
-    instructionsInput.setAttribute('aria-label', 'Instructions for AI');
-    function resizeInstructions() {
-      instructionsInput.style.height = 'auto';
-      instructionsInput.style.height = `${Math.min(instructionsInput.scrollHeight, 96)}px`;
-    }
-
-    readDockInstructions = () => instructionsInput.value;
-    writeDockInstructions = (text) => {
-      const next = text || '';
-      dockState.instructions = next;
-      instructionsInput.value = next;
-      resizeInstructions();
-    };
-    if (activeDockStoreId) restoreInstructions(activeDockStoreId);
-
-    instructionsInput.addEventListener('input', () => {
-      dockState.instructions = instructionsInput.value;
-      resizeInstructions();
-      persistInstructions(activeDockStoreId || storeSelect.value);
-    });
-    // Keep page-level shortcut handlers from stealing keystrokes.
-    // Don't submit on Enter when focus is in the textarea.
-    instructionsInput.addEventListener('keydown', (e) => e.stopPropagation());
-    instructionsRow.appendChild(instructionsInput);
-    expandedSection.appendChild(instructionsRow);
+    readDockInstructions = () => '';
+    writeDockInstructions = () => {};
 
     // Enter key on the dock triggers import (not when focus is in textarea/input)
     document.addEventListener('keydown', (e) => {
@@ -1135,9 +1105,7 @@
       collapsedSections.sizechart = !open;
       try { chrome.storage.local.set({ [SECTIONS_KEY]: collapsedSections }); } catch (_) {}
     });
-    const noteSec = makeSection('note', 'Note', [instructionsRow], false);
-
-    // Rebuild the panel: store · tags (category+style) · shape · keywords · variants · size chart · note
+    // Rebuild the panel: store · tags (category+style) · shape · keywords · variants · size chart
     tagsExpand.hidden = true;
     expandedSection.hidden = false;
     optionsPanel.replaceChildren(
@@ -1146,13 +1114,12 @@
       optionsCard,
       keywordsSec.el,
       variantsHost,
-      sizeChartSection,
-      noteSec.el
+      sizeChartSection
     );
     tagsExpand.appendChild(minimizeBtn);
     tagsExpand.appendChild(expandBtn);
 
-    const sectionsByKey = { store: storeSec, tags: tagsSec, keywords: keywordsSec, note: noteSec };
+    const sectionsByKey = { store: storeSec, tags: tagsSec, keywords: keywordsSec };
     try {
       chrome.storage.local.get([SECTIONS_KEY, POS_KEY], (r) => {
         collapsedSections = { ...(r?.[SECTIONS_KEY] || {}) };

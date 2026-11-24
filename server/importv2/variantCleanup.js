@@ -125,8 +125,9 @@ export function cleanColourName(raw, opts = {}) {
     return String(raw).trim();
   }
 
-  // Title Case
+  // Title Case, then drop a trailing "color"/"colour" and fold Olive → Green.
   name = titleCase(name);
+  name = name.replace(/\bColou?rs?\b/g, '').replace(/\s+/g, ' ').trim();
   name = applyColourAlias(name);
 
   // Re-add fleece-lined modifier

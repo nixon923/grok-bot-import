@@ -201,6 +201,8 @@ export function ensureImportV2Schema(db) {
 
   // --- Additive columns on store_rules ---
   ensureColumn(db, 'store_rules', 'auto_gmc_collection', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'store_rules', 'default_stock', 'INTEGER NOT NULL DEFAULT 300');
+  ensureColumn(db, 'store_rules', 'default_channels', "TEXT NOT NULL DEFAULT 'Online Store, Point of Sale, Shop, Google & YouTube'");
 
   // --- Additive columns on intake_jobs (collections tracking) ---
   ensureColumn(db, 'intake_jobs', 'collections_added_json', "TEXT NOT NULL DEFAULT '[]'");

@@ -14,7 +14,7 @@
     'cherry red': 'Red', burgundy: 'Burgundy',
     blue: 'Blue', 'navy blue': 'Navy', navy: 'Navy', 'klein blue': 'Blue',
     'light blue': 'Light Blue', 'dark blue': 'Navy',
-    green: 'Green', 'light green': 'Green', 'dark green': 'Green', 'olive green': 'Olive', 'army green': 'Olive',
+    green: 'Green', 'light green': 'Green', 'dark green': 'Green', olive: 'Green', 'olive green': 'Green', 'army green': 'Green',
     khaki: 'Khaki', 'khaki color': 'Khaki', camel: 'Camel', brown: 'Brown', 'coffee brown': 'Brown',
     apricot: 'Beige', tan: 'Tan', beige: 'Beige',
     pink: 'Pink', 'light pink': 'Pink', 'hot pink': 'Pink', rose: 'Rose', mauve: 'Mauve',
@@ -55,6 +55,7 @@
     if (!raw) return null;
     let decoded = decodeSkuMapKey(raw).trim();
     if (decoded.includes('>')) decoded = decoded.split('>')[0].trim();
+    decoded = decoded.replace(/颜色/g, ' ').replace(/\bcolou?rs?\b/gi, ' ').replace(/\s+/g, ' ').trim();
     if (!decoded) return null;
     return COLOR_MAP[decoded.toLowerCase()] ?? decoded;
   }

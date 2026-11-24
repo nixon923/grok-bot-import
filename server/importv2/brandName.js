@@ -130,17 +130,21 @@ function textContext({ category, tags, productType } = {}) {
   return parts.join(' ');
 }
 
+/** WOMEN>* is feminine and MEN>* is masculine, including shoes and bags. */
+export function listingAudience({ tags, category, productType } = {}) {
+  const blob = [category, productType, ...(Array.isArray(tags) ? tags : [])].join(' ');
+  const parts = blob.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  if (parts.includes('WOMEN')) return 'women';
+  if (parts.includes('MEN')) return 'men';
+  return 'unisex';
+}
+
 function wantsProductWordBrand({ category, tags, productType } = {}) {
   const ctx = textContext({ category, tags, productType });
   if (!ctx.trim()) return false;
+  // Neutral product-word names only for outdoor / technical goods and watches.
   if (/watch|timepiece/.test(ctx)) return true;
-  if (/shoe|footwear|sneaker|boot|sandal|heel|loafer|flat\b/.test(ctx)) return true;
-  if (/outdoor|trek|hike|trail/.test(ctx)) return true;
-  if (/bag|tote|backpack|crossbody|clutch|satchel/.test(ctx)) return true;
-  if (/women>clothing|men>clothing|>clothing|jacket|dress|top|blouse|apparel/.test(ctx)
-    && !/shoe|bag|watch|footwear/.test(ctx)) {
-    return false;
-  }
+  if (/outdoor|trek|hike|trail|technical|gore-?tex/.test(ctx)) return true;
   return false;
 }
 
@@ -221,7 +225,9 @@ export function generateBrandName({
   tags,
   productType,
 } = {}) {
-  const g = String(gender).toLowerCase();
+  const fromTags = listingAudience({ category, tags, productType });
+  const requested = String(gender || '').toLowerCase();
+  const g = fromTags !== 'unisex' ? fromTags : (requested === 'women' || requested === 'men' ? requested : 'unisex');
   const useProductWords = wantsProductWordBrand({ category, tags, productType });
 
   let pool;
@@ -275,5 +281,7 @@ export {
   BRAND_DENYLIST_SET,
   wantsProductWordBrand,
   PRODUCT_WORD_NAMES,
+  WOMEN_NAMES,
+  MEN_NAMES,
   ORNATE_EXCLUDE,
 };

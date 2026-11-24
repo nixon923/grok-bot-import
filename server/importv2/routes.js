@@ -134,7 +134,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     const allowed = [
       'language', 'size_system', 'size_option_label', 'color_option_label',
       'default_aspect', 'ready_threshold', 'picks_per_week', 'lifestyle_count',
-      'return_note', 'extra_json',
+      'return_note', 'extra_json', 'default_stock', 'default_channels',
     ];
     const sets = [];
     const params = [];
@@ -142,7 +142,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       if (req.body[key] !== undefined) {
         sets.push(`${key} = ?`);
         params.push(key === 'ready_threshold' ? Number(req.body[key])
-          : key === 'picks_per_week' || key === 'lifestyle_count' ? Math.round(Number(req.body[key]))
+          : key === 'picks_per_week' || key === 'lifestyle_count' || key === 'default_stock' ? Math.round(Number(req.body[key]))
           : String(req.body[key]));
       }
     }

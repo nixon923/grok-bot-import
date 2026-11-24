@@ -207,7 +207,7 @@ export async function cheapFilter(img, sharpFn) {
   const shortEdge = Math.min(w, h);
 
   // Tiny images only. Aspect ratio is cropped to the store shape, never a reason to drop.
-  if (shortEdge > 0 && shortEdge < 200) {
+  if (shortEdge > 0 && shortEdge < 300) {
     return { reason: 'too_small', stats: { width: w, height: h, shortEdge } };
   }
 

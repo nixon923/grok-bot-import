@@ -184,14 +184,14 @@ describe('§1.1 cheapFilter (round 2)', () => {
     sharp = (await import('sharp')).default;
   });
 
-  test('too_small: short side under 200 px is rejected', async () => {
-    const buf = await sharp({ create: { width: 180, height: 400, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
+  test('too_small: short side under 300 px is rejected', async () => {
+    const buf = await sharp({ create: { width: 280, height: 400, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
     const { reason } = await cheapFilter({ buf, source: 'gallery', sourceIndex: 0 }, sharp);
     assert.equal(reason, 'too_small');
   });
 
-  test('200 px passes (not rejected)', async () => {
-    const buf = await sharp({ create: { width: 200, height: 800, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
+  test('300 px passes (not rejected)', async () => {
+    const buf = await sharp({ create: { width: 300, height: 800, channels: 3, background: { r: 128, g: 128, b: 128 } } }).jpeg().toBuffer();
     const { reason } = await cheapFilter({ buf, source: 'gallery', sourceIndex: 0 }, sharp);
     assert.equal(reason, null);
   });

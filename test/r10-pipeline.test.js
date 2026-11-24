@@ -69,10 +69,9 @@ describe('shoe size conversion on the import', () => {
 });
 
 describe('shoe chart contrast', () => {
-  it('uses dark text and a collapsible summary', () => {
+  it('uses dark text and is appended as a plain table', () => {
     const html = shoeSizeChartHtml({ gender: 'women', market: 'US' });
-    assert.match(html, /<details/);
-    assert.match(html, /<summary[^>]*>Size chart<\/summary>/);
+    assert.doesNotMatch(html, /<details/);
     assert.match(html, /color:#222/);
     assert.match(html, /background:#f3f3f3/);
   });

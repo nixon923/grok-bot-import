@@ -54,9 +54,10 @@ describe('s6 part A', () => {
   });
 
   describe('A2 brand names', () => {
-    it('clothing never uses product-word pool; shoes can', () => {
+    it('clothing and shoes use a gendered name; outdoor stays neutral', () => {
       assert.equal(wantsProductWordBrand({ productType: 'WOMEN>CLOTHING', tags: ['WOMEN', 'CLOTHING'] }), false);
-      assert.equal(wantsProductWordBrand({ productType: 'WOMEN>SHOES', category: 'women-sneakers' }), true);
+      assert.equal(wantsProductWordBrand({ productType: 'WOMEN>SHOES', category: 'women-sneakers' }), false);
+      assert.equal(wantsProductWordBrand({ productType: 'MISC', tags: ['outdoor', 'technical'] }), true);
       const jacket = generateBrandName({
         gender: 'women',
         productType: 'WOMEN>CLOTHING',
@@ -64,11 +65,10 @@ describe('s6 part A', () => {
       });
       assert.ok(!PRODUCT_WORD_NAMES.women.includes(jacket));
       const shoe = generateBrandName({
-        gender: 'women',
         productType: 'WOMEN>SHOES',
-        category: 'women-sneakers',
+        tags: ['WOMEN>SHOES'],
       });
-      assert.ok(PRODUCT_WORD_NAMES.women.includes(shoe));
+      assert.ok(!PRODUCT_WORD_NAMES.women.includes(shoe));
     });
 
     it('Xena is excluded from clothing pool', () => {

@@ -38,6 +38,8 @@ function StoreRulesSection({ slug }) {
         <label title="Confidence needed for the Ready lane">Threshold<input type="number" step="0.01" min="0" max="1" value={rules.ready_threshold} onChange={(e) => set('ready_threshold', e.target.value)} /></label>
         <label title="AI Picks target per week">Picks/wk<input type="number" step="1" min="0" value={rules.picks_per_week} onChange={(e) => set('picks_per_week', e.target.value)} /></label>
         <label title="Number of lifestyle shots for home/generic">Lifestyle<input type="number" step="1" min="0" max="5" value={rules.lifestyle_count} onChange={(e) => set('lifestyle_count', e.target.value)} /></label>
+        <label title="Stock set on every variant at push">Stock<input type="number" step="1" min="0" value={rules.default_stock ?? 300} onChange={(e) => set('default_stock', e.target.value)} /></label>
+        <label title="Sales channels for new drafts">Channels<input value={rules.default_channels || 'Online Store, Point of Sale, Shop, Google & YouTube'} onChange={(e) => set('default_channels', e.target.value)} /></label>
       </div>
       <button className="btn" type="button" disabled={busy} onClick={save}>Save rules</button>
     </>

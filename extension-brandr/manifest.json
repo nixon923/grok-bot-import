@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "AI PRODUCT IMPORT",
-  "version": "1.7.8",
+  "version": "1.7.9",
   "description": "Import products from 1688, AliExpress and Temu to the MOAR hub (moarbrands.com) or your local import app.",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
-    "contextMenus"
+    "contextMenus",
+    "sidePanel"
   ],
   "background": {
     "service_worker": "background.js"
@@ -60,8 +61,10 @@
     }
   ],
   "action": {
-    "default_popup": "popup.html",
     "default_title": "BRANDR import \u00b7 settings"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
   },
   "optional_host_permissions": [
     "http://*/*",
