@@ -1035,6 +1035,130 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
+
+  // Bulk spy import — POST /api/spy/import
+  api.post('/spy/import', asyncRoute(async (req, res) => {
+    const { items } = req.body || {};
+    if (!Array.isArray(items) || !items.length) {
+      return res.status(400).json({ error: 'items array required' });
+    }
+    if (items.length > 50) {
+      return res.status(400).json({ error: 'At most 50 items per request.' });
+    }
+    const { buildSpyV2Import } = await import('./spy/v2Import.js');
+    const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const vertex = resolveVertex(db);
+    const results = [];
+
+    for (const item of items) {
+      const spyProductId = Number(item.spy_product_id);
+      const storeIds = Array.isArray(item.store_ids) ? item.store_ids : [];
+      if (!spyProductId || !storeIds.length) {
+        results.push({ spy_product_id: spyProductId, error: 'spy_product_id and store_ids required' });
+        continue;
+      }
+      try {
+        for (const storeSlug of storeIds) {
+          const { params } = await buildSpyV2Import(db, spyProductId, String(storeSlug), {
+            cogsOverride: item.cogs_override || null,
+            supplierUrl: item.supplier_url || null,
+            generateImages: item.generate_images || false,
+            sizeChartText: item.size_chart_text || null,
+            tags: item.tags || [],
+          });
+          const result = createImportGroup(db, params);
+          setSpyProductStatus(db, spyProductId, 'approved');
+          results.push({
+            spy_product_id: spyProductId,
+            store: storeSlug,
+            group_id: result.group_id,
+            jobs: result.jobs.map((j) => ({ id: j.id, store: j.store_slug, deduped: j.deduped })),
+          });
+          // Fire-and-forget background processing
+          setImmediate(async () => {
+            for (const job of result.jobs) {
+              if (job.deduped) continue;
+              try {
+                await processV2Job(db, job.id, {
+                  mock: isMock,
+                  vertex: isMock ? null : vertex,
+                  geminiPool,
+                  kiePool,
+                });
+              } catch { /* pipeline marks failed */ }
+            }
+          });
+        }
+      } catch (err) {
+        results.push({ spy_product_id: spyProductId, error: err.message });
+      }
+    }
+    res.json({ results });
+  }));
+
+  // Overview stats — GET /api/overview
+  api.get('/overview', (_req, res) => {
+    try {
+      // Vancouver midnight = UTC-8
+      const nowUtc = new Date();
+      const vanOffset = -8 * 60;
+      const vanNow = new Date(nowUtc.getTime() + vanOffset * 60000);
+      const todayVan = vanNow.toISOString().slice(0, 10);
+      const dayOfWeek = vanNow.getUTCDay() || 7; // 1=Mon..7=Sun
+      const weekStartVan = new Date(vanNow);
+      weekStartVan.setUTCDate(weekStartVan.getUTCDate() - dayOfWeek + 1);
+      const weekStart = weekStartVan.toISOString().slice(0, 10);
+      const monthStart = todayVan.slice(0, 8) + '01';
+
+      const stores = listStores(db).map((s) => ({ slug: s.slug, name: s.name }));
+      const pushed = {};
+      for (const s of stores) {
+        const countSince = (since) => {
+          try {
+            const row = db.prepare(
+              `SELECT COUNT(*) AS n FROM intake_jobs WHERE store_slug = ? AND lane = 'done' AND updated_at >= ?`,
+            ).get(s.slug, since + 'T00:00:00.000Z');
+            return row?.n || 0;
+          } catch { return 0; }
+        };
+        pushed[s.slug] = {
+          today: countSince(todayVan),
+          this_week: countSince(weekStart),
+          this_month: countSince(monthStart),
+        };
+      }
+
+      // Queue counts
+      const queueCounts = { processing: 0, in_review: 0, failed: 0 };
+      try {
+        const rows = db.prepare(
+          `SELECT lane, stage, COUNT(*) AS n FROM intake_jobs WHERE lane != 'done' GROUP BY lane, stage`,
+        ).all();
+        for (const row of rows) {
+          if (row.lane === 'failed') queueCounts.failed += row.n;
+          else if (row.lane === 'ready' || row.lane === 'check' || row.lane === 'doubt') queueCounts.in_review += row.n;
+          else queueCounts.processing += row.n;
+        }
+      } catch { /* ok */ }
+
+      // Goals from store_rules (default 100/week)
+      const goals = {};
+      for (const s of stores) {
+        try {
+          const rules = db.prepare('SELECT picks_per_week FROM store_rules WHERE store_slug = ?').get(s.slug);
+          goals[s.slug] = { weekly: rules?.picks_per_week || 100, daily: Math.ceil((rules?.picks_per_week || 100) / 7) };
+        } catch {
+          goals[s.slug] = { weekly: 100, daily: 15 };
+        }
+      }
+
+      res.json({ pushed, queue: queueCounts, goals, stores, date: todayVan });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   api.get('/settings', (req, res) => {
     res.json({ settings: presentSettings(db, req) });
   });

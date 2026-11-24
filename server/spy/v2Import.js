@@ -86,6 +86,13 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
   const domain = String(productRow.domain || '').replace(/^www\./, '');
   const offerId = spySku(domain, handle);
 
+  // Competitor images are inspiration-only references; never pushed to Shopify directly.
+  const competitorImages = (scraped.images || []).map((img) => {
+    const entry = typeof img === 'string' ? { url: img, type: 'gallery' } : { ...img };
+    entry.reference_only = true;
+    return entry;
+  });
+
   return {
     url,
     offer_id: offerId,
@@ -94,6 +101,7 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
     tags,
     scraped: {
       ...scraped,
+      images: competitorImages,
       shopifyOptions,
       competitor_price: rawPrice,
       competitor_currency: fromCur,
@@ -101,12 +109,16 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
       offer_id: offerId,
       url_key: key,
       cost_cny: Number(productRow._cost_cny) > 0 ? Number(productRow._cost_cny) : undefined,
+      competitor_title: scraped.title || '',
+      competitor_description: scraped.description || shopifyProduct.body_html || '',
     },
     settings: { image_mode: 'supplier', aspect: '4:5' },
   };
 }
 
-export async function buildSpyV2Import(db, productId, storeSlug, { costCny, fetchImpl } = {}) {
+export async function buildSpyV2Import(db, productId, storeSlug, {
+  costCny, fetchImpl, supplierUrl, generateImages, sizeChartText, cogsOverride, tags: extraTags,
+} = {}) {
   const row = db.prepare(`
     SELECT p.*, s.domain, s.currency AS spy_currency
     FROM spy_products p
@@ -118,8 +130,60 @@ export async function buildSpyV2Import(db, productId, storeSlug, { costCny, fetc
   if (!targetStore) throw new Error('Unknown store.');
 
   const shopifyProduct = await fetchSpyShopifyProduct(row.product_url, fetchImpl);
-  if (costCny != null && Number(costCny) > 0) row._cost_cny = Number(costCny);
+
+  // Resolve COGS: cogsOverride (with currency) > costCny > row cost
+  if (cogsOverride != null) {
+    const amt = typeof cogsOverride === 'object' ? Number(cogsOverride.amount) : Number(cogsOverride);
+    const cur = typeof cogsOverride === 'object' ? String(cogsOverride.currency || 'CNY').toUpperCase() : 'CNY';
+    if (amt > 0) {
+      if (cur === 'CNY') {
+        row._cost_cny = amt;
+      } else {
+        // Convert to CNY using store's FX rate if same currency, else store raw
+        row._cost_cny = amt; // Will be treated as estimated in the target currency
+        row._cogs_currency = cur;
+      }
+      row._cogs_estimated = true;
+    }
+  } else if (costCny != null && Number(costCny) > 0) {
+    row._cost_cny = Number(costCny);
+  }
+
   const params = buildSpyScrapedPayload(row, shopifyProduct, targetStore, row.spy_currency);
+
+  // Merge extra tags
+  if (Array.isArray(extraTags) && extraTags.length) {
+    const existing = new Set((params.tags || []).map((t) => t.toUpperCase()));
+    for (const t of extraTags) {
+      const up = String(t).toUpperCase().trim();
+      if (up && !existing.has(up)) {
+        params.tags.push(up);
+        existing.add(up);
+      }
+    }
+  }
+
+  // Supplier URL: if provided, the pipeline will extract 1688 images from it
+  if (supplierUrl) {
+    params.scraped.supplier_url = supplierUrl;
+    params.url = supplierUrl;
+  }
+
+  // Generate images flag
+  if (generateImages) {
+    params.settings.generate = true;
+  }
+
+  // Size chart text
+  if (sizeChartText) {
+    params.scraped.size_chart_paste = sizeChartText;
+  }
+
+  // Mark estimated COGS
+  if (row._cogs_estimated) {
+    params.scraped.cogs_estimated = true;
+  }
+
   return { params, product: row };
 }
 

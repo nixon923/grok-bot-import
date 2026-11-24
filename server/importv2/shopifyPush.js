@@ -172,38 +172,64 @@ function buildColourToMediaMap(uploadedMedia, renames = {}) {
  * Execute a GraphQL mutation/query against the 2025-01 Admin API.
  * Automatically throttles when the cost bucket drops below 20%.
  */
-async function gqlV2(db, store, query, variables, fetchImpl) {
+async function gqlV2(db, store, query, variables, fetchImpl, { maxRetries = 3 } = {}) {
   const domain = normalizeDomain(store);
   const url = `https://${domain}/admin/api/${API_VERSION}/graphql.json`;
-  const response = await shopifyAdminFetch(db, store, url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, variables }),
-  }, { fetchImpl });
 
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Shopify GQL ${response.status}: ${redactTokens(text).slice(0, 300)}`);
-  }
-
-  let parsed;
-  try { parsed = JSON.parse(text); } catch { throw new Error('Shopify returned non-JSON'); }
-
-  // Throttle: sleep if bucket < 20%
-  const throttle = parsed?.extensions?.cost?.throttleStatus;
-  if (throttle) {
-    const pct = throttle.currentlyAvailable / (throttle.maximumAvailable || 1);
-    if (pct < 0.2) {
-      const restoreRate = throttle.restoreRate || 50;
-      const needed = (0.2 - pct) * throttle.maximumAvailable;
-      await sleep(Math.min(Math.ceil((needed / restoreRate) * 1000) + 200, 10_000));
+  let lastError;
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    if (attempt > 0) {
+      const backoff = Math.min(1000 * Math.pow(2, attempt - 1), 10_000);
+      await sleep(backoff);
     }
+
+    let response;
+    try {
+      response = await shopifyAdminFetch(db, store, url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, variables }),
+      }, { fetchImpl });
+    } catch (fetchErr) {
+      lastError = fetchErr;
+      continue;
+    }
+
+    const text = await response.text();
+
+    // Retry on 429 (rate limit) or 5xx (server error)
+    if (response.status === 429 || response.status >= 500) {
+      lastError = new Error(`Shopify GQL ${response.status}: ${redactTokens(text).slice(0, 200)}`);
+      lastError.statusCode = response.status;
+      continue;
+    }
+
+    if (!response.ok) {
+      throw new Error(`Shopify GQL ${response.status}: ${redactTokens(text).slice(0, 300)}`);
+    }
+
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { throw new Error('Shopify returned non-JSON'); }
+
+    // Throttle: sleep if bucket < 20%
+    const throttle = parsed?.extensions?.cost?.throttleStatus;
+    if (throttle) {
+      const pct = throttle.currentlyAvailable / (throttle.maximumAvailable || 1);
+      if (pct < 0.2) {
+        const restoreRate = throttle.restoreRate || 50;
+        const needed = (0.2 - pct) * throttle.maximumAvailable;
+        await sleep(Math.min(Math.ceil((needed / restoreRate) * 1000) + 200, 10_000));
+      }
+    }
+
+    if (parsed?.errors?.length) {
+      throw new Error(`Shopify GQL errors: ${parsed.errors.map((e) => e.message).join('; ')}`);
+    }
+    return { data: parsed.data || {}, extensions: parsed.extensions || {} };
   }
 
-  if (parsed?.errors?.length) {
-    throw new Error(`Shopify GQL errors: ${parsed.errors.map((e) => e.message).join('; ')}`);
-  }
-  return { data: parsed.data || {}, extensions: parsed.extensions || {} };
+  // All retries exhausted
+  throw lastError || new Error('Shopify GQL failed after retries');
 }
 
 // ── Variant parsing ───────────────────────────────────────────────────────────

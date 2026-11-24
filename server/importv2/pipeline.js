@@ -294,6 +294,18 @@ export async function processV2Job(db, jobId, options = {}) {
       const { applySpyJobPayload } = await import('../spy/v2Import.js');
       applySpyJobPayload(payload, storeEarly);
     } catch { /* spy prep optional */ }
+
+    // Spy inspiration: separate reference-only competitor images from pushable ones
+    const allImages = payload.images || [];
+    const referenceImages = allImages.filter((img) => img?.reference_only);
+    const pushableImages = allImages.filter((img) => !img?.reference_only);
+    if (referenceImages.length && !pushableImages.length) {
+      // No pushable images — keep references for vision/copy, flag for review
+      payload._competitor_reference_images = referenceImages;
+      payload._needs_supplier_images = true;
+    } else if (pushableImages.length) {
+      payload.images = pushableImages;
+    }
   }
 
   // Get the group for shared images
@@ -779,6 +791,8 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
     ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
     ...(copyResult?.seo_lint_failed ? [{ type: seoLintFlagType, code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
+    ...(payload._needs_supplier_images ? [{ type: 'soft', code: 'needs_supplier_images', message: 'Using competitor reference images — replace with supplier or generated images before push' }] : []),
+    ...(payload.cogs_estimated ? [{ type: 'soft', code: 'estimated_cogs', message: 'COGS is estimated — confirm real supplier cost' }] : []),
   ];
 
   // Assign lane
@@ -1016,12 +1030,14 @@ export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
     params.push(store);
   }
   if (lane && lane !== 'all') {
-    if (lane === 'ready') {
-      // Show pushing jobs alongside ready
-      where.push("lane IN ('ready','pushing')");
+    if (lane === 'in_progress') {
+      // Two-bucket: queued/processing + failed + pushing
+      where.push("(IFNULL(lane,'') = '' OR lane IN ('failed','pushing'))");
     } else if (lane === 'review') {
-      // Review = check + doubt + still-processing imports (empty lane)
-      where.push("(lane IN ('check','doubt') OR (IFNULL(lane,'') = '' AND stage IN ('queued','copy','cropping','fetching','processing')))");
+      // Two-bucket: ready + check + doubt
+      where.push("lane IN ('ready','check','doubt')");
+    } else if (lane === 'ready') {
+      where.push("lane IN ('ready','pushing')");
     } else {
       where.push('lane = ?');
       params.push(lane);
@@ -1035,6 +1051,11 @@ export function listV2Jobs(db, { store, lane, limit = 50, offset = 0 } = {}) {
 
 /**
  * Count jobs by lane, optionally filtered by store.
+ *
+ * Two-bucket model:
+ *   in_progress = queued/processing (empty lane) + failed + pushing
+ *   review      = ready + check + doubt
+ *   done        = pushed and cleared
  */
 export function laneCountsV2(db, store) {
   const where = ['1=1'];
@@ -1043,22 +1064,34 @@ export function laneCountsV2(db, store) {
     where.push('store_slug = ?');
     params.push(store);
   }
-  const sql = `SELECT lane, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane`;
+  const sql = `SELECT lane, stage, COUNT(*) as count FROM intake_jobs WHERE ${where.join(' AND ')} GROUP BY lane, stage`;
   const rows = db.prepare(sql).all(...params);
-  const counts = { ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0, processing: 0 };
+  const counts = {
+    // Detailed lanes (backwards compat)
+    ready: 0, check: 0, doubt: 0, failed: 0, done: 0, pushing: 0, processing: 0,
+    // Two-bucket model
+    in_progress: 0, review: 0,
+  };
   for (const row of rows) {
     if (row.lane === 'pushing') {
-      // Roll pushing into ready for display
       counts.ready += row.count;
-      counts.pushing = row.count;
+      counts.pushing += row.count;
+      counts.in_progress += row.count;
     } else if (!row.lane) {
       counts.processing += row.count;
+      counts.in_progress += row.count;
+    } else if (row.lane === 'failed') {
+      counts.failed += row.count;
+      counts.in_progress += row.count;
+    } else if (row.lane === 'done') {
+      counts.done += row.count;
     } else {
+      // ready, check, doubt → review
       counts[row.lane] = (counts[row.lane] || 0) + row.count;
+      counts.review += row.count;
     }
   }
-  // Compute all = total across all lanes
-  counts.all = Object.entries(counts).reduce((sum, [k, v]) => k === 'pushing' ? sum : sum + v, 0);
+  counts.all = counts.in_progress + counts.review + counts.done;
   return counts;
 }
 
