@@ -119,7 +119,7 @@ describe('S11 productSet shape', () => {
 });
 
 describe('S11 review media queue', () => {
-  it('orders gallery then generated; parses /m/ token', () => {
+  it('orders the review panel, then any file-only leftovers; parses /m/ token', () => {
     const queue = buildReviewMediaQueue({
       image_pipeline: {
         gallery: [
@@ -133,9 +133,11 @@ describe('S11 review media queue', () => {
       ],
     });
     assert.equal(queue.length, 4);
-    assert.equal(queue[0].trackId, 'hero');
+    assert.equal(queue[0].colour, 'Black');
+    assert.equal(queue[1].colour, 'Brown');
+    assert.equal(queue[2].trackId, 'hero');
+    assert.equal(queue[3].trackId, 'shot2');
     assert.equal(mediaTokenFromReference({ url: '/m/gen_black' }), 'gen_black');
-    assert.equal(queue[2].colour, 'Black');
   });
 });
 
@@ -307,11 +309,11 @@ describe('S11 push uploads generated + links variants', () => {
     const result = await pushV2Job(db, 'ij_s11', { slug: 'adler-house' }, { mock: false, fetchImpl: withOAuthToken(mockFetch), dataDir: dir });
 
     assert.equal(stages.length, 3, 'hero + 2 generated images staged');
-    assert.deepEqual(stages, ['hero.jpg', 'gen_black.jpg', 'gen_brown.jpg']);
+    assert.deepEqual(stages, ['gen_black.jpg', 'gen_brown.jpg', 'hero.jpg']);
     assert.ok(appendCalled, 'productVariantAppendMedia should run');
     const mediaIds = new Set((appendPayload?.variantMedia || []).flatMap((v) => v.mediaIds));
+    assert.ok(mediaIds.has('gid://shopify/MediaImage/1'));
     assert.ok(mediaIds.has('gid://shopify/MediaImage/2'));
-    assert.ok(mediaIds.has('gid://shopify/MediaImage/3'));
     assert.equal(result.verified, true);
   });
 });

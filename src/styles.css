@@ -2954,6 +2954,8 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
   height: 22px; padding: 0 6px; border: 1px solid rgba(255,255,255,0.16);
   font-size: 12px; background: rgba(255,255,255,0.04);
 }
+.iv2-value-name { border: 0; background: transparent; color: inherit; font: inherit; cursor: text; padding: 0; }
+.iv2-variant-pills { display: flex; flex-direction: column; gap: 8px; }
 .iv2-value-chip button {
   border: 0; background: transparent; color: var(--soft); cursor: pointer; padding: 0; font-size: 13px; line-height: 1;
 }

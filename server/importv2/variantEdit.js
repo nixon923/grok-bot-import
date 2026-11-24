@@ -2,6 +2,7 @@
  * Review-panel variant edits. Mutates the job payload that Shopify push reads
  * (shopifyOptions + variantCombinations + variant_pricing).
  */
+import { sortUniqueSizeValues } from './variantSort.js';
 
 export function optionValueName(v) {
   if (v == null) return '';
@@ -149,6 +150,34 @@ function syncFallbackVariants(payload) {
   if (payload.stage1 && typeof payload.stage1 === 'object') payload.stage1.variants = variants;
 }
 
+function sortSizeValues(payload) {
+  const idx = findOptionIndex(payload.shopifyOptions, 'size');
+  if (idx < 0) return;
+  const opt = payload.shopifyOptions[idx];
+  const names = (opt.values || []).map(optionValueName).filter(Boolean);
+  const numeric = names.length > 0 && names.every((n) => /^-?\d+(\.\d+)?$/.test(n));
+  const ordered = sortUniqueSizeValues(names, { shoe: numeric });
+  const byName = new Map((opt.values || []).map((v) => [optionValueName(v).toLowerCase(), v]));
+  opt.values = ordered.map((n) => byName.get(String(n).toLowerCase())).filter(Boolean);
+}
+
+function slugPart(value) {
+  const s = String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return s.slice(0, 32) || 'x';
+}
+
+function nextSku(optionValues, used) {
+  const base = optionValues.filter(Boolean).map(slugPart).join('-') || 'variant';
+  let skuId = base;
+  let n = 2;
+  while (used.has(skuId)) {
+    skuId = `${base}-${n}`;
+    n += 1;
+  }
+  used.add(skuId);
+  return skuId;
+}
+
 function optionKindName(kind) {
   const want = String(kind || '').toLowerCase();
   if (want === 'size') return 'Size';
@@ -217,17 +246,14 @@ export function addOptionValue(payload, { option, name, imageUrl } = {}) {
   }
 
   const used = new Set(existing.map((c) => String(c.skuId || '')));
-  const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'add';
   const created = [];
-  tuples.forEach((tuple, n) => {
+  tuples.forEach((tuple) => {
     const optionValues = new Array(payload.shopifyOptions.length).fill('');
     optionValues[idx] = label;
     others.forEach((optIdx, tupleIdx) => { optionValues[optIdx] = tuple[tupleIdx] || ''; });
     const sibling = existing.find((c) => others.every((optIdx, tupleIdx) => String((c.optionValues || [])[optIdx] || '').trim() === optionValues[optIdx])) || existing[0] || null;
     const inherited = siblingPrice(payload, sibling);
-    let skuId = n === 0 ? `add-${base}` : `add-${base}-${n + 1}`;
-    while (used.has(skuId)) skuId = `${skuId}-x`;
-    used.add(skuId);
+    const skuId = nextSku(optionValues, used);
     const combo = {
       optionValues,
       label: optionValues.filter(Boolean).join(' / '),
@@ -255,8 +281,51 @@ export function addOptionValue(payload, { option, name, imageUrl } = {}) {
       payload.image_pipeline.variantImages = { ...(payload.image_pipeline.variantImages || {}), [label]: imageUrl };
     }
   }
+  sortSizeValues(payload);
   syncFallbackVariants(payload);
   return { ok: true, added: created.length, skuIds: created.map((c) => c.skuId) };
+}
+
+export function renameOptionValue(payload, { option, from, to } = {}) {
+  const prev = String(from || '').trim();
+  const nextName = String(to || '').trim();
+  if (!prev || !nextName) return { error: 'Name required' };
+  if (prev.toLowerCase() === nextName.toLowerCase()) return { ok: true, renamed: 0 };
+  materialize(payload);
+  const idx = findOptionIndex(payload.shopifyOptions, option);
+  if (idx < 0) return { error: 'Option not found' };
+  const opt = payload.shopifyOptions[idx];
+  if ((opt.values || []).some((v) => optionValueName(v).toLowerCase() === nextName.toLowerCase())) {
+    return { error: 'That option value already exists' };
+  }
+  let renamed = 0;
+  opt.values = (opt.values || []).map((v) => {
+    if (optionValueName(v).toLowerCase() !== prev.toLowerCase()) return v;
+    renamed += 1;
+    return { ...v, name: nextName, value: nextName };
+  });
+  if (!renamed) return { error: 'Value not found' };
+  for (const combo of payload.variantCombinations || []) {
+    const parts = [...(combo.optionValues || [])];
+    if (String(parts[idx] || '').trim().toLowerCase() === prev.toLowerCase()) {
+      parts[idx] = nextName;
+      combo.optionValues = parts;
+      combo.label = parts.filter(Boolean).join(' / ');
+    }
+  }
+  if (findOptionIndex(payload.shopifyOptions, 'colour') === idx) {
+    payload._cleanedColours = (payload._cleanedColours || []).map((n) => (
+      String(n).trim().toLowerCase() === prev.toLowerCase() ? nextName : n
+    ));
+    const images = payload.image_pipeline?.variantImages;
+    if (images?.[prev] != null && images[nextName] == null) {
+      images[nextName] = images[prev];
+      delete images[prev];
+    }
+  }
+  sortSizeValues(payload);
+  syncFallbackVariants(payload);
+  return { ok: true, renamed };
 }
 
 export function removeOptionValue(payload, { option, value } = {}) {
@@ -288,6 +357,7 @@ export function removeOptionValue(payload, { option, value } = {}) {
       return { ...combo, optionValues, label: optionValues.filter(Boolean).join(' / ') };
     });
   }
+  sortSizeValues(payload);
   syncFallbackVariants(payload);
   return { ok: true, removed: removed.length };
 }
@@ -354,6 +424,7 @@ export function applyVariantDraft(payload, draft = {}) {
   if (draft.image_pipeline?.variantImages) {
     payload.image_pipeline = { ...(payload.image_pipeline || {}), variantImages: draft.image_pipeline.variantImages };
   }
+  sortSizeValues(payload);
   syncFallbackVariants(payload);
   return { ok: true, count: (payload.variantCombinations || []).length };
 }

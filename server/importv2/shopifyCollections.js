@@ -118,8 +118,15 @@ const DEPT_SYNONYMS = {
  * @param {string} [opts.autoGmcCollection] - collection title to always add when set
  * @param {string} [opts.gender] - optional gender hint
  */
+/** GMC is an Adler House collection. Other shops never receive it. */
+export function gmcCollectionName(storeSlug, configured = '') {
+  if (storeSlug !== 'adler-house') return '';
+  return String(configured || '').trim();
+}
+
 export async function addProductToCollections(gqlFn, slug, productId, opts = {}) {
-  const { categoryTokens = [], autoGmcCollection = '' } = opts;
+  const { categoryTokens = [] } = opts;
+  const autoGmcCollection = gmcCollectionName(slug, opts.autoGmcCollection);
 
   // Build expanded product token set (with synonym expansion)
   const rawTokens = new Set(categoryTokens.map((t) => t.toLowerCase()));

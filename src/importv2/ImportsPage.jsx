@@ -14,7 +14,8 @@ import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 import { FX_DEFAULT } from '../../server/charmPricing.js';
 import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
-import { addOptionValue, removeOptionValue, removeVariant, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
+import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
+import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 
 // Two-tab system: Review first (default), then In Progress
@@ -112,13 +113,14 @@ export function ImportsPage() {
     api('/api/stores').then((body) => setStores(body.stores || [])).catch(() => {});
   }, []);
 
-  // Load counts
-  useEffect(() => {
+  const refreshCounts = useRef(null);
+  refreshCounts.current = () => {
     const params = store ? `?store=${store}` : '';
-    api(`/api/v2/imports/counts${params}`)
+    return api(`/api/v2/imports/counts${params}`)
       .then((body) => setCounts(body.counts || {}))
-      .catch(() => { /* counts are non-blocking */ });
-  }, [store]);
+      .catch(() => {});
+  };
+  useEffect(() => { refreshCounts.current?.(); }, [store]);
 
   // Load jobs
   const loadJobs = useRef(null);
@@ -151,9 +153,12 @@ export function ImportsPage() {
   }, [store, tab]);
 
   useEffect(() => {
-    const active = jobs.some((j) => j.lane === 'pushing' || ['queued', 'processing', 'copy', 'cropping', 'fetching'].includes(j.stage));
+    const active = jobs.some((j) => j.lane === 'pushing' || j.lane === 'failed' || ['queued', 'processing', 'copy', 'cropping', 'fetching'].includes(j.stage));
     const ms = active ? 3000 : 8000;
-    const timer = setInterval(() => loadJobs.current?.(), ms);
+    const timer = setInterval(() => {
+      loadJobs.current?.();
+      refreshCounts.current?.();
+    }, ms);
     return () => clearInterval(timer);
   }, [jobs]);
 
@@ -225,6 +230,7 @@ export function ImportsPage() {
       setJobs(freshJobs);
       const refreshed = freshJobs.find((j) => j.id === openJob.id);
       if (refreshed) setOpenJob(refreshed);
+      refreshCounts.current?.();
     } catch {}
   }
 
@@ -253,9 +259,7 @@ export function ImportsPage() {
         const stay = freshJobs.find((j) => j.id === openJob.id);
         setOpenJob(stay || freshJobs[Math.min(Math.max(openIdx, 0), freshJobs.length - 1)] || null);
       }
-      const cp = store ? `?store=${store}` : '';
-      const c = await api(`/api/v2/imports/counts${cp}`);
-      setCounts(c.counts || {});
+      await refreshCounts.current?.();
     } catch (err) {
       setError(err.message);
     } finally {
@@ -295,6 +299,24 @@ export function ImportsPage() {
       ? 'Delete this import? This cannot be undone.'
       : `Delete ${ids.length} imports? This cannot be undone.`;
     if (!window.confirm(msg)) return;
+    const idSet = new Set(ids);
+    const removed = jobs.filter((j) => idSet.has(j.id));
+    setJobs((rows) => rows.filter((j) => !idSet.has(j.id)));
+    setCounts((current) => {
+      const next = { ...current };
+      for (const job of removed) {
+        if (job.lane && next[job.lane] > 0) next[job.lane] -= 1;
+        if (['check', 'doubt', 'ready'].includes(job.lane) && next.review > 0) next.review -= 1;
+        if (['failed', 'pushing', 'processing'].includes(job.lane) && next.in_progress > 0) next.in_progress -= 1;
+      }
+      return next;
+    });
+    setSelected((current) => {
+      const next = new Set(current);
+      ids.forEach((id) => next.delete(id));
+      return next;
+    });
+    if (openJob && idSet.has(openJob.id)) setOpenJob(null);
     setBusy(true);
     try {
       if (ids.length === 1) {
@@ -303,18 +325,20 @@ export function ImportsPage() {
         await api('/api/v2/imports/bulk-delete', { method: 'POST', body: { ids } });
       }
       setNotice(`Deleted ${ids.length} import(s).`);
-      if (openJob && ids.includes(openJob.id)) setOpenJob(null);
       await loadJobs.current?.();
+      await refreshCounts.current?.();
     } catch (err) {
       setError(err.message);
+      await loadJobs.current?.();
+      await refreshCounts.current?.();
     } finally {
       setBusy(false);
     }
   }
 
   // Merge check+doubt into review for display counts
-  const reviewCount = (counts.check || 0) + (counts.doubt || 0) + (counts.ready || 0);
-  const progressCount = (counts.processing || 0) + (counts.failed || 0);
+  const reviewCount = counts.review ?? ((counts.check || 0) + (counts.doubt || 0) + (counts.ready || 0));
+  const progressCount = counts.in_progress ?? ((counts.processing || 0) + (counts.failed || 0) + (counts.pushing || 0));
   const storeOptions = [['', 'All'], ...stores.map((s) => [s.slug, s.name])];
 
   // Filter jobs by tab — flagged review items go to In Progress
@@ -387,6 +411,7 @@ export function ImportsPage() {
           onNext={() => stepPanel(1)}
           onJump={setOpenJob}
           onRefresh={refreshOpenJob}
+          onDelete={() => deleteJobs([openJob.id])}
           onApprove={() => approveSelected([openJob.id])}
           busy={busy}
           index={reviewQueue.findIndex((j) => j.id === openJob.id)}
@@ -543,7 +568,7 @@ function AgentSteps({ job, compact }) {
   );
 }
 
-function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, busy, index, total, queueItems }) {
+function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, onDelete, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -747,12 +772,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   }
 
   async function doDelete() {
-    if (!window.confirm('Delete this import? This cannot be undone.')) return;
-    try {
-      await api(`/api/v2/imports/${job.id}`, { method: 'DELETE' });
-      onClose();
-      onRefresh?.();
-    } catch {}
+    if (onDelete) onDelete();
   }
 
   return (
@@ -927,7 +947,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
-          <VariantChips job={job} payload={payload} store={store} onRefresh={onRefresh} />
+          <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
           <div className="iv2-desc-block">
             {legacyDescOptions ? (
@@ -1638,30 +1658,19 @@ function variantSlice(payload) {
   };
 }
 
-function moneySpan(sym, values) {
-  const nums = (values || []).filter((n) => n > 0);
-  if (!nums.length) return '—';
-  const min = Math.min(...nums);
-  const max = Math.max(...nums);
-  if (min === max) return `${sym}${min.toFixed(2)}`;
-  return `${sym}${min.toFixed(2)}–${max.toFixed(2)}`;
-}
-
-function VariantChips({ job, payload, store, onRefresh }) {
+function VariantChips({ job, payload, onRefresh }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(null);
   const [variantError, setVariantError] = useState('');
   const [adding, setAdding] = useState('');
   const [addName, setAddName] = useState('');
   const [pickingSku, setPickingSku] = useState('');
+  const [renaming, setRenaming] = useState(null);
   const [busy, setBusy] = useState(false);
-  const sym = store?.currency_symbol || (store?.market === 'UK' ? '£' : '$');
   const view = editing && draft ? draft : payload;
   const gallery = buildPanelImages(payload, job.id);
   const colours = optionNames(view, 'colour');
   const sizes = optionNames(view, 'size');
-  const colourIdx = (view.shopifyOptions || []).findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
-  const sizeIdx = (view.shopifyOptions || []).findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
   const combos = view.variantCombinations || [];
 
   useEffect(() => {
@@ -1716,21 +1725,14 @@ function VariantChips({ job, payload, store, onRefresh }) {
     setBusy(false);
   }
 
-  const groups = [];
-  if (!editing) {
-    const byColour = new Map();
-    for (const combo of combos) {
-      const parts = combo.optionValues || [];
-      const colour = colourIdx >= 0 ? (parts[colourIdx] || 'Default') : (parts[0] || combo.label || 'Default');
-      const size = sizeIdx >= 0 ? (parts[sizeIdx] || '') : '';
-      if (!byColour.has(colour)) byColour.set(colour, { colour, sizes: [], prices: [], skus: [] });
-      const row = byColour.get(colour);
-      if (size && !row.sizes.includes(size)) row.sizes.push(size);
-      const price = Number(combo.sale_price) > 0 ? Number(combo.sale_price) : groupPrice(payload, combo.skuId);
-      if (price) row.prices.push(price);
-      if (combo.skuId) row.skus.push(String(combo.skuId));
-    }
-    groups.push(...byColour.values());
+  const numericSizes = sizes.length > 0 && sizes.every((n) => /^-?\d+(\.\d+)?$/.test(String(n).trim()));
+  const sizePills = sortUniqueSizeValues(sizes, { shoe: numericSizes });
+
+  function commitRename(kind, from, value) {
+    const next = String(value || '').trim();
+    setRenaming(null);
+    if (!next || next === from) return;
+    mutate((draftPayload) => renameOptionValue(draftPayload, { option: kind, from, to: next }));
   }
 
   return (
@@ -1750,17 +1752,32 @@ function VariantChips({ job, payload, store, onRefresh }) {
       {editing ? (
         <>
           {['colour', 'size'].map((kind) => {
-            const values = kind === 'size' ? sizes : colours;
+            const values = kind === 'size' ? sizePills : colours;
             const label = kind === 'size' ? 'Size' : 'Colour';
             return (
               <div key={kind} className="iv2-opt-row">
                 <span className="iv2-opt-k">{label}</span>
                 <div className="iv2-variant-chips">
                   {values.map((name) => (
+                    renaming?.kind === kind && renaming.from === name ? (
+                      <input
+                        key={`${kind}-${name}-rename`}
+                        className="iv2-chip-input"
+                        autoFocus
+                        aria-label={`Rename ${name}`}
+                        defaultValue={name}
+                        onBlur={(e) => commitRename(kind, name, e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+                          if (e.key === 'Escape') setRenaming(null);
+                        }}
+                      />
+                    ) : (
                     <span key={name} className="iv2-value-chip">
-                      {name}
+                      <button type="button" className="iv2-value-name" onClick={() => setRenaming({ kind, from: name })}>{name}</button>
                       <button type="button" aria-label={`Remove ${name}`} onClick={() => mutate((next) => removeOptionValue(next, { option: kind, value: name }))}>×</button>
                     </span>
+                    )
                   ))}
                   {adding === kind ? (
                     <input
@@ -1804,19 +1821,6 @@ function VariantChips({ job, payload, store, onRefresh }) {
                         />
                       </td>
                       <td>
-                        <input
-                          aria-label={`SKU ${label}`}
-                          className="iv2-var-input iv2-var-sku"
-                          defaultValue={combo.skuId || ''}
-                          key={`${combo.skuId}-sku`}
-                          onBlur={(e) => {
-                            if (e.target.value.trim() && e.target.value.trim() !== combo.skuId) {
-                              mutate((next) => updateVariantFields(next, { skuId: combo.skuId, sku: e.target.value }));
-                            }
-                          }}
-                        />
-                      </td>
-                      <td>
                         <button type="button" className="iv2-var-text" onClick={() => setPickingSku(pickingSku === combo.skuId ? '' : combo.skuId)}>Image</button>
                       </td>
                       <td>
@@ -1847,23 +1851,32 @@ function VariantChips({ job, payload, store, onRefresh }) {
           ) : null}
         </>
       ) : (
-        <table className="iv2-var-table iv2-var-read">
-          <tbody>
-            {(groups.length ? groups : [{ colour: '—', sizes: [], prices: [], skus: [] }]).map((row) => {
-              const thumb = row.colour && row.colour !== '—' ? swatchUrlForColour(row.colour, payload) : '';
-              const sku = row.skus.length <= 1 ? (row.skus[0] || '—') : `${row.skus[0]} +${row.skus.length - 1}`;
-              return (
-                <tr key={row.colour}>
-                  <td className="iv2-var-swatch">{thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}</td>
-                  <td>{row.colour}</td>
-                  <td className="iv2-var-sizes">{row.sizes.join(', ') || '—'}</td>
-                  <td>{moneySpan(sym, row.prices)}</td>
-                  <td className="iv2-var-sku-cell">{sku}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="iv2-variant-pills">
+          {colours.length ? (
+            <div className="iv2-variant-group">
+              <span className="iv2-field-label">Colour</span>
+              <div className="iv2-variant-chips">
+                {colours.map((name) => {
+                  const thumb = swatchUrlForColour(name, payload);
+                  return (
+                    <span key={name} className="iv2-variant-chip">
+                      <span className="iv2-variant-swatch">{thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}</span>
+                      {name}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+          {sizePills.length ? (
+            <div className="iv2-variant-group">
+              <span className="iv2-field-label">Size</span>
+              <div className="iv2-variant-chips">
+                {sizePills.map((name) => <span key={name} className="iv2-variant-chip size">{name}</span>)}
+              </div>
+            </div>
+          ) : null}
+        </div>
       )}
     </div>
   );

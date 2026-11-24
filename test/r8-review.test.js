@@ -40,8 +40,7 @@ describe('variant inherit sizes and SKUs', () => {
     const payload = sized();
     const result = addOptionValue(payload, { option: 'colour', name: 'Olive' });
     assert.equal(result.added, 3);
-    assert.equal(new Set(result.skuIds).size, 3);
-    assert.ok(result.skuIds.every((sku) => sku.startsWith('add-olive')));
+    assert.deepEqual(result.skuIds, ['olive-s', 'olive-m', 'olive-l']);
     const olive = payload.variantCombinations.filter((c) => c.optionValues[0] === 'Olive');
     assert.deepEqual(olive.map((c) => c.optionValues[1]), ['S', 'M', 'L']);
     assert.ok(olive.every((c) => c.price === 40));

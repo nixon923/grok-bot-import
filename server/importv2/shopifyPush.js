@@ -21,6 +21,7 @@ import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.
 import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
+import { buildPanelImages } from './panelImages.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
 function gidSuffix(gid) {
@@ -84,12 +85,25 @@ function normColourKey(value) {
   return normColour(value);
 }
 
-/** Token from Kie `/m/{token}` or explicit img.token */
+/** Token from Kie `/m/{token}` or explicit img.token. Pipeline paths are files, not tokens. */
 export function mediaTokenFromReference(img) {
-  if (img?.token) return String(img.token).trim();
-  const url = String(img?.url || '');
+  if (img?.token && !String(img.token).includes('/')) return String(img.token).trim();
+  const url = String(img?.source_url || img?.url || '');
+  if (url.includes('/m/pipeline/')) return '';
   const m = url.match(/\/m\/([A-Za-z0-9_-]+)/);
   return m?.[1] || '';
+}
+
+/** SKUs we accept on read-back: variant.sku or the inventory item Shopify actually stores. */
+export function skusPresent(expectedSkus, nodes) {
+  const have = new Set();
+  for (const node of nodes || []) {
+    for (const value of [node?.sku, node?.inventoryItem?.sku]) {
+      const sku = String(value || '').trim();
+      if (sku) have.add(sku);
+    }
+  }
+  return (expectedSkus || []).map((sku) => String(sku || '').trim()).filter((sku) => sku && !have.has(sku));
 }
 
 async function readImageBytesForPush(item, dataDir, fetchImpl) {
@@ -113,43 +127,49 @@ async function readImageBytesForPush(item, dataDir, fetchImpl) {
   return null;
 }
 
+function pipelineFileFromUrl(url) {
+  const match = String(url || '').split('?')[0].match(/\/m\/pipeline\/([^/]+)\/([^/]+)$/);
+  if (!match) return '';
+  const root = path.join(dataDirectory(), 'pipeline-images');
+  const file = path.join(root, match[1], match[2]);
+  return file.startsWith(root + path.sep) ? file : '';
+}
+
 /**
- * Review gallery order: pipeline gallery first (hero), then generated_images not already present.
+ * Review order: the same list the desk shows (generated, crops, then supplier), not raw gallery-then-generated.
  */
-export function buildReviewMediaQueue(payload) {
+export function buildReviewMediaQueue(payload, jobId = '') {
+  const rows = [...buildPanelImages(payload, jobId)];
+  const seen = new Set(rows.map((img) => img.file || img.url || img.id));
+  for (const img of [...(payload?.image_pipeline?.gallery || []), ...(payload?.generated_images || [])]) {
+    const key = img.file || img.url || img.id;
+    if (!key || seen.has(key)) continue;
+    if (!img.file && !img.url && !img.pipeline_url) continue;
+    seen.add(key);
+    rows.push(img);
+  }
   const queue = [];
-  const seen = new Set();
-
-  const pushEntry = (entry) => {
-    if (!entry?.dedupeKey || seen.has(entry.dedupeKey)) return;
-    seen.add(entry.dedupeKey);
-    queue.push(entry);
-  };
-
-  for (const g of payload?.image_pipeline?.gallery || []) {
-    const trackId = g.id || mediaTokenFromReference(g) || path.basename(g.file || '', '.jpg');
-    pushEntry({
-      dedupeKey: g.url || g.file || trackId,
-      trackId,
-      filePath: g.file || '',
-      alt: g.alt || g.variantColor || '',
-      colour: g.variantColor || g.colour || '',
-      filename: g.filename || (trackId ? `${trackId}.jpg` : 'image.jpg'),
+  const queued = new Set();
+  for (const img of rows) {
+    const url = String(img.url || '');
+    const source = String(img.source_url || '');
+    const fromUrl = pipelineFileFromUrl(url) || pipelineFileFromUrl(img.pipeline_url);
+    const filePath = img.file || fromUrl || '';
+    const token = mediaTokenFromReference(img);
+    const key = filePath || url || token;
+    if (!key || queued.has(key)) continue;
+    queued.add(key);
+    const fetchUrl = isRealUrl(source) ? source : (isRealUrl(url) ? url : '');
+    queue.push({
+      dedupeKey: key,
+      trackId: token || img.id || path.basename(String(filePath || 'image.jpg'), '.jpg'),
+      filePath: filePath || '',
+      fetchUrl,
+      alt: img.alt || img.colour || '',
+      colour: img.colour || '',
+      filename: img.filename || `${token || img.id || 'image'}.jpg`,
     });
   }
-
-  for (const gen of payload?.generated_images || []) {
-    const trackId = mediaTokenFromReference(gen) || '';
-    pushEntry({
-      dedupeKey: gen.url || trackId,
-      trackId,
-      fetchUrl: isRealUrl(gen.url) ? gen.url : '',
-      alt: gen.colour || '',
-      colour: gen.colour || '',
-      filename: trackId ? `${trackId}.jpg` : 'generated.jpg',
-    });
-  }
-
   return queue;
 }
 
@@ -462,16 +482,19 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const file = opts.withFiles && v.imageUrl && isRealUrl(v.imageUrl)
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
-        const inventoryItem = vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : undefined;
+        const inventoryItem = {
+          sku,
+          ...(vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : {}),
+        };
         return {
           price: price || basePrice,
           sku,
           ...(optionValues.length ? { optionValues } : {}),
           ...(file ? { file } : {}),
-          ...(inventoryItem ? { inventoryItem } : {}),
+          inventoryItem,
         };
       })
-    : [{ price: basePrice, sku: `${offerId}-1`, ...(baseLanded > 0 ? { inventoryItem: { cost: baseLanded.toFixed(2) } } : {}) }];
+    : [{ price: basePrice, sku: `${offerId}-1`, inventoryItem: { sku: `${offerId}-1`, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) } }];
 
   const metafields = [
     { namespace: 'moar', key: 'offer_id', value: offerId, type: 'single_line_text_field' },
@@ -854,17 +877,34 @@ async function pollMediaReady(db, store, productId, fetchImpl, maxMs = 60_000) {
 
 async function readProductBack(db, store, productId, fetchImpl) {
   const q = `
-    query readProductBack($id: ID!) {
+    query readProductBack($id: ID!, $cursor: String) {
       product(id: $id) {
         id handle status
         seo { title }
-        variants(first: 50) { nodes { id sku } }
-        media(first: 30) { nodes { id mediaContentType } }
+        variants(first: 100, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes { id sku inventoryItem { sku } }
+        }
+        media(first: 50) { nodes { id mediaContentType } }
+        collections(first: 25) { nodes { id title } }
       }
     }
   `;
-  const { data } = await gqlV2(db, store, q, { id: productId }, fetchImpl);
-  return data?.product || null;
+  const { data } = await gqlV2(db, store, q, { id: productId, cursor: null }, fetchImpl);
+  const product = data?.product || null;
+  if (!product) return null;
+  const nodes = [...(product.variants?.nodes || [])];
+  let page = product.variants?.pageInfo;
+  let guard = 0;
+  while (page?.hasNextPage && page.endCursor && guard < 20) {
+    guard += 1;
+    const next = await gqlV2(db, store, q, { id: productId, cursor: page.endCursor }, fetchImpl);
+    const more = next.data?.product?.variants;
+    nodes.push(...(more?.nodes || []));
+    page = more?.pageInfo;
+  }
+  product.variants = { ...(product.variants || {}), nodes };
+  return product;
 }
 
 async function reorderMedia(db, store, productId, moves, fetchImpl) {
@@ -904,12 +944,8 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
     verifyErrors.push(`SEO title mismatch: expected "${expectedSeo}", got "${product.seo?.title || ''}"`);
   }
 
-  const returnedSkus = new Set((product.variants?.nodes || []).map((v) => v.sku));
-  for (const v of variantInputs) {
-    if (v.sku && !returnedSkus.has(v.sku)) {
-      verifyErrors.push(`SKU missing: ${v.sku}`);
-    }
-  }
+  const missingSkus = skusPresent(variantInputs.map((v) => v.sku), product.variants?.nodes);
+  for (const sku of missingSkus) verifyErrors.push(`SKU missing: ${sku}`);
 
   if (expectFiles > 0 && !(product.media?.nodes || []).length) {
     verifyErrors.push(`No images on product (expected ${expectFiles} supplier images)`);
@@ -1107,7 +1143,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const sizeLabel = storeRules.size_option_label || 'Size';
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-    const reviewMediaQueue = buildReviewMediaQueue(payload);
+    const reviewMediaQueue = buildReviewMediaQueue(payload, job.id);
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
@@ -1162,6 +1198,14 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const uploadedMedia = hasReviewMedia
       ? await uploadReviewMediaSequential(db, storeRow, productId, reviewMediaQueue, dataDir, fetchImpl)
       : [];
+    const orderedIds = uploadedMedia.map((u) => u.mediaId).filter(Boolean);
+    if (orderedIds.length > 1) {
+      try {
+        await reorderMedia(db, storeRow, productId, orderedIds.map((id, i) => ({ id, newPosition: String(i) })), fetchImpl);
+      } catch (orderErr) {
+        console.warn(`[shopifyPush] reorder before verify: ${safeErr(orderErr.message)}`);
+      }
+    }
     // No Review media: supplier gallery + colour images were sent in productSet.files.
 
     const colourRenames = payload._colourRenames || {};
@@ -1194,33 +1238,34 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const pushExtraErr = taxonomyErrors.length ? taxonomyErrors.join('; ') : '';
     const combinedVerify = [...verifyErrors, ...taxonomyErrors];
 
+    // Collections are part of the draft, including when a later verify step fails.
+    const storeRulesFull = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+    const categoryTokens = [
+      ...(stage1?.category ? String(stage1.category).split(/[-\s>]+/) : []),
+      ...(stage1?.gender ? [stage1.gender] : []),
+      ...(stage1?.department ? [stage1.department] : []),
+      ...(Array.isArray(payload.tags) ? payload.tags : []),
+      ...(copy.product_type ? String(copy.product_type).split(/[\s/>]+/) : []),
+    ].filter(Boolean);
+    const gqlForCollections = (q, v) => gqlV2(db, storeRow, q, v, fetchImpl);
+    try {
+      const { added: colAdded } = await addProductToCollections(gqlForCollections, job.store_slug, productId, {
+        categoryTokens,
+        autoGmcCollection: storeRulesFull.auto_gmc_collection || '',
+      });
+      if (colAdded.length > 0) {
+        db.prepare(`UPDATE intake_jobs SET collections_added_json=?, updated_at=? WHERE id=?`)
+          .run(JSON.stringify(colAdded), stamp(), jobId);
+      }
+    } catch (err) {
+      console.warn('[collections] error:', err.message);
+    }
+
     if (verified && !taxonomyErrors.length) {
       if (mediaTokensToDelete.length > 0) {
         deleteMediaTokens(dataDir, mediaTokensToDelete);
       }
       finalizePushedImportJob(db, jobId, productId, { dataDir });
-
-      // Add to matching collections (soft — errors don't fail the push)
-      const storeRulesFull = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
-      const categoryTokens = [
-        ...(stage1?.category ? stage1.category.split(/[-\s>]+/) : []),
-        ...(stage1?.gender ? [stage1.gender] : []),
-        ...(stage1?.department ? [stage1.department] : []),
-        ...(copy.product_type ? copy.product_type.split(/[\s/>]+/) : []),
-      ].filter(Boolean);
-      const gqlForCollections = (q, v) => gqlV2(db, storeRow, q, v, fetchImpl);
-      try {
-        const { added: colAdded } = await addProductToCollections(gqlForCollections, job.store_slug, productId, {
-          categoryTokens,
-          autoGmcCollection: storeRulesFull.auto_gmc_collection || '',
-        });
-        if (colAdded.length > 0) {
-          db.prepare(`UPDATE intake_jobs SET collections_added_json=?, updated_at=? WHERE id=?`)
-            .run(JSON.stringify(colAdded), stamp(), jobId);
-        }
-      } catch (err) {
-        console.warn('[collections] error:', err.message);
-      }
     } else {
       const errMsg = [...verifyErrors, ...pushExtraErr].filter(Boolean).join('; ') || 'verify_failed';
       db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
@@ -1252,6 +1297,7 @@ export const _test = {
   collectSupplierImageUrls,
   buildTaxonomyUpdateInput,
   buildReviewMediaQueue,
+  skusPresent,
   buildColourToMediaMap,
   mediaTokenFromReference,
   ensureGmcDescriptionMetafieldDefinition,
