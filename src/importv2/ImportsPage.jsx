@@ -4,7 +4,6 @@
  * Keyboard: J/K move, X toggle, Enter open, A approve, Esc close panel.
  */
 import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
@@ -14,14 +13,13 @@ import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
 
-const LANES = [
-  ['all', 'All'],
+// Two-tab system: In Progress and Review
+const TABS = [
+  ['progress', 'In Progress'],
   ['review', 'Review'],
-  ['ready', 'Ready'],
-  ['failed', 'Failed'],
 ];
 
-// review = check + doubt in the DB
+// review = check + doubt in the DB (kept for compat)
 const REVIEW_DB_LANES = ['check', 'doubt'];
 
 const LANE_COLORS = {
@@ -66,7 +64,7 @@ function stageLabel(job) {
 export function ImportsPage() {
   const [stores, setStores] = useState([]);
   const [store, setStore] = useState('');
-  const [lane, setLane] = useState('all');
+  const [tab, setTab] = useState('progress'); // 'progress' | 'review'
   const [counts, setCounts] = useState({});
   const [jobs, setJobs] = useState([]);
   const [error, setError] = useState('');
@@ -98,8 +96,10 @@ export function ImportsPage() {
       try {
         const params = new URLSearchParams();
         if (store) params.set('store', store);
-        if (lane === 'review') params.set('lane', 'review');
-        else if (lane && lane !== 'all') params.set('lane', lane);
+        // In Progress: all jobs not in done/check/doubt/ready lanes
+        // Review: check + doubt + ready lanes
+        if (tab === 'review') params.set('lane', 'review');
+        // For 'progress' we load all and filter client-side to show non-done
         params.set('limit', '50');
         const body = await api(`/api/v2/imports?${params}`);
         if (!stop) {
@@ -116,7 +116,7 @@ export function ImportsPage() {
     load();
     loadJobs.current = load;
     return () => { stop = true; };
-  }, [store, lane]);
+  }, [store, tab]);
 
   useEffect(() => {
     const active = jobs.some((j) => j.lane === 'pushing' || ['queued', 'processing', 'copy', 'cropping', 'fetching'].includes(j.stage));
@@ -210,7 +210,7 @@ export function ImportsPage() {
       // Refresh
       const params = new URLSearchParams();
       if (store) params.set('store', store);
-      if (lane) params.set('lane', lane);
+      if (tab === 'review') params.set('lane', 'review');
       params.set('limit', '50');
       const fresh = await api(`/api/v2/imports?${params}`);
       const freshJobs = fresh.jobs || [];
@@ -231,12 +231,13 @@ export function ImportsPage() {
     }
   }
 
-  // Auto-check ready cards
+  // Auto-check ready cards in review tab
   useEffect(() => {
-    if (lane === 'ready' && jobs.length) {
-      setSelected(new Set(jobs.map((j) => j.id)));
+    if (tab === 'review' && jobs.length) {
+      const readyIds = jobs.filter((j) => j.lane === 'ready').map((j) => j.id);
+      if (readyIds.length) setSelected(new Set(readyIds));
     }
-  }, [lane, jobs]);
+  }, [tab, jobs]);
 
   // Parse job payload for display
   function jobDisplay(job) {
@@ -283,9 +284,15 @@ export function ImportsPage() {
   }
 
   // Merge check+doubt into review for display counts
-  const displayCounts = { ...counts, review: (counts.check || 0) + (counts.doubt || 0) + (counts.processing || 0) };
+  const reviewCount = (counts.check || 0) + (counts.doubt || 0) + (counts.ready || 0);
+  const progressCount = (counts.processing || 0) + (counts.failed || 0);
   const storeOptions = [['', 'All'], ...stores.map((s) => [s.slug, s.name])];
-  const laneOptions = LANES.map(([id, label]) => [id, `${label} ${displayCounts[id] || 0}`]);
+
+  // Filter jobs by tab
+  const REVIEW_LANE_SET = new Set(['check', 'doubt', 'ready']);
+  const displayJobs = tab === 'review'
+    ? queueReviewJobs(jobs)
+    : jobs.filter((j) => !REVIEW_LANE_SET.has(j.lane) && j.lane !== 'done');
 
   return (
     <div className="iv2-page">
@@ -294,15 +301,18 @@ export function ImportsPage() {
         <Tabs label="Store" value={store} options={storeOptions} onChange={setStore} />
       </div>
 
-      {/* Lane chips */}
+      {/* Two tabs: In Progress / Review */}
       <div className="iv2-lanes">
-        {LANES.map(([id, label]) => (
-          <Chip key={id} pressed={lane === id} onClick={() => setLane(id)}>
-            <span style={flagDot(id)} />
-            {label}
-            <em className="iv2-count">{displayCounts[id] || 0}</em>
-          </Chip>
-        ))}
+        {TABS.map(([id, label]) => {
+          const count = id === 'review' ? reviewCount : progressCount;
+          return (
+            <Chip key={id} pressed={tab === id} onClick={() => setTab(id)}>
+              <span style={flagDot(id === 'review' ? 'review' : 'all')} />
+              {label}
+              <em className="iv2-count">{count || 0}</em>
+            </Chip>
+          );
+        })}
       </div>
 
       <Banner>{error}</Banner>
@@ -311,11 +321,14 @@ export function ImportsPage() {
       <div className={`iv2-body ${openJob ? 'panel-open' : ''}`}>
         {/* Card grid (always visible) */}
         <div className="iv2-grid" ref={listRef}>
-          {!jobs.length ? <p className="empty subtle">No imports in this lane.</p> : null}
-          {jobs.map((job, i) => {
+          {!displayJobs.length ? <p className="empty subtle">No imports here.</p> : null}
+          {displayJobs.map((job, i) => {
             const { title, price, compareAt: cardCompare, image } = jobDisplay(job);
             const on = i === cursor;
             const checked = selected.has(job.id);
+            const jobFlags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
+            const hasEstCogs = jobFlags.some((f) => f.code === 'estimated_cogs');
+            const hasNoImgs = jobFlags.some((f) => f.code === 'needs_supplier_images');
             return (
               <article
                 key={job.id}
@@ -338,6 +351,28 @@ export function ImportsPage() {
                     {price ? <span className="iv2-card-price">${price}</span> : null}
                     {cardCompare && Number(cardCompare) > Number(price) ? <span className="iv2-card-compare">${cardCompare}</span> : null}
                   </div>
+                  {/* Flag badges for Review tab */}
+                  {tab === 'review' && (hasEstCogs || hasNoImgs) ? (
+                    <div className="iv2-flag-row">
+                      {hasEstCogs ? <span className="iv2-flag-chip iv2-flag-cogs">Est. COGS</span> : null}
+                      {hasNoImgs ? <span className="iv2-flag-chip iv2-flag-imgs">No supplier imgs</span> : null}
+                    </div>
+                  ) : null}
+                  {/* Retry button for failed jobs in progress tab */}
+                  {tab === 'progress' && (job.lane === 'failed' || job.stage === 'failed') ? (
+                    <div className="iv2-card-retry-row">
+                      <button
+                        type="button"
+                        className="iv2-retry-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          api(`/api/v2/imports/${job.id}/retry`, { method: 'POST', body: {} })
+                            .then(() => loadJobs.current?.())
+                            .catch((err) => setError(err.message));
+                        }}
+                      >Retry</button>
+                    </div>
+                  ) : null}
                   <AgentSteps job={job} compact />
                 </div>
               </article>
@@ -365,8 +400,8 @@ export function ImportsPage() {
         ) : null}
       </div>
 
-      {/* Approve bar */}
-      {selected.size > 0 && !openJob ? (
+      {/* Approve bar — only in Review tab */}
+      {tab === 'review' && selected.size > 0 && !openJob ? (
         <div className="iv2-approve-bar">
           <strong>{selected.size} selected</strong>
           <button className="ui-btn solid" type="button" disabled={busy} onClick={approveSelected}>
@@ -1599,14 +1634,17 @@ function VariantChips({ job, payload, onRefresh }) {
   );
 }
 
-/** Fixed-ratio crop overlay — drag to move, handles to resize, stays on-ratio. */
+/** Inline crop overlay — rendered absolute inside the gallery tile wrapper. */
 function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   const stageRef = useRef(null);
   const imgRef = useRef(null);
-  const [box, setBox] = useState(null); // fractions 0-1
+  const boxRef = useRef(null); // DOM ref to the crop box div
+  const [box, setBox] = useState(null); // fractions 0-1 (committed state)
   const dragRef = useRef(null);
+  const rafRef = useRef(null);
   const imgLoadedRef = useRef(false);
   const imageAspectRef = useRef(1);
+  const committedBoxRef = useRef(null); // tracks latest committed box for save
 
   function initBox() {
     if (imgLoadedRef.current) return;
@@ -1621,21 +1659,37 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
     if (h > 0.7) { h = 0.7; w = (h * ar) / imgAr; }
     if (w > 1) { w = 1; h = (w * imgAr) / ar; }
     if (h > 1) { h = 1; w = (h * ar) / imgAr; }
-    setBox(clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr));
+    const initial = clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr);
+    committedBoxRef.current = initial;
+    setBox(initial);
   }
 
-  function imgRect() {
-    return imgRef.current ? imgRef.current.getBoundingClientRect() : null;
+  function applyBoxToDOM(b) {
+    if (!boxRef.current) return;
+    boxRef.current.style.left = `${b.left * 100}%`;
+    boxRef.current.style.top = `${b.top * 100}%`;
+    boxRef.current.style.width = `${b.width * 100}%`;
+    boxRef.current.style.height = `${b.height * 100}%`;
   }
 
-  function onPointerDown(e, mode) {
-    const rect = imgRect();
-    if (!rect || !box) return;
+  function onPointerDownMove(e) {
+    const rect = imgRef.current?.getBoundingClientRect();
+    const b = committedBoxRef.current;
+    if (!rect || !b) return;
     e.preventDefault();
     e.stopPropagation();
-    dragRef.current = { mode, startX: e.clientX, startY: e.clientY, startBox: { ...box }, iw: rect.width, ih: rect.height };
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { mode: 'move', startX: e.clientX, startY: e.clientY, startBox: { ...b }, iw: rect.width, ih: rect.height };
+  }
+
+  function onPointerDownSE(e) {
+    const rect = imgRef.current?.getBoundingClientRect();
+    const b = committedBoxRef.current;
+    if (!rect || !b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { mode: 'se', startX: e.clientX, startY: e.clientY, startBox: { ...b }, iw: rect.width, ih: rect.height };
   }
 
   function onPointerMove(e) {
@@ -1644,90 +1698,94 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
     const dx = (e.clientX - d.startX) / d.iw;
     const dy = (e.clientY - d.startY) / d.ih;
     const s = d.startBox;
-    const ar = aspectRatio > 0 ? aspectRatio : 0;
+    const ar = aspectRatio > 0 ? aspectRatio : 1;
     const imgAr = imageAspectRef.current;
-
+    let next;
     if (d.mode === 'move') {
-      setBox(clampCropBox({ left: s.left + dx, top: s.top + dy, width: s.width, height: s.height }, ar, imgAr));
+      next = clampCropBox({ left: s.left + dx, top: s.top + dy, width: s.width, height: s.height }, ar, imgAr);
     } else {
-      let nl = s.left, nt = s.top, nw = s.width, nh = s.height;
-      if (d.mode.includes('e')) nw = Math.max(0.05, s.width + dx);
-      if (d.mode.includes('w')) { nw = Math.max(0.05, s.width - dx); nl = s.left + s.width - nw; }
-      if (d.mode.includes('s')) nh = Math.max(0.05, s.height + dy);
-      if (d.mode.includes('n')) { nh = Math.max(0.05, s.height - dy); nt = s.top + s.height - nh; }
-      setBox(clampCropBox({ left: nl, top: nt, width: nw, height: nh }, ar, imgAr));
+      // se: bottom-right resize, top-left anchored, aspect locked
+      const rawW = Math.max(0.05, s.width + dx);
+      const rawH = rawW * imgAr / ar;
+      next = clampCropBox({ left: s.left, top: s.top, width: rawW, height: rawH }, ar, imgAr);
     }
+    // Update DOM without React setState
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = requestAnimationFrame(() => { applyBoxToDOM(next); });
+    dragRef.current._pending = next;
   }
 
   function onPointerUp() {
+    const d = dragRef.current;
+    if (!d) return;
+    const pending = d._pending;
     dragRef.current = null;
-    window.removeEventListener('pointermove', onPointerMove);
-    window.removeEventListener('pointerup', onPointerUp);
+    if (pending) {
+      committedBoxRef.current = pending;
+      setBox(pending);
+    }
   }
-
-  useEffect(() => () => {
-    window.removeEventListener('pointermove', onPointerMove);
-    window.removeEventListener('pointerup', onPointerUp);
-  }, []);
 
   function doSave() {
-    if (!box || box.width < 0.02 || box.height < 0.02) return;
-    onSave(box);
+    const b = committedBoxRef.current;
+    if (!b || b.width < 0.02 || b.height < 0.02) return;
+    onSave(b);
   }
 
-  // Capture Esc so the Review panel does not also close.
+  // Capture Enter/Esc
   useEffect(() => {
     function onKey(e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCancel();
-      }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); doSave(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel(); }
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onCancel]);
 
   useEffect(() => {
     const img = imgRef.current;
     if (img && img.complete) initBox();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src]);
 
-  const HANDLES = ['nw', 'ne', 'sw', 'se'];
+  useEffect(() => {
+    if (box) { committedBoxRef.current = box; applyBoxToDOM(box); }
+  }, [box]);
+
+  useEffect(() => () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); }, []);
+
   const label = shapeLabel ? `${shapeLabel} locked` : 'Ratio locked';
 
-  return createPortal(
-    <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop" onClick={onCancel}>
-      <div className="iv2-crop-inner" onClick={(e) => e.stopPropagation()}>
-        <div className="iv2-crop-toolbar">
-          <span className="iv2-crop-shape-label">{label}</span>
-          <span style={{ flex: 1 }} />
-          <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
-          <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save crop</button>
-        </div>
-        <div className="iv2-crop-canvas">
-          <div ref={stageRef} className="iv2-crop-stage">
-            <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
-            {box ? (
-              <div
-                className="iv2-crop-box"
-                style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
-                onPointerDown={(e) => onPointerDown(e, 'move')}
-              >
-                {HANDLES.map((h) => (
-                  <div
-                    key={h}
-                    className={`iv2-crop-handle iv2-crop-handle-${h}`}
-                    onPointerDown={(e) => onPointerDown(e, h)}
-                  />
-                ))}
-              </div>
-            ) : null}
+  return (
+    <div className="iv2-crop-inline" role="dialog" aria-modal="true" aria-label="Adjust crop">
+      <div className="iv2-crop-stage" ref={stageRef}>
+        <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
+        {box ? (
+          <div
+            ref={boxRef}
+            className="iv2-crop-box"
+            style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
+            onPointerDown={onPointerDownMove}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+          >
+            <div
+              className="iv2-crop-handle iv2-crop-handle-se"
+              onPointerDown={onPointerDownSE}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+            />
           </div>
-        </div>
+        ) : null}
       </div>
-    </div>,
-    document.body,
+      <div className="iv2-crop-toolbar-inline">
+        <span className="iv2-crop-shape-label">{label}</span>
+        <span style={{ flex: 1 }} />
+        <button type="button" className="ui-btn ghost" onClick={onCancel}>Cancel</button>
+        <button type="button" className="ui-btn solid" disabled={!box} onClick={doSave}>Save</button>
+      </div>
+    </div>
   );
 }
 
@@ -1893,27 +1951,40 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                 onClick={() => setShot(i)}
               >
                 <img src={img.url || ''} alt="" loading="lazy" draggable={false} />
-                <div className="iv2-gallery-actions">
+                {/* Delete X — top-left */}
+                <button
+                  type="button"
+                  className="iv2-gallery-remove iv2-gallery-remove-tl"
+                  title="Remove (X)"
+                  disabled={busy}
+                  onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('drop', galleryImg.id); }}
+                >
+                  ✕
+                </button>
+                {/* Crop icon — top-right, always visible */}
+                {originalUrl ? (
                   <button
                     type="button"
-                    className="iv2-gallery-remove"
-                    title="Remove (X)"
-                    disabled={busy}
-                    onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('drop', galleryImg.id); }}
-                  >
-                    ✕
-                  </button>
-                </div>
-                {isPlugin && originalUrl && isFocused ? (
-                  <button
-                    type="button"
-                    className="iv2-gallery-crop-btn"
+                    className="iv2-gallery-crop-btn iv2-gallery-crop-tr"
                     title="Adjust crop"
                     disabled={busy}
-                    onClick={(e) => { e.stopPropagation(); setCropTarget({ img: galleryImg || img, src: originalUrl }); }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setCropTarget(cropTarget?.img?.id === (galleryImg || img).id ? null : { img: galleryImg || img, src: originalUrl });
+                    }}
                   >
-                    Adjust
+                    ✂
                   </button>
+                ) : null}
+                {/* Inline crop overlay */}
+                {cropTarget && cropTarget.img && (cropTarget.img.id === (galleryImg || img).id) ? (
+                  <CropOverlay
+                    src={cropTarget.src}
+                    aspectRatio={aspectRatio}
+                    shapeLabel={currentShape}
+                    onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
+                    onCancel={() => setCropTarget(null)}
+                  />
                 ) : null}
               </div>
             );
@@ -1986,16 +2057,6 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
         </>
       ) : null}
 
-      {/* Crop overlay modal */}
-      {cropTarget ? (
-        <CropOverlay
-          src={cropTarget.src}
-          aspectRatio={aspectRatio}
-          shapeLabel={currentShape}
-          onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
-          onCancel={() => setCropTarget(null)}
-        />
-      ) : null}
     </div>
   );
 }

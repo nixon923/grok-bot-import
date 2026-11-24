@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 
 const PRODUCTS = [
+  ['overview', 'Overview', 'chart'],
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
   ['mine', 'My Feeds', 'home'],

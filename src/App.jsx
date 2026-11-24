@@ -14,8 +14,9 @@ import { SupportPage } from './cs/SupportPage.jsx';
 import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
+import { OverviewPage } from './OverviewPage.jsx';
 
-const SECTIONS = ['imports', 'picks', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['overview', 'imports', 'picks', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -41,6 +42,7 @@ export function App() {
 
   useEffect(() => {
     const titles = {
+      overview: 'Overview',
       imports: 'Imports',
       picks: 'AI Picks',
       spy: 'Spy',
@@ -114,6 +116,7 @@ export function App() {
 
   return (
     <Shell section={section}>
+      {section === 'overview' && <OverviewPage />}
       {section === 'imports' && <ImportsPage />}
       {section === 'picks' && <AiPicksPage />}
       {section === 'mine' && <MyFeeds />}
