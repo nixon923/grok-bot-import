@@ -132,14 +132,17 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
       platformCny,
       totalRmb: Math.round(totalRmb * 100) / 100,
     };
-    if (landedUsd > 0 && price > 0) {
-      cogsPct = Math.round((landedUsd / price) * 1000) / 10;
-      const fees = price * 0.029 + 0.3;
-      const net = price - fees;
-      const profit = net - landedUsd;
-      margin = Math.round(profit * 100) / 100;
-      beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
-    }
+  }
+  if (payload?.landed_cost_override && Number(payload.landed_cost) > 0) {
+    landedUsd = Number(payload.landed_cost);
+  }
+  if (landedUsd > 0 && price > 0) {
+    cogsPct = Math.round((landedUsd / price) * 1000) / 10;
+    const fees = price * 0.029 + 0.3;
+    const net = price - fees;
+    const profit = net - landedUsd;
+    margin = Math.round(profit * 100) / 100;
+    beroas = profit > 0 ? Math.round((net / profit) * 100) / 100 : null;
   }
 
   return {

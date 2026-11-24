@@ -53,3 +53,29 @@ export function pixelAspectOfBox(box, imageAspect = 1) {
   const imgAr = Math.max(0.01, Number(imageAspect) || 1);
   return (Number(box.width) * imgAr) / Number(box.height);
 }
+
+/**
+ * Largest on-ratio crop that still fits the photo (full width or full height),
+ * centred on the image or on a product box [x, y, w, h] in fractions.
+ */
+export function maxFitCropBox(aspectRatio, imageAspect = 1, focus = null) {
+  const ar = Number(aspectRatio) > 0 ? Number(aspectRatio) : 1;
+  const imgAr = Math.max(0.01, Number(imageAspect) || 1);
+  let width = 1;
+  let height = (width * imgAr) / ar;
+  if (height > 1) {
+    height = 1;
+    width = (height * ar) / imgAr;
+  }
+  let left = (1 - width) / 2;
+  let top = (1 - height) / 2;
+  if (Array.isArray(focus) && focus.length >= 4) {
+    const cx = Number(focus[0]) + Number(focus[2]) / 2;
+    const cy = Number(focus[1]) + Number(focus[3]) / 2;
+    if (Number.isFinite(cx) && Number.isFinite(cy)) {
+      left = cx - width / 2;
+      top = cy - height / 2;
+    }
+  }
+  return clampCropBox({ left, top, width, height }, ar, imgAr);
+}

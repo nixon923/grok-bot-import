@@ -80,7 +80,8 @@ aside {
 }
 .word { margin: 8px 0 0; font-size: 1.7rem; }
 
-nav { display: flex; flex-direction: column; gap: 4px; margin-top: 28px; flex: 1; min-height: 0; overflow-y: auto; }
+nav { display: flex; flex-direction: column; gap: 4px; margin-top: 28px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+nav::-webkit-scrollbar { display: none; }
 nav a {
   display: flex;
   gap: 10px;
@@ -1928,9 +1929,20 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 }
 .iv2-gallery-tile.focused .iv2-gallery-crop-btn { opacity: 1; }
 .iv2-gallery-crop-btn:hover { background: rgba(99,102,241,0.85); }
+.iv2-gallery-crop-btn.iv2-gallery-crop-tr,
+.iv2-gallery-crop-btn.iv2-gallery-crop-tr:hover,
+.iv2-tray-crop,
+.iv2-tray-crop:hover { background: transparent; }
 .iv2-gallery-crop-tr {
-  position: absolute; top: 2px; right: 2px; bottom: auto; left: auto;
-  opacity: 1; padding: 2px 5px; font-size: 12px; z-index: 2;
+  position: absolute; top: 3px; right: 3px; bottom: auto; left: auto;
+  width: 18px; height: 18px; padding: 0; z-index: 2;
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border: 0;
+}
+.iv2-crop-icon {
+  width: 11px; height: 11px; display: block; box-sizing: border-box;
+  border: 1.5px solid #fff; background: transparent;
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.55);
 }
 
 /* §7 — Supplier tray */
@@ -1973,29 +1985,27 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 /* §7 — Compare icon button */
 .iv2-compare-icon { font-size: 12px; letter-spacing: -0.02em; }
 
-/* §7 — Cost calculator (2-column grid) */
-.iv2-calc.iv2-calc-grid {
-  display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(3, auto); gap: 0;
-  padding: 0; border-radius: 0; background: rgba(255,255,255,0.03);
-  border: 1px solid var(--line, #333); overflow: hidden;
+/* Cost calculator — fields left, readouts right */
+.iv2-calc {
+  display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(76px, 0.7fr); gap: 8px 12px;
+  padding: 8px 10px; border-radius: 0; background: rgba(255,255,255,0.03);
+  border: 1px solid var(--line, #333);
 }
-.iv2-calc-cell {
-  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px;
-  border-bottom: 1px solid var(--line, #222); border-right: 1px solid var(--line, #222);
-  min-width: 0;
+.iv2-calc-fields { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.iv2-calc-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.iv2-money {
+  display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px;
+  background: rgba(255,255,255,0.06); border: 1px solid var(--line); border-radius: 0; min-width: 0;
 }
-.iv2-calc-cell:nth-child(even) { border-right: 0; }
-.iv2-calc-cell:nth-last-child(-n+2) { border-bottom: 0; }
-.iv2-calc-cell-beroas { display: flex; flex-direction: column; gap: 4px; position: relative; }
-.iv2-calc-cell-beroas .iv2-calc-info-btn { position: absolute; top: 8px; right: 8px; }
-.iv2-calc-input {
-  width: 100%; min-width: 0; background: rgba(255,255,255,0.06); border: 1px solid var(--line);
-  border-radius: 0; color: var(--ink); font-size: 14px; padding: 6px 8px; box-sizing: border-box;
-  font-variant-numeric: tabular-nums;
+.iv2-money input {
+  flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink);
+  font-size: 13px; padding: 0; outline: none; font-variant-numeric: tabular-nums;
 }
-.iv2-calc-input:focus { outline: none; border-color: rgba(255,255,255,0.25); }
+.iv2-money-sym, .iv2-money-code { font-size: 11px; color: var(--soft); flex: none; }
+.iv2-calc-readouts { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; min-width: 0; }
+.iv2-calc-read { display: flex; flex-direction: column; gap: 1px; }
 .iv2-calc-k { font-size: 10px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); white-space: nowrap; }
-.iv2-calc-v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.iv2-calc-v { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* §8 — Colour-coded bands */
 .iv2-band-green { color: var(--pine, #7ddea8); }
@@ -2010,7 +2020,7 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-calc-info-btn:hover { opacity: 1; }
 .iv2-calc-breakdown {
   grid-column: 1 / -1;
-  display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; border-top: 1px solid var(--line, #333);
+  display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 4px 0 0; border-top: 1px solid var(--line, #333);
   font-size: 11px; color: var(--soft);
 }
 .iv2-calc-landed { color: var(--ink); font-weight: 600; }
@@ -2773,9 +2783,9 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 
 /* ── R5: Supplier tray crop icon ── */
 .iv2-tray-crop {
-  position: absolute; top: 2px; right: 2px; width: 20px; height: 20px;
-  border: 0; background: rgba(0,0,0,0.65); color: #fff; font-size: 12px; line-height: 1;
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0;
+  border: 0; background: transparent; color: #fff; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
   opacity: 0; transition: opacity 0.15s;
 }
 .iv2-tray-thumb:hover .iv2-tray-crop { opacity: 1; }
@@ -2784,12 +2794,14 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 .iv2-calc-input-sm { font-size: 12px; padding: 4px 6px; }
 
 /* ── R5: Gallery crop icon always visible on hover ── */
-.iv2-gallery-crop-tr { opacity: 0; transition: opacity 0.15s; font-size: 13px; }
-.iv2-gallery-tile:hover .iv2-gallery-crop-tr { opacity: 1; }
+.iv2-gallery-crop-tr { opacity: 0; transition: opacity 0.15s; }
+.iv2-gallery-tile:hover .iv2-gallery-crop-tr,
+.iv2-gallery-tile.focused .iv2-gallery-crop-tr { opacity: 1; }
 
-/* ── R5: Sidebar overflow (desktop) ── */
-aside { overflow-y: auto; }
-nav { flex: 1; min-height: 0; }
+/* Sidebar still scrolls; the bar stays hidden. */
+aside { overflow-y: auto; scrollbar-width: none; }
+aside::-webkit-scrollbar, aside nav::-webkit-scrollbar { display: none; width: 0; height: 0; }
+nav { flex: 1; min-height: 0; scrollbar-width: none; }
 
 /* ── R5: Review panel polish ── */
 .iv2-shop-panel .iv2-panel-body { padding: 12px 14px 20px; gap: 12px; }
@@ -2798,4 +2810,48 @@ nav { flex: 1; min-height: 0; }
 .iv2-shop-price { font-size: 18px; }
 .iv2-shop-compare { font-size: 13px; }
 .iv2-shop-brand { font-size: 10px; letter-spacing: 0.16em; }
+
+/* R7 — select-to-crop, variant edits */
+.iv2-tile-check {
+  position: absolute; left: 3px; bottom: 3px; z-index: 2;
+  width: 14px; height: 14px; padding: 0; border-radius: 0;
+  border: 1.5px solid #fff; background: rgba(0,0,0,0.35);
+  box-shadow: 0 0 0 1px rgba(0,0,0,0.45);
+  opacity: 0; cursor: pointer;
+}
+.iv2-gallery-tile:hover .iv2-tile-check,
+.iv2-gallery-grid.is-selecting .iv2-tile-check,
+.iv2-tile-check.on { opacity: 1; }
+.iv2-tile-check.on { background: #fff; }
+.iv2-gallery-tile.picked { border-color: #fff; }
+.iv2-bulk-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.iv2-bulk-go {
+  height: 24px; padding: 0 10px; border: 0; border-radius: 0; cursor: pointer;
+  background: #f5f5f7; color: #111; font-size: 12px; font-weight: 600;
+}
+.iv2-bulk-go:disabled { opacity: 0.4; cursor: default; }
+.iv2-variant-x {
+  width: 18px; height: 18px; padding: 0; border: 0; border-radius: 0;
+  background: transparent; color: var(--soft); cursor: pointer; font-size: 14px; line-height: 1;
+}
+.iv2-variant-x:hover { color: var(--lane-failed, #f87171); }
+.iv2-var-table-wrap { max-height: 160px; overflow: auto; scrollbar-width: none; border-top: 1px solid var(--line); }
+.iv2-var-table-wrap::-webkit-scrollbar { display: none; }
+.iv2-var-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.iv2-var-table td { padding: 3px 0; border-bottom: 1px solid rgba(255,255,255,0.04); }
+.iv2-var-table td:last-child { width: 22px; text-align: right; }
+.iv2-variant-add-row { display: flex; gap: 4px; align-items: center; }
+.iv2-variant-add-row select,
+.iv2-variant-add-row input {
+  height: 26px; border-radius: 0; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.06); color: var(--ink); font-size: 12px; padding: 0 6px;
+}
+.iv2-variant-add-row input { flex: 1; min-width: 0; }
+.iv2-variant-add-row select { background: #1c1c1e; }
+.iv2-variant-img-btn, .iv2-variant-add-btn {
+  height: 26px; padding: 0 8px; border-radius: 0; border: 1px solid var(--line);
+  background: rgba(255,255,255,0.06); color: var(--ink); font-size: 12px; cursor: pointer;
+}
+.iv2-variant-add-btn:disabled { opacity: 0.4; cursor: default; }
+.iv2-colour-picker-btn.on { border-color: #fff; }
 

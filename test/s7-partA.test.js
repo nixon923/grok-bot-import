@@ -142,10 +142,11 @@ describe('s7 part A', () => {
       assert.equal(typeof pipeTest.isAmateurSupplierShot, 'function');
     });
 
-    it('Review Re-crop all posts recrop_all, not shape', () => {
+    it('Review select mode crops picked images and shape pills do not recrop', () => {
       const src = fs.readFileSync(new URL('../src/importv2/ImportsPage.jsx', import.meta.url), 'utf8');
-      assert.match(src, /action: 'recrop_all'/);
-      assert.match(src, /onClick=\{recropAll\}/);
+      assert.match(src, /action: 'crop_many'/);
+      assert.match(src, /Crop \{picked\.size\}/);
+      assert.doesNotMatch(src, /Re-crop all/);
       assert.doesNotMatch(src, /switchShape\(currentShape\)/);
     });
   });

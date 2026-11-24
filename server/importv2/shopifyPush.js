@@ -413,7 +413,12 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const route = detectShippingRoute(payload.tags || []);
   let basePrice = null;
   let baseLanded = 0;
-  if (costCny > 0 && store) {
+  const landedOverride = payload.landed_cost_override && Number(payload.landed_cost) > 0
+    ? Number(payload.landed_cost)
+    : 0;
+  if (landedOverride > 0) {
+    baseLanded = landedOverride;
+  } else if (costCny > 0 && store) {
     baseLanded = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined, route });
     const quote = quoteFromCogsV2(baseLanded, store);
     if (quote.price) basePrice = String(quote.price);
@@ -430,12 +435,12 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const grouped = variantPriceFromGroups(payload, v);
         if (grouped?.price > 0) {
           price = String(grouped.price);
-          if (grouped.cost_cny > 0 && store) {
+          if (!landedOverride && grouped.cost_cny > 0 && store) {
             vLandedCost = landedFromSupplier(grouped.cost_cny, store, {
               domesticCny, weightG: (grouped.weight_g || v.weightG || baseWeightG) || undefined, route,
             });
           }
-        } else if (v.costCny > 0 && store) {
+        } else if (!landedOverride && v.costCny > 0 && store) {
           vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
           const vQuote = quoteFromCogsV2(vLandedCost, store);
           if (vQuote.price) price = String(vQuote.price);

@@ -10,8 +10,9 @@ import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../serve
 import { queueReviewJobs, jobIsFlagged } from '../../server/importv2/reviewQueue.js';
 import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
-import { clampCropBox } from '../../server/importv2/cropMath.js';
+import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
+import { FX_DEFAULT } from '../../server/charmPricing.js';
 import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 
 // Two-tab system: Review first (default), then In Progress
@@ -45,6 +46,31 @@ function reviewEconomics(payload, copy, priceOverride, store) {
     market: 'US',
     cny_per_currency: 6.858,
   });
+}
+
+function fxScale(store) {
+  const rate = Number(store?.cny_per_currency) || FX_DEFAULT;
+  return FX_DEFAULT / rate;
+}
+
+function landedFieldValue(payload, copy, store) {
+  const econ = reviewEconomics(
+    payload?.landed_cost_override ? payload : { ...payload, landed_cost_override: false },
+    copy,
+    undefined,
+    store,
+  );
+  const internal = payload?.landed_cost_override && Number(payload.landed_cost) > 0
+    ? Number(payload.landed_cost)
+    : econ.landedUsd;
+  if (!(internal > 0)) return '';
+  return (internal * fxScale(store)).toFixed(2);
+}
+
+function landedFromField(text, store) {
+  const n = Number(text);
+  if (!(n > 0)) return null;
+  return Math.round((n / fxScale(store)) * 100) / 100;
 }
 
 function stageLabel(job) {
@@ -535,10 +561,10 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   const [draftSeo, setDraftSeo] = useState(copy.seo_title || '');
   const [draftPrice, setDraftPrice] = useState(String(copy.price || copy.sale_price || ''));
   const [draftCompare, setDraftCompare] = useState(compareAt > 0 ? String(compareAt) : '');
-  const [draftCostCny, setDraftCostCny] = useState(String(payload.cost_cny || ''));
   const [draftWeightG, setDraftWeightG] = useState(
     String(reviewEconomics(payload, copy, undefined, store).weightG || payload.weight_g || ''),
   );
+  const [draftLanded, setDraftLanded] = useState('');
   const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
@@ -571,8 +597,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     setDraftSeo(copy.seo_title || '');
     setDraftPrice(String(copy.price || copy.sale_price || ''));
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
-    setDraftCostCny(String(copy.cost_cny || payload.cost_cny || payload.unitPriceRMB || ''));
-    setDraftWeightG(String(econ.weightG || ''));
+    setDraftWeightG(String(reviewEconomics(payload, copy, undefined, store).weightG || ''));
+    setDraftLanded(landedFieldValue(payload, copy, store));
     setDraftGmc(copy.gmc_description || '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
@@ -584,7 +610,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         }
       } catch {}
     });
-  }, [job.id, copy, title, compareAt, payload.cost_cny, payload.unitPriceRMB]);
+  }, [job.id, copy, title, compareAt, payload.cost_cny, payload.unitPriceRMB, payload.landed_cost, payload.landed_cost_override, store]);
 
   function getActiveBody(field) {
     const chosen = regen[field]?.versions.find((v) => v.chosen);
@@ -596,14 +622,16 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   }
 
   const salePrice = Number(draftPrice) || Number(copy.price || copy.sale_price || 0) || 0;
-  const liveCost = Number(draftCostCny);
   const liveWeight = Number(draftWeightG);
   const livePayload = {
     ...payload,
-    cost_cny: liveCost > 0 ? liveCost : payload.cost_cny,
-    unitPriceRMB: liveCost > 0 ? liveCost : payload.unitPriceRMB,
     weight_g: liveWeight > 0 ? liveWeight : payload.weight_g,
   };
+  const typedLanded = Number(draftLanded);
+  if (typedLanded > 0) {
+    livePayload.landed_cost = landedFromField(draftLanded, store);
+    livePayload.landed_cost_override = true;
+  }
   const econ = reviewEconomics(livePayload, copy, salePrice || undefined, store);
 
   async function persistFields(fields) {
@@ -751,6 +779,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         <div className="iv2-shop-media">
           {activeImg ? (
             <img
+              key={activeImg}
               className="iv2-shop-hero"
               src={activeImg}
               alt=""
@@ -762,7 +791,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
                   );
                   if (galleryImg?.url) {
                     // Trigger crop overlay via a custom event (MediaShapeAndDropped listens)
-                    window.dispatchEvent(new CustomEvent('iv2-open-crop', { detail: { img: galleryImg, src: galleryImg.url } }));
+                    window.dispatchEvent(new CustomEvent('iv2-open-crop', { detail: { img: galleryImg, src: galleryImg.url, cropBox: galleryImg.crop_box || null } }));
                   }
                 }
               }}
@@ -770,14 +799,20 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           ) : (
             <div className="iv2-shop-hero ph">{(getActiveBody('title') || '?')[0]}</div>
           )}
-          <MediaShapeAndDropped
+            <MediaShapeAndDropped
             jobId={job.id}
             pipeline={payload.image_pipeline}
             onRefresh={onRefresh}
-            jobSource={job.source}
             panelImages={panelImages}
             shot={shot}
             setShot={setShot}
+            onCropped={(pairs) => {
+              if (!pairs?.length) return;
+              setPanelImages((imgs) => imgs.map((im) => {
+                const hit = pairs.find((p) => p.id && (p.id === im.id || p.id === im.filename));
+                return hit ? { ...im, url: hit.url, crop_rev: hit.rev } : im;
+              }));
+            }}
           />
         </div>
 
@@ -866,14 +901,13 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
 
           <CostCalculator
             econ={econ}
-            draftCostCny={draftCostCny}
-            setDraftCostCny={setDraftCostCny}
+            draftLanded={draftLanded}
+            setDraftLanded={setDraftLanded}
             draftWeightG={draftWeightG}
             setDraftWeightG={setDraftWeightG}
             draftPrice={draftPrice}
             setDraftPrice={setDraftPrice}
             persistFields={persistFields}
-            showCostInput={!!(job.source === 'spy' || copy.needs_cost || payload.needs_cost) || econ.costCny > 0}
             store={store}
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
@@ -1000,14 +1034,13 @@ function beroasBand(b) {
   return 'red';
 }
 
-function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, showCostInput, store }) {
+function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, store }) {
   const bd = econ.breakdown;
   const [infoOpen, setInfoOpen] = useState(false);
+  const isUK = store?.market === 'UK';
+  const currencySym = store?.currency_symbol || (isUK ? '£' : '$');
+  const currencyCode = store?.currency || (isUK ? 'GBP' : 'USD');
 
-  function commitCost() {
-    const n = Number(draftCostCny);
-    if (Number.isFinite(n) && n > 0) persistFields({ cost_cny: n });
-  }
   function commitWeight() {
     const n = Number(draftWeightG);
     if (Number.isFinite(n) && n > 0) persistFields({ weight_g: n });
@@ -1016,81 +1049,80 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
     const n = Number(draftPrice);
     if (Number.isFinite(n) && n > 0) persistFields({ price: n });
   }
+  function commitLanded() {
+    const n = landedFromField(draftLanded, store);
+    if (n > 0) persistFields({ landed_cost: n });
+  }
 
   const cb = cogsBand(econ.cogsPct);
-  const mb = cb;
   const bb = beroasBand(econ.beroas);
-  const isUK = store?.market === 'UK';
-  const currencySym = isUK ? '£' : '$';
-  const FX_DEFAULT = 6.858;
-  const cnyPerStoreCurrency = store?.cny_per_currency || FX_DEFAULT;
-  const landedDisplay = econ.landedUsd != null
-    ? (econ.landedUsd * (FX_DEFAULT / cnyPerStoreCurrency)).toFixed(2)
-    : null;
 
   return (
-    <div className="iv2-calc iv2-calc-grid">
-      {/* Row 1: Price | COGS% */}
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Price</span>
-        <input
-          type="text"
-          inputMode="decimal"
-          className="iv2-calc-input iv2-calc-input-sm"
-          placeholder={`${currencySym}0`}
-          value={draftPrice}
-          onChange={(e) => setDraftPrice(e.target.value)}
-          onBlur={commitPrice}
-          onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
-        />
+    <div className="iv2-calc">
+      <div className="iv2-calc-fields">
+        <label className="iv2-calc-field">
+          <span className="iv2-calc-k">Price</span>
+          <span className="iv2-money">
+            <span className="iv2-money-sym">{currencySym}</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Price"
+              value={draftPrice}
+              onChange={(e) => setDraftPrice(e.target.value)}
+              onBlur={commitPrice}
+              onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
+            />
+            <span className="iv2-money-code">{currencyCode}</span>
+          </span>
+        </label>
+        <label className="iv2-calc-field">
+          <span className="iv2-calc-k">Weight</span>
+          <span className="iv2-money">
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Weight"
+              value={draftWeightG}
+              onChange={(e) => setDraftWeightG(e.target.value)}
+              onBlur={commitWeight}
+              onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+            />
+            <span className="iv2-money-code">g</span>
+          </span>
+        </label>
+        <label className="iv2-calc-field">
+          <span className="iv2-calc-k">Landed Cost</span>
+          <span className="iv2-money">
+            <span className="iv2-money-sym">{currencySym}</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Landed Cost"
+              value={draftLanded}
+              onChange={(e) => setDraftLanded(e.target.value)}
+              onBlur={commitLanded}
+              onKeyDown={(e) => e.key === 'Enter' && commitLanded()}
+            />
+            <span className="iv2-money-code">{currencyCode}</span>
+          </span>
+        </label>
       </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">COGS%</span>
-        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
-      </div>
-      {/* Row 2: Weight | BEROAS */}
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Weight (g)</span>
-        <input
-          type="text"
-          inputMode="decimal"
-          className="iv2-calc-input iv2-calc-input-sm"
-          placeholder="0"
-          value={draftWeightG}
-          onChange={(e) => setDraftWeightG(e.target.value)}
-          onBlur={commitWeight}
-          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
-        />
-      </div>
-      <div className="iv2-calc-cell iv2-calc-cell-beroas">
-        <span className="iv2-calc-k">BEROAS</span>
-        <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
-        {bd ? (
-          <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
-        ) : null}
-      </div>
-      {/* Row 3: Landed Cost | Margin */}
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Landed Cost</span>
-        {landedDisplay != null
-          ? <span className="iv2-calc-v">{currencySym}{landedDisplay}</span>
-          : <span className="iv2-calc-v" style={{ opacity: 0.4 }}>—</span>}
-        {showCostInput ? (
-          <input
-            type="text"
-            inputMode="decimal"
-            className="iv2-calc-input iv2-calc-input-sm"
-            placeholder="¥ cost"
-            value={draftCostCny}
-            onChange={(e) => setDraftCostCny(e.target.value)}
-            onBlur={commitCost}
-            onKeyDown={(e) => e.key === 'Enter' && commitCost()}
-          />
-        ) : null}
-      </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Margin</span>
-        <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
+      <div className="iv2-calc-readouts">
+        <div className="iv2-calc-read">
+          <span className="iv2-calc-k">COGS%</span>
+          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+        </div>
+        <div className="iv2-calc-read">
+          <span className="iv2-calc-k">BEROAS {bd ? (
+            <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
+          ) : null}</span>
+          <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
+        </div>
+        <div className="iv2-calc-read">
+          <span className="iv2-calc-k">Margin</span>
+          <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
+        </div>
       </div>
       {bd && infoOpen ? (
         <div className="iv2-calc-breakdown">
@@ -1098,7 +1130,6 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
           {bd.domesticCny > 0 ? <span>Dom ¥{bd.domesticCny.toFixed(2)}</span> : null}
           <span>Freight ¥{bd.freightCny.toFixed(2)}</span>
           <span>Plat ¥{bd.platformCny.toFixed(2)}</span>
-          <span className="iv2-calc-landed">Landed ${econ.landedUsd?.toFixed(2) ?? '—'}</span>
         </div>
       ) : null}
     </div>
@@ -1558,7 +1589,12 @@ function VariantChips({ job, payload, onRefresh }) {
   const [editingColour, setEditingColour] = useState(-1);
   const [variantError, setVariantError] = useState('');
   const [pickerColour, setPickerColour] = useState(null);
+  const [addKind, setAddKind] = useState('colour');
+  const [addName, setAddName] = useState('');
+  const [addImageId, setAddImageId] = useState('');
+  const [addPicking, setAddPicking] = useState(false);
   const gallery = buildPanelImages(payload, job.id);
+  const combos = payload.variantCombinations || [];
 
   const swatchFor = (name) => swatchUrlForColour(name, payload);
 
@@ -1572,6 +1608,16 @@ function VariantChips({ job, payload, onRefresh }) {
       onRefresh?.();
     } catch (err) {
       setVariantError(err.message || 'Could not set colour image');
+    }
+  }
+
+  async function variantAction(body) {
+    setVariantError('');
+    try {
+      await api(`/api/v2/jobs/${job.id}/images`, { method: 'POST', body });
+      onRefresh?.();
+    } catch (err) {
+      setVariantError(err.message || 'Could not update variants');
     }
   }
 
@@ -1589,7 +1635,39 @@ function VariantChips({ job, payload, onRefresh }) {
     }
   }
 
-  if (!colours.length && !sizes.length) return null;
+  async function addOptionValue() {
+    const name = addName.trim();
+    if (!name) return;
+    await variantAction({
+      action: 'add_option_value',
+      option: addKind,
+      name,
+      imageId: addKind === 'colour' ? addImageId : '',
+    });
+    setAddName('');
+    setAddImageId('');
+    setAddPicking(false);
+  }
+
+  if (!colours.length && !sizes.length && !combos.length) {
+    return (
+      <div className="iv2-variant-block">
+        {variantError ? <p className="iv2-eye-error">{variantError}</p> : null}
+        <VariantAdd
+          addKind={addKind}
+          setAddKind={setAddKind}
+          addName={addName}
+          setAddName={setAddName}
+          addPicking={addPicking}
+          setAddPicking={setAddPicking}
+          addImageId={addImageId}
+          setAddImageId={setAddImageId}
+          gallery={gallery}
+          onAdd={addOptionValue}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="iv2-variant-block">
@@ -1631,6 +1709,7 @@ function VariantChips({ job, payload, onRefresh }) {
                   >
                     {colourDrafts[i] ?? name}
                   </button>
+                  <button type="button" className="iv2-variant-x" aria-label={`Remove ${name}`} onClick={() => variantAction({ action: 'remove_option_value', option: 'colour', value: name })}>×</button>
                 </span>
               );
             })}
@@ -1656,9 +1735,84 @@ function VariantChips({ job, payload, onRefresh }) {
           <span className="iv2-field-label">Size</span>
           <div className="iv2-variant-chips">
             {sizes.map((s) => (
-              <span key={s} className="iv2-variant-chip size">{s}</span>
+              <span key={s} className="iv2-variant-chip-wrap">
+                <span className="iv2-variant-chip size">{s}</span>
+                <button type="button" className="iv2-variant-x" aria-label={`Remove ${s}`} onClick={() => variantAction({ action: 'remove_option_value', option: 'size', value: s })}>×</button>
+              </span>
             ))}
           </div>
+        </div>
+      ) : null}
+      {combos.length ? (
+        <div className="iv2-var-table-wrap">
+          <table className="iv2-var-table">
+            <tbody>
+              {combos.map((combo) => {
+                const label = combo.label || (combo.optionValues || []).filter(Boolean).join(' / ');
+                return (
+                  <tr key={combo.skuId || label}>
+                    <td>{label}</td>
+                    <td>
+                      <button type="button" className="iv2-variant-x" aria-label={`Remove ${label}`} onClick={() => variantAction({ action: 'remove_variant', label, skuId: combo.skuId })}>×</button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      <VariantAdd
+        addKind={addKind}
+        setAddKind={setAddKind}
+        addName={addName}
+        setAddName={setAddName}
+        addPicking={addPicking}
+        setAddPicking={setAddPicking}
+        addImageId={addImageId}
+        setAddImageId={setAddImageId}
+        gallery={gallery}
+        onAdd={addOptionValue}
+      />
+    </div>
+  );
+}
+
+function VariantAdd({ addKind, setAddKind, addName, setAddName, addPicking, setAddPicking, addImageId, setAddImageId, gallery, onAdd }) {
+  return (
+    <div className="iv2-variant-add">
+      <div className="iv2-variant-add-row">
+        <select aria-label="Option" value={addKind} onChange={(e) => { setAddKind(e.target.value); setAddImageId(''); setAddPicking(false); }}>
+          <option value="colour">Colour</option>
+          <option value="size">Size</option>
+        </select>
+        <input
+          aria-label="New option value"
+          value={addName}
+          placeholder="Name"
+          onChange={(e) => setAddName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onAdd(); } }}
+        />
+        {addKind === 'colour' ? (
+          <button type="button" className="iv2-variant-img-btn" onClick={() => setAddPicking((open) => !open)}>Image</button>
+        ) : null}
+        <button type="button" className="iv2-variant-add-btn" disabled={!addName.trim()} onClick={onAdd}>Add</button>
+      </div>
+      {addPicking && gallery.length ? (
+        <div className="iv2-colour-picker">
+          {gallery.slice(0, 12).map((img) => {
+            const id = img.id || img.filename || img.url;
+            return (
+              <button
+                key={img.url}
+                type="button"
+                className={`iv2-colour-picker-btn${addImageId === id ? ' on' : ''}`}
+                onClick={() => setAddImageId(id)}
+              >
+                <img src={img.url} alt="" loading="lazy" />
+              </button>
+            );
+          })}
         </div>
       ) : null}
     </div>
@@ -1666,7 +1820,13 @@ function VariantChips({ job, payload, onRefresh }) {
 }
 
 /** Crop modal — centred popup showing the image large (80vh). */
-function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
+function shapeLabelFor(ratio) {
+  const presets = [[1, '1:1'], [4 / 5, '4:5'], [2 / 3, '2:3'], [3 / 4, '3:4']];
+  const hit = presets.find(([value]) => Math.abs(value - ratio) < 0.01);
+  return hit ? hit[1] : '1:1';
+}
+
+function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
   const stageRef = useRef(null);
   const imgRef = useRef(null);
   const boxRef = useRef(null); // DOM ref to the crop box div
@@ -1675,7 +1835,15 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   const rafRef = useRef(null);
   const imgLoadedRef = useRef(false);
   const imageAspectRef = useRef(1);
+  const arRef = useRef(aspectRatio > 0 ? aspectRatio : 1);
   const committedBoxRef = useRef(null); // tracks latest committed box for save
+
+  function fitBox(ar, imgAr, preferExisting) {
+    if (preferExisting && existingBox && existingBox.width > 0.05 && existingBox.height > 0.05) {
+      return clampCropBox(existingBox, ar, imgAr);
+    }
+    return maxFitCropBox(ar, imgAr);
+  }
 
   function initBox() {
     if (imgLoadedRef.current) return;
@@ -1684,13 +1852,8 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
     const nh = imgRef.current?.naturalHeight || 1;
     imageAspectRef.current = nw / nh;
     const ar = aspectRatio > 0 ? aspectRatio : 1;
-    const imgAr = imageAspectRef.current;
-    let w = 0.7;
-    let h = (w * imgAr) / ar;
-    if (h > 0.7) { h = 0.7; w = (h * ar) / imgAr; }
-    if (w > 1) { w = 1; h = (w * imgAr) / ar; }
-    if (h > 1) { h = 1; w = (h * ar) / imgAr; }
-    const initial = clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr);
+    arRef.current = ar;
+    const initial = fitBox(ar, imageAspectRef.current, true);
     committedBoxRef.current = initial;
     setBox(initial);
   }
@@ -1729,7 +1892,7 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
     const dx = (e.clientX - d.startX) / d.iw;
     const dy = (e.clientY - d.startY) / d.ih;
     const s = d.startBox;
-    const ar = aspectRatio > 0 ? aspectRatio : 1;
+    const ar = arRef.current || 1;
     const imgAr = imageAspectRef.current;
     let next;
     if (d.mode === 'move') {
@@ -1760,7 +1923,7 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   function doSave() {
     const b = committedBoxRef.current;
     if (!b || b.width < 0.02 || b.height < 0.02) return;
-    onSave(b);
+    onSave(b, shapeLabelFor(localAR));
   }
 
   // Capture Enter/Esc
@@ -1795,18 +1958,14 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
 
   const [localAR, setLocalAR] = useState(aspectRatio);
   function switchAR(ar) {
+    arRef.current = ar;
     setLocalAR(ar);
     imgLoadedRef.current = false;
     const nw = imgRef.current?.naturalWidth || 1;
     const nh = imgRef.current?.naturalHeight || 1;
     const imgAr = nw / nh;
     imageAspectRef.current = imgAr;
-    let w = 0.7;
-    let h = (w * imgAr) / ar;
-    if (h > 0.7) { h = 0.7; w = (h * ar) / imgAr; }
-    if (w > 1) { w = 1; h = (w * imgAr) / ar; }
-    if (h > 1) { h = 1; w = (h * ar) / imgAr; }
-    const initial = clampCropBox({ left: (1 - w) / 2, top: (1 - h) / 2, width: w, height: h }, ar, imgAr);
+    const initial = maxFitCropBox(ar, imgAr);
     committedBoxRef.current = initial;
     setBox(initial);
     imgLoadedRef.current = true;
@@ -1857,10 +2016,17 @@ function CropOverlay({ src, aspectRatio, shapeLabel, onSave, onCancel }) {
   );
 }
 
-function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImages, shot, setShot }) {
+function CropIcon() {
+  return <span className="iv2-crop-icon" aria-hidden="true" />;
+}
+
+function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, setShot, onCropped }) {
   const [showDropped, setShowDropped] = useState(false);
   const [showTray, setShowTray] = useState(false);
-  const [cropTarget, setCropTarget] = useState(null); // { img, src }
+  const [cropTarget, setCropTarget] = useState(null); // { img, src, cropBox }
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState(() => new Set());
+  const [bulkShape, setBulkShape] = useState(null);
   const [busy, setBusy] = useState(false);
   const [dragIdx, setDragIdx] = useState(-1);
   const [dragOverIdx, setDragOverIdx] = useState(-1);
@@ -1876,8 +2042,6 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
   const supplierTray = pipeline?.supplier_tray || [];
   const currentShape = pipeline?.shape || '1:1';
   const SHAPES = ['1:1', '4:5', '2:3', '3:4'];
-  const isPlugin = jobSource === 'plugin';
-
   // Parse aspect ratio for crop lock and thumbnail styling
   const aspectParts = currentShape.split(':').map(Number);
   const aspectRatio = aspectParts.length === 2 ? aspectParts[0] / aspectParts[1] : 1;
@@ -1892,10 +2056,30 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     setBusy(false);
   }
 
-  async function recropAll() {
+  function togglePick(id) {
+    if (!id) return;
+    setSelecting(true);
+    setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function cropSelected() {
+    const imageIds = [...picked];
+    if (!imageIds.length) return;
+    const shape = bulkShape || currentShape;
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'recrop_all', shape: currentShape } });
+      const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop_many', imageIds, shape } });
+      const pairs = (res.gallery || [])
+        .filter((g) => imageIds.includes(g.id) && g.pipeline_url)
+        .map((g) => ({ id: g.id, url: g.pipeline_url, rev: g.crop_rev }));
+      onCropped?.(pairs);
+      setPicked(new Set());
+      setSelecting(false);
       onRefresh?.();
     } catch {}
     setBusy(false);
@@ -1919,16 +2103,20 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     setBusy(false);
   }
 
-  async function saveCrop(imageId, cropBox) {
+  async function saveCrop(imageId, cropBox, shape) {
     setBusy(true);
     try {
-      // If the image is from the supplier tray (not in gallery), add it first
       const inGallery = gallery.some((g) => g.id === imageId);
       const inTray = supplierTray.some((t) => t.id === imageId);
       if (!inGallery && inTray) {
         await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId } });
       }
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop', imageId, cropBox } });
+      const res = await api(`/api/v2/jobs/${jobId}/images`, {
+        method: 'POST',
+        body: { action: 'crop', imageId, cropBox, shape: shape || currentShape },
+      });
+      const updated = (res.gallery || []).find((g) => g.id === imageId);
+      if (updated?.pipeline_url) onCropped?.([{ id: imageId, url: updated.pipeline_url, rev: updated.crop_rev }]);
       setCropTarget(null);
       onRefresh?.();
     } catch {}
@@ -2008,24 +2196,35 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
     <div className="iv2-media-tools">
       {/* Gallery grid — thumbnails follow selected ratio */}
       {panelImages && panelImages.length > 0 ? (
-        <div className="iv2-gallery-grid" style={{ '--tile-aspect': tileAspect }}>
+        <div className={`iv2-gallery-grid${selecting ? ' is-selecting' : ''}`} style={{ '--tile-aspect': tileAspect }}>
           {panelImages.map((img, i) => {
             const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
             const originalUrl = galleryImg?.url || img.url || '';
+            const pickId = galleryImg?.id || img.id || '';
             const isFocused = i === shot;
+            const isPicked = pickId && picked.has(pickId);
             return (
               <div
                 key={img.id || img.url || i}
-                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${dragOverIdx === i ? ' drag-over' : ''}${dragIdx === i ? ' dragging' : ''}`}
-                draggable
+                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragOverIdx === i ? ' drag-over' : ''}${dragIdx === i ? ' dragging' : ''}`}
+                draggable={!selecting}
                 onDragStart={(e) => onDragStart(e, i)}
                 onDragOver={(e) => onDragOver(e, i)}
                 onDragEnd={onDragEnd}
                 onDrop={(e) => onDrop(e, i)}
-                onClick={() => setShot(i)}
+                onClick={() => {
+                  if (selecting && pickId) togglePick(pickId);
+                  setShot(i);
+                }}
               >
                 <img src={img.url || ''} alt="" loading="lazy" draggable={false} />
-                {/* Delete X — top-left */}
+                <button
+                  type="button"
+                  className={`iv2-tile-check${isPicked ? ' on' : ''}`}
+                  aria-label={isPicked ? 'Deselect image' : 'Select image'}
+                  aria-pressed={isPicked ? 'true' : 'false'}
+                  onClick={(e) => { e.stopPropagation(); if (pickId) togglePick(pickId); }}
+                />
                 <button
                   type="button"
                   className="iv2-gallery-remove iv2-gallery-remove-tl"
@@ -2035,19 +2234,23 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                 >
                   ✕
                 </button>
-                {/* Crop icon — top-right (square icon) */}
                 {originalUrl ? (
                   <button
                     type="button"
                     className="iv2-gallery-crop-btn iv2-gallery-crop-tr"
                     title="Adjust crop"
+                    aria-label="Crop"
                     disabled={busy}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setCropTarget(cropTarget?.img?.id === (galleryImg || img).id ? null : { img: galleryImg || img, src: originalUrl });
+                      setCropTarget(cropTarget?.img?.id === (galleryImg || img).id ? null : {
+                        img: galleryImg || img,
+                        src: originalUrl,
+                        cropBox: galleryImg?.crop_box || null,
+                      });
                     }}
                   >
-                    ⊡
+                    <CropIcon />
                   </button>
                 ) : null}
               </div>
@@ -2057,12 +2260,29 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
       ) : null}
 
       {/* Crop modal — portaled outside tiles */}
+      {picked.size > 0 ? (
+        <div className="iv2-bulk-bar">
+          {SHAPES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={`iv2-shape-pill${(bulkShape || currentShape) === s ? ' active' : ''}`}
+              onClick={() => setBulkShape(s)}
+            >
+              {s}
+            </button>
+          ))}
+          <button type="button" className="iv2-bulk-go" disabled={busy} onClick={cropSelected}>Crop {picked.size}</button>
+        </div>
+      ) : null}
+
       {cropTarget ? (
         <CropOverlay
+          key={cropTarget.img?.id || cropTarget.src}
           src={cropTarget.src}
           aspectRatio={aspectRatio}
-          shapeLabel={currentShape}
-          onSave={(cropBox) => saveCrop(cropTarget.img.id, cropBox)}
+          existingBox={cropTarget.cropBox}
+          onSave={(cropBox, shape) => saveCrop(cropTarget.img.id, cropBox, shape)}
           onCancel={() => setCropTarget(null)}
         />
       ) : null}
@@ -2079,17 +2299,19 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
             {s}
           </button>
         ))}
-        {isPlugin ? (
-          <button
-            type="button"
-            className="iv2-shape-pill iv2-recrop-btn"
-            disabled={busy}
-            onClick={recropAll}
-            title="Re-crop all kept images to current shape"
-          >
-            Re-crop all
-          </button>
-        ) : null}
+        <button
+          type="button"
+          className={`iv2-shape-pill${selecting ? ' active' : ''}`}
+          disabled={busy}
+          onClick={() => {
+            setSelecting((on) => {
+              if (on) setPicked(new Set());
+              return !on;
+            });
+          }}
+        >
+          Select
+        </button>
       </div> : null}
 
       {/* Supplier tray — collapsed by default */}
@@ -2108,9 +2330,10 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, jobSource, panelImag
                     type="button"
                     className="iv2-tray-crop"
                     disabled={busy}
-                    onClick={() => setCropTarget({ img, src: img.url })}
+                    onClick={() => setCropTarget({ img, src: img.url, cropBox: img.crop_box || null })}
                     title="Crop"
-                  >⊡</button>
+                    aria-label="Crop"
+                  ><CropIcon /></button>
                 </div>
               ))}
             </div>

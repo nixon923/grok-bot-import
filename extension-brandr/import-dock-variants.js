@@ -486,8 +486,12 @@
       }
 
       const rect = anchorEl.getBoundingClientRect();
-      menu.style.top = `${rect.bottom + 6}px`;
-      menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 236))}px`;
+      const menuWidth = Math.min(420, window.innerWidth - 16);
+      menu.style.width = `${menuWidth}px`;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+      const top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 280));
+      menu.style.top = `${top}px`;
+      menu.style.left = `${left}px`;
 
       const current = normalizeImageUrl(displayImageUrl(v));
       urls.forEach((url) => {

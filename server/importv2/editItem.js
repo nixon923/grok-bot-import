@@ -99,6 +99,18 @@ export function patchImportItem(db, jobId, fields = {}) {
     }
   }
 
+  if (fields.landed_cost !== undefined) {
+    const landed = Number(fields.landed_cost);
+    if (Number.isFinite(landed) && landed > 0) {
+      const before = payload.landed_cost;
+      payload.landed_cost = Math.round(landed * 100) / 100;
+      payload.landed_cost_override = true;
+      if (String(before ?? '') !== String(payload.landed_cost)) {
+        edits.push({ field: 'landed_cost', before, after: payload.landed_cost });
+      }
+    }
+  }
+
   if (fields.variant_group) {
     const vg = patchVariantGroup(payload, store, copy, fields.variant_group);
     if (vg.error) return vg;
@@ -125,7 +137,13 @@ export function patchImportItem(db, jobId, fields = {}) {
 
   payload.copy = copy;
 
-  if (fields.price !== undefined && fields.cost_cny === undefined && fields.weight_g === undefined) {
+  const landedOnly = fields.landed_cost !== undefined
+    && fields.price === undefined
+    && fields.cost_cny === undefined
+    && fields.weight_g === undefined
+    && fields.cost_usd === undefined
+    && !fields.variant_group;
+  if (!landedOnly && fields.price !== undefined && fields.cost_cny === undefined && fields.weight_g === undefined) {
     if (payload.variant_pricing?.mode === 'single') {
       const g = payload.variant_pricing.groups.find((gr) => gr.id === 'all') || payload.variant_pricing.groups[0];
       if (g) g.price = Number(copy.price || copy.sale_price);
@@ -133,7 +151,7 @@ export function patchImportItem(db, jobId, fields = {}) {
     if (payload.variant_pricing) {
       payload.variant_pricing = refreshVariantPricingMetrics(payload, store, copy);
     }
-  } else if (store && resolveCostCny(payload) > 0) {
+  } else if (!landedOnly && store && resolveCostCny(payload) > 0) {
     payload.variant_pricing = buildVariantPricing(payload, store, copy);
   }
 

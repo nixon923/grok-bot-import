@@ -44,9 +44,16 @@ export function sortPanelImages(images) {
   });
 }
 
+export function withCropToken(url, rev) {
+  if (!url || rev == null || rev === '') return url || '';
+  if (/[?&]v=/.test(url)) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}v=${rev}`;
+}
+
 export function pipelineImgUrl(img, jobId) {
   if (!img) return '';
-  return img.pipeline_url || (img.filename && jobId ? `/m/pipeline/${jobId}/${img.filename}` : '') || img.url || '';
+  const url = img.pipeline_url || (img.filename && jobId ? `/m/pipeline/${jobId}/${img.filename}` : '') || img.url || '';
+  return withCropToken(url, img.crop_rev);
 }
 
 /**
@@ -78,7 +85,13 @@ export function buildPanelImages(payload, jobId) {
  * Keep hero index when the image list changes but the job is the same.
  */
 export function preserveShotIndex(prevIndex, prevImages, nextImages) {
-  const prevUrl = prevImages?.[prevIndex]?.url;
+  const prev = prevImages?.[prevIndex];
+  if (!prev) return 0;
+  if (prev.id) {
+    const byId = (nextImages || []).findIndex((im) => im?.id && im.id === prev.id);
+    if (byId >= 0) return byId;
+  }
+  const prevUrl = prev.url;
   if (!prevUrl) return 0;
   const idx = (nextImages || []).findIndex((im) => im?.url === prevUrl);
   return idx >= 0 ? idx : Math.min(prevIndex, Math.max(0, (nextImages?.length || 1) - 1));

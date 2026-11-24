@@ -12,6 +12,8 @@ import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
 import { answerDoubt, learnVariantAlias, recordEditEvent, listLearnRules, toggleLearnRule, deleteLearnRule, listOpenDoubts } from './learn.js';
 import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
+import { loadImageBuffer, planMaxCrop, writeReviewCrop } from './manualCrop.js';
+import { addOptionValue, removeOptionValue, removeVariant } from './variantEdit.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush } from './shopifyPush.js';
 import { getStore } from '../db.js';
@@ -593,7 +595,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         gallery.length = 0;
         gallery.push(...reordered);
       } else if (action === 'crop' && imageId) {
-        // §2.1: Interactive re-crop from original source image (1688 / plugin only)
+        // Interactive re-crop from the original source image (1688 / plugin only)
         if (String(job.source || '') !== 'plugin') {
           return res.status(400).json({ error: 'Crop editor is only for 1688 / plugin imports' });
         }
@@ -606,70 +608,52 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           || cropBox.left + cropBox.width > 1.001 || cropBox.top + cropBox.height > 1.001) {
           return res.status(400).json({ error: 'cropBox out of bounds' });
         }
-
-        // Find image in gallery or dropped
+        const shape = /^[0-9]+:[0-9]+$/.test(req.body.shape || '') ? req.body.shape : (pipeline.shape || '1:1');
         const gIdx = gallery.findIndex((g) => g.id === imageId);
         const dIdx = gIdx < 0 ? dropped.findIndex((d) => d.id === imageId) : -1;
         const img = gIdx >= 0 ? gallery[gIdx] : (dIdx >= 0 ? dropped[dIdx] : null);
         if (!img) return res.status(404).json({ error: 'Image not found in pipeline' });
+        const written = await writeReviewCrop(job, img, cropBox, shape);
+        if (written.error) return res.status(400).json({ error: written.error });
+        if (gIdx >= 0) gallery[gIdx] = written.image;
+        else dropped[dIdx] = written.image;
+        pipeline.shape = shape;
 
-        const sourceUrl = img.url;
-        if (!sourceUrl || !/^https?:\/\//.test(sourceUrl)) {
-          return res.status(400).json({ error: 'No source URL for this image — cannot re-crop' });
+      } else if (action === 'crop_many') {
+        const ids = Array.isArray(req.body.imageIds) ? req.body.imageIds.map(String) : [];
+        const shape = /^[0-9]+:[0-9]+$/.test(req.body.shape || '') ? req.body.shape : (pipeline.shape || '1:1');
+        if (!ids.length) return res.status(400).json({ error: 'imageIds required' });
+        let applied = 0;
+        for (const id of ids) {
+          const gIdx = gallery.findIndex((g) => g.id === id);
+          if (gIdx < 0) continue;
+          const img = gallery[gIdx];
+          const srcBuf = await loadImageBuffer(img);
+          if (!srcBuf) continue;
+          const box = await planMaxCrop(srcBuf, shape, img.product_box);
+          const written = await writeReviewCrop(job, img, box, shape, srcBuf);
+          if (written.image) {
+            gallery[gIdx] = written.image;
+            applied += 1;
+          }
         }
+        if (!applied) return res.status(400).json({ error: 'No selected images could be cropped' });
+        pipeline.shape = shape;
 
-        const sharp = (await import('sharp')).default;
-        const { aspectToDimensions } = await import('./imageCrop.js');
-        const shape = pipeline.shape || '4:5';
-        const { width: tw, height: th } = aspectToDimensions(shape);
-
-        // Download original
-        let srcBuf;
-        try {
-          const resp = await fetch(sourceUrl, {
-            signal: AbortSignal.timeout(10000),
-            headers: { 'User-Agent': 'Mozilla/5.0' },
-          });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          srcBuf = Buffer.from(await resp.arrayBuffer());
-        } catch (dlErr) {
-          return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
+      } else if (action === 'add_option_value' || action === 'remove_option_value' || action === 'remove_variant') {
+        let imageUrl = '';
+        if (action === 'add_option_value' && req.body.imageId) {
+          const ref = String(req.body.imageId);
+          const img = gallery.find((g) => g.id === ref || g.filename === ref || g.pipeline_url?.includes(ref));
+          imageUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '') || (img?.url || '');
+          if (!imageUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
         }
-
-        // Apply crop box to original dimensions
-        const meta = await sharp(srcBuf).metadata();
-        const srcW = meta.width || 1;
-        const srcH = meta.height || 1;
-        const extractLeft = Math.max(0, Math.min(srcW - 1, Math.round(cropBox.left * srcW)));
-        const extractTop = Math.max(0, Math.min(srcH - 1, Math.round(cropBox.top * srcH)));
-        const extractW = Math.max(1, Math.min(srcW - extractLeft, Math.round(cropBox.width * srcW)));
-        const extractH = Math.max(1, Math.min(srcH - extractTop, Math.round(cropBox.height * srcH)));
-
-        const croppedBuf = await sharp(srcBuf)
-          .extract({ left: extractLeft, top: extractTop, width: extractW, height: extractH })
-          .resize(tw, th, { fit: 'cover', kernel: 'lanczos3' })
-          .toColorspace('srgb')
-          .jpeg({ quality: 86, progressive: true, mozjpeg: true })
-          .toBuffer();
-
-        // Write to pipeline-images
-        const { dataDirectory } = await import('../media.js');
-        const pPath = await import('node:path');
-        const pFs = await import('node:fs');
-        const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
-        pFs.mkdirSync(outDir, { recursive: true });
-        const rawName = String(img.filename || `${imageId}-crop.jpg`);
-        const filename = pPath.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'crop.jpg';
-        const filePath = pPath.join(outDir, filename);
-        if (!filePath.startsWith(outDir + pPath.sep)) {
-          return res.status(400).json({ error: 'Invalid crop filename' });
-        }
-        pFs.writeFileSync(filePath, croppedBuf);
-
-        // Update the gallery/dropped entry
-        const updated = { ...img, file: filePath, filename, pipeline_url: `/m/pipeline/${job.id}/${filename}`, crop_box: cropBox };
-        if (gIdx >= 0) gallery[gIdx] = updated;
-        else if (dIdx >= 0) dropped[dIdx] = updated;
+        const result = action === 'add_option_value'
+          ? addOptionValue(payload, { option: req.body.option, name: req.body.name, imageUrl })
+          : action === 'remove_option_value'
+            ? removeOptionValue(payload, { option: req.body.option, value: req.body.value })
+            : removeVariant(payload, { label: req.body.label, skuId: req.body.skuId });
+        if (result.error) return res.status(400).json({ error: result.error });
 
       } else if (action === 'set_variant_image') {
         const colour = String(req.body.colour || '').trim();
