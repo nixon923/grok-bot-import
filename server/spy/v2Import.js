@@ -40,12 +40,74 @@ function tagsFromSpyRow(product, listing) {
   return out.length ? out : ['WOMEN', 'CLOTHING'];
 }
 
+/**
+ * Fetch a Shopify competitor product with 3× exponential backoff.
+ * Tries /products/<handle>.json first (includes body_html), falls back to .js.
+ * Returns { product, warnings[] } where warnings list any missing pieces.
+ */
 export async function fetchSpyShopifyProduct(productUrl, fetchImpl = fetch) {
-  const url = String(productUrl || '').replace(/\/?$/, '') + '.js';
-  const res = await fetchImpl(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-  if (!res.ok) throw new Error(`Product fetch ${res.status}`);
-  const data = await res.json();
-  return data.product || data;
+  const base = String(productUrl || '').replace(/\/?$/, '');
+  const UA = 'Mozilla/5.0 (compatible; MOAR-Import/1.0)';
+  const TIMEOUT = 15000;
+
+  async function tryFetch(url, retries = 3) {
+    let lastErr;
+    for (let attempt = 0; attempt < retries; attempt++) {
+      try {
+        const res = await fetchImpl(url, {
+          signal: AbortSignal.timeout(TIMEOUT),
+          headers: { 'User-Agent': UA, Accept: 'application/json' },
+        });
+        if (res.status === 429 && attempt < retries - 1) {
+          const after = Number(res.headers?.get?.('retry-after'));
+          await sleep(Number.isFinite(after) && after > 0 ? after * 1000 : 500 * 2 ** attempt);
+          continue;
+        }
+        return res;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < retries - 1) await sleep(500 * 2 ** attempt);
+      }
+    }
+    throw lastErr || new Error('Fetch failed after retries');
+  }
+
+  // Try .json first (has body_html, full product data)
+  let product = null;
+  let fromJson = false;
+  try {
+    const res = await tryFetch(base + '.json');
+    if (res.ok) {
+      const data = await res.json();
+      product = data.product || data;
+      fromJson = true;
+    }
+  } catch { /* fall through to .js */ }
+
+  // Fall back to .js
+  if (!product) {
+    const res = await tryFetch(base + '.js');
+    if (!res.ok) throw new Error(`Product fetch ${res.status} from ${base}`);
+    const data = await res.json();
+    product = data.product || data;
+  }
+
+  // Validate essential fields and collect warnings
+  const warnings = [];
+  if (!product.title) warnings.push('missing title');
+  if (!product.variants?.length && !product.options?.length) warnings.push('no variants');
+  const imgs = product.images || [];
+  if (!imgs.length && !product.media?.length) warnings.push('no gallery images');
+  if (!fromJson && !product.body_html) warnings.push('description unavailable (.js only)');
+
+  product._spy_warnings = warnings;
+  product._spy_from_json = fromJson;
+
+  return product;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, competitorCurrency) {
@@ -93,6 +155,14 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
     return entry;
   });
 
+  // Collect warnings for missing data
+  const warnings = [...(shopifyProduct._spy_warnings || [])];
+  if (!scraped.title && !shopifyProduct.title) warnings.push('missing title');
+  if (!competitorImages.length) warnings.push('no gallery images');
+  if (!scraped.variants?.length) warnings.push('no variants');
+  const description = shopifyProduct.body_html || scraped.description || '';
+  if (!description) warnings.push('no description');
+
   return {
     url,
     offer_id: offerId,
@@ -101,6 +171,7 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
     tags,
     scraped: {
       ...scraped,
+      description: description,
       images: competitorImages,
       shopifyOptions,
       competitor_price: rawPrice,
@@ -109,10 +180,11 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
       offer_id: offerId,
       url_key: key,
       cost_cny: Number(productRow._cost_cny) > 0 ? Number(productRow._cost_cny) : undefined,
-      competitor_title: scraped.title || '',
-      competitor_description: scraped.description || shopifyProduct.body_html || '',
+      competitor_title: scraped.title || shopifyProduct.title || '',
+      competitor_description: description,
     },
     settings: { image_mode: 'supplier', aspect: '4:5' },
+    _spy_warnings: warnings,
   };
 }
 
@@ -184,7 +256,11 @@ export async function buildSpyV2Import(db, productId, storeSlug, {
     params.scraped.cogs_estimated = true;
   }
 
-  return { params, product: row };
+  // Propagate warnings for the job pipeline
+  const warnings = params._spy_warnings || [];
+  delete params._spy_warnings;
+
+  return { params, product: row, warnings };
 }
 
 export function applySpyJobPayload(payload, store) {

@@ -1004,12 +1004,26 @@ export function createApp(db) {
     const costCny = req.body?.cost_cny;
     const { buildSpyV2Import } = await import('./spy/v2Import.js');
     const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
-    const { params } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, { costCny });
+    const { params, warnings } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, { costCny });
     const result = createImportGroup(db, params);
     setSpyProductStatus(db, Number(req.params.id), 'approved');
+    // Attach spy warnings as flags on jobs so incomplete data surfaces in UI
+    if (warnings?.length) {
+      for (const job of result.jobs) {
+        if (job.deduped) continue;
+        try {
+          const existing = JSON.parse(db.prepare('SELECT flags_json FROM intake_jobs WHERE id = ?').get(job.id)?.flags_json || '[]');
+          for (const w of warnings) {
+            existing.push({ code: `spy_${w.replace(/\s+/g, '_')}`, message: `Spy: ${w}` });
+          }
+          db.prepare('UPDATE intake_jobs SET flags_json = ? WHERE id = ?').run(JSON.stringify(existing), job.id);
+        } catch { /* flags are non-critical */ }
+      }
+    }
     res.status(201).json({
       group_id: result.group_id,
       jobs: result.jobs.map((job) => ({ id: job.id, store: job.store_slug, deduped: job.deduped })),
+      warnings: warnings || [],
     });
     const isMock = process.env.IMPORT_V2_MOCK === '1';
     const vertex = resolveVertex(db);
@@ -1060,7 +1074,7 @@ export function createApp(db) {
       }
       try {
         for (const storeSlug of storeIds) {
-          const { params } = await buildSpyV2Import(db, spyProductId, String(storeSlug), {
+          const { params, warnings } = await buildSpyV2Import(db, spyProductId, String(storeSlug), {
             cogsOverride: item.cogs_override || null,
             supplierUrl: item.supplier_url || null,
             generateImages: item.generate_images || false,
@@ -1069,11 +1083,23 @@ export function createApp(db) {
           });
           const result = createImportGroup(db, params);
           setSpyProductStatus(db, spyProductId, 'approved');
+          // Attach spy warnings as flags
+          if (warnings?.length) {
+            for (const job of result.jobs) {
+              if (job.deduped) continue;
+              try {
+                const existing = JSON.parse(db.prepare('SELECT flags_json FROM intake_jobs WHERE id = ?').get(job.id)?.flags_json || '[]');
+                for (const w of warnings) existing.push({ code: `spy_${w.replace(/\s+/g, '_')}`, message: `Spy: ${w}` });
+                db.prepare('UPDATE intake_jobs SET flags_json = ? WHERE id = ?').run(JSON.stringify(existing), job.id);
+              } catch {}
+            }
+          }
           results.push({
             spy_product_id: spyProductId,
             store: storeSlug,
             group_id: result.group_id,
             jobs: result.jobs.map((j) => ({ id: j.id, store: j.store_slug, deduped: j.deduped })),
+            warnings: warnings || [],
           });
           // Fire-and-forget background processing
           setImmediate(async () => {

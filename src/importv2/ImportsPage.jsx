@@ -1,6 +1,6 @@
 /**
  * Import v2 — Imports page.
- * Store tabs, lane chips with counts, 50-card batch grid, two-pane product view.
+ * Store tabs, lane chips with counts, 50-card batch grid, full-width product panel.
  * Keyboard: J/K move, X toggle, Enter open, A approve, Esc close panel.
  */
 import { useEffect, useRef, useState } from 'react';
@@ -349,7 +349,24 @@ export function ImportsPage() {
       <Banner>{error}</Banner>
       <Banner kind="ok">{notice}</Banner>
 
-      <div className={`iv2-body ${openJob ? 'panel-open' : ''}`}>
+      {openJob ? (
+        <V2Panel
+          job={openJob}
+          store={stores.find((s) => s.slug === openJob.store_slug)}
+          display={jobDisplay(openJob)}
+          onClose={() => setOpenJob(null)}
+          onPrev={() => stepPanel(-1)}
+          onNext={() => stepPanel(1)}
+          onJump={setOpenJob}
+          onRefresh={refreshOpenJob}
+          onApprove={() => approveSelected([openJob.id])}
+          busy={busy}
+          index={reviewQueue.findIndex((j) => j.id === openJob.id)}
+          total={reviewQueue.length}
+          queueItems={reviewQueue.map((j) => ({ job: j, ...jobDisplay(j) }))}
+        />
+      ) : (
+      <div className="iv2-body">
         {/* Card grid / list */}
         <div className={viewMode === 'list' ? 'iv2-list' : 'iv2-grid'} ref={listRef}>
           {!displayJobs.length ? <p className="empty subtle">No imports here.</p> : null}
@@ -429,26 +446,8 @@ export function ImportsPage() {
             );
           })}
         </div>
-
-        {/* Product panel (two-pane on desktop, pushed on mobile) */}
-        {openJob ? (
-          <V2Panel
-            job={openJob}
-            store={stores.find((s) => s.slug === openJob.store_slug)}
-            display={jobDisplay(openJob)}
-            onClose={() => setOpenJob(null)}
-            onPrev={() => stepPanel(-1)}
-            onNext={() => stepPanel(1)}
-            onJump={setOpenJob}
-            onRefresh={refreshOpenJob}
-            onApprove={() => approveSelected([openJob.id])}
-            busy={busy}
-            index={reviewQueue.findIndex((j) => j.id === openJob.id)}
-            total={reviewQueue.length}
-            queueItems={reviewQueue.map((j) => ({ job: j, ...jobDisplay(j) }))}
-          />
-        ) : null}
       </div>
+      )}
     </div>
   );
 }
@@ -1031,6 +1030,46 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
 
   return (
     <div className="iv2-calc iv2-calc-grid">
+      {/* Row 1: Price | COGS% */}
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Price</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          className="iv2-calc-input iv2-calc-input-sm"
+          placeholder={`${currencySym}0`}
+          value={draftPrice}
+          onChange={(e) => setDraftPrice(e.target.value)}
+          onBlur={commitPrice}
+          onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
+        />
+      </div>
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">COGS%</span>
+        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
+      </div>
+      {/* Row 2: Weight | BEROAS */}
+      <div className="iv2-calc-cell">
+        <span className="iv2-calc-k">Weight (g)</span>
+        <input
+          type="text"
+          inputMode="decimal"
+          className="iv2-calc-input iv2-calc-input-sm"
+          placeholder="0"
+          value={draftWeightG}
+          onChange={(e) => setDraftWeightG(e.target.value)}
+          onBlur={commitWeight}
+          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
+        />
+      </div>
+      <div className="iv2-calc-cell iv2-calc-cell-beroas">
+        <span className="iv2-calc-k">BEROAS</span>
+        <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
+        {bd ? (
+          <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
+        ) : null}
+      </div>
+      {/* Row 3: Landed Cost | Margin */}
       <div className="iv2-calc-cell">
         <span className="iv2-calc-k">Landed Cost</span>
         {landedDisplay != null
@@ -1050,32 +1089,8 @@ function CostCalculator({ econ, draftCostCny, setDraftCostCny, draftWeightG, set
         ) : null}
       </div>
       <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">Weight (g)</span>
-        <input
-          type="text"
-          inputMode="decimal"
-          className="iv2-calc-input iv2-calc-input-sm"
-          placeholder="0"
-          value={draftWeightG}
-          onChange={(e) => setDraftWeightG(e.target.value)}
-          onBlur={commitWeight}
-          onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
-        />
-      </div>
-      <div className="iv2-calc-cell">
-        <span className="iv2-calc-k">COGS%</span>
-        <span className={`iv2-calc-v iv2-band-${cb}`}>{econ.cogsPct != null ? `${econ.cogsPct}%` : '—'}</span>
-      </div>
-      <div className="iv2-calc-cell">
         <span className="iv2-calc-k">Margin</span>
         <span className={`iv2-calc-v iv2-band-${mb}`}>{econ.margin != null ? `${currencySym}${econ.margin.toFixed(2)}` : '—'}</span>
-      </div>
-      <div className="iv2-calc-cell iv2-calc-cell-beroas">
-        <span className="iv2-calc-k">BEROAS</span>
-        <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
-        {bd ? (
-          <button type="button" className="iv2-calc-info-btn" onClick={() => setInfoOpen((o) => !o)} title="Cost breakdown" aria-label="Cost breakdown">ⓘ</button>
-        ) : null}
       </div>
       {bd && infoOpen ? (
         <div className="iv2-calc-breakdown">
