@@ -2194,19 +2194,47 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-variant-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .iv2-variant-chip-wrap { display: inline-flex; align-items: center; gap: 4px; }
 .iv2-variant-swatch {
-  width: 28px; height: 28px; padding: 0; border: 1px solid var(--line, #333); border-radius: 0;
-  background: #111; overflow: hidden; cursor: pointer;
+  display: inline-block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line, #333);
+  border-radius: 0;
+  background: #111;
+  overflow: hidden;
+  cursor: pointer;
+  vertical-align: middle;
 }
-.iv2-variant-swatch img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.iv2-swatch-empty { display: block; width: 100%; height: 100%; background: #222; }
+.iv2-variant-swatch img {
+  width: 22px;
+  height: 22px;
+  max-width: 22px;
+  max-height: 22px;
+  object-fit: cover;
+  display: block;
+}
+.iv2-swatch-empty { display: block; width: 22px; height: 22px; background: #222; }
 .iv2-colour-picker { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .iv2-colour-picker-btn { width: 40px; height: 40px; padding: 0; border: 1px solid var(--line, #333); border-radius: 0; overflow: hidden; cursor: pointer; }
 .iv2-colour-picker-btn img { width: 100%; height: 100%; object-fit: cover; }
 .iv2-variant-chip {
-  padding: 8px 14px; border-radius: 0; border: 1px solid var(--line);
-  background: rgba(255,255,255,0.04); color: var(--ink); font-size: 13px; cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 8px 0 4px;
+  border-radius: 0;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,0.04);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  max-width: 100%;
 }
-.iv2-variant-chip.size { cursor: default; padding: 8px 12px; }
+.iv2-variant-chip.size { cursor: default; padding: 0 10px; }
 .iv2-variant-chip.learned { border-color: rgba(99,102,241,0.45); }
 .iv2-chip-input {
   min-width: 88px; padding: 7px 12px; border-radius: 0; border: 1px solid var(--accent, #6366f1);
