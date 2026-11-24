@@ -13,6 +13,7 @@ import { sanitizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
+import { swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 
 const LANES = [
   ['all', 'All'],
@@ -1490,11 +1491,7 @@ function VariantChips({ job, payload, onRefresh }) {
   const [pickerColour, setPickerColour] = useState(null);
   const gallery = buildPanelImages(payload, job.id);
 
-  const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
-  const swatchFor = (name) => {
-    const v = (colourOpt?.values || []).find((row) => (row.name || row.value) === name);
-    return v?.imageUrl || null;
-  };
+  const swatchFor = (name) => swatchUrlForColour(name, payload);
 
   useEffect(() => { setColourDrafts(colours); }, [job.id, colours.join('|')]);
 

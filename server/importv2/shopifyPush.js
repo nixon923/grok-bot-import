@@ -27,6 +27,7 @@ function gidSuffix(gid) {
   return String(gid || '').replace(/^gid:\/\/shopify\/TaxonomyCategory\//, '');
 }
 import { sortVariantsCanonical, sortUniqueSizeValues, colorOrderFromVariants } from './variantSort.js';
+import { normColour } from './colourMatch.js';
 
 const API_VERSION = SHOPIFY_API_VERSION;
 
@@ -80,7 +81,7 @@ function isRealUrl(s) {
 }
 
 function normColourKey(value) {
-  return String(value || '').trim().toLowerCase();
+  return normColour(value);
 }
 
 /** Token from Kie `/m/{token}` or explicit img.token */

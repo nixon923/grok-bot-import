@@ -1,0 +1,56 @@
+/**
+ * Review colour swatches: cleaned names must still find generated / supplier thumbs.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { generatedUrlForOption } from '../server/importv2/pipeline.js';
+import { swatchUrlForColour, normColour } from '../server/importv2/colourMatch.js';
+
+describe('swatchUrlForColour', () => {
+  it('links cleaned chip names to generated thumbs via renames (Army Green → Green, Beige → Cream)', () => {
+    const payload = {
+      _cleanedColours: ['Black', 'Green', 'Light Grey', 'Cream'],
+      _colourRenames: { 'Army Green': 'Green', Beige: 'Cream', 'Light Gray': 'Light Grey' },
+      shopifyOptions: [{
+        name: 'Color',
+        values: [
+          { name: 'Black', value: 'Black', imageUrl: '/m/black' },
+          { name: 'Army Green', value: 'Army Green', imageUrl: '/m/green' },
+          { name: 'Light Gray', value: 'Light Gray', imageUrl: '/m/grey' },
+          { name: 'Beige', value: 'Beige', imageUrl: '/m/cream' },
+        ],
+      }],
+      generated_images: [
+        { url: '/m/black', colour: 'Black' },
+        { url: '/m/green', colour: 'Green' },
+        { url: '/m/grey', colour: 'Light Grey' },
+        { url: '/m/cream', colour: 'Cream' },
+      ],
+    };
+    assert.equal(swatchUrlForColour('Black', payload), '/m/black');
+    assert.equal(swatchUrlForColour('Green', payload), '/m/green');
+    assert.equal(swatchUrlForColour('Light Grey', payload), '/m/grey');
+    assert.equal(swatchUrlForColour('Cream', payload), '/m/cream');
+  });
+
+  it('matches Light Grey to a Light Gray generated image without a rename', () => {
+    const payload = {
+      generated_images: [{ url: '/m/grey', colour: 'Light Gray' }],
+    };
+    assert.equal(swatchUrlForColour('Light Grey', payload), '/m/grey');
+    assert.equal(generatedUrlForOption('Light Grey', payload.generated_images), '/m/grey');
+  });
+
+  it('falls back to image_pipeline.variantImages keys', () => {
+    const payload = {
+      _colourRenames: { Coffee: 'Brown' },
+      image_pipeline: { variantImages: { Coffee: '/m/brown' } },
+    };
+    assert.equal(swatchUrlForColour('Brown', payload), '/m/brown');
+  });
+
+  it('unifies grey and gray spelling', () => {
+    assert.equal(normColour('Light Grey'), 'light gray');
+    assert.equal(normColour('Light Gray'), 'light gray');
+  });
+});

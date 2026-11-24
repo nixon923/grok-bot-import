@@ -27,10 +27,7 @@ import { applyPipelineEconomics } from './pipelineEconomics.js';
 import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
-
-function normColour(value) {
-  return String(value || '').trim().toLowerCase();
-}
+import { normColour } from './colourMatch.js';
 
 /** Map a supplier option label to generated image URL via renames + case-insensitive match. */
 export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
