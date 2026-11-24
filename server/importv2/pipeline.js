@@ -26,6 +26,7 @@ import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
 import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
+import { postProcessCopy } from '../copyPostProcess.js';
 
 function normColour(value) {
   return String(value || '').trim().toLowerCase();
@@ -446,7 +447,7 @@ export async function processV2Job(db, jobId, options = {}) {
     productType,
   });
 
-  // Load copy prompt overrides from DB
+  // Load copy prompt overrides from DB (global table, no store_slug filter)
   const copyPrompts = loadCopyPromptsForV2(db);
 
   // Stage 2 — Write
@@ -603,6 +604,14 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
+  // S15: deterministic post-processing (material wording, season in SEO titles)
+  if (copyResult) {
+    postProcessCopy(copyResult, {
+      gender: brandGender,
+      category: stage1?.category || productType,
+    });
+  }
+
   // §3: Smart variant cleanup — clean colours, check size sanity, apply learned renames
   let variantCleanupDoubts = [];
   let colourOptionsForImages = [];
@@ -640,7 +649,17 @@ export async function processV2Job(db, jobId, options = {}) {
   }
 
   // Image pipeline (§1-11): collect, filter, vision, crop, colour-map, order
+  // S15: reuse shared images from group if another job already processed them
   let imageResult = options.imageResult || null;
+  if (!imageResult && group) {
+    try {
+      const groupImages = JSON.parse(group.images_json || '[]');
+      if (groupImages.length) {
+        imageResult = { gallery: groupImages, flags: [], reused: true };
+        payload.image_pipeline = imageResult;
+      }
+    } catch { /* ignore parse errors */ }
+  }
   if (!imageResult && !useMock) {
     try {
       const sharp = (await import('sharp')).default;
@@ -820,6 +839,7 @@ export async function processV2Job(db, jobId, options = {}) {
     JSON.stringify({
       ...payload,
       stage1,
+      plugin_keywords: payload.titleKeywords || [],
       copy: { ...copyResult, product_type: productType },
       generated_images: generatedImages,
       tokens_used: (stage1?.tokens_used || 0) + (copyResult?.tokens_used || 0),

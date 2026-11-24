@@ -475,8 +475,9 @@
     storeSelect.disabled = true;
     storeSelect.hidden = true;
 
-    // Track selected store slugs (multi-select)
+    // Track selected store slugs (multi-select). Persisted to storage; never auto-selects all.
     let selectedStoreIds = [];
+    let storeIdsRestored = false; // true once we've loaded from storage
 
     const storeMarket = document.createElement('p');
     storeMarket.className = 'agent-import-store-market';
@@ -683,10 +684,9 @@
       if (dockMode === 'local') {
         // The original local app imports to one store at a time.
         selectedStoreIds = [next || String(stores[0].id)];
-      } else if (!selectedStoreIds.length) {
-        // Hub default: send to every store.
-        selectedStoreIds = stores.map((s) => String(s.id));
       }
+      // Hub mode: keep whatever was restored from storage (may be empty = none selected).
+      // Never auto-select all stores.
       (stores || []).forEach((s) => {
         const chip = document.createElement('button');
         chip.type = 'button';
@@ -713,11 +713,13 @@
             selectedStoreIds.push(id);
             chip.classList.add('selected');
           }
-          // Sync legacy select to first selected
+          // Sync legacy select to first selected; persist multi-selection
           if (selectedStoreIds.length) {
             storeSelect.value = selectedStoreIds[0];
             switchDockStore(selectedStoreIds[0], true);
-            try { chrome.storage.local.set({ storeId: selectedStoreIds[0] }); } catch (_) {}
+            try { chrome.storage.local.set({ storeId: selectedStoreIds[0], selectedStores: selectedStoreIds }); } catch (_) {}
+          } else {
+            try { chrome.storage.local.set({ selectedStores: [] }); } catch (_) {}
           }
         });
         storeChipsHost.appendChild(chip);
@@ -729,7 +731,14 @@
         dockMode = mode;
         syncModeUi();
         const key = storesCacheKey();
-        chrome.storage.local.get(['storeId', key], (r) => {
+        chrome.storage.local.get(['storeId', key, 'selectedStores'], (r) => {
+          // Restore previously saved multi-selection; don't auto-select all
+          if (!storeIdsRestored) {
+            storeIdsRestored = true;
+            if (Array.isArray(r?.selectedStores)) {
+              selectedStoreIds = r.selectedStores.map(String);
+            }
+          }
           const cached = Array.isArray(r?.[key]) ? r[key] : [];
           if (cached.length) fillStoreSelect(cached, r?.storeId);
           else storeChipsHost.replaceChildren();
@@ -742,14 +751,19 @@
               }
               setStoreStatus('');
               try { chrome.storage.local.set({ [key]: stores }); } catch (_) {}
-              chrome.storage.local.get(['storeId'], (fresh) => {
+              chrome.storage.local.get(['storeId', 'selectedStores'], (fresh) => {
+                // Merge any freshly loaded selection
+                if (Array.isArray(fresh?.selectedStores) && fresh.selectedStores.length) {
+                  selectedStoreIds = fresh.selectedStores.map(String);
+                }
                 const saved = fresh?.storeId ? String(fresh.storeId) : '';
                 const next = pickStoreId(stores, saved || r?.storeId);
                 fillStoreSelect(stores, next);
                 if (!next) return;
-                switchDockStore(next, false);
+                if (selectedStoreIds.length) switchDockStore(selectedStoreIds[0], false);
+                else switchDockStore(next, false);
                 const savedIsListed = stores.some((s) => String(s.id) === saved);
-                if (!savedIsListed) {
+                if (!savedIsListed && next) {
                   try { chrome.storage.local.set({ storeId: next }); } catch (_) {}
                 }
               });
@@ -880,7 +894,7 @@
 
     const keywordsHeader = document.createElement('div');
     keywordsHeader.className = 'agent-import-keywords-header';
-    keywordsHeader.textContent = 'Keywords';
+    keywordsHeader.textContent = 'Extra keywords (optional)';
 
     const keywordsInput = document.createElement('input');
     keywordsInput.type = 'text';

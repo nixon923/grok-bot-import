@@ -8,9 +8,9 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 const variantsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-variants.js'), 'utf8');
 
-describe('plugin 1.7.5 shoe EU picker', () => {
-  it('manifest is 1.7.5 and loads shoe-eu-parse.js', () => {
-    assert.equal(manifest.version, '1.7.5');
+describe('plugin 1.7.6 shoe EU picker', () => {
+  it('manifest is 1.7.6 and loads shoe-eu-parse.js', () => {
+    assert.equal(manifest.version, '1.7.6');
     assert.ok(manifest.content_scripts[1].js.includes('shoe-eu-parse.js'));
   });
 

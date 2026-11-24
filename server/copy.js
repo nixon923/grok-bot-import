@@ -4,6 +4,7 @@ import { mintServiceAccountToken } from './vertexAuth.js';
 import { languageName, marketVocabGuide } from './markets.js';
 import { poolForPath } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
+import { postProcessCopy } from './copyPostProcess.js';
 
 const RULES = {
   UK: [
@@ -606,6 +607,9 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
       parsed.seo_fallback = safeModelError(error);
     }
     parsed.tokens = tokens;
+    // S15: deterministic post-processing (material wording, season in SEO)
+    const gender = detectGenderFromCategory(candidate.category || candidate.category_path || category);
+    postProcessCopy(parsed, { gender, category });
     return stamp(parsed);
   } catch (error) {
     errors.push(safeModelError(error));
@@ -615,6 +619,13 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     stub.tokens = tokens;
     return stamp(stub);
   }
+}
+
+function detectGenderFromCategory(category) {
+  const c = String(category || '').toLowerCase();
+  if (c.startsWith('women') || c.includes('women')) return 'women';
+  if (c.startsWith('men') || c.includes('men')) return 'men';
+  return '';
 }
 
 const INTAKE_SYSTEM = `You write one Shopify listing for shoppers 55+ buying through Google Shopping and Meta. Voice is a premium but plain big brand: specific, calm, no hype. Every claim must be supported by the product text. If you are unsure, leave it out. Return only JSON {"brand_name":"","title":"","description":"","bullets":["","","","",""],"seo_title":"","tags":[],"perceived_value":7,"category_path":"WOMEN>CLOTHING","keywords":[],"variants":[{"color":"","size":""}],"size_chart_cm":[],"confidence":0.8}.
@@ -894,6 +905,9 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
         parsed.source = listing.source;
         parsed.tokens = calls.reduce((sum, call) => sum + (Number(call.tokens) || 0), 0);
         parsed.calls = calls;
+        // S15: deterministic post-processing
+        const intakeGender = detectGenderFromCategory(candidate?.category_path || candidate?.category || '');
+        postProcessCopy(parsed, { gender: intakeGender, category: candidate?.category || 'Apparel' });
         return parsed;
       }
     } catch (error) {
