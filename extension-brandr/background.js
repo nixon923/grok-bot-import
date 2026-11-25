@@ -216,6 +216,13 @@ async function handleV2Import(msg) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === 'OPEN_SIDE_PANEL') {
+    if (sender.tab?.windowId != null) {
+      chrome.sidePanel.open({ windowId: sender.tab.windowId }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
   if (msg.type === 'QUEUE_SPEED_IMPORT') {
     handleSpeedImportQueue(msg)
       .then(sendResponse)

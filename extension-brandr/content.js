@@ -1361,6 +1361,10 @@
   
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message.type === 'SIDEPANEL_INIT') {
+        sendResponse({ ok: !!importDock });
+        return false;
+      }
       if (message.type !== 'EXTRACT_FOR_AGENT' && message.type !== 'EXTRACT_FOR_IMPORT') return false;
       extractProductData()
         .then((productData) => {

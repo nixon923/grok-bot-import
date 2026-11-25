@@ -113,18 +113,25 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
   let cogsPct = null;
   let margin = null;
   let breakdown = null;
+  // Whether landed cost can be computed from weight + rate (not manual)
+  let landedComputable = false;
 
+  const dims = payload?.package_dims || {};
   if (costCny > 0 && store) {
     const domesticCny = Number(payload?.domesticShippingRMB || 0);
     const route = detectShippingRoute(payload?.tags || []);
-    const freightCny = yunexpressCny(weightG || undefined, store.market, route);
+    const freightCny = yunexpressCny(weightG || undefined, store.market, route, {
+      lengthCm: dims.lengthCm, widthCm: dims.widthCm, heightCm: dims.heightCm,
+    });
     const platformCny = PLATFORM_RMB + VALUE_ADDED_RMB;
     const totalRmb = costCny + (domesticCny > 0 ? domesticCny : 0) + freightCny + platformCny;
     landedUsd = landedFromSupplier(costCny, store, {
       domesticCny,
       weightG: weightG || undefined,
       route,
+      lengthCm: dims.lengthCm, widthCm: dims.widthCm, heightCm: dims.heightCm,
     });
+    landedComputable = true;
     breakdown = {
       productCny: costCny,
       domesticCny: domesticCny > 0 ? domesticCny : 0,
@@ -133,7 +140,8 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
       totalRmb: Math.round(totalRmb * 100) / 100,
     };
   }
-  if (payload?.landed_cost_override && Number(payload.landed_cost) > 0) {
+  // Manual override only when landed cost can't be computed
+  if (!landedComputable && payload?.landed_cost_override && Number(payload.landed_cost) > 0) {
     landedUsd = Number(payload.landed_cost);
   }
   if (landedUsd > 0 && price > 0) {
@@ -155,6 +163,7 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
     weightG: weightG || null,
     costCny: costCny || null,
     breakdown,
+    landedComputable,
   };
 }
 

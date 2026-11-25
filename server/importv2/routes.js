@@ -158,6 +158,35 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ rules: { ...updated } });
   });
 
+  // ---- Intake status (plugin badge check, no auth required) ----
+  router.get('/intake/status', async (req, res) => {
+    const { offerId, storeId } = req.query;
+    const code = String(offerId || '').trim();
+    if (!code) return res.json({ imported: false });
+    const { lookupOfferStores } = await import('./importRegistry.js');
+    const found = lookupOfferStores(db, code);
+    if (!found.length) return res.json({ imported: false });
+    const stores = db.prepare('SELECT slug, name FROM stores').all();
+    const nameMap = new Map(stores.map((s) => [s.slug, s.name]));
+    const result = found.map((row) => ({
+      storeId: row.store_slug,
+      storeName: nameMap.get(row.store_slug) || row.store_slug,
+      pushed: Boolean(row.shopify_product_id) || row.lane === 'done',
+      shopifyProductId: row.shopify_product_id || null,
+      status: row.lane || (row.shopify_product_id ? 'done' : 'imported'),
+    }));
+    const slug = String(storeId || '');
+    const one = slug ? result.find((r) => r.storeId === slug) : result[0];
+    return res.json({
+      imported: true,
+      pushed: one?.pushed || false,
+      shopifyProductId: one?.shopifyProductId || null,
+      status: one?.status || 'imported',
+      storeName: one?.storeName || '',
+      stores: result,
+    });
+  });
+
   // ---- Import v2 pipeline ----
 
   router.post('/v2/import', v2ImportHandler(db, { vertex, geminiPool, kiePool }));

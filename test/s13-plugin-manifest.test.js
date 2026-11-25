@@ -8,11 +8,11 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 const variantsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-variants.js'), 'utf8');
 
-describe('plugin 1.7.11 uncropped import', () => {
-  it('manifest is 1.7.11 and loads shoe-eu-parse.js', () => {
-    assert.equal(manifest.version, '1.7.11');
+describe('plugin 1.7.12 uncropped import', () => {
+  it('manifest is 1.7.12 and loads shoe-eu-parse.js', () => {
+    assert.equal(manifest.version, '1.7.12');
     assert.equal(manifest.action.default_popup, 'popup.html');
-    assert.equal(manifest.side_panel, undefined);
+    assert.ok(manifest.side_panel);
     assert.ok(manifest.content_scripts[1].js.includes('shoe-eu-parse.js'));
   });
 

@@ -95,18 +95,37 @@ export function patchImportItem(db, jobId, fields = {}) {
     const wg = Number(fields.weight_g);
     if (Number.isFinite(wg) && wg > 0) {
       payload.weight_g = Math.round(wg);
+      // Weight changed → clear manual landed cost override so it recalculates
+      payload.landed_cost_override = false;
       requoteFromSupplier();
     }
   }
 
+  if (fields.package_dims !== undefined) {
+    const d = fields.package_dims || {};
+    const dims = {};
+    for (const k of ['lengthCm', 'widthCm', 'heightCm']) {
+      const v = Number(d[k]);
+      if (Number.isFinite(v) && v > 0) dims[k] = Math.round(v * 10) / 10;
+    }
+    payload.package_dims = dims;
+    // Dimensions changed → clear manual override and re-quote
+    payload.landed_cost_override = false;
+    requoteFromSupplier();
+  }
+
   if (fields.landed_cost !== undefined) {
-    const landed = Number(fields.landed_cost);
-    if (Number.isFinite(landed) && landed > 0) {
-      const before = payload.landed_cost;
-      payload.landed_cost = Math.round(landed * 100) / 100;
-      payload.landed_cost_override = true;
-      if (String(before ?? '') !== String(payload.landed_cost)) {
-        edits.push({ field: 'landed_cost', before, after: payload.landed_cost });
+    // Manual landed cost only allowed when it can't be computed (no cost or no store)
+    const costCny = resolveCostCny(payload);
+    if (!(costCny > 0 && store)) {
+      const landed = Number(fields.landed_cost);
+      if (Number.isFinite(landed) && landed > 0) {
+        const before = payload.landed_cost;
+        payload.landed_cost = Math.round(landed * 100) / 100;
+        payload.landed_cost_override = true;
+        if (String(before ?? '') !== String(payload.landed_cost)) {
+          edits.push({ field: 'landed_cost', before, after: payload.landed_cost });
+        }
       }
     }
   }

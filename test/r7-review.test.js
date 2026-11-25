@@ -116,16 +116,27 @@ describe('review crop frame', () => {
 });
 
 describe('landed cost override', () => {
-  it('uses the typed landed cost for COGS instead of the supplier build-up', () => {
+  it('manual override is ignored when cost is available (landed cost is always computed from weight)', () => {
     const store = { market: 'US', currency: 'USD', cny_per_currency: 7.2, shipping_local: 0 };
     const copy = { price: 49.99 };
     const base = computeReviewEconomics({ cost_cny: 80, weight_g: 400 }, copy, 49.99, store);
     const over = computeReviewEconomics({
       cost_cny: 80, weight_g: 400, landed_cost: 12.5, landed_cost_override: true,
     }, copy, 49.99, store);
+    // With cost_cny available, override is ignored — landed cost comes from the formula
+    assert.equal(over.landedUsd, base.landedUsd);
+    assert.equal(over.cogsPct, base.cogsPct);
+    assert.equal(over.landedComputable, true);
+  });
+
+  it('manual override is used when cost is NOT available', () => {
+    const store = { market: 'US', currency: 'USD', cny_per_currency: 7.2, shipping_local: 0 };
+    const copy = { price: 49.99 };
+    const over = computeReviewEconomics({
+      landed_cost: 12.5, landed_cost_override: true,
+    }, copy, 49.99, store);
     assert.equal(over.landedUsd, 12.5);
-    assert.notEqual(over.cogsPct, base.cogsPct);
-    assert.ok(over.cogsPct < base.cogsPct);
+    assert.equal(over.landedComputable, false);
   });
 });
 

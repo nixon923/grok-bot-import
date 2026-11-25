@@ -20,6 +20,7 @@ import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
 import { cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
+import { computeGallerySlots, stableImageKey } from '../../server/importv2/galleryReorder.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -60,15 +61,8 @@ function fxScale(store) {
 }
 
 function landedFieldValue(payload, copy, store) {
-  const econ = reviewEconomics(
-    payload?.landed_cost_override ? payload : { ...payload, landed_cost_override: false },
-    copy,
-    undefined,
-    store,
-  );
-  const internal = payload?.landed_cost_override && Number(payload.landed_cost) > 0
-    ? Number(payload.landed_cost)
-    : econ.landedUsd;
+  const econ = reviewEconomics(payload, copy, undefined, store);
+  const internal = econ.landedUsd;
   if (!(internal > 0)) return '';
   return (internal * fxScale(store)).toFixed(2);
 }
@@ -686,11 +680,6 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     ...payload,
     weight_g: liveWeight > 0 ? liveWeight : payload.weight_g,
   };
-  const typedLanded = Number(draftLanded);
-  if (typedLanded > 0) {
-    livePayload.landed_cost = landedFromField(draftLanded, store);
-    livePayload.landed_cost_override = true;
-  }
   const econ = reviewEconomics(livePayload, copy, salePrice || undefined, store);
 
   async function persistFields(fields) {
@@ -816,6 +805,9 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         <span className="iv2-pos">{index + 1} / {total}</span>
         {saveState.status !== 'idle' ? (
           <span className={`iv2-save-status ${saveState.status}`} role="status">{saveState.message}</span>
+        ) : null}
+        {job.url && /1688\.com/.test(job.url) ? (
+          <a className="iv2-head-link" href={job.url} target="_blank" rel="noreferrer" title="View on 1688">1688 ↗</a>
         ) : null}
         <div className="iv2-shop-head-actions">
           <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
@@ -980,6 +972,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             setDraftPrice={setDraftPrice}
             persistFields={persistFields}
             store={store}
+            payload={payload}
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
@@ -1112,24 +1105,42 @@ function beroasBand(b) {
   return 'red';
 }
 
-function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, store }) {
+function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, store, payload }) {
   const bd = econ.breakdown;
   const [infoOpen, setInfoOpen] = useState(false);
+  const [dimsOpen, setDimsOpen] = useState(false);
+  const dims = payload?.package_dims || {};
+  const [draftL, setDraftL] = useState(String(dims.lengthCm || ''));
+  const [draftW, setDraftW] = useState(String(dims.widthCm || ''));
+  const [draftH, setDraftH] = useState(String(dims.heightCm || ''));
   const isUK = store?.market === 'UK';
   const currencySym = store?.currency_symbol || (isUK ? '£' : '$');
   const currencyCode = store?.currency || (isUK ? 'GBP' : 'USD');
+  const landedEditable = !econ.landedComputable;
 
   function commitWeight() {
     const n = Number(draftWeightG);
-    if (Number.isFinite(n) && n > 0) persistFields({ weight_g: n });
+    if (Number.isFinite(n) && n > 0) {
+      persistFields({ weight_g: n });
+      // Recalculate landed display after weight change
+      setTimeout(() => setDraftLanded(landedFieldValue({ ...payload, weight_g: n, landed_cost_override: false }, payload?.copy || {}, store)), 50);
+    }
   }
   function commitPrice() {
     const n = Number(draftPrice);
     if (Number.isFinite(n) && n > 0) persistFields({ price: n });
   }
   function commitLanded() {
+    if (!landedEditable) return;
     const n = landedFromField(draftLanded, store);
     if (n > 0) persistFields({ landed_cost: n });
+  }
+  function commitDims() {
+    const d = {};
+    const l = Number(draftL); if (Number.isFinite(l) && l > 0) d.lengthCm = l;
+    const w = Number(draftW); if (Number.isFinite(w) && w > 0) d.widthCm = w;
+    const h = Number(draftH); if (Number.isFinite(h) && h > 0) d.heightCm = h;
+    persistFields({ package_dims: d });
   }
 
   const cb = cogsBand(econ.cogsPct);
@@ -1183,18 +1194,22 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
         <span className={`iv2-calc-v iv2-band-${bb}`}>{econ.beroas ?? '—'}</span>
       </div>
       <label className="iv2-calc-cell">
-        <span className="iv2-calc-k">Landed Cost</span>
+        <span className="iv2-calc-k">Landed{landedEditable ? ' (manual)' : ''}</span>
         <span className="iv2-calc-val">
           <span className="iv2-calc-sym">{currencySym}</span>
-          <input
-            type="text"
-            inputMode="decimal"
-            aria-label="Landed Cost"
-            value={draftLanded}
-            onChange={(e) => setDraftLanded(e.target.value)}
-            onBlur={commitLanded}
-            onKeyDown={(e) => e.key === 'Enter' && commitLanded()}
-          />
+          {landedEditable ? (
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label="Landed Cost"
+              value={draftLanded}
+              onChange={(e) => setDraftLanded(e.target.value)}
+              onBlur={commitLanded}
+              onKeyDown={(e) => e.key === 'Enter' && commitLanded()}
+            />
+          ) : (
+            <span className="iv2-calc-ro" aria-label="Landed Cost">{draftLanded || '—'}</span>
+          )}
         </span>
       </label>
       <div className="iv2-calc-cell">
@@ -1210,6 +1225,26 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
           <span>{currencyCode}</span>
         </div>
       ) : null}
+      <details className="iv2-calc-dims" open={dimsOpen} onToggle={(e) => setDimsOpen(e.currentTarget.open)}>
+        <summary className="iv2-calc-dims-sum">Package dimensions</summary>
+        <div className="iv2-calc-dims-row">
+          <label className="iv2-calc-dim">
+            <span>L</span>
+            <input type="text" inputMode="decimal" value={draftL} onChange={(e) => setDraftL(e.target.value)} onBlur={commitDims} aria-label="Length cm" />
+          </label>
+          <span className="iv2-calc-dim-x">×</span>
+          <label className="iv2-calc-dim">
+            <span>W</span>
+            <input type="text" inputMode="decimal" value={draftW} onChange={(e) => setDraftW(e.target.value)} onBlur={commitDims} aria-label="Width cm" />
+          </label>
+          <span className="iv2-calc-dim-x">×</span>
+          <label className="iv2-calc-dim">
+            <span>H</span>
+            <input type="text" inputMode="decimal" value={draftH} onChange={(e) => setDraftH(e.target.value)} onBlur={commitDims} aria-label="Height cm" />
+          </label>
+          <span className="iv2-calc-dim-unit">cm</span>
+        </div>
+      </details>
     </div>
   );
 }
@@ -2189,10 +2224,11 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   const [picked, setPicked] = useState(() => new Set());
   const [bulkShape, setBulkShape] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [dragIdx, setDragIdx] = useState(-1);
-  const [dragOverIdx, setDragOverIdx] = useState(-1);
+  const [dragId, setDragId] = useState(null);    // stable image id being dragged
+  const [dragOverId, setDragOverId] = useState(null); // stable id of drop target
   const gridRef = useRef(null);
   const flipFrom = useRef(null);
+  const touchDragRef = useRef(null); // { id, startX, startY, clone, active }
   // Listen for double-click crop trigger from hero image
   useEffect(() => {
     function onOpenCrop(e) { setCropTarget(e.detail); }
@@ -2219,14 +2255,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     setBusy(false);
   }
 
-  function mediaKey(img) {
-    if (!img) return '';
-    if (img.id) return String(img.id);
-    const url = String(img.url || img.pipeline_url || '');
-    const token = url.match(/\/m\/([a-f0-9]{20,64})/i);
-    if (token && !url.includes('/pipeline/')) return token[1];
-    return url;
-  }
+  function mediaKey(img) { return stableImageKey(img); }
 
   function togglePick(id) {
     if (!id) return;
@@ -2305,10 +2334,13 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     return match?.id || '';
   }
 
-  async function reorderImages(fromIdx, toIdx) {
-    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
-    const next = (panelImages || []).slice();
-    if (fromIdx >= next.length || toIdx >= next.length) return;
+  async function reorderImages(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    const imgs = panelImages || [];
+    const fromIdx = imgs.findIndex((im) => mediaKey(im) === fromId);
+    const toIdx = imgs.findIndex((im) => mediaKey(im) === toId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const next = imgs.slice();
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
     const ids = next.map(galleryIdForPanel).filter(Boolean);
@@ -2345,7 +2377,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Drag handlers for smooth reorder
+  // Drag handlers for smooth reorder — keyed by stable image ID, never index
   function captureFlip() {
     const root = gridRef.current;
     if (!root) return;
@@ -2375,38 +2407,107 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     });
   });
 
-  function onDragStart(e, idx) {
-    setDragIdx(idx);
-    setDragOverIdx(idx);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', String(idx));
-  }
-  function onDragOver(e, idx) {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (idx !== dragOverIdx) {
-      captureFlip();
-      setDragOverIdx(idx);
-    }
-  }
-  function onDragEnd() {
-    setDragIdx(-1);
-    setDragOverIdx(-1);
-  }
-  function onDrop(e, toIdx) {
-    e.preventDefault();
-    if (dragIdx >= 0 && dragIdx !== toIdx) reorderImages(dragIdx, toIdx);
-    setDragIdx(-1);
-    setDragOverIdx(-1);
+  function resetDrag() {
+    setDragId(null);
+    setDragOverId(null);
+    const td = touchDragRef.current;
+    if (td?.clone?.parentNode) td.clone.parentNode.removeChild(td.clone);
+    touchDragRef.current = null;
   }
 
-  function gallerySlots() {
-    const indexes = panelImages.map((_, i) => i);
-    if (dragIdx >= 0 && dragOverIdx >= 0 && dragIdx !== dragOverIdx && dragIdx < indexes.length) {
-      const [moving] = indexes.splice(dragIdx, 1);
-      indexes.splice(Math.min(dragOverIdx, indexes.length), 0, moving);
+  function stableId(idx) {
+    const img = panelImages?.[idx];
+    return img ? (mediaKey(img) || `idx-${idx}`) : null;
+  }
+
+  function onDragStart(e, idx) {
+    const id = stableId(idx);
+    if (!id) return;
+    setDragId(id);
+    setDragOverId(id);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', id);
+  }
+  function onDragOverSlot(e, idx) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const id = stableId(idx);
+    if (id && id !== dragOverId) {
+      captureFlip();
+      setDragOverId(id);
     }
-    return indexes.map((i) => (i === dragIdx ? { kind: 'placeholder', key: `ph-${i}` } : { kind: 'tile', i, key: String(panelImages[i].id || panelImages[i].url || i) }));
+  }
+  function onDragEnd() { resetDrag(); }
+  function onDrop(e, idx) {
+    e.preventDefault();
+    const toId = stableId(idx);
+    if (dragId && toId && dragId !== toId) reorderImages(dragId, toId);
+    resetDrag();
+  }
+
+  // Touch drag support
+  function onTouchStart(e, idx) {
+    if (cropMode) return;
+    const id = stableId(idx);
+    if (!id) return;
+    const touch = e.touches[0];
+    touchDragRef.current = { id, startX: touch.clientX, startY: touch.clientY, clone: null, active: false };
+  }
+  function onTouchMove(e) {
+    const td = touchDragRef.current;
+    if (!td) return;
+    const touch = e.touches[0];
+    if (!td.active) {
+      const dx = Math.abs(touch.clientX - td.startX);
+      const dy = Math.abs(touch.clientY - td.startY);
+      if (dx < 8 && dy < 8) return;
+      td.active = true;
+      setDragId(td.id);
+      setDragOverId(td.id);
+      // Create floating clone
+      const src = gridRef.current?.querySelector(`[data-flip="${td.id}"] img`);
+      if (src) {
+        const clone = src.cloneNode(true);
+        clone.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;width:60px;height:60px;object-fit:cover;opacity:0.85;border-radius:6px;';
+        document.body.appendChild(clone);
+        td.clone = clone;
+      }
+    }
+    if (!td.active) return;
+    e.preventDefault();
+    if (td.clone) {
+      td.clone.style.left = `${touch.clientX - 30}px`;
+      td.clone.style.top = `${touch.clientY - 30}px`;
+    }
+    // Hit-test which tile we're over
+    const el = document.elementFromPoint(touch.clientX, touch.clientY);
+    const tile = el?.closest?.('[data-flip]');
+    if (tile?.dataset?.flip && tile.dataset.flip !== dragOverId) {
+      captureFlip();
+      setDragOverId(tile.dataset.flip);
+    }
+  }
+  function onTouchEnd() {
+    const td = touchDragRef.current;
+    if (td?.active && dragId && dragOverId && dragId !== dragOverId) {
+      reorderImages(dragId, dragOverId);
+    }
+    resetDrag();
+  }
+
+  // Escape key cancels drag
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape' && dragId) { e.preventDefault(); resetDrag(); }
+    }
+    if (dragId) {
+      window.addEventListener('keydown', onKey);
+      return () => window.removeEventListener('keydown', onKey);
+    }
+  }, [dragId]);
+
+  function gallerySlots() {
+    return computeGallerySlots(panelImages, dragId, dragOverId);
   }
 
   async function cropAll() {
@@ -2429,7 +2530,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         <div ref={gridRef} className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
           {gallerySlots().map((slot) => {
             if (slot.kind === 'placeholder') {
-              return <div key={slot.key} className="iv2-gallery-placeholder" data-flip={slot.key} style={{ aspectRatio: tileAspect }} />;
+              return <div key={slot.key} className="iv2-gallery-placeholder" data-flip={slot.id} style={{ aspectRatio: tileAspect }} />;
             }
             const i = slot.i;
             const img = panelImages[i];
@@ -2441,13 +2542,16 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
             return (
               <div
                 key={slot.key}
-                data-flip={slot.key}
-                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragIdx === i ? ' dragging' : ''}`}
+                data-flip={slot.id}
+                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragId === slot.id ? ' dragging' : ''}`}
                 draggable={!cropMode}
                 onDragStart={(e) => onDragStart(e, i)}
-                onDragOver={(e) => onDragOver(e, i)}
+                onDragOver={(e) => onDragOverSlot(e, i)}
                 onDragEnd={onDragEnd}
                 onDrop={(e) => onDrop(e, i)}
+                onTouchStart={(e) => onTouchStart(e, i)}
+                onTouchMove={onTouchMove}
+                onTouchEnd={onTouchEnd}
                 onClick={() => {
                   if (cropMode && pickId) togglePick(pickId);
                   else setShot(i);

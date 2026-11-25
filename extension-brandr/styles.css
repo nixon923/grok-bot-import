@@ -1753,6 +1753,23 @@ input.agent-import-tag-slot {
   cursor: pointer;
 }
 .bx-dock .bx-icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.bx-dock .bx-pin {
+  width: 24px; height: 24px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--bx-text-2); font-size: 14px;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0; line-height: 1;
+}
+.bx-dock .bx-pin:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+
+/* Full-height layout: not sticky footer, panel fills the viewport */
+.agent-import-dock.bx-dock.is-full-height {
+  top: 0; right: 0; height: 100vh;
+  border-radius: 0;
+}
+.agent-import-dock.bx-dock.is-full-height .bx-footer.bx-footer-inline {
+  flex: none; position: static; border-top: 0; background: transparent;
+  padding: 4px 8px 8px;
+}
 
 /* Scrolling body */
 .bx-dock .bx-body {

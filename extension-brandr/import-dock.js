@@ -1240,19 +1240,112 @@
     syncModeUi();
 
     const DOCK_WIDTH_KEY = 'brandrDockWidth';
-    const SIDEBAR_KEY = 'brandrDockSidebar';
+    const LAYOUT_KEY = 'brandrDockLayout'; // 'floating' | 'docked' | 'full-height'
+    let currentLayout = 'docked'; // default: right-side docked
+
+    function applyLayout(layout) {
+      currentLayout = layout;
+      dockRoot.classList.remove('is-floating', 'is-sidebar-edge', 'is-full-height');
+      dockRoot.style.left = '';
+      dockRoot.style.top = '';
+      dockRoot.style.height = '';
+
+      if (layout === 'floating') {
+        // Restore saved floating position, or default top-right
+        try {
+          chrome.storage.local.get([POS_KEY], (r) => {
+            if (r?.[POS_KEY]) applyPosition(r[POS_KEY]);
+            else applyPosition({ x: Math.max(8, window.innerWidth - 360), y: 60 });
+          });
+        } catch (_) {
+          applyPosition({ x: Math.max(8, window.innerWidth - 360), y: 60 });
+        }
+      } else if (layout === 'full-height') {
+        dockRoot.classList.add('is-full-height');
+        // In full-height mode, move Send button under Size section (not sticky footer)
+        moveFooterInline(true);
+      } else {
+        // 'docked' — default right side, no special classes
+      }
+
+      if (layout !== 'full-height') {
+        moveFooterInline(false);
+      }
+
+      updateLayoutBtn();
+      try { chrome.storage.local.set({ [LAYOUT_KEY]: layout }); } catch (_) {}
+    }
+
+    // Move the Send footer inline (under Size section) or back to sticky
+    function moveFooterInline(inline) {
+      if (inline) {
+        // Move footer into the body, right after sizeChartSection
+        const target = sizeChartSection.parentNode;
+        if (target && footer.parentNode !== target) {
+          target.insertBefore(footer, sizeChartSection.nextSibling);
+        }
+        footer.classList.add('bx-footer-inline');
+      } else {
+        // Move footer back as the last child of dockRoot
+        if (footer.parentNode !== dockRoot) {
+          dockRoot.appendChild(footer);
+        }
+        footer.classList.remove('bx-footer-inline');
+      }
+    }
+
+    const LAYOUTS = ['docked', 'floating', 'full-height'];
+    const LAYOUT_ICONS = {
+      docked: '⫢',       // right-docked
+      floating: '◱',      // floating window
+      'full-height': '⬒', // full height
+    };
+    const LAYOUT_TIPS = {
+      docked: 'Right dock (default)',
+      floating: 'Floating window',
+      'full-height': 'Full-height panel',
+    };
+
+    const layoutBtn = document.createElement('button');
+    layoutBtn.type = 'button';
+    layoutBtn.className = 'bx-pin';
+    function updateLayoutBtn() {
+      const nextIdx = (LAYOUTS.indexOf(currentLayout) + 1) % LAYOUTS.length;
+      const next = LAYOUTS[nextIdx];
+      layoutBtn.textContent = LAYOUT_ICONS[currentLayout] || '⫢';
+      layoutBtn.title = `${LAYOUT_TIPS[currentLayout]} → switch to ${next}`;
+    }
+    layoutBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const nextIdx = (LAYOUTS.indexOf(currentLayout) + 1) % LAYOUTS.length;
+      applyLayout(LAYOUTS[nextIdx]);
+    });
+    header.insertBefore(layoutBtn, header.firstChild?.nextSibling || null);
+
+    // Also add "Open in sidebar" button that opens Chrome's native side panel
+    const sidebarBtn = document.createElement('button');
+    sidebarBtn.type = 'button';
+    sidebarBtn.className = 'bx-pin';
+    sidebarBtn.title = 'Open in Chrome sidebar';
+    sidebarBtn.textContent = '▥';
+    sidebarBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }); } catch (_) {}
+    });
+    header.insertBefore(sidebarBtn, layoutBtn.nextSibling);
+
     try {
-      chrome.storage.local.get([DOCK_WIDTH_KEY, SIDEBAR_KEY], (r) => {
+      chrome.storage.local.get([DOCK_WIDTH_KEY, LAYOUT_KEY], (r) => {
         const w = Number(r?.[DOCK_WIDTH_KEY]);
         if (Number.isFinite(w) && w >= 260) dockRoot.style.width = `${Math.min(520, w)}px`;
-        if (r?.[SIDEBAR_KEY]) {
-          dockRoot.classList.add('is-sidebar-edge');
-          dockRoot.style.left = '0';
-          dockRoot.style.top = '0';
-          dockRoot.style.height = '100vh';
+        const saved = r?.[LAYOUT_KEY];
+        if (saved && LAYOUTS.includes(saved)) {
+          applyLayout(saved);
+        } else {
+          updateLayoutBtn();
         }
       });
-    } catch (_) {}
+    } catch (_) { updateLayoutBtn(); }
     const resizeHandle = document.createElement('div');
     resizeHandle.className = 'agent-import-dock-resize';
     resizeHandle.title = 'Drag to resize';
@@ -1274,27 +1367,6 @@
       resizing = null;
     });
     dockRoot.prepend(resizeHandle);
-    const pinBtn = document.createElement('button');
-    pinBtn.type = 'button';
-    pinBtn.className = 'bx-pin';
-    pinBtn.title = 'Pin to sidebar';
-    pinBtn.textContent = '▥';
-    pinBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const on = dockRoot.classList.toggle('is-sidebar-edge');
-      if (on) {
-        dockRoot.classList.remove('is-floating');
-        dockRoot.style.left = '0';
-        dockRoot.style.top = '0';
-        dockRoot.style.height = '100vh';
-      } else {
-        dockRoot.style.height = '';
-        dockRoot.style.left = '';
-        dockRoot.style.top = '';
-      }
-      try { chrome.storage.local.set({ [SIDEBAR_KEY]: on }); } catch (_) {}
-    });
-    header.insertBefore(pinBtn, header.firstChild?.nextSibling || null);
 
     document.body.appendChild(dockRoot);
     document.body.appendChild(restoreTab);
@@ -2019,12 +2091,14 @@
       wrap.classList.remove('is-loading', 'is-error', 'is-ready', 'is-hover-ready', 'is-known-imported', 'is-hover-reimport');
       wrap.classList.add('is-success');
       pill.classList.remove('is-review');
-      pill.disabled = true;
+      pill.disabled = false; // allow re-import
       pill.dataset.mode = 'imported';
       pill.replaceChildren();
       insertPillCheck();
       pill.appendChild(labelSpan);
-      labelSpan.textContent = 'IMPORTED';
+      const now = new Date();
+      const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      labelSpan.textContent = `Imported ✓ ${time}`;
       wrap.classList.add('is-imported-pop');
       setTimeout(() => wrap.classList.remove('is-imported-pop'), 600);
     }
@@ -2041,7 +2115,13 @@
       pill.replaceChildren();
       insertPillCheck();
       pill.appendChild(labelSpan);
-      labelSpan.textContent = storeLabel ? `Pushed: ${storeLabel}` : 'IMPORTED';
+      // Show "Pushed ✓" if pushed to Shopify, otherwise "Imported ✓"
+      const pushed = (dockState.pushedStores || []).length > 0;
+      if (pushed) {
+        labelSpan.textContent = storeLabel ? `Pushed ✓ ${storeLabel}` : 'Pushed ✓';
+      } else {
+        labelSpan.textContent = storeLabel ? `Imported ✓ ${storeLabel}` : 'Imported ✓';
+      }
     }
 
     function clearKnownImportedMode() {
