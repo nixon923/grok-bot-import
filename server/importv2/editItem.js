@@ -121,7 +121,7 @@ export function patchImportItem(db, jobId, fields = {}) {
   if (fields.compare_tier !== undefined) {
     const newTier = String(fields.compare_tier || 'none').toLowerCase();
     const oldTier = copy.compare_tier || null;
-    copy.compare_tier = newTier === 'none' ? null : newTier;
+    copy.compare_tier = newTier;
     const price = Number(copy.price || copy.sale_price);
     if (!newTier || newTier === 'none') {
       setCopy('compare_at', '');

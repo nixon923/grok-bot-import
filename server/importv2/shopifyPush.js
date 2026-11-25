@@ -22,7 +22,8 @@ import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
-import { stampColourPicks } from './colourMatch.js';
+import { stampColourPicks, variantImageAllowed } from './colourMatch.js';
+import { compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
 function gidSuffix(gid) {
@@ -397,10 +398,11 @@ function parseVariants(payload, stage1, lang = 'en') {
       const salePrice = Number(combo.sale_price) > 0 ? Number(combo.sale_price) : null;
       const weightG = Number(combo.weight) || Number(ps.weight) || 0;
       const stock = combo.inventory != null ? Number(combo.inventory) : (ps.stock != null ? Number(ps.stock) : null);
-      const imageUrl = combo.imageUrl
+      const candidate = combo.imageUrl
         || colorImageMap[normalizeCnVariant(rawColor)]
         || generatedUrlForOption(rawColor, generated, colourRenames)
         || '';
+      const imageUrl = variantImageAllowed(candidate, payload) ? candidate : '';
       return { color, size, sku_id: skuId || String(i + 1), price: null, salePrice, costCny, weightG, stock, imageUrl, rawColor };
     });
   }
@@ -580,12 +582,14 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ...(vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : {}),
           ...(weightG > 0 ? { measurement: { weight: { value: weightG, unit: 'GRAMS' } } } : {}),
         };
-        const compareAt = Number(copy.compare_at || copy.compareAt || 0);
+        const sale = Number(price || basePrice);
+        const tier = copy.compare_tier || copy.compareTier || 'deep';
+        const compareAt = tier === 'none' ? null : compareForTier(sale, tier);
         return {
           price: price || basePrice,
           sku,
           inventoryPolicy: 'DENY',
-          ...(compareAt > Number(price || basePrice) ? { compareAtPrice: compareAt.toFixed(2) } : {}),
+          ...(compareAt ? { compareAtPrice: Number(compareAt).toFixed(2) } : {}),
           ...(optionValues.length ? { optionValues } : {}),
           ...(file ? { file } : {}),
           inventoryItem,
@@ -594,6 +598,11 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     : [{
       price: basePrice,
       sku: `${offerId}-1`,
+      ...((() => {
+        const tier = copy.compare_tier || copy.compareTier || 'deep';
+        const compareAt = tier === 'none' ? null : compareForTier(Number(basePrice), tier);
+        return compareAt ? { compareAtPrice: Number(compareAt).toFixed(2) } : {};
+      })()),
       inventoryItem: { sku: `${offerId}-1`, tracked: false, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) },
     }];
 

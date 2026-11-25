@@ -104,7 +104,7 @@ describe('s7 part A', () => {
       assert.equal(payload.copy.compare_at, midCompare);
       patchImportItem(db, 'ij_tier', { compare_tier: 'none' });
       const row2 = JSON.parse(db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get('ij_tier').payload_json);
-      assert.equal(row2.copy.compare_tier, null);
+      assert.equal(row2.copy.compare_tier, 'none');
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     });
   });

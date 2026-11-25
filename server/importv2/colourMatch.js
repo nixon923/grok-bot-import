@@ -43,6 +43,18 @@ function galleryImages(payload = {}) {
   ];
 }
 
+export function galleryContainsImage(ref, payload = {}) {
+  return Boolean(ref && galleryHit(ref, payload));
+}
+
+/** A picked thumbnail is usable when the gallery is still empty, or the image is in it. */
+export function variantImageAllowed(ref, payload = {}) {
+  if (!ref) return false;
+  const listed = galleryImages(payload).filter((img) => img && (img.url || img.pipeline_url || img.file || img.filename));
+  if (!listed.length) return true;
+  return galleryContainsImage(ref, payload);
+}
+
 function galleryHit(ref, payload = {}) {
   const key = sourceKey(ref);
   return galleryImages(payload).find((img) =>
@@ -68,32 +80,31 @@ export function currentImageUrl(url, payload = {}, jobId = '') {
   return servableImageUrl(url, payload, jobId);
 }
 
-export function swatchUrlForColour(name, payload = {}, jobId = '') {
-  if (!name) return null;
+function explicitVariantImage(name, payload = {}) {
   const wanted = colourAliases(name, payload._colourRenames);
   const variantImages = payload.image_pipeline?.variantImages || {};
   for (const [key, url] of Object.entries(variantImages)) {
-    if (url && wanted.has(normColour(key))) {
-      const servable = servableImageUrl(url, payload, jobId);
-      if (servable) return servable;
-    }
+    if (url && wanted.has(normColour(key))) return url;
   }
   const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   for (const row of colorOpt?.values || []) {
     const label = row.name || row.value;
-    if (row.imageUrl && wanted.has(normColour(label))) {
-      const servable = servableImageUrl(row.imageUrl, payload, jobId);
-      if (servable) return servable;
-    }
+    if (row.imageUrl && wanted.has(normColour(label))) return row.imageUrl;
   }
-  const galleryHitByColour = galleryImages(payload).find((img) => img.colour && wanted.has(normColour(img.colour)));
-  if (galleryHitByColour) {
-    const servable = servableImageUrl(galleryHitByColour.pipeline_url || galleryHitByColour.url || galleryHitByColour.id, payload, jobId);
-    if (servable) return servable;
+  return '';
+}
+
+export function swatchUrlForColour(name, payload = {}, jobId = '') {
+  if (!name) return null;
+  const explicit = explicitVariantImage(name, payload);
+  if (explicit) {
+    if (!variantImageAllowed(explicit, payload)) return null;
+    return servableImageUrl(explicit, payload, jobId) || null;
   }
-  const generated = payload.generated_images || [];
-  const hit = generated.find((g) => g.colour && g.url && wanted.has(normColour(g.colour)));
-  return hit ? (servableImageUrl(hit.url, payload, jobId) || null) : null;
+  const wanted = colourAliases(name, payload._colourRenames);
+  const tagged = galleryImages(payload).find((img) => img.colour && wanted.has(normColour(img.colour)));
+  if (!tagged) return null;
+  return servableImageUrl(tagged.pipeline_url || tagged.url || tagged.id, payload, jobId) || null;
 }
 
 /** Colour → servable URL for the Review payload. */

@@ -45,7 +45,10 @@ describe('swatchUrlForColour', () => {
   it('falls back to image_pipeline.variantImages keys', () => {
     const payload = {
       _colourRenames: { Coffee: 'Brown' },
-      image_pipeline: { variantImages: { Coffee: '/m/brown' } },
+      image_pipeline: {
+        variantImages: { Coffee: '/m/brown' },
+        gallery: [{ id: 'b', url: '/m/brown' }],
+      },
     };
     assert.equal(swatchUrlForColour('Brown', payload), '/m/brown');
   });
@@ -78,6 +81,7 @@ describe('setColourVariantImage', () => {
     assert.equal(payload.image_pipeline.variantImages['Army Green'], '/m/green.jpg');
     assert.equal(payload.shopifyOptions[0].values[0].imageUrl, '/m/green.jpg');
     assert.equal(payload.variantCombinations[0].imageUrl, '/m/green.jpg');
+    payload.image_pipeline.gallery = [{ id: 'g', url: '/m/green.jpg' }];
     assert.equal(swatchUrlForColour('Green', payload), '/m/green.jpg');
   });
 });

@@ -78,9 +78,9 @@ test('compare-at tiers split a batch 40/20/20/20 and round up to a clean five', 
   const first = takeCompareTier(db, 'adler-house', 9);
   const second = takeCompareTier(db, 'adler-house', 2);
   assert.equal(first.tier, 'deep');
-  assert.equal(second.tier, 'none');
+  assert.equal(second.tier, 'deep');
   assert.equal(first.counts.deep, 1);
-  assert.equal(second.counts.none, 1);
+  assert.equal(second.counts.deep, 2);
   db.close();
 });
 

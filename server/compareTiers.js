@@ -41,17 +41,10 @@ export function slotsFor(batchSize = BATCH_SIZE) {
   return { deep, mid, light, none };
 }
 
-export function assignCompareTier(counts, perceived, batchSize = BATCH_SIZE) {
+export function assignCompareTier(counts, _perceived, batchSize = BATCH_SIZE) {
   const slots = slotsFor(batchSize);
-  const score = Math.max(1, Math.min(10, Math.round(Number(perceived) || 5)));
-  const prefer = score >= 8
-    ? ['deep', 'mid', 'light', 'none']
-    : score >= 6
-      ? ['mid', 'deep', 'light', 'none']
-      : score >= 4
-        ? ['light', 'none', 'mid', 'deep']
-        : ['none', 'light', 'mid', 'deep'];
-  return prefer.find((tier) => (counts[tier] || 0) < slots[tier]) || prefer[0];
+  const order = ['deep', 'mid', 'light', 'none'];
+  return order.find((tier) => (counts[tier] || 0) < slots[tier]) || 'none';
 }
 
 function blankCounts() {

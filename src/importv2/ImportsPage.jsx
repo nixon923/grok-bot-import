@@ -3,7 +3,7 @@
  * Store tabs, lane chips with counts, 50-card batch grid, full-width product panel.
  * Keyboard: J/K move, X toggle, Enter open, A approve, Esc close panel.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
@@ -1414,14 +1414,14 @@ function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayI
 }
 
 const TIERS = [
-  { key: 'deep', label: '50%' },
+  { key: 'deep', label: '49%' },
   { key: 'mid', label: '30%' },
   { key: 'light', label: '10%' },
   { key: 'none', label: 'None' },
 ];
 
 function CompareTierPill({ tier, onTier }) {
-  const active = tier || 'none';
+  const active = tier || 'deep';
   return (
     <div className="iv2-tier-pill" role="radiogroup" aria-label="Compare-at tier">
       {TIERS.map((t) => (
@@ -2186,6 +2186,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   const [busy, setBusy] = useState(false);
   const [dragIdx, setDragIdx] = useState(-1);
   const [dragOverIdx, setDragOverIdx] = useState(-1);
+  const gridRef = useRef(null);
+  const flipFrom = useRef(null);
   // Listen for double-click crop trigger from hero image
   useEffect(() => {
     function onOpenCrop(e) { setCropTarget(e.detail); }
@@ -2339,18 +2341,50 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   });
 
   // Drag handlers for smooth reorder
+  function captureFlip() {
+    const root = gridRef.current;
+    if (!root) return;
+    const first = new Map();
+    root.querySelectorAll('[data-flip]').forEach((node) => {
+      first.set(node.dataset.flip, node.getBoundingClientRect());
+    });
+    flipFrom.current = first;
+  }
+
+  useLayoutEffect(() => {
+    const first = flipFrom.current;
+    const root = gridRef.current;
+    if (!first || !root) return;
+    flipFrom.current = null;
+    root.querySelectorAll('[data-flip]').forEach((node) => {
+      const before = first.get(node.dataset.flip);
+      if (!before) return;
+      const after = node.getBoundingClientRect();
+      const dx = before.left - after.left;
+      const dy = before.top - after.top;
+      if (!dx && !dy) return;
+      node.animate(
+        [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }],
+        { duration: 180, easing: 'ease' },
+      );
+    });
+  });
+
   function onDragStart(e, idx) {
     setDragIdx(idx);
+    setDragOverIdx(idx);
     e.dataTransfer.effectAllowed = 'move';
-    if (e.target) e.target.style.opacity = '0.4';
+    e.dataTransfer.setData('text/plain', String(idx));
   }
   function onDragOver(e, idx) {
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    setDragOverIdx(idx);
+    if (idx !== dragOverIdx) {
+      captureFlip();
+      setDragOverIdx(idx);
+    }
   }
-  function onDragEnd(e) {
-    if (e.target) e.target.style.opacity = '';
+  function onDragEnd() {
     setDragIdx(-1);
     setDragOverIdx(-1);
   }
@@ -2361,12 +2395,39 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     setDragOverIdx(-1);
   }
 
+  function gallerySlots() {
+    const indexes = panelImages.map((_, i) => i);
+    if (dragIdx >= 0 && dragOverIdx >= 0 && dragIdx !== dragOverIdx && dragIdx < indexes.length) {
+      const [moving] = indexes.splice(dragIdx, 1);
+      indexes.splice(Math.min(dragOverIdx, indexes.length), 0, moving);
+    }
+    return indexes.map((i) => (i === dragIdx ? { kind: 'placeholder', key: `ph-${i}` } : { kind: 'tile', i, key: String(panelImages[i].id || panelImages[i].url || i) }));
+  }
+
+  async function cropAll() {
+    const imageIds = (gallery || []).map((img) => img.id).filter(Boolean);
+    if (!imageIds.length) return;
+    const shape = currentShape || '1:1';
+    setBusy(true);
+    try {
+      const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop_many', imageIds, shape } });
+      onCropped?.(croppedPairs(res, imageIds));
+      onRefresh?.();
+    } catch {}
+    setBusy(false);
+  }
+
   return (
     <div className="iv2-media-tools">
       {/* Gallery grid — thumbnails follow selected ratio */}
       {panelImages && panelImages.length > 0 ? (
-        <div className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
-          {panelImages.map((img, i) => {
+        <div ref={gridRef} className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
+          {gallerySlots().map((slot) => {
+            if (slot.kind === 'placeholder') {
+              return <div key={slot.key} className="iv2-gallery-placeholder" data-flip={slot.key} style={{ aspectRatio: tileAspect }} />;
+            }
+            const i = slot.i;
+            const img = panelImages[i];
             const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
             const originalUrl = galleryImg?.source_url || galleryImg?.url || img.source_url || img.url || '';
             const pickId = mediaKey(galleryImg || img);
@@ -2374,8 +2435,9 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
             const isPicked = pickId && picked.has(pickId);
             return (
               <div
-                key={img.id || img.url || i}
-                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragOverIdx === i ? ' drag-over' : ''}${dragIdx === i ? ' dragging' : ''}`}
+                key={slot.key}
+                data-flip={slot.key}
+                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragIdx === i ? ' dragging' : ''}`}
                 draggable={!cropMode}
                 onDragStart={(e) => onDragStart(e, i)}
                 onDragOver={(e) => onDragOver(e, i)}
@@ -2489,6 +2551,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         >
           Crop
         </button>
+        <button type="button" className="iv2-shape-pill" disabled={busy || !gallery.length} onClick={cropAll}>Crop all</button>
       </div> : null}
 
       {/* Supplier tray — collapsed by default */}
@@ -2498,7 +2561,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
             {showTray ? '▾' : '▸'} {supplierTray.length} more from supplier
           </button>
           {showTray ? (
-            <div className="iv2-tray-grid">
+            <div className="iv2-tray-grid" style={{ '--tile-aspect': tileAspect }}>
               {supplierTray.map((img) => {
                 const on = picked.has(img.id);
                 return (
