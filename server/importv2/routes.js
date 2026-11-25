@@ -200,7 +200,20 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ deleted });
   });
 
-  router.post('/v2/reprocess/:id', (req, res) => {
+  router.post('/v2/imports/:id/retry', (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    const pipelineError = /sharp is not defined|image_pipeline_failed/i.test(`${job.flags_json || ''} ${job.shopify_push_error || ''}`);
+    if (pipelineError || (!job.shopify_product_id && job.lane === 'failed')) {
+      req.params.id = job.id;
+      return reprocessJob(req, res);
+    }
+    return retryShopifyPush(req, res);
+  });
+
+  router.post('/v2/reprocess/:id', reprocessJob);
+
+  function reprocessJob(req, res) {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
     const isMock = process.env.IMPORT_V2_MOCK === '1';
@@ -220,7 +233,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         } catch { /* ignore */ }
       });
     });
-  });
+  }
 
   // ---- Review / Approve ----
 
@@ -276,7 +289,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ approved, pushing });
   });
 
-  router.post('/v2/retry/:id', (req, res) => {
+  function retryShopifyPush(req, res) {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
     if (job.lane !== 'failed' && job.lane !== 'doubt') return res.status(400).json({ error: 'Job must be in failed or doubt state' });
@@ -299,7 +312,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     });
 
     res.json({ retrying: true, id: job.id });
-  });
+  }
+
+  router.post('/v2/retry/:id', retryShopifyPush);
 
   // ---- Regen routes ----
 

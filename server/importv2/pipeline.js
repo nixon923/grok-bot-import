@@ -692,6 +692,7 @@ export async function processV2Job(db, jobId, options = {}) {
   }
   if (!imageResult && !useMock) {
     try {
+      const sharp = (await import('sharp')).default;
       const { dataDirectory } = await import('../media.js');
       const imgOutputDir = (await import('node:path')).join(dataDirectory(), 'pipeline-images', String(jobId));
       const department = stage1?.department || '';
@@ -978,6 +979,22 @@ async function probeSupplierDimensions(payload, sharpFn) {
     return null;
   }))).filter(Boolean);
   return dims;
+}
+
+const SHARP_FAILURE = /sharp is not defined/i;
+
+export function listSharpFailures(db) {
+  const rows = db.prepare('SELECT id, flags_json, shopify_push_error FROM intake_jobs').all();
+  return rows.filter((row) => SHARP_FAILURE.test(`${row.flags_json || ''} ${row.shopify_push_error || ''}`)).map((row) => row.id);
+}
+
+export function requeueSharpFailures(db) {
+  const ids = listSharpFailures(db);
+  const stamp = new Date().toISOString();
+  for (const id of ids) {
+    db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', shopify_push_error = '', updated_at = ? WHERE id = ?").run(stamp, id);
+  }
+  return ids;
 }
 
 /** Plugin imports stay uncropped until the person locks a ratio. Default ratio is 1:1. */

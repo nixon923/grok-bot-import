@@ -166,6 +166,18 @@ export function createApp(db) {
     verify: (req, _res, buf) => { req.rawBody = buf; },
   }));
 
+  app.get('/img', asyncRoute(async (req, res) => {
+    const { readSupplierImage } = await import('./importv2/imageProxy.js');
+    try {
+      const image = await readSupplierImage(String(req.query.u || ''));
+      res.set('Cache-Control', 'public, max-age=604800, immutable');
+      res.set('Content-Type', image.contentType);
+      res.send(image.bytes);
+    } catch (error) {
+      res.status(error.status || 502).json({ error: error.message || 'Image proxy failed.' });
+    }
+  }));
+
   app.get('/m/:token', (req, res) => {
     const file = readMediaFile(dataDirectory(), req.params.token);
     if (!file) return res.status(404).json({ error: 'Image not found.' });
@@ -1235,6 +1247,13 @@ export function createApp(db) {
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
+  import('./importv2/pipeline.js').then(({ processV2Job, requeueSharpFailures }) => {
+    for (const id of requeueSharpFailures(db)) {
+      processV2Job(db, id, { vertex: resolveVertex(db), geminiPool, kiePool }).catch((err) => {
+        console.error(`[boot] sharp-failure retry ${id}:`, err.message);
+      });
+    }
+  }).catch(() => {});
   // BRANDR Chrome plugin: plugin token (minted in Settings) or the bot key. No admin password.
   app.get('/plugin/v1/ping', intakeAuth, (req, res) => {
     res.json({ ok: true, actor: req.actor.kind });

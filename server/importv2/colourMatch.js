@@ -140,10 +140,59 @@ export function stampColourPicks(payload) {
     const colour = row.name || row.value;
     const key = sourceKey(row.imageUrl);
     if (!colour || !key) continue;
-    const hit = gallery.find((img) => [img.url, img.source_url, img.pipeline_url].some((item) => sourceKey(item) === key));
+    const hit = gallery.find((img) => img.id === row.imageUrl || img.id === key || [img.url, img.source_url, img.pipeline_url, img.legacy_id].some((item) => item && (item === row.imageUrl || sourceKey(item) === key)));
     if (hit && !hit.colour) hit.colour = colour;
   }
   return payload;
+}
+
+function imagePools(payload = {}) {
+  const loose = [];
+  for (const img of payload.images || []) {
+    const url = typeof img === 'string' ? img : img?.url;
+    if (url) loose.push({ url, source_url: url });
+  }
+  return [...galleryImages(payload), ...loose];
+}
+
+function imageMatchesRef(img, ref) {
+  if (!img || !ref) return false;
+  const key = sourceKey(ref);
+  if (img.id && (img.id === ref || img.id === key || img.legacy_id === ref)) return true;
+  return [img.url, img.source_url, img.pipeline_url, img.filename].some((item) => item && (item === ref || sourceKey(item) === key));
+}
+
+/** Resolve a variant thumbnail, including older ids that share a supplier source URL. */
+export function resolveVariantMedia(payload, colour) {
+  const ref = explicitVariantImage(colour, payload);
+  if (!ref) return null;
+  const hit = imagePools(payload).find((img) => imageMatchesRef(img, ref));
+  if (!hit && !/^https?:\/\//i.test(ref)) return null;
+  const file = hit?.file || '';
+  const pipelineUrl = hit?.pipeline_url || '';
+  const fetchUrl = hit?.source_url || hit?.url || (/^https?:\/\//i.test(ref) ? ref : '');
+  if (!file && !pipelineUrl && !fetchUrl) return null;
+  return {
+    colour,
+    sourceKey: sourceKey(hit?.source_url || hit?.url || fetchUrl || ref),
+    filePath: file,
+    pipelineUrl,
+    fetchUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : '',
+  };
+}
+
+export function planVariantMedia(payload, uploaded = []) {
+  const colorOpt = (payload?.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colours = (colorOpt?.values || []).map((row) => row.name || row.value).filter(Boolean);
+  return colours.map((colour) => {
+    const resolved = resolveVariantMedia(payload, colour);
+    if (!resolved) return { colour, skip: true, warning: `No image for ${colour}` };
+    const existing = uploaded.find((row) =>
+      (row.sourceKey && row.sourceKey === resolved.sourceKey)
+      || (row.colour && normColour(row.colour) === normColour(colour)));
+    if (existing?.mediaId) return { colour, upload: false, mediaId: existing.mediaId, sourceKey: resolved.sourceKey };
+    return { colour, upload: true, ...resolved };
+  });
 }
 
 export function deriveSupplierTray(tray = [], gallery = []) {

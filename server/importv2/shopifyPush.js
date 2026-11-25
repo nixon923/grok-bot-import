@@ -22,7 +22,7 @@ import { addProductToCollections } from './shopifyCollections.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
-import { stampColourPicks, variantImageAllowed } from './colourMatch.js';
+import { stampColourPicks, variantImageAllowed, planVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
 import { compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
@@ -260,6 +260,7 @@ export function buildReviewMediaQueue(payload, jobId = '') {
       alt: img.alt || img.colour || '',
       colour: img.colour || '',
       filename: img.filename || `${token || img.id || 'image'}.jpg`,
+      sourceKey: imageSourceKey(source || url || img.id),
     });
   }
   return queue;
@@ -916,12 +917,54 @@ async function uploadReviewMediaSequential(db, store, productId, queue, dataDir,
         token: item.trackId,
         mediaId: mediaIds[0] || null,
         colour: item.colour || '',
+        sourceKey: item.sourceKey || '',
       });
     } catch (imgErr) {
       console.warn(`[shopifyPush] media upload skipped ${item.trackId}: ${imgErr.message}`);
     }
   }
   return uploadedMedia;
+}
+
+async function uploadMissingVariantMedia(db, store, productId, payload, uploadedMedia, dataDir, fetchImpl) {
+  const warnings = [];
+  for (const plan of planVariantMedia(payload, uploadedMedia)) {
+    if (plan.skip) {
+      warnings.push(plan.warning);
+      continue;
+    }
+    if (!plan.upload) continue;
+    try {
+      const bytes = await readImageBytesForPush({
+        filePath: plan.filePath || pipelineFileFromUrl(plan.pipelineUrl),
+        fetchUrl: plan.fetchUrl,
+      }, dataDir, fetchImpl);
+      if (!bytes?.length) {
+        warnings.push(`No image for ${plan.colour}`);
+        continue;
+      }
+      const staged = await uploadStagedJpeg(db, store, { bytes, filename: `${plan.colour || 'variant'}.jpg` }, fetchImpl);
+      const ids = await attachMedia(db, store, productId, [{
+        originalSource: staged.resourceUrl,
+        mediaContentType: 'IMAGE',
+        alt: plan.colour || '',
+      }], fetchImpl);
+      if (!ids[0]) {
+        warnings.push(`No image for ${plan.colour}`);
+        continue;
+      }
+      uploadedMedia.push({ mediaId: ids[0], colour: plan.colour, sourceKey: plan.sourceKey || '' });
+    } catch (err) {
+      warnings.push(`No image for ${plan.colour}: ${safeErr(err.message)}`);
+    }
+  }
+  return warnings;
+}
+
+async function readVariantNodes(db, store, productId, fetchImpl) {
+  const query = `query($id: ID!) { product(id: $id) { variants(first: 100) { nodes { id selectedOptions { name value } } } } }`;
+  const { data } = await gqlV2(db, store, query, { id: productId }, fetchImpl);
+  return data?.product?.variants?.nodes || [];
 }
 
 /**
@@ -1130,8 +1173,27 @@ async function fixAndVerify(db, storeRow, {
       input: { id: productId, ...baseInput },
     }, fetchImpl);
   } catch (fixErr) {
-    // Non-fatal — verify will reveal what remains broken
     console.warn(`[shopifyPush] fixAndVerify productSet failed for ${productId}: ${safeErr(fixErr.message)}`);
+  }
+
+  let linkedMedia = uploadedMedia || [];
+  try {
+    if (!linkedMedia.length) {
+      const queue = buildReviewMediaQueue(payload, jobId);
+      linkedMedia = queue.length
+        ? await uploadReviewMediaSequential(db, storeRow, productId, queue, dataDir, fetchImpl)
+        : [];
+    }
+    const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, linkedMedia, dataDir, fetchImpl);
+    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
+    const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+    await linkVariantColourMedia(
+      db, storeRow, productId, nodes, colorLabel,
+      buildColourToMediaMap(linkedMedia, payload._colourRenames || {}),
+      fetchImpl,
+    );
+  } catch (linkErr) {
+    recordPushWarning(db, jobId, `Variant images were not linked: ${safeErr(linkErr.message)}`);
   }
 
   const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
@@ -1368,6 +1430,8 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     // No Review media: supplier gallery + colour images were sent in productSet.files.
 
     const colourRenames = payload._colourRenames || {};
+    const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, uploadedMedia, dataDir, fetchImpl);
+    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
     const colourToMediaId = buildColourToMediaMap(uploadedMedia, colourRenames);
     const variantNodes = created.variants?.nodes || [];
     if (colourToMediaId && Object.keys(colourToMediaId).length && variantNodes.length) {

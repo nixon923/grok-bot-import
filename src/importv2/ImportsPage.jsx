@@ -4,6 +4,7 @@
  * Keyboard: J/K move, X toggle, Enter open, A approve, Esc close panel.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
@@ -18,6 +19,7 @@ import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, se
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
+import { cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -317,7 +319,7 @@ export function ImportsPage() {
       payload.mainImage ||
       (Array.isArray(payload.mainImages) ? payload.mainImages[0] : '') ||
       '';
-    return { title, price, compareAt, image: supplierThumb, panelImages, copy, payload };
+    return { title, price, compareAt, image: displayImageUrl(supplierThumb), panelImages, copy, payload };
   }
 
   async function deleteJobs(ids) {
@@ -504,7 +506,7 @@ export function ImportsPage() {
                   </div>
                   {/* In progress: warning reason + retry */}
                   {tab === 'progress' && warn ? (
-                    <p className="iv2-card-warn-line">{warn}{(job.lane === 'failed' || job.stage === 'failed') ? (
+                    <p className="iv2-card-warn-line">{warn}{(job.lane === 'failed' || job.stage === 'failed' || /sharp is not defined/i.test(warn)) ? (
                       <button
                         type="button"
                         className="iv2-retry-btn"
@@ -848,7 +850,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
                 const galleryImg = (payload.image_pipeline?.gallery || []).find(
                   (g) => (g.id && g.id === current.id) || pipelineImgUrl(g, job.id) === current.url,
                 );
-                const src = galleryImg?.source_url || galleryImg?.url || current.source_url || current.url;
+                const src = cropImageSrc(galleryImg || current, job.id) || displayImageUrl(galleryImg?.source_url || current.source_url || current.url);
                 const generated = current.type === 'generated' || /\/m\/[a-f0-9]{20,}/i.test(String(src || ''));
                 if ((job.source === 'plugin' || generated) && src) {
                   window.dispatchEvent(new CustomEvent('iv2-open-crop', {
@@ -1387,12 +1389,12 @@ function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayI
         <div className="iv2-sc-picks">
           {allCandidates.map((c, i) => (
             <button key={c.url || i} type="button" className="iv2-sc-thumb" onClick={() => handleSelect(c.url)} disabled={busy}>
-              <img src={c.url} alt="" loading="lazy" />
+              <img src={displayImageUrl(c.url)} alt="" loading="lazy" />
             </button>
           ))}
           {tray.map((t, i) => (
             <button key={t.url || i} type="button" className="iv2-sc-thumb" onClick={() => handleSelect(t.url)} disabled={busy}>
-              <img src={t.url} alt="" loading="lazy" />
+              <img src={displayImageUrl(t.url)} alt="" loading="lazy" />
             </button>
           ))}
         </div>
@@ -1915,7 +1917,7 @@ function VariantChips({ job, payload, onRefresh }) {
                     setPickingSku('');
                   }}
                 >
-                  <img src={img.url} alt="" loading="lazy" />
+                  <img src={displayImageUrl(img.url)} alt="" loading="lazy" />
                 </button>
               ))}
             </div>
@@ -1938,7 +1940,7 @@ function VariantChips({ job, payload, onRefresh }) {
                         aria-label={`Set thumbnail for ${name}`}
                         onClick={() => setPickingColour(pickingColour === name ? null : name)}
                       >
-                        {thumb ? <img src={thumb} alt="" /> : <span className="iv2-swatch-empty" />}
+                        {thumb ? <img src={displayImageUrl(thumb)} alt="" /> : <span className="iv2-swatch-empty" />}
                       </button>
                       <span className="iv2-variant-chip-name">{name}</span>
                       {pickingColour === name && gallery.length ? (
@@ -1950,7 +1952,7 @@ function VariantChips({ job, payload, onRefresh }) {
                               className={`iv2-swatch-pop-btn ${thumb === img.url ? 'on' : ''}`}
                               onClick={() => pickColourThumb(name, img)}
                             >
-                              <img src={img.url} alt="" loading="lazy" />
+                              <img src={displayImageUrl(img.url)} alt="" loading="lazy" />
                             </button>
                           ))}
                         </div>
@@ -2028,8 +2030,8 @@ function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
     if (!rect || !b) return;
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = { mode: 'move', startX: e.clientX, startY: e.clientY, startBox: { ...b }, iw: rect.width, ih: rect.height };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* move and up still arrive on touch */ }
   }
 
   function onPointerDownSE(e) {
@@ -2038,8 +2040,8 @@ function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
     if (!rect || !b) return;
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
     dragRef.current = { mode: 'se', startX: e.clientX, startY: e.clientY, startBox: { ...b }, iw: rect.width, ih: rect.height };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* move and up still arrive on touch */ }
   }
 
   function onPointerMove(e) {
@@ -2127,7 +2129,7 @@ function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
     imgLoadedRef.current = true;
   }
 
-  return (
+  return createPortal(
     <div className="iv2-crop-modal" role="dialog" aria-modal="true" aria-label="Adjust crop" onClick={(e) => { if (e.target === e.currentTarget) onCancel(); }}>
       <div className="iv2-crop-inner">
         <div className="iv2-crop-toolbar">
@@ -2147,7 +2149,7 @@ function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
         </div>
         <div className="iv2-crop-canvas" ref={stageRef}>
           <div className="iv2-crop-stage">
-            <img ref={imgRef} src={src} alt="" draggable={false} onLoad={initBox} />
+            <img ref={imgRef} src={displayImageUrl(src)} alt="" draggable={false} onLoad={initBox} />
             {box ? (
               <div
                 ref={boxRef}
@@ -2156,19 +2158,22 @@ function CropOverlay({ src, aspectRatio, existingBox, onSave, onCancel }) {
                 onPointerDown={onPointerDownMove}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
+                onPointerCancel={onPointerUp}
               >
                 <div
                   className="iv2-crop-handle iv2-crop-handle-se"
                   onPointerDown={onPointerDownSE}
                   onPointerMove={onPointerMove}
                   onPointerUp={onPointerUp}
+                  onPointerCancel={onPointerUp}
                 />
               </div>
             ) : null}
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -2448,7 +2453,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                   else setShot(i);
                 }}
               >
-                <img src={img.url || ''} alt="" loading="lazy" draggable={false} />
+                <img src={displayImageUrl(img.url || '')} alt="" loading="lazy" draggable={false} />
                 {isPicked ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                 {!cropMode ? (
                   <button
@@ -2473,7 +2478,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                       const target = { ...(galleryImg || img), id: pickId };
                       setCropTarget(cropTarget?.img?.id === pickId ? null : {
                         img: target,
-                        src: originalUrl,
+                        src: cropImageSrc(galleryImg || img, jobId) || displayImageUrl(originalUrl),
                         cropBox: galleryImg?.crop_box || img.crop_box || null,
                       });
                     }}
@@ -2573,14 +2578,14 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                       else if (img.id) addFromTray(img.id);
                     }}
                   >
-                    <img src={pipelineImgUrl(img, jobId) || img.url} alt="" loading="lazy" />
+                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" />
                     {on ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                     {!cropMode ? (
                       <button
                         type="button"
                         className="iv2-tray-crop"
                         disabled={busy}
-                        onClick={(e) => { e.stopPropagation(); setCropTarget({ img, src: img.source_url || img.url, cropBox: img.crop_box || null }); }}
+                        onClick={(e) => { e.stopPropagation(); setCropTarget({ img, src: cropImageSrc(img, jobId) || displayImageUrl(img.source_url || img.url), cropBox: img.crop_box || null }); }}
                         title="Crop"
                         aria-label="Crop"
                       ><CropIcon /></button>
@@ -2604,7 +2609,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
               {dropped.map((img) => (
                 <div key={img.id} className="iv2-dropped-thumb">
                   {pipelineImgUrl(img, jobId) || img.url ? (
-                    <img src={pipelineImgUrl(img, jobId) || img.url} alt="" loading="lazy" />
+                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" />
                   ) : <div className="iv2-pipeline-ph" />}
                   <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)}>Keep</button>
                 </div>
