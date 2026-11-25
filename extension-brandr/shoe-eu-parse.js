@@ -82,8 +82,12 @@
     return parsed >= 2;
   }
 
-  function shouldUseShoeEuUi(tags, sizeValues) {
-    return tagsIndicateShoes(tags) || looksLikeShoeSupplierSizes(sizeValues);
+  function shouldUseShoeEuUi(tags, _sizeValues) {
+    // Only show EU shoe picker when product is tagged MEN>SHOES or WOMEN>SHOES.
+    // Size-value heuristics alone are not reliable — weight-range labels on
+    // clothing (e.g. "35-50kg") can look like EU shoe numbers.
+    const up = (tags || []).map((t) => String(t || '').toUpperCase());
+    return up.includes('SHOES') && (up.includes('MEN') || up.includes('WOMEN'));
   }
 
   global.ShoeEuParse = {

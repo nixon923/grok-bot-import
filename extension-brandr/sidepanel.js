@@ -1,15 +1,12 @@
 /**
- * Side-panel bridge: talks to the content script on the active tab via
- * chrome.runtime messages. The content script owns the dock state; the side
- * panel mirrors its UI and forwards user actions back.
+ * Side-panel page: creates a full ImportDock instance and feeds it
+ * product data pushed by the content script on the active tab.
  */
 (function () {
   'use strict';
 
-  const root = document.getElementById('sp-root');
-  const dot = document.getElementById('sp-dot');
-  const status = document.getElementById('sp-status');
-
+  const spRoot = document.getElementById('sp-root');
+  let importDock = null;
   let activeTabId = null;
 
   async function getActiveTab() {
@@ -17,33 +14,60 @@
     return tab;
   }
 
-  async function init() {
-    const tab = await getActiveTab();
-    if (!tab?.id) {
-      status.textContent = 'No active tab.';
-      return;
-    }
-    activeTabId = tab.id;
+  function createDock() {
+    if (importDock) return;
+    if (typeof globalThis.ImportDock?.createImportDock !== 'function') return;
+    spRoot.remove(); // remove loading placeholder
+    importDock = globalThis.ImportDock.createImportDock({
+      onImport: async () => {
+        // Relay import click to the content script on the active tab
+        try {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (tab?.id) {
+            await chrome.tabs.sendMessage(tab.id, { type: 'SIDEPANEL_IMPORT' });
+          }
+        } catch (_) {}
+      },
+    });
+  }
 
-    // Ask content script for state
-    try {
-      const res = await chrome.tabs.sendMessage(activeTabId, { type: 'SIDEPANEL_INIT' });
-      if (res?.ok) {
-        dot.classList.add('ok');
-        status.textContent = 'Connected — use the import dock on the page.';
-      } else {
-        status.textContent = 'Open a supported product page (1688, AliExpress, Temu).';
-      }
-    } catch {
-      status.textContent = 'Open a supported product page, then reopen the sidebar.';
+  function applyProductState(msg) {
+    if (!msg) return;
+    createDock();
+    if (!importDock) return;
+    if (msg.productData) {
+      importDock.notifyProductReady?.(msg.productData);
+    }
+    if (msg.context) {
+      importDock.updateContext?.(msg.context);
     }
   }
 
-  // Listen for content-script pushes (product data, dock UI state, etc.)
+  async function init() {
+    const tab = await getActiveTab();
+    if (!tab?.id) return;
+    activeTabId = tab.id;
+
+    // Request current state from content script
+    try {
+      const res = await chrome.tabs.sendMessage(activeTabId, { type: 'SIDEPANEL_GET_STATE' });
+      if (res?.productData) {
+        applyProductState(res);
+      } else {
+        // No product data yet — create dock anyway so panel isn't empty
+        createDock();
+      }
+    } catch (_) {
+      createDock();
+    }
+  }
+
+  // Listen for state pushes from content script (via background relay)
   chrome.runtime.onMessage.addListener((msg) => {
-    if (msg.type === 'SIDEPANEL_STATE' && msg.tabId === activeTabId) {
-      dot.classList.add('ok');
-      status.textContent = msg.status || 'Connected';
+    if (msg.type === 'SIDEPANEL_STATE') {
+      if (msg.tabId == null || msg.tabId === activeTabId) {
+        applyProductState(msg);
+      }
     }
   });
 

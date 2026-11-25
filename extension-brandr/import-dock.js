@@ -149,6 +149,13 @@
   function inferTagsFromProduct(productData, existingTags) {
     if (existingTags?.length) return existingTags;
     const title = productData?.productName || productData?.title || '';
+    const keywords = (productData?.keywords || []).join(' ');
+    const sizeOptions = productData?.shopifyOptions || [];
+    const predict = global.ImportDockTags?.predictTagsFromProduct;
+    if (predict) {
+      const predicted = predict(title, keywords, sizeOptions);
+      if (predicted?.length) return predicted;
+    }
     const desc = productData?.description || '';
     const classify = global.ExtensionClassify?.classifyProduct;
     if (!classify || !title) return existingTags || [];
@@ -913,7 +920,7 @@
 
     restoreTab.addEventListener('click', (e) => {
       e.stopPropagation();
-      setMinimized(false);
+      applyLayout('sticky-sidebar');
     });
 
     const keywordsSection = document.createElement('div');
@@ -1240,36 +1247,29 @@
     syncModeUi();
 
     const DOCK_WIDTH_KEY = 'brandrDockWidth';
-    const LAYOUT_KEY = 'brandrDockLayout'; // 'floating' | 'docked' | 'full-height'
-    let currentLayout = 'docked'; // default: right-side docked
+    const LAYOUT_KEY = 'brandrDockLayout'; // 'sticky-sidebar' | 'minimized' | 'side-panel'
+    let currentLayout = 'sticky-sidebar'; // default
 
     function applyLayout(layout) {
       currentLayout = layout;
-      dockRoot.classList.remove('is-floating', 'is-sidebar-edge', 'is-full-height');
+      dockRoot.classList.remove('is-floating', 'is-sidebar-edge', 'is-full-height', 'is-layout-hidden');
       dockRoot.style.left = '';
       dockRoot.style.top = '';
       dockRoot.style.height = '';
 
-      if (layout === 'floating') {
-        // Restore saved floating position, or default top-right
-        try {
-          chrome.storage.local.get([POS_KEY], (r) => {
-            if (r?.[POS_KEY]) applyPosition(r[POS_KEY]);
-            else applyPosition({ x: Math.max(8, window.innerWidth - 360), y: 60 });
-          });
-        } catch (_) {
-          applyPosition({ x: Math.max(8, window.innerWidth - 360), y: 60 });
-        }
-      } else if (layout === 'full-height') {
-        dockRoot.classList.add('is-full-height');
-        // In full-height mode, move Send button under Size section (not sticky footer)
+      if (layout === 'minimized') {
+        dockRoot.classList.add('is-layout-hidden');
+        setMinimized(true);
         moveFooterInline(true);
+      } else if (layout === 'side-panel') {
+        dockRoot.classList.add('is-layout-hidden');
+        setMinimized(false);
+        moveFooterInline(true);
+        try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }); } catch (_) {}
       } else {
-        // 'docked' — default right side, no special classes
-      }
-
-      if (layout !== 'full-height') {
-        moveFooterInline(false);
+        // 'sticky-sidebar' — default right side, footer inline
+        setMinimized(false);
+        moveFooterInline(true);
       }
 
       updateLayoutBtn();
@@ -1294,16 +1294,16 @@
       }
     }
 
-    const LAYOUTS = ['docked', 'floating', 'full-height'];
+    const LAYOUTS = ['sticky-sidebar', 'minimized', 'side-panel'];
     const LAYOUT_ICONS = {
-      docked: '⫢',       // right-docked
-      floating: '◱',      // floating window
-      'full-height': '⬒', // full height
+      'sticky-sidebar': '⫢',  // right-docked
+      'minimized': '▭',        // minimized pill
+      'side-panel': '▥',       // Chrome sidebar
     };
     const LAYOUT_TIPS = {
-      docked: 'Right dock (default)',
-      floating: 'Floating window',
-      'full-height': 'Full-height panel',
+      'sticky-sidebar': 'Sticky sidebar (default)',
+      'minimized': 'Minimized',
+      'side-panel': 'Open in Chrome sidebar',
     };
 
     const layoutBtn = document.createElement('button');
@@ -1322,17 +1322,6 @@
     });
     header.insertBefore(layoutBtn, header.firstChild?.nextSibling || null);
 
-    // Also add "Open in sidebar" button that opens Chrome's native side panel
-    const sidebarBtn = document.createElement('button');
-    sidebarBtn.type = 'button';
-    sidebarBtn.className = 'bx-pin';
-    sidebarBtn.title = 'Open in Chrome sidebar';
-    sidebarBtn.textContent = '▥';
-    sidebarBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }); } catch (_) {}
-    });
-    header.insertBefore(sidebarBtn, layoutBtn.nextSibling);
 
     try {
       chrome.storage.local.get([DOCK_WIDTH_KEY, LAYOUT_KEY], (r) => {

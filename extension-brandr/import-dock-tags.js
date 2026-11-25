@@ -540,6 +540,84 @@
     };
   }
 
+  /**
+   * Predict [GENDER, CATEGORY] tags from product title, extra keywords,
+   * and variant size options.
+   *
+   * Signals used (in priority order):
+   *   1. Size format: EU numbers 33–50 → SHOES; weight-based labels or
+   *      letter sizes (S/M/L/XL…) → CLOTHING.
+   *   2. Title / keyword scan for shoe/clothing/bag/accessories terms.
+   *   3. Gender: Chinese 男/女, then English men/women keywords.
+   *
+   * Returns e.g. ['MEN', 'CLOTHING'] or ['WOMEN', 'SHOES'], or
+   * fewer tags when signals are ambiguous.
+   *
+   * A manual pick by the user always wins (checked via tagsInitialized).
+   *
+   * @param {string} title
+   * @param {string} keywords  — extra keywords (space- or comma-separated)
+   * @param {Array<{name:string,values:Array<{value?:string,original?:string}>}>} sizeOptions
+   * @returns {string[]}
+   */
+  function predictTagsFromProduct(title, keywords, sizeOptions) {
+    const combined = String(title || '') + ' ' + String(keywords || '');
+    const lower = combined.toLowerCase();
+
+    // ── Category from size format (most reliable signal) ──────────────────
+    let dept = '';
+    for (const opt of (sizeOptions || [])) {
+      if (typeof opt.name !== 'string') continue;
+      if (!/size|尺码|尺寸/i.test(opt.name)) continue;
+      const vals = (opt.values || []).map((v) =>
+        String(v.value || v.original || '').trim()
+      );
+      // EU shoe sizes: ≥2 values that are bare integers 33–50
+      const shoeNums = vals.filter((v) => {
+        const n = Number(v);
+        return Number.isInteger(n) && n >= 33 && n <= 50 && String(n) === v;
+      });
+      if (shoeNums.length >= 2) { dept = 'SHOES'; break; }
+      // Weight-based: any value with kg/jin/斤 or "recommended weight"
+      const hasWeight = vals.some(
+        (v) => /\d[\s.,]*[-–]\s*\d[\s.,]*(kg|jin|斤|千克)/i.test(v) ||
+               /recommended\s+weight/i.test(v)
+      );
+      if (hasWeight) { dept = 'CLOTHING'; break; }
+      // Letter sizes (S/M/L/XL…): ≥2 values → clothing
+      const letterSizes = vals.filter((v) =>
+        /^(xs|s|m|l|xl|xxl|xxxl|[2-6]xl|one\s*size|free\s*size)$/i.test(v)
+      );
+      if (letterSizes.length >= 2) { dept = 'CLOTHING'; break; }
+    }
+
+    // ── Category from title/keywords if size format gave no signal ─────────
+    if (!dept) {
+      if (/\b(shoe|shoes|heel|heels|sandal|sandals|sneaker|sneakers|boot|boots|loafer|loafers|flat|flats|pump|pumps|mule|mules|stiletto)\b/.test(lower)) {
+        dept = 'SHOES';
+      } else if (/\b(jacket|coat|dress|dresses|pants|trousers|jeans|shorts|shirt|shirts|top|tops|blouse|blouses|hoodie|sweater|cardigan|skirt|tee|blazer|polo|vest)\b/.test(lower)) {
+        dept = 'CLOTHING';
+      } else if (/\b(bag|bags|handbag|handbags|tote|purse|backpack|clutch|satchel|crossbody)\b/.test(lower)) {
+        dept = 'BAGS';
+      } else if (/\b(accessories|accessory|sunglasses|hat|hats|belt|belts|scarf|scarves|watch|watches)\b/.test(lower)) {
+        dept = 'ACCESSORIES';
+      }
+    }
+
+    // ── Gender ─────────────────────────────────────────────────────────────
+    let gender = '';
+    // Chinese gender chars take priority
+    if (/男/.test(combined)) gender = 'MEN';
+    else if (/女/.test(combined)) gender = 'WOMEN';
+    else if (/\b(men|man|mens|boy|boys|male)\b/.test(lower)) gender = 'MEN';
+    else if (/\b(women|woman|womens|girl|girls|female|ladies|lady)\b/.test(lower)) gender = 'WOMEN';
+
+    const tags = [];
+    if (gender) tags.push(gender);
+    if (dept) tags.push(dept);
+    return tags;
+  }
+
   global.ImportDockTags = {
     loadTaxonomy,
     createTagSlotEditor: createPillTagEditor,
@@ -549,6 +627,7 @@
     FIXED_CATEGORIES,
     listingTagsToLabels,
     labelsToListingTags,
-    classifierTagsToLabels
+    classifierTagsToLabels,
+    predictTagsFromProduct
   };
 })(typeof window !== 'undefined' ? window : global);

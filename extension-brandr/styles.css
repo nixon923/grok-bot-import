@@ -1703,7 +1703,7 @@ input.agent-import-tag-slot {
 .agent-import-dock.bx-dock *::before,
 .agent-import-dock.bx-dock *::after { box-sizing: border-box; }
 .agent-import-dock.bx-dock.is-floating { right: auto; }
-.agent-import-dock.bx-dock.is-minimized { transform: none; pointer-events: auto; }
+.agent-import-dock.bx-dock.is-layout-hidden { transform: translateX(calc(100% + 28px)); pointer-events: none; }
 .agent-import-dock.bx-dock [hidden] { display: none !important; }
 
 /* Header */
@@ -1761,12 +1761,8 @@ input.agent-import-tag-slot {
 }
 .bx-dock .bx-pin:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
 
-/* Full-height layout: not sticky footer, panel fills the viewport */
-.agent-import-dock.bx-dock.is-full-height {
-  top: 0; right: 0; height: 100vh;
-  border-radius: 0;
-}
-.agent-import-dock.bx-dock.is-full-height .bx-footer.bx-footer-inline {
+/* Inline footer (sticky-sidebar, minimized, side-panel all use inline footer) */
+.bx-dock .bx-footer.bx-footer-inline {
   flex: none; position: static; border-top: 0; background: transparent;
   padding: 4px 8px 8px;
 }

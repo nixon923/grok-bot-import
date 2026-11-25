@@ -115,6 +115,38 @@
   }
 
   /**
+   * Clean a raw variant SIZE name:
+   * - Strip "recommended weight <range>kg" and similar suffixes.
+   * - Strip standalone weight annotations like "35-50kg", "62.5-70jin".
+   * - Strip Chinese characters.
+   * - Strip parenthetical remarks.
+   * - Uppercase the result.
+   *
+   * Examples:
+   *   "M recommended weight 35-50kg"      → "M"
+   *   "Xl recommended weight 62.5-70kg"   → "XL"
+   *   "2xl recommended weight 70-77.5kg"  → "2XL"
+   */
+  function cleanSizeName(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return s;
+    // Strip fullwidth parenthetical blocks e.g. （建议体重60-70kg）
+    s = s.replace(/\s*（[^）]*）/g, '');
+    // Strip "recommended weight <numbers>kg/jin/…"
+    s = s.replace(/\s*recommended\s+weight\s+[\d.,\s\-–—~/～kgjin斤千克]+/gi, '');
+    // Strip weight ranges with units: " 35-50kg", "60-70kg"
+    s = s.replace(/\s*[\d.,]+\s*[-–—~/～至]\s*[\d.,]+\s*(kg|jin|斤|千克|g)\b/gi, '');
+    // Strip lone weight values: " 50kg"
+    s = s.replace(/\s*[\d.,]+\s*(kg|jin|斤|千克)\b/gi, '');
+    // Strip Chinese characters (CJK ranges)
+    s = s.replace(/[\u2e80-\u2eff\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/g, '');
+    // Strip ASCII parenthetical remarks
+    s = s.replace(/\s*\([^)]*\)/g, '');
+    s = s.trim().replace(/\s+/g, ' ').toUpperCase();
+    return s || String(raw || '').trim().toUpperCase();
+  }
+
+  /**
    * Clean a raw variant color name the way the app displays it:
    * strip model/style codes ("F503", "8817#", "K88-2"), collapse
    * whitespace, map to canonical colors via VariantNormalize1688 when
@@ -1254,7 +1286,7 @@
                 const original = String(v.value).trim();
                 return {
                   id: String(v.id),
-                  value: isColor ? cleanVariantName(original) : original,
+                  value: isColor ? cleanVariantName(original) : cleanSizeName(original),
                   original,
                   imageUrl: v.imageUrl || null,
                   originalImageUrl: v.imageUrl || null,
