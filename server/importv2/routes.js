@@ -5,6 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
+import { withReviewSwatches } from './colourMatch.js';
 import { patchImportItem } from './editItem.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { cloneFeedToStore } from './feedClone.js';
@@ -169,7 +170,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       limit: limit ? Number(limit) : 50,
       offset: offset ? Number(offset) : 0,
     });
-    res.json({ jobs });
+    res.json({ jobs: jobs.map(withReviewSwatches) });
   });
 
   router.get('/v2/imports/counts', (req, res) => {

@@ -751,7 +751,7 @@
           variantEdits: importDock?.getVariantEdits?.() || extras.variantEdits || null,
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
-          aspect: importSettings.imageAspectRatio || 'auto',
+          aspect: importDock?.isPhotoShapeLocked?.() ? (importSettings.imageAspectRatio || '1:1') : '',
           shape: importDock?.getPhotoShape?.() || null,
           shapeLocked: importDock?.isPhotoShapeLocked?.() || false,
         };

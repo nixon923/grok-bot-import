@@ -1017,7 +1017,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             )}
             <article
               className="iv2-product-desc"
-              dangerouslySetInnerHTML={{ __html: descriptionWithShoeChart(getActiveBody('description'), payload, store) }}
+              dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
             />
             {copy.gmc_description != null || draftGmc ? (
               <details className="iv2-collapsible iv2-gmc-collapse">
@@ -1085,18 +1085,6 @@ function shopAdminUrl(store, productId) {
   const num = String(productId || '').replace(/\D/g, '');
   if (!domain || !num) return '#';
   return `https://${domain}/admin/products/${num}`;
-}
-
-function descriptionWithShoeChart(html, payload, store) {
-  const body = String(html || '');
-  const chart = shoeChartForListing({
-    tags: payload?.tags || payload?.stage1?.tags || [],
-    category: [payload?.stage1?.category, payload?.category, payload?.category_path].filter(Boolean).join(' '),
-    market: store?.market,
-    locale: store?.locale || store?.lang,
-  });
-  if (!chart || /size chart/i.test(body)) return body || '<p class="subtle">No description yet.</p>';
-  return `${body}${body ? '\n' : ''}${chart}`;
 }
 
 function optionBody(option) {
@@ -1940,7 +1928,7 @@ function VariantChips({ job, payload, onRefresh }) {
               <span className="iv2-field-label">Colour</span>
               <div className="iv2-variant-chips">
                 {colours.map((name) => {
-                  const thumb = swatchOverrides[name] || swatchUrlForColour(name, view);
+                  const thumb = swatchOverrides[name] || swatchUrlForColour(name, payload, job.id);
                   return (
                     <span key={name} className="iv2-variant-chip colour">
                       <button
@@ -2494,7 +2482,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
           onClick={() => {
             setCropMode((on) => {
               if (on) { setPicked(new Set()); setBulkShape(''); }
-              else { setShowTray(true); if (!bulkShape) setBulkShape('4:5'); }
+              else { setShowTray(true); if (!bulkShape) setBulkShape('1:1'); }
               return !on;
             });
           }}

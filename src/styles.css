@@ -2297,7 +2297,11 @@ a.ui-chip { text-decoration: none; color: var(--soft); }
 .iv2-collapsible summary::-webkit-details-marker { display: none; }
 .iv2-collapsible summary::before { content: '▸ '; color: var(--soft); }
 .iv2-collapsible[open] summary::before { content: '▾ '; }
-.iv2-size-chart-body { margin-top: 10px; font-size: 12px; max-height: 280px; overflow: auto; }
+.iv2-size-chart-body { margin-top: 10px; font-size: 12px; max-height: 280px; overflow: auto; background: #fff; color: #222; padding: 10px; }
+.iv2-size-chart-body h3 { color: #222; margin: 0 0 8px; }
+.iv2-size-chart-body table { border-collapse: collapse; color: #222; background: #fff; }
+.iv2-size-chart-body th, .iv2-size-chart-body td { border: 1px solid #ccc; padding: 4px 8px; color: #222; text-align: center; }
+.iv2-size-chart-body th { background: #f3f3f3; }
 .iv2-details-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 12px; margin: 10px 0 0; }
 .iv2-details-dl dt { color: var(--soft); }
 .iv2-details-dl dd { margin: 0; }

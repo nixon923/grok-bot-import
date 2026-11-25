@@ -574,14 +574,9 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
           : null;
         const weightG = Number(v.weightG || payload.weight_g || payload.weightG || 0);
-        // Per-variant stock: use supplier stock when known and under the default (300).
-        const storeDefault = defaultStockQuantity(opts.stock);
-        const supplierStock = v.stock != null && Number.isFinite(Number(v.stock)) ? Math.round(Number(v.stock)) : null;
-        const variantQty = supplierStock != null && supplierStock < storeDefault ? supplierStock : storeDefault;
-        const quantities = inventoryQuantityInput(opts.locationId, variantQty);
         const inventoryItem = {
           sku,
-          tracked: true,
+          tracked: false,
           ...(vLandedCost > 0 ? { cost: vLandedCost.toFixed(2) } : {}),
           ...(weightG > 0 ? { measurement: { weight: { value: weightG, unit: 'GRAMS' } } } : {}),
         };
@@ -593,15 +588,13 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           ...(compareAt > Number(price || basePrice) ? { compareAtPrice: compareAt.toFixed(2) } : {}),
           ...(optionValues.length ? { optionValues } : {}),
           ...(file ? { file } : {}),
-          ...(quantities ? { inventoryQuantities: quantities } : {}),
           inventoryItem,
         };
       })
     : [{
       price: basePrice,
       sku: `${offerId}-1`,
-      ...(inventoryQuantityInput(opts.locationId, opts.stock) ? { inventoryQuantities: inventoryQuantityInput(opts.locationId, opts.stock) } : {}),
-      inventoryItem: { sku: `${offerId}-1`, tracked: true, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) },
+      inventoryItem: { sku: `${offerId}-1`, tracked: false, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) },
     }];
 
   const metafields = [
@@ -1293,17 +1286,9 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
-    let locationId = '';
-    try {
-      locationId = await storeLocationId(db, storeRow, fetchImpl);
-    } catch (locErr) {
-      recordPushWarning(db, jobId, `Stock was not set: ${safeErr(locErr.message)}`);
-    }
     const { input: productSetInput, variantInputs } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
         withFiles: useSupplierFiles,
-        locationId,
-        stock: storeRules.default_stock,
       },
     );
 

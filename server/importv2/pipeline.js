@@ -692,7 +692,6 @@ export async function processV2Job(db, jobId, options = {}) {
   }
   if (!imageResult && !useMock) {
     try {
-      const sharp = (await import('sharp')).default;
       const { dataDirectory } = await import('../media.js');
       const imgOutputDir = (await import('node:path')).join(dataDirectory(), 'pipeline-images', String(jobId));
       const department = stage1?.department || '';
@@ -701,14 +700,9 @@ export async function processV2Job(db, jobId, options = {}) {
       const { deriveColourOptions } = await import('./imagePipeline2.js');
       const colourOptions = colourOptionsForImages.length ? colourOptionsForImages : deriveColourOptions(payload);
       const offerId = payload.offer_id || payload.offerId || jobId;
-      let supplierDims = [];
-      if (!payload.settings?.shape_locked) {
-        supplierDims = await probeSupplierDimensions(payload, sharp);
-      }
-      const shape = resolveShape(payload, stage1, storeRules, db, supplierDims);
-      const shapeReason = payload.settings?.shape_locked
-        ? `locked:${shape}`
-        : (payload._auto_shape_reason || null);
+      const cropAspect = importCropAspect(payload.settings);
+      const shape = cropAspect === 'none' ? '' : cropAspect;
+      const shapeReason = cropAspect === 'none' ? 'uncropped' : `locked:${shape}`;
 
       setJobStage('cropping');
       imageResult = await runImagePipeline2({
@@ -720,7 +714,7 @@ export async function processV2Job(db, jobId, options = {}) {
         colourOptions,
         offerId: String(offerId),
         outputDir: imgOutputDir,
-        aspect: shape,
+        aspect: shape || 'none',
         shapeReason,
         heroPreference: learnedHero,
         colourRenames: payload._colourRenames || null,
@@ -984,6 +978,13 @@ async function probeSupplierDimensions(payload, sharpFn) {
     return null;
   }))).filter(Boolean);
   return dims;
+}
+
+/** Plugin imports stay uncropped until the person locks a ratio. Default ratio is 1:1. */
+export function importCropAspect(settings = {}) {
+  if (!settings?.shape_locked) return 'none';
+  const shape = String(settings.shape || settings.imageAspectRatio || settings.aspect || '').trim();
+  return /^[0-9]+:[0-9]+$/.test(shape) ? shape : '1:1';
 }
 
 function resolveShape(payload, stage1, storeRules, db, supplierDims = []) {

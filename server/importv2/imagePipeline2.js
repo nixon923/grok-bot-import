@@ -537,7 +537,7 @@ export function writeImageFiles(gallery, offerId, title, outputDir) {
 export async function runImagePipeline2(params) {
   const {
     payload, title, gender, department, colourOptions = [],
-    offerId, outputDir, aspect = '4:5', isShoeOrBag = false,
+    offerId, outputDir, aspect = '1:1', isShoeOrBag = false,
     sharpFn, vertex, geminiPool, fetchImpl, mockVision, mockPanels,
     heroPreference = null, colourRenames = null,
     shapeReason = null,
@@ -791,12 +791,18 @@ export async function runImagePipeline2(params) {
   // Stage 6: Crop last (§1.4 — around product_box, 1080 px wide)
   // ---------------------------------------------------------------------------
   t = Date.now();
-  const { width: targetW, height: targetH } = aspectToDimensions(aspect);
+  const cropToShape = Boolean(aspect) && aspect !== 'none' && aspect !== 'original';
+  const { width: targetW, height: targetH } = cropToShape ? aspectToDimensions(aspect) : { width: 0, height: 0 };
   const croppedImages = [];
 
   for (const img of keptVision) {
     const srcImg = afterCheap.find((a) => a.id === img.id);
     if (!srcImg) continue;
+
+    if (!cropToShape) {
+      croppedImages.push({ ...img, url: srcImg.url || img.url });
+      continue;
+    }
 
     try {
       const workBuf = srcImg.buf;
@@ -1033,7 +1039,7 @@ export async function runImagePipeline2(params) {
     tokens_used: tokensUsed,
     cost_usd: costUsd,
     mode: visionMode,
-    shape: aspect,
+    shape: cropToShape ? aspect : '1:1',
     shape_reason: shapeReason || null,
     colourDetections,
     stats: {
