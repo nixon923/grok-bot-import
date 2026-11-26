@@ -42,8 +42,8 @@ test('COGS percent price replaces margin, including launch, expiry, rounding, an
 
   const rounded = quoteOffer(72, { ...us, price_ending: '.99', price_floor: 40, compare_at_multiplier: 2 }, new Date('2026-11-11T00:00:00Z'), { tier: 'deep' });
   assert.equal(isCharmPrice(rounded.price), true);
-  assert.equal(rounded.compare_at % 5, 0);
   assert.ok(rounded.compare_at > rounded.price);
+  assert.ok(1 - rounded.price / rounded.compare_at <= 0.5 + 1e-9);
 });
 
 test('Shopify publish price follows the store COGS percent', () => {
