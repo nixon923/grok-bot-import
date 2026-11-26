@@ -194,7 +194,7 @@ export function colourReference(payload = {}, colour = '', heroUrl = null) {
   return { reference: heroUrl ? { url: heroUrl } : null, source: 'hero' };
 }
 
-export async function generateV2Images({ db, stage1, payload, kiePool, storeRules, storeSlug }) {
+export async function generateV2Images({ db, stage1, payload, kiePool, storeRules, storeSlug, onlyColours = null }) {
   if (!kiePool) return { urls: [], images: [], errors: ['No Kie keys configured.'] };
 
   const categoryId = stage1?.category || 'unisex-other';
@@ -231,7 +231,12 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
     }).catch((err) => errors.push(err.message));
   } else {
     // Apparel: 1 image per unique colour
-    const colours = supplierColourOptions(payload);
+    let colours = supplierColourOptions(payload);
+    if (Array.isArray(onlyColours) && onlyColours.length) {
+      const wanted = new Set(onlyColours.map(normColour));
+      colours = colours.filter((c) => wanted.has(normColour(c)));
+      if (!colours.length) return { urls: [], images: [], errors: ['No matching colour to regenerate.'] };
+    }
     const tasks = colours.length ? colours : [''];
     const images = [];
 

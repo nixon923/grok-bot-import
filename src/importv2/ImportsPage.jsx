@@ -19,7 +19,7 @@ import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, se
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
-import { cropEditorSrc, cropImageSrc, displayImageUrl, swapToFallbackImage } from '../../server/importv2/imageProxy.js';
+import { cropEditorSrc, cropImageSrc, displayImageUrl, imageFallbackUrl, nextCandidateImage, swapToFallbackImage } from '../../server/importv2/imageProxy.js';
 import { applyImageOrder, imageOrderKeys, moveKeyToIndex, nearestSlotIndex, stableImageKey } from '../../server/importv2/galleryReorder.js';
 
 // Two-tab system: Review first (default), then In Progress
@@ -313,7 +313,16 @@ export function ImportsPage() {
       payload.mainImage ||
       (Array.isArray(payload.mainImages) ? payload.mainImages[0] : '') ||
       '';
-    return { title, price, compareAt, image: displayImageUrl(supplierThumb), panelImages, copy, payload };
+    // Card photo candidates: a missing file (e.g. a cleaned-up AI photo) falls through to the
+    // next image, or to the supplier photo, instead of a broken icon.
+    const candidates = [];
+    for (const p of panelImages.slice(0, 6)) {
+      candidates.push(displayImageUrl(p.url));
+      candidates.push(imageFallbackUrl(p, displayImageUrl(p.url)));
+    }
+    candidates.push(displayImageUrl(supplierThumb));
+    const images = [...new Set(candidates.filter(Boolean))];
+    return { title, price, compareAt, image: images[0] || '', images, panelImages, copy, payload };
   }
 
   async function deleteJobs(ids) {
@@ -444,7 +453,7 @@ export function ImportsPage() {
         <div className={viewMode === 'list' ? 'iv2-list' : 'iv2-grid'} ref={listRef}>
           {!displayJobs.length ? <p className="empty subtle">No imports here.</p> : null}
           {displayJobs.map((job, i) => {
-            const { title, price, compareAt: cardCompare, image, copy, payload } = jobDisplay(job);
+            const { title, price, compareAt: cardCompare, image, images: cardImages, copy, payload } = jobDisplay(job);
             const on = i === cursor;
             const isFlagged = jobIsFlagged(job);
             const warn = needsAttentionReason(job);
@@ -463,7 +472,7 @@ export function ImportsPage() {
                   onClick={() => { writeImportHash(tab, job.id); setOpenJob(job); }}
                 >
                   {image ? (
-                    <img className="iv2-list-thumb" src={image} alt="" loading="lazy" />
+                    <img className="iv2-list-thumb" src={image} alt="" loading="lazy" onError={(e) => nextCandidateImage(e, cardImages)} />
                   ) : (
                     <div className="iv2-list-thumb ph">{(title || '?')[0]}</div>
                   )}
@@ -486,7 +495,7 @@ export function ImportsPage() {
                 onClick={() => { writeImportHash(tab, job.id); setOpenJob(job); }}
               >
                 {image ? (
-                  <img className="iv2-card-img" src={image} alt="" loading="lazy" />
+                  <img className="iv2-card-img" src={image} alt="" loading="lazy" onError={(e) => nextCandidateImage(e, cardImages)} />
                 ) : (
                   <div className="iv2-card-img ph">{(title || '?')[0]}</div>
                 )}
@@ -1744,6 +1753,7 @@ function VariantChips({ job, payload, onRefresh }) {
   const [swatchOverrides, setSwatchOverrides] = useState({});
   const [renaming, setRenaming] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [regen, setRegen] = useState('');
   const view = editing && draft ? draft : payload;
   const gallery = buildPanelImages(payload, job.id);
   const colours = optionNames(view, 'colour');
@@ -1795,6 +1805,22 @@ function VariantChips({ job, payload, onRefresh }) {
       });
       setVariantError(err.message || 'Could not set thumbnail');
     }
+  }
+
+  async function regenColours(list) {
+    setRegen(list.length ? list[0] : '*');
+    setVariantError('');
+    try {
+      const res = await api(`/api/v2/jobs/${job.id}/images`, {
+        method: 'POST',
+        body: { action: 'regen_colour_images', colours: list },
+      });
+      if (res?.errors?.length) setVariantError(res.errors[0]);
+      onRefresh?.();
+    } catch (err) {
+      setVariantError(err.message || 'Could not regenerate');
+    }
+    setRegen('');
   }
 
   function mutate(fn) {
@@ -1971,7 +1997,16 @@ function VariantChips({ job, payload, onRefresh }) {
         <div className="iv2-variant-pills">
           {colours.length > 1 || (colours.length === 1 && !sizePills.length) ? (
             <div className="iv2-variant-group">
-              <span className="iv2-field-label">Colour</span>
+              <span className="iv2-field-label">
+                Colour
+                <button
+                  type="button"
+                  className="iv2-regen-btn"
+                  disabled={!!regen}
+                  title="Regenerate every colour's AI photo from its thumbnail"
+                  onClick={() => regenColours([])}
+                >{regen === '*' ? '…' : '↻ All'}</button>
+              </span>
               <div className="iv2-variant-chips">
                 {colours.map((name) => {
                   const thumb = swatchOverrides[name] || swatchUrlForColour(name, payload, job.id);
@@ -1984,9 +2019,17 @@ function VariantChips({ job, payload, onRefresh }) {
                         aria-label={`Set thumbnail for ${name}`}
                         onClick={() => setPickingColour(pickingColour === name ? null : name)}
                       >
-                        {thumb ? <img src={displayImageUrl(thumb)} alt="" /> : <span className="iv2-swatch-empty" />}
+                        {thumb ? <img src={displayImageUrl(thumb)} alt="" onError={(e) => swapToFallbackImage(e, { url: thumb })} /> : <span className="iv2-swatch-empty" />}
                       </button>
                       <span className="iv2-variant-chip-name">{name}</span>
+                      <button
+                        type="button"
+                        className="iv2-regen-btn"
+                        disabled={!!regen}
+                        title={`Regenerate ${name} photo from its thumbnail`}
+                        aria-label={`Regenerate ${name} photo`}
+                        onClick={() => regenColours([name])}
+                      >{regen === name ? '…' : '↻'}</button>
                       {pickingColour === name && gallery.length ? (
                         <div className="iv2-swatch-pop" role="listbox" aria-label={`Choose thumbnail for ${name}`}>
                           {gallery.slice(0, 16).map((img) => (
