@@ -6,7 +6,10 @@
  * Uses resolveForCandidate with parent-path fallback.
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
 import { createKieClient } from '../kie.js';
+import { colourAliases, normColour, resolveVariantMedia } from './colourMatch.js';
 import { getLibraryCategory, resolveFromParts, listOverrides, pickOverride } from '../promptLibrary.js';
 import { cropToFile, dataDirectory } from '../media.js';
 
@@ -150,6 +153,47 @@ export function resolveV2GenAspect(payload, storeRules = {}) {
   return '1:1';
 }
 
+function mimeForFile(file) {
+  const ext = path.extname(String(file || '')).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function referenceFromImage(img) {
+  if (!img) return null;
+  const remote = [img.source_url, img.url].find((u) => /^https:\/\//i.test(String(u || '')));
+  if (remote) return { url: remote };
+  if (img.file && fs.existsSync(img.file)) return { bytes: fs.readFileSync(img.file), mime: mimeForFile(img.file) };
+  return null;
+}
+
+/**
+ * The supplier photo to show Kie for ONE colour: the thumbnail the plugin picked for that
+ * colour, else a gallery photo tagged with it, else a photo whose URL names the colour.
+ * Only when none of those exist does it fall back to the first image, so a multi-colour
+ * product never feeds every colour the same picture when a specific one is known.
+ * @returns {{ reference: {url?: string, bytes?: Buffer, mime?: string} | null, source: string }}
+ */
+export function colourReference(payload = {}, colour = '', heroUrl = null) {
+  if (colour) {
+    const resolved = resolveVariantMedia(payload, colour);
+    if (resolved) {
+      if (resolved.fetchUrl) return { reference: { url: resolved.fetchUrl }, source: 'colour_pick' };
+      const viaFile = referenceFromImage({ file: resolved.filePath });
+      if (viaFile) return { reference: viaFile, source: 'colour_pick' };
+    }
+    const wanted = colourAliases(colour, payload._colourRenames);
+    const pool = [...(payload.image_pipeline?.gallery || []), ...(payload.generated_images || [])];
+    const tagged = pool.find((img) => img?.colour && wanted.has(normColour(img.colour)) && referenceFromImage(img));
+    if (tagged) return { reference: referenceFromImage(tagged), source: 'colour_tag' };
+    const lower = colour.toLowerCase();
+    const named = (payload.images || []).find((img) => String(img?.url || '').toLowerCase().includes(lower));
+    if (named?.url && /^https:\/\//i.test(named.url)) return { reference: { url: named.url }, source: 'url_match' };
+  }
+  return { reference: heroUrl ? { url: heroUrl } : null, source: 'hero' };
+}
+
 export async function generateV2Images({ db, stage1, payload, kiePool, storeRules, storeSlug }) {
   if (!kiePool) return { urls: [], images: [], errors: ['No Kie keys configured.'] };
 
@@ -196,23 +240,19 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
         ? `${promptResult.prompt} The garment is ${colour.toLowerCase()} coloured.`
         : promptResult.prompt;
 
-      // Find the reference image for this colour if available
-      const colourLower = colour.toLowerCase();
-      const colourRef = (payload.images || []).find((img) => {
-        const urlLower = (img.url || '').toLowerCase();
-        return colourLower && urlLower.includes(colourLower);
-      })?.url || heroUrl;
+      // This colour's own supplier photo (the plugin's colour thumbnail), not the first image.
+      const { reference, source: referenceSource } = colourReference(payload, colour, heroUrl);
 
       await kiePool.call(async (apiKey) => {
         const kie = createKieClient({ apiKey, model: process.env.KIE_IMAGE_MODEL || 'nano-banana-2-1' });
         const result = await kie.generateImage({
           prompt,
-          reference: colourRef ? { url: colourRef } : null,
+          reference,
           aspect,
         });
         const url = await saveImage(result.bytes);
         urls.push(url);
-        images.push({ url, type: 'generated', colour: colour || null });
+        images.push({ url, type: 'generated', colour: colour || null, reference_source: referenceSource });
       }).catch((err) => errors.push(`${colour || 'image'}: ${err.message}`));
     }
     return { urls, images, errors };
