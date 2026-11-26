@@ -31,6 +31,7 @@ import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour } from './colourMatch.js';
+import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
 
 /** Map a supplier option label to generated image URL via renames + case-insensitive match. */
 export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
@@ -771,7 +772,9 @@ export async function processV2Job(db, jobId, options = {}) {
   });
   const imageResult = sharedMedia.imageResult;
   const kieImages = sharedMedia.kieImages;
-  if (imageResult) payload.image_pipeline = imageResult;
+  // The image result is shared by every store in the group. Each job keeps its own copy of
+  // the files so pushing one store never takes the pictures away from another.
+  if (imageResult) payload.image_pipeline = adoptPipelineFiles(payload, imageResult, jobId, dataDirectory());
   const pipelineImageFlags = imageResult?.flags || [];
 
   const spyRetailOnly = (job.source === 'spy' || payload.source === 'spy') && copyResult?.needs_cost && copyResult?.provisional;
@@ -1170,14 +1173,12 @@ export function deleteImportJob(db, jobId, { dataDir } = {}) {
   db.prepare('DELETE FROM edit_events WHERE intake_job_id = ?').run(jobId);
   const info = db.prepare('DELETE FROM intake_jobs WHERE id = ?').run(jobId);
   const baseDir = dataDir || dataDirectory();
+  // Files another store's job still shows stay on disk; only unused ones are removed.
   if (baseDir && jobId) {
-    const root = path.resolve(baseDir, 'pipeline-images');
-    const dir = path.resolve(root, path.basename(String(jobId)));
-    if (dir.startsWith(root + path.sep) && fs.existsSync(dir)) {
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-    }
+    removePipelineFolder(db, jobId, baseDir);
+    sweepBorrowedFolders(db, jobId, job?.payload_json, baseDir);
   }
-  if (baseDir) deleteLocalMediaTokens(baseDir, mediaTokens);
+  if (baseDir) deleteLocalMediaTokens(baseDir, unreferencedTokens(db, jobId, mediaTokens));
   return info.changes > 0;
 }
 

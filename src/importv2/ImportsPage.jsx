@@ -19,7 +19,7 @@ import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, se
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
-import { cropEditorSrc, cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
+import { cropEditorSrc, cropImageSrc, displayImageUrl, swapToFallbackImage } from '../../server/importv2/imageProxy.js';
 import { applyImageOrder, imageOrderKeys, moveKeyToIndex, nearestSlotIndex, stableImageKey } from '../../server/importv2/galleryReorder.js';
 
 // Two-tab system: Review first (default), then In Progress
@@ -835,6 +835,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               className="iv2-shop-hero"
               src={activeImg}
               alt=""
+              onError={(e) => swapToFallbackImage(e, panelImages[shot])}
               style={{ aspectRatio: (() => { const p = (payload.image_pipeline?.shape || '1:1').split(':').map(Number); return `${p[0] || 1}/${p[1] || 1}`; })() }}
               onDoubleClick={() => {
                 const current = panelImages[shot];
@@ -2587,7 +2588,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                   else setShot(i);
                 }}
               >
-                <img src={displayImageUrl(img.url || '')} alt="" loading="lazy" draggable={false} />
+                <img src={displayImageUrl(img.url || '')} alt="" loading="lazy" draggable={false} onError={(e) => swapToFallbackImage(e, galleryImg || img)} />
                 {isPicked ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                 {!cropMode ? (
                   <button
@@ -2717,7 +2718,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                       else addFromTray(img);
                     }}
                   >
-                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" />
+                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" onError={(e) => swapToFallbackImage(e, img)} />
                     {on ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                     {!cropMode ? (
                       <button
@@ -2748,7 +2749,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
               {dropped.map((img) => (
                 <div key={img.id} className="iv2-dropped-thumb">
                   {pipelineImgUrl(img, jobId) || img.url ? (
-                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" />
+                    <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" onError={(e) => swapToFallbackImage(e, img)} />
                   ) : <div className="iv2-pipeline-ph" />}
                   <button type="button" disabled={busy} onClick={() => imageAction('keep', img.id)}>Keep</button>
                 </div>

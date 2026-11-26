@@ -22,6 +22,7 @@ import { addProductToCollections } from './shopifyCollections.js';
 import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
+import { unreferencedTokens } from './sharedFiles.js';
 import { buildPanelImages } from './panelImages.js';
 import { stampColourPicks, variantImageAllowed, planVariantMedia, resolveVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
 import { capCompareAt, compareForTier } from '../compareTiers.js';
@@ -1183,9 +1184,11 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
 
 // ── Media cleanup ─────────────────────────────────────────────────────────────
 
-function deleteMediaTokens(dataDir, tokens) {
+function deleteMediaTokens(dataDir, tokens, { db = null, jobId = '' } = {}) {
   const mDir = mediaDir(dataDir);
-  for (const token of tokens) {
+  // Another store's job for the same product may still show these files.
+  const removable = db && jobId ? unreferencedTokens(db, jobId, tokens) : tokens;
+  for (const token of removable) {
     if (!token) continue;
     try { fs.unlinkSync(path.join(mDir, `${token}.jpg`)); } catch { /* ignore */ }
   }
@@ -1252,7 +1255,7 @@ async function fixAndVerify(db, storeRow, {
 
   if (verified) {
     if (mediaTokensToDelete.length && dataDir) {
-      deleteMediaTokens(dataDir, mediaTokensToDelete);
+      deleteMediaTokens(dataDir, mediaTokensToDelete, { db, jobId });
     }
     finalizePushedImportJob(db, jobId, productId, { dataDir });
   } else {
@@ -1542,7 +1545,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     if (verified && !taxonomyErrors.length) {
       if (mediaTokensToDelete.length > 0) {
-        deleteMediaTokens(dataDir, mediaTokensToDelete);
+        deleteMediaTokens(dataDir, mediaTokensToDelete, { db, jobId });
       }
       finalizePushedImportJob(db, jobId, productId, { dataDir });
     } else {

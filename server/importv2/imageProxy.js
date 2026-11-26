@@ -48,6 +48,31 @@ export function cropImageSrc(img, jobId = '') {
 }
 
 /**
+ * When a saved pipeline file is gone (another store already pushed and cleaned up, or the
+ * volume was reset), show the untouched supplier photo instead of a gray block.
+ * Returns '' when there is no different real URL to try.
+ */
+export function imageFallbackUrl(img, current = '') {
+  for (const raw of [img?.source_url, img?.url]) {
+    const real = unwrapProxiedUrl(raw);
+    if (!/^https?:\/\//i.test(real)) continue;
+    const next = displayImageUrl(real);
+    if (next && next !== current) return next;
+  }
+  return '';
+}
+
+/** onError handler: swap a broken <img> to the supplier photo once. */
+export function swapToFallbackImage(event, img) {
+  const el = event?.currentTarget;
+  if (!el || el.dataset.fallback) return;
+  const next = imageFallbackUrl(img, el.getAttribute('src') || '');
+  if (!next) return;
+  el.dataset.fallback = '1';
+  el.src = next;
+}
+
+/**
  * Image the crop editor should load. A saved crop_box is a fraction of the
  * ORIGINAL picture, so once an image has been cropped the editor must open the
  * original and not the already-cropped file; otherwise the box lands in the wrong place
