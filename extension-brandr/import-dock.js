@@ -56,7 +56,7 @@
     } catch (_) {}
   }
 
-  const LISTING_IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '4:5'];
+  const LISTING_IMAGE_ASPECT_RATIOS = ['1:1', '2:3', '3:4', '4:5'];
 
   function normalizeImageAspectRatio(value) {
     const t = String(value || '').trim();
@@ -451,9 +451,9 @@
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         dockState.photoShape = value;
-        dockState.photoShapeLocked = !!value;
-        // Keep imageAspectRatio in sync — merged control
-        dockState.imageAspectRatio = normalizeImageAspectRatio(value);
+        // Ratio is for AI generation and tray preview only — never pre-crop.
+        dockState.photoShapeLocked = false;
+        dockState.imageAspectRatio = normalizeImageAspectRatio(value || '1:1');
         syncShapeButtons();
       });
       shapeBtns.appendChild(btn);

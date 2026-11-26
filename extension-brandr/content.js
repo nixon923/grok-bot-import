@@ -759,9 +759,9 @@
           variantEdits: importDock?.getVariantEdits?.() || extras.variantEdits || null,
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
-          aspect: importDock?.isPhotoShapeLocked?.() ? (importSettings.imageAspectRatio || '1:1') : '',
+          aspect: importDock?.getImageAspectRatio?.() || importSettings.imageAspectRatio || '',
           shape: importDock?.getPhotoShape?.() || null,
-          shapeLocked: importDock?.isPhotoShapeLocked?.() || false,
+          shapeLocked: false,
         };
         const v2Payload = buildV2Payload(productData, currentUrl, platform, dockState);
         await queueV2Import(v2Payload);

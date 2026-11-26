@@ -2300,10 +2300,13 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     setBusy(false);
   }
 
-  async function addFromTray(imageId) {
+  async function addFromTray(img) {
+    const imageId = typeof img === 'string' ? img : (img?.id || mediaKey(img) || '');
+    const sourceUrl = typeof img === 'string' ? '' : (img?.source_url || img?.url || '');
+    if (!imageId && !sourceUrl) return;
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId } });
+      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId, sourceUrl } });
       onRefresh?.();
     } catch {}
     setBusy(false);
@@ -2361,10 +2364,11 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       if ((e.key === 'x' || e.key === 'X') && !e.metaKey && !e.ctrlKey && shot >= 0 && panelImages?.[shot]) {
         const img = panelImages[shot];
         const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
-        if (galleryImg) {
+        const ref = galleryImg?.id || img.id || mediaKey(galleryImg || img) || img.url;
+        if (ref) {
           e.preventDefault();
           e.stopPropagation();
-          imageAction('drop', galleryImg.id);
+          imageAction('drop', ref);
         }
       }
       // Number keys 1-9 jump to thumbnail
@@ -2437,12 +2441,16 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       setDragOverId(id);
     }
   }
-  function onDragEnd() { resetDrag(); }
-  function onDrop(e, idx) {
-    e.preventDefault();
-    const toId = stableId(idx);
-    if (dragId && toId && dragId !== toId) reorderImages(dragId, toId);
+  function commitDrag(toId) {
+    const target = toId || dragOverId;
+    if (dragId && target && dragId !== target) reorderImages(dragId, target);
     resetDrag();
+  }
+  function onDragEnd() { commitDrag(dragOverId); }
+  function onDrop(e, toId) {
+    e.preventDefault();
+    e.stopPropagation();
+    commitDrag(toId || dragOverId);
   }
 
   // Touch drag support
@@ -2495,16 +2503,21 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     resetDrag();
   }
 
-  // Escape key cancels drag
+  // Escape cancels; dragend on the window still fires after the source tile unmounts.
   useEffect(() => {
     function onKey(e) {
       if (e.key === 'Escape' && dragId) { e.preventDefault(); resetDrag(); }
     }
+    function onWindowDragEnd() { commitDrag(dragOverId); }
     if (dragId) {
       window.addEventListener('keydown', onKey);
-      return () => window.removeEventListener('keydown', onKey);
+      window.addEventListener('dragend', onWindowDragEnd);
+      return () => {
+        window.removeEventListener('keydown', onKey);
+        window.removeEventListener('dragend', onWindowDragEnd);
+      };
     }
-  }, [dragId]);
+  }, [dragId, dragOverId]);
 
   function gallerySlots() {
     return computeGallerySlots(panelImages, dragId, dragOverId);
@@ -2530,7 +2543,16 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         <div ref={gridRef} className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
           {gallerySlots().map((slot) => {
             if (slot.kind === 'placeholder') {
-              return <div key={slot.key} className="iv2-gallery-placeholder" data-flip={slot.id} style={{ aspectRatio: tileAspect }} />;
+              return (
+                <div
+                  key={slot.key}
+                  className="iv2-gallery-placeholder"
+                  data-flip={slot.id}
+                  style={{ aspectRatio: tileAspect }}
+                  onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
+                  onDrop={(e) => onDrop(e, dragOverId || slot.id)}
+                />
+              );
             }
             const i = slot.i;
             const img = panelImages[i];
@@ -2548,7 +2570,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                 onDragStart={(e) => onDragStart(e, i)}
                 onDragOver={(e) => onDragOverSlot(e, i)}
                 onDragEnd={onDragEnd}
-                onDrop={(e) => onDrop(e, i)}
+                onDrop={(e) => onDrop(e, slot.id)}
                 onTouchStart={(e) => onTouchStart(e, i)}
                 onTouchMove={onTouchMove}
                 onTouchEnd={onTouchEnd}
@@ -2565,7 +2587,11 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                     className="iv2-gallery-remove iv2-gallery-remove-tl"
                     title="Remove (X)"
                     disabled={busy}
-                    onClick={(e) => { e.stopPropagation(); galleryImg && imageAction('drop', galleryImg.id); }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const ref = galleryImg?.id || img.id || mediaKey(galleryImg || img) || img.url;
+                      if (ref) imageAction('drop', ref);
+                    }}
                   >
                     ✕
                   </button>
@@ -2678,8 +2704,9 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                     key={img.id}
                     className={`iv2-tray-thumb${on ? ' picked' : ''}`}
                     onClick={() => {
-                      if (cropMode && img.id) togglePick(img.id);
-                      else if (img.id) addFromTray(img.id);
+                      const id = img.id || mediaKey(img);
+                      if (cropMode && id) togglePick(id);
+                      else addFromTray(img);
                     }}
                   >
                     <img src={cropImageSrc(img, jobId) || displayImageUrl(img.url)} alt="" loading="lazy" />

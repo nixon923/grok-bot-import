@@ -20,6 +20,7 @@ import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, cal
 import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
+import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
 import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
@@ -312,6 +313,7 @@ export async function processV2Job(db, jobId, options = {}) {
   } catch {
     payload = {};
   }
+  filterPayloadToSelectedVariants(payload);
 
   if (job.source === 'spy' || payload.source === 'spy') {
     payload.source = 'spy';
@@ -319,6 +321,7 @@ export async function processV2Job(db, jobId, options = {}) {
     try {
       const { applySpyJobPayload } = await import('../spy/v2Import.js');
       applySpyJobPayload(payload, storeEarly);
+      filterPayloadToSelectedVariants(payload);
     } catch { /* spy prep optional */ }
 
     // Spy inspiration: separate reference-only competitor images from pushable ones
@@ -997,11 +1000,9 @@ export function requeueSharpFailures(db) {
   return ids;
 }
 
-/** Plugin imports stay uncropped until the person locks a ratio. Default ratio is 1:1. */
+/** Imports stay uncropped. Aspect ratio is only a setting for AI generation and tray preview. */
 export function importCropAspect(settings = {}) {
-  if (!settings?.shape_locked) return 'none';
-  const shape = String(settings.shape || settings.imageAspectRatio || settings.aspect || '').trim();
-  return /^[0-9]+:[0-9]+$/.test(shape) ? shape : '1:1';
+  return 'none';
 }
 
 function resolveShape(payload, stage1, storeRules, db, supplierDims = []) {

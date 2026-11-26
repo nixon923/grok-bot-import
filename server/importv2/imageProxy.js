@@ -8,6 +8,21 @@ const ALLOWED_HOST = /(^|\.)1688\.com$|(^|\.)alicdn\.com$/i;
 export const IMG_PROXY_MAX_BYTES = 8 * 1024 * 1024;
 export const IMG_PROXY_TIMEOUT_MS = 12000;
 
+/** Recover the real supplier URL from a same-origin /img?u= proxy src. */
+export function unwrapProxiedUrl(url) {
+  const text = String(url || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = text.startsWith('/') ? new URL(text, 'http://localhost') : new URL(text);
+    if (parsed.pathname === '/img' || parsed.pathname.endsWith('/img')) {
+      const dest = parsed.searchParams.get('u');
+      if (dest) return dest;
+    }
+  } catch { /* keep original */ }
+  return text;
+}
+
+
 export function supplierHostAllowed(url) {
   try {
     return ALLOWED_HOST.test(new URL(String(url)).hostname);

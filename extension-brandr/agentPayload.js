@@ -87,7 +87,7 @@
     const aspect = String(settings?.imageAspectRatio || '').trim();
     if (
       agentOptions.generateImages &&
-      (aspect === '1:1' || aspect === '2:3' || aspect === '4:5')
+      (aspect === '1:1' || aspect === '2:3' || aspect === '3:4' || aspect === '4:5')
     ) {
       agentOptions.imageAspectRatio = aspect;
     }
@@ -107,6 +107,22 @@
    *   colorValueOrder: string[]  // valueIds — first = brand applyTo:'first' image gen
    * }
    */
+
+  function excludedColourNames(productData, edits) {
+    const excluded = new Set((edits?.excludedValueIds || []).map(String));
+    if (!excluded.size) return [];
+    const names = [];
+    for (const opt of productData?.shopifyOptions || []) {
+      if (!/color|colour|颜色|色系/i.test(String(opt.name || ''))) continue;
+      for (const v of opt.values || []) {
+        if (!excluded.has(String(v.id))) continue;
+        const name = String(v.name || v.value || v.display || '').trim();
+        if (name) names.push(name);
+      }
+    }
+    return names;
+  }
+
   function applyVariantEdits(productData, edits) {
     const pd = productData || {};
     const excluded = new Set(edits?.excludedValueIds || []);
@@ -146,7 +162,7 @@
         let values = (opt.values || [])
           .filter((v) => {
             if (!excluded.has(String(v.id))) return true;
-            excludedByPos[pos].add(String(v.value || '').trim());
+            excludedByPos[pos].add(String(v.name || v.value || v.display || '').trim());
             return false;
           })
           .map((v) => {
@@ -280,7 +296,8 @@
         name: cleanString(opt.name || 'Option'),
         values: (opt.values || []).map((v) => ({
           id: cleanString(String(v.id || '')),
-          value: cleanString(v.display || v.value || 'Value'),
+          value: cleanString(v.display || v.value || v.name || 'Value'),
+          name: cleanString(v.name || v.display || v.value || 'Value'),
           raw: cleanString(v.raw || ''),
           display: cleanString(v.display || ''),
           imageUrl: v.imageUrl || null
@@ -376,6 +393,7 @@
   function buildV2DockPayload(productData, url, platform, dockState) {
     const ds = dockState || {};
     const pd = applyVariantEdits(productData || {}, ds.variantEdits);
+    const excludedColours = excludedColourNames(productData || {}, ds.variantEdits);
 
     const stores = Array.isArray(ds.stores) && ds.stores.length
       ? ds.stores.map(String).filter(Boolean)
@@ -398,7 +416,8 @@
         name: cleanString(opt.name || 'Option'),
         values: (opt.values || []).map((v) => ({
           id: cleanString(String(v.id || '')),
-          value: cleanString(v.display || v.value || 'Value'),
+          value: cleanString(v.display || v.value || v.name || 'Value'),
+          name: cleanString(v.name || v.display || v.value || 'Value'),
           raw: cleanString(v.raw || ''),
           display: cleanString(v.display || ''),
           imageUrl: v.imageUrl || null,
@@ -434,6 +453,7 @@
       shoeEuMin: ds.shoeEuMin ?? pd.shoeEuMin ?? null,
       shoeEuMax: ds.shoeEuMax ?? pd.shoeEuMax ?? null,
       variantImageMap: pd.variantImageMap || null,
+      excluded_colours: excludedColours,
     };
 
     return {

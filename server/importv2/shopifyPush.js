@@ -19,6 +19,7 @@ import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { shoeChartForListing } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
+import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
@@ -360,6 +361,7 @@ function variantPriceFromGroups(payload, variant) {
 }
 
 function parseVariants(payload, stage1, lang = 'en') {
+  if (payload) filterPayloadToSelectedVariants(payload);
   const colourRenames = payload?._colourRenames || {};
   const renameColour = (raw) => {
     const key = String(raw || '').trim();

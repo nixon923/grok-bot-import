@@ -6,6 +6,8 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
 import { withReviewSwatches } from './colourMatch.js';
+import { findTrayEntry, galleryHasTrayImage, traySourceUrl, canFetchTrayUrl } from './supplierTray.js';
+import { unwrapProxiedUrl, readSupplierImage, supplierHostAllowed } from './imageProxy.js';
 import { patchImportItem } from './editItem.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { cloneFeedToStore } from './feedClone.js';
@@ -649,24 +651,32 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           learn('photo_swap', 'keep', restored.type || restored.id || 'detail');
         }
       } else if (action === 'drop' && imageId) {
-        const idx = gallery.findIndex((g) => g.id === imageId);
+        const ref = String(imageId);
+        const idx = gallery.findIndex((g) => imageRefHits(g, ref));
+        let removed = null;
         if (idx >= 0) {
-          const removed = gallery.splice(idx, 1)[0];
+          removed = gallery.splice(idx, 1)[0];
           dropped.push({ id: removed.id, url: removed.url || '', source_url: removed.source_url || removed.url || '', reason: 'manual_drop' });
-          if (!Array.isArray(pipeline.supplier_tray)) pipeline.supplier_tray = [];
-          if (!pipeline.supplier_tray.some((t) => t.id === removed.id)) {
-            pipeline.supplier_tray.push({
-              id: removed.id,
-              url: removed.source_url || removed.url || removed.pipeline_url || '',
-              source_url: removed.source_url || removed.url || '',
-              type: removed.type || 'product',
-              file: removed.file || '',
-              filename: removed.filename || '',
-              reason: 'removed_from_gallery',
-            });
+          const generatedType = removed.type === 'generated' || isGeneratedImage(removed);
+          if (!generatedType) {
+            if (!Array.isArray(pipeline.supplier_tray)) pipeline.supplier_tray = [];
+            if (!pipeline.supplier_tray.some((t) => t.id === removed.id || imageRefHits(t, ref))) {
+              pipeline.supplier_tray.push({
+                id: removed.id,
+                url: removed.source_url || removed.url || removed.pipeline_url || '',
+                source_url: removed.source_url || removed.url || '',
+                type: removed.type || 'product',
+                file: removed.file || '',
+                filename: removed.filename || '',
+                reason: 'removed_from_gallery',
+              });
+            }
           }
           learn('photo_drop_reason', removed.type || 'unknown', 'drop');
         }
+        const generated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+        const genNext = generated.filter((g) => !imageRefHits(g, ref) && !(removed && (g.url === removed.url || g.id === removed.id)));
+        if (genNext.length !== generated.length) payload.generated_images = genNext;
       } else if (action === 'hero' && imageId) {
         const idx = gallery.findIndex((g) => g.id === imageId);
         if (idx > 0) {
@@ -866,64 +876,64 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         pipeline.shape_reason = `recrop:${shape}`;
       } else if (action === 'add_from_tray') {
         const imageId = String(req.body.imageId || '').trim();
-        if (!imageId) return res.status(400).json({ error: 'imageId required' });
+        const sourceUrlHint = String(req.body.sourceUrl || req.body.source_url || '').trim();
+        if (!imageId && !sourceUrlHint) return res.status(400).json({ error: 'imageId required' });
         const tray = Array.isArray(pipeline.supplier_tray) ? pipeline.supplier_tray : [];
-        const entry = tray.find((t) => t.id === imageId);
-        if (!entry?.url) return res.status(404).json({ error: 'Tray image not found' });
-        if (gallery.some((g) => g.id === imageId)) {
+        const entry = findTrayEntry(tray, { imageId, sourceUrl: sourceUrlHint });
+        if (!entry || !(entry.url || entry.source_url || entry.file)) {
+          return res.status(404).json({ error: 'Tray image not found' });
+        }
+        const entryId = String(entry.id || imageId || '').trim();
+        if (galleryHasTrayImage(gallery, entry) || (entryId && gallery.some((g) => g.id === entryId))) {
+          pipeline.supplier_tray = tray.filter((t) => t !== entry && t.id !== entryId);
+          pipeline.gallery = gallery;
+          payload.image_pipeline = pipeline;
+          db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(payload), new Date().toISOString(), job.id);
           return res.json({ ok: true, gallery, message: 'already_in_gallery' });
         }
-        const shape = pipeline.shape || '1:1';
-        const { aspectToDimensions, smartCrop } = await import('./imageCrop.js');
-        const sharp = (await import('sharp')).default;
-        const { width: tw, height: th } = aspectToDimensions(shape);
         const { dataDirectory } = await import('../media.js');
         const pPath = await import('node:path');
         const pFs = await import('node:fs');
         const outDir = pPath.join(dataDirectory(), 'pipeline-images', String(job.id));
         pFs.mkdirSync(outDir, { recursive: true });
 
-        // Load source: prefer local file (already cropped), then fetch original URL
         let srcBuf;
-        const alreadyCropped = entry.file && pFs.existsSync(entry.file) && entry.crop_rev;
         if (entry.file && pFs.existsSync(entry.file)) {
           try { srcBuf = pFs.readFileSync(entry.file); } catch { /* fall through to fetch */ }
         }
         if (!srcBuf) {
-          const fetchUrl = entry.source_url || entry.url;
-          if (!/^https?:\/\//i.test(fetchUrl)) {
+          const fetchUrl = traySourceUrl(entry) || sourceUrlHint;
+          if (!canFetchTrayUrl(fetchUrl)) {
             return res.status(400).json({ error: 'No fetchable source URL for tray image' });
           }
           try {
-            const resp = await fetch(fetchUrl, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            srcBuf = Buffer.from(await resp.arrayBuffer());
+            if (supplierHostAllowed(fetchUrl)) {
+              srcBuf = (await readSupplierImage(fetchUrl)).bytes;
+            } else if (fetchUrl.startsWith('/m/')) {
+              const token = fetchUrl.replace(/^\/m\//, '').split('?')[0];
+              const mediaPath = pPath.join(mediaDir(dataDirectory()), token.endsWith('.jpg') ? token : `${token}.jpg`);
+              const pipePath = pPath.join(dataDirectory(), 'pipeline-images', String(job.id), pPath.basename(token));
+              if (pFs.existsSync(mediaPath)) srcBuf = pFs.readFileSync(mediaPath);
+              else if (pFs.existsSync(pipePath)) srcBuf = pFs.readFileSync(pipePath);
+              else throw new Error('Local image file missing');
+            } else {
+              const resp = await fetch(fetchUrl, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+              if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+              srcBuf = Buffer.from(await resp.arrayBuffer());
+            }
           } catch (dlErr) {
             return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
           }
         }
 
-        let finalBuf = srcBuf;
-        if (!alreadyCropped) {
-          const { buf: croppedBuf, dropped } = await smartCrop(srcBuf, sharp, {
-            productBox: entry.product_box || [0.05, 0.05, 0.9, 0.9],
-            type: entry.type || 'product_clean',
-            targetWidth: tw,
-            targetHeight: th,
-            coverProduct: true,
-          });
-          if (!croppedBuf || dropped) {
-            return res.status(400).json({ error: dropped || 'crop_failed' });
-          }
-          finalBuf = croppedBuf;
-        }
-
-        const filename = `${imageId}-tray.jpg`;
+        const finalBuf = srcBuf;
+        const filename = `${entryId || 'tray'}-tray.jpg`;
         const filePath = pPath.join(outDir, filename);
         pFs.writeFileSync(filePath, finalBuf);
-        const sourceUrl = entry.source_url || ((/^https?:\/\//i.test(entry.url)) ? entry.url : '');
+        const sourceUrl = traySourceUrl(entry) || ((/^https?:\/\//i.test(entry.url)) ? entry.url : '');
         gallery.push({
-          id: imageId,
+          id: entryId || filename,
           url: sourceUrl || entry.url,
           source_url: sourceUrl,
           file: filePath,
@@ -937,7 +947,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           product_box: entry.product_box || [0.05, 0.05, 0.9, 0.9],
           source: 'tray',
         });
-        pipeline.supplier_tray = tray.filter((t) => t.id !== imageId);
+        pipeline.supplier_tray = tray.filter((t) => t !== entry && t.id !== entryId);
       } else {
         return res.status(400).json({ error: 'Invalid action' });
       }

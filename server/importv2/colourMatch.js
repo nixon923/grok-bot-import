@@ -3,6 +3,7 @@
  * Handles renames (Coffee → Brown) and grey/gray spelling.
  */
 import { pipelineImgUrl } from './panelImages.js';
+import { unwrapProxiedUrl } from './imageProxy.js';
 
 export function normColour(value) {
   return String(value || '').trim().toLowerCase().replace(/grey/g, 'gray');
@@ -22,7 +23,7 @@ export function colourAliases(name, renames = {}) {
  * Looks at variantImages, shopify option imageUrl, then generated_images.
  */
 export function sourceKey(url) {
-  const text = String(url || '').split('?')[0];
+  const text = String(unwrapProxiedUrl(url) || url || '').split('?')[0];
   const offer = text.match(/O1CN[0-9A-Za-z]+/);
   if (offer) return offer[0];
   const token = text.match(/\/m\/(?:pipeline\/[^/]+\/)?([a-f0-9]{16,})/i);

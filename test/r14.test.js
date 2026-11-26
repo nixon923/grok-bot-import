@@ -1,6 +1,6 @@
 /**
  * Round 14: Review swatches use a servable gallery URL, imports stay uncropped
- * until a ratio is locked, and push does not track inventory.
+ * uncropped, and push does not track inventory.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,11 +32,11 @@ describe('review swatch urls', () => {
 });
 
 describe('uncropped import and untracked stock', () => {
-  it('does not crop unless the plugin locked a ratio, and defaults that ratio to 1:1', () => {
+  it('never pre-crops, even if a ratio is locked', () => {
     assert.equal(importCropAspect({}), 'none');
     assert.equal(importCropAspect({ aspect: '4:5' }), 'none');
-    assert.equal(importCropAspect({ shape_locked: true, shape: '4:5' }), '4:5');
-    assert.equal(importCropAspect({ shape_locked: true }), '1:1');
+    assert.equal(importCropAspect({ shape_locked: true, shape: '4:5' }), 'none');
+    assert.equal(importCropAspect({ shape_locked: true }), 'none');
     const page = fs.readFileSync(new URL('../src/importv2/ImportsPage.jsx', import.meta.url), 'utf8');
     assert.match(page, /setBulkShape\('1:1'\)/);
     assert.doesNotMatch(page, /setBulkShape\('4:5'\)/);

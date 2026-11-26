@@ -2,6 +2,9 @@
  * Supplier tray — capped / dropped / amateur shots kept for Review add-back.
  */
 
+import { unwrapProxiedUrl } from './imageProxy.js';
+import { sourceKey } from './colourMatch.js';
+
 export function isAmateurSupplierShot(img, opts = {}) {
   if (!img) return false;
   const t = String(img.type || '').toLowerCase();
@@ -59,3 +62,39 @@ export function mergeSupplierTray(rows) {
 }
 
 export const _test = { isAmateurSupplierShot, trayRow, mergeSupplierTray };
+/** Find a tray row by id or by a (possibly proxied) source URL. */
+export function findTrayEntry(tray = [], { imageId = '', sourceUrl = '' } = {}) {
+  const list = Array.isArray(tray) ? tray : [];
+  const id = String(imageId || '').trim();
+  if (id) {
+    const hit = list.find((row) => String(row?.id || '') === id);
+    if (hit) return hit;
+  }
+  const key = sourceKey(sourceUrl || id);
+  if (!key) return null;
+  return list.find((row) => [row?.id, row?.source_url, row?.url].some((item) => sourceKey(item) === key)) || null;
+}
+
+export function galleryHasTrayImage(gallery = [], entry) {
+  const keys = new Set();
+  for (const img of gallery || []) {
+    for (const item of [img?.id, img?.source_url, img?.url, img?.pipeline_url]) {
+      const key = sourceKey(item);
+      if (key) keys.add(key);
+    }
+  }
+  return [entry?.id, entry?.source_url, entry?.url].some((item) => {
+    const key = sourceKey(item);
+    return key && keys.has(key);
+  });
+}
+
+/** Real fetch URL for a tray row. Never crops — the caller just copies the bytes. */
+export function traySourceUrl(entry) {
+  return unwrapProxiedUrl(entry?.source_url || entry?.url || '');
+}
+
+export function canFetchTrayUrl(url) {
+  const text = String(url || '');
+  return /^https?:\/\//i.test(text) || text.startsWith('/m/');
+}
