@@ -17,7 +17,7 @@ import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
 import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { shoeChartForListing } from './shoeSizeChartHtml.js';
-import { isClothingProduct, applyShiftDown, sizeChartToHtml } from './sizeChart.js';
+import { isClothingProduct, applyShiftDown, sizeChartHtmlForListing } from './sizeChart.js';
 import { addProductToCollections } from './shopifyCollections.js';
 import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
@@ -527,10 +527,8 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const shifted = applyShiftDown(rawSizes, payload);
     variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
     // Prefer AI-extracted size chart HTML (from Gemini image parsing) over JSON-to-HTML
-    const aiChartHtml = payload?.ai_size_chart_html;
-    const jsonChart = sizeChartToHtml(stage1?.size_chart);
-    if (aiChartHtml) extraChartHtml = aiChartHtml;
-    else if (jsonChart) extraChartHtml = jsonChart;
+    // Always the store's own size chart markup (h3 + table.size-chart), never inline-styled.
+    extraChartHtml = sizeChartHtmlForListing(payload, stage1);
   }
 
   variants = sortVariantsCanonical(variants, { shoe: shoeListing });

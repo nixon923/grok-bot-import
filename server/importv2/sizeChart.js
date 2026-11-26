@@ -28,7 +28,7 @@ export function isClothingProduct(tags) {
 
 // Allowed HTML attributes on size chart elements
 const ALLOWED_ATTRS = new Set(['style', 'colspan', 'rowspan', 'align', 'valign', 'width']);
-const ALLOWED_TAGS = new Set(['table', 'thead', 'tbody', 'tr', 'th', 'td', 'p', 'strong', 'div', 'br']);
+const ALLOWED_TAGS = new Set(['table', 'thead', 'tbody', 'tr', 'th', 'td', 'p', 'strong', 'div', 'br', 'h3', 'span']);
 
 /**
  * Sanitize a size chart HTML string to only allow safe tags/attributes.
@@ -89,16 +89,135 @@ export function sanitizeSizeChartHtml(html) {
  * @returns {string}
  */
 export function sizeChartToHtml(chart) {
+  return renderSizeChartHtml(chart);
+}
+
+// ---------------------------------------------------------------------------
+// Store size chart format
+//
+//   <h3>Size Chart</h3>
+//   <table class="size-chart"><thead><tr><th class="header">SIZE</th>
+//   <th class="header">BUST<br><span>(in / cm)</span></th>...</tr></thead>
+//   <tbody><tr><td class="label">S</td><td>33 / 84</td>...</tr>...</tbody></table>
+//
+// The stores style `.size-chart`, `.header` and `.label` with their own CSS, so the markup
+// has no inline styles. Every chart that reaches Shopify or the desk goes through here.
+// ---------------------------------------------------------------------------
+
+const CM_PER_IN = 2.54;
+
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function decodeEntities(s) {
+  return String(s ?? '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, '&');
+}
+
+function cellText(inner) {
+  return decodeEntities(String(inner ?? '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
+}
+
+/** "Bust (cm)" -> { name: 'BUST', unit: 'cm' }; "BUST (in / cm)" -> unit 'both'. */
+function parseChartHeader(raw) {
+  const text = cellText(raw);
+  const match = text.match(/^(.*?)\s*[(（]([^)）]*)[)）]\s*$/);
+  const name = (match ? match[1] : text).trim().toUpperCase();
+  const unitText = (match ? match[2] : '').toLowerCase();
+  let unit = '';
+  if (/\bin\b|inch|"|″/.test(unitText) && /cm|厘米/.test(unitText)) unit = 'both';
+  else if (/cm|厘米/.test(unitText)) unit = 'cm';
+  else if (/\bin\b|inch|"|″/.test(unitText)) unit = 'in';
+  return { name, unit };
+}
+
+function trimNumber(n) {
+  return String(Number(Number(n).toFixed(1)));
+}
+
+/** Show a measurement as "in / cm". cm is assumed when the header names no unit. */
+function formatChartValue(raw, unit) {
+  const value = cellText(raw);
+  if (!value) return '';
+  if (unit === 'both') return value.replace(/\s*\/\s*/g, ' / ');
+  const num = '(\\d+(?:\\.\\d+)?)';
+  const single = value.match(new RegExp(`^${num}$`));
+  const range = value.match(new RegExp(`^${num}\\s*[-~–]\\s*${num}$`));
+  const toIn = (n) => Math.round(Number(n) / CM_PER_IN);
+  const toCm = (n) => Math.round(Number(n) * CM_PER_IN);
+  if (unit === 'in') {
+    if (single) return `${trimNumber(single[1])} / ${toCm(single[1])}`;
+    if (range) return `${trimNumber(range[1])}-${trimNumber(range[2])} / ${toCm(range[1])}-${toCm(range[2])}`;
+    return value;
+  }
+  if (single) return `${toIn(single[1])} / ${trimNumber(single[1])}`;
+  if (range) return `${toIn(range[1])}-${toIn(range[2])} / ${trimNumber(range[1])}-${trimNumber(range[2])}`;
+  return value;
+}
+
+/**
+ * Render { headers, rows } in the store's size chart format. The first column is the size.
+ * Returns '' when the chart is missing or malformed.
+ * @param {{ headers: string[], rows: string[][] }|null|undefined} chart
+ */
+export function renderSizeChartHtml(chart) {
   if (!chart || !Array.isArray(chart.headers) || !Array.isArray(chart.rows)) return '';
   if (!chart.headers.length || !chart.rows.length) return '';
+  const cols = chart.headers.map(parseChartHeader);
+  const head = cols
+    .map((col, i) => (i === 0
+      ? '<th class="header">SIZE</th>'
+      : `<th class="header">${escHtml(col.name)}<br><span>(in / cm)</span></th>`))
+    .join('');
+  const body = chart.rows
+    .filter((row) => Array.isArray(row) && row.some((c) => cellText(c)))
+    .map((row) => {
+      const cells = cols.map((col, i) => (i === 0
+        ? `<td class="label">${escHtml(cellText(row[i]))}</td>`
+        : `<td>${escHtml(formatChartValue(row[i], col.unit))}</td>`));
+      return `<tr>${cells.join('')}</tr>`;
+    });
+  if (!body.length) return '';
+  return `<h3>Size Chart</h3>\n<table class="size-chart"><thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody></table>`;
+}
 
-  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const cell = (s, tag) => `<${tag} style="border:1px solid #ddd;padding:5px 10px;text-align:center">${esc(s)}</${tag}>`;
+/** Read the first table out of pasted / AI html as { headers, rows }, or null. */
+function parseChartTable(html) {
+  const rows = [...String(html || '').matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)]
+    .map((m) => [...m[1].matchAll(/<(th|td)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((c) => ({ tag: c[1].toLowerCase(), inner: c[2] })))
+    .filter((cells) => cells.length);
+  if (rows.length < 2) return null;
+  const first = rows[0];
+  const hasHeader = first.some((c) => c.tag === 'th') || /^size$/i.test(cellText(first[0].inner));
+  if (!hasHeader) return null;
+  const headers = first.map((c) => cellText(c.inner));
+  const body = rows.slice(1).map((cells) => headers.map((_, i) => cells[i]?.inner ?? ''));
+  return { headers, rows: body };
+}
 
-  const header = `<thead><tr style="background:#f4f4f4">${chart.headers.map((h) => cell(h, 'th')).join('')}</tr></thead>`;
-  const body = `<tbody>${chart.rows.map((row) => `<tr>${row.map((c) => cell(c, 'td')).join('')}</tr>`).join('')}</tbody>`;
+/**
+ * Sanitize, then rebuild a pasted or AI-written chart in the canonical store markup.
+ * A chart that cannot be read as a table is returned sanitized but otherwise untouched.
+ */
+export function normalizeSizeChartHtml(html) {
+  const clean = sanitizeSizeChartHtml(html);
+  if (!clean) return '';
+  const parsed = parseChartTable(clean);
+  if (!parsed) return clean;
+  return renderSizeChartHtml(parsed) || clean;
+}
 
-  return `<div class="size-chart" style="margin-top:16px"><p><strong>Size Guide</strong></p><table style="border-collapse:collapse;font-size:13px;width:100%">${header}${body}</table></div>`;
+/** The size chart for a listing: the AI/pasted chart, else the Stage 1 chart, in store markup. */
+export function sizeChartHtmlForListing(payload, stage1) {
+  const ai = payload?.ai_size_chart_html;
+  if (ai) return normalizeSizeChartHtml(ai);
+  return renderSizeChartHtml(stage1?.size_chart || payload?.stage1?.size_chart);
 }
 
 // Western clothing size order (small → large)

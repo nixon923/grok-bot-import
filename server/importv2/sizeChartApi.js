@@ -5,7 +5,7 @@ import { cropToFile, dataDirectory } from '../media.js';
 import {
   GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
   applySizeChartAdditionalInstructions,
-  sanitizeSizeChartHtml,
+  normalizeSizeChartHtml,
 } from './sizeChart.js';
 import { callV2Model } from './copyV2.js';
 
@@ -46,7 +46,7 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
     return opts.mockHtml;
   }
   if (opts.html) {
-    const clean = sanitizeSizeChartHtml(opts.html);
+    const clean = normalizeSizeChartHtml(opts.html);
     if (!clean?.includes('<t')) throw new Error('Invalid size chart HTML');
     payload.ai_size_chart_html = clean;
     return clean;
@@ -79,7 +79,7 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
     temperature: 0,
   });
   const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-  const cleanHtml = sanitizeSizeChartHtml(rawHtml);
+  const cleanHtml = normalizeSizeChartHtml(rawHtml);
   if (!cleanHtml?.includes('<t')) throw new Error('Model did not return a table');
   payload.ai_size_chart_html = cleanHtml;
   return cleanHtml;

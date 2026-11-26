@@ -348,8 +348,8 @@ describe('§4b sizeChartToHtml', () => {
   test('generates table with headers', () => {
     const html = sizeChartToHtml(chart);
     assert.ok(html.includes('<table'));
-    assert.ok(html.includes('Bust (cm)'));
-    assert.ok(html.includes('88'));
+    assert.ok(html.includes('BUST'), 'header is upper-case in the store format');
+    assert.ok(html.includes('35 / 88'), 'cm-only values become "in / cm"');
   });
 
   test('null → empty string', () => assert.equal(sizeChartToHtml(null), ''));

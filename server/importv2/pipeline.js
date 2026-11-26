@@ -24,7 +24,7 @@ import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
 import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
-import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, sanitizeSizeChartHtml } from './sizeChart.js';
+import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, normalizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
 import { buildVariantPricing } from './variantPricing.js';
@@ -450,7 +450,7 @@ export async function processV2Job(db, jobId, options = {}) {
           temperature: 0,
         });
         const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-        const cleanHtml = sanitizeSizeChartHtml(rawHtml);
+        const cleanHtml = normalizeSizeChartHtml(rawHtml);
         if (cleanHtml && cleanHtml.includes('<t')) {
           payload.ai_size_chart_html = cleanHtml;
         }
