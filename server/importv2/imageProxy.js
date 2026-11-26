@@ -72,6 +72,17 @@ export function swapToFallbackImage(event, img) {
   el.src = next;
 }
 
+/** onError handler for cards: step through a list of candidate srcs until one loads. */
+export function nextCandidateImage(event, candidates) {
+  const el = event?.currentTarget;
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!el) return;
+  const next = Number(el.dataset.candidate || 0) + 1;
+  if (next >= list.length) return;
+  el.dataset.candidate = String(next);
+  el.src = list[next];
+}
+
 /**
  * Image the crop editor should load. A saved crop_box is a fraction of the
  * ORIGINAL picture, so once an image has been cropped the editor must open the

@@ -12,6 +12,7 @@ import { patchImportItem } from './editItem.js';
 import { commitImageOrder, imageOrderKeys, moveKeyToIndex } from './galleryReorder.js';
 import { buildPanelImages } from './panelImages.js';
 import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelineImageRef.js';
+import { unreferencedTokens } from './sharedFiles.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
@@ -635,6 +636,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
       const { action, imageId, order } = req.body || {};
       const cropped = [];
+      const regenErrors = [];
       const learn = (kind, key, value) => {
         try {
           recordLearnedDefault(db, {
@@ -952,6 +954,29 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           source: 'tray',
         });
         pipeline.supplier_tray = tray.filter((t) => t !== entry && t.id !== entryId);
+      } else if (action === 'regen_colour_images') {
+        // Regenerate the AI photo of each colour from that colour's chosen thumbnail.
+        if (!kiePool) return res.status(400).json({ error: 'Kie is not configured.' });
+        const only = Array.isArray(req.body.colours) ? req.body.colours.map(String).filter(Boolean) : [];
+        const { generateV2Images } = await import('./imageGen.js');
+        const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+        payload.image_pipeline = pipeline;
+        const result = await generateV2Images({
+          db, stage1: payload.stage1 || {}, payload, kiePool, storeRules, storeSlug: job.store_slug, onlyColours: only,
+        });
+        if (!result.images.length) return res.status(400).json({ error: result.errors[0] || 'Nothing was generated' });
+        const fresh = result.images.map((i) => ({ ...i, id: String(i.url).replace(/^\/m\//, '') }));
+        const replaced = new Set(fresh.map((i) => String(i.colour || '').trim().toLowerCase()));
+        const old = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+        const dropAll = !only.length;
+        const kept = old.filter((g) => !dropAll && !replaced.has(String(g.colour || '').trim().toLowerCase()));
+        const gone = old.filter((g) => !kept.includes(g));
+        payload.generated_images = [...fresh, ...kept];
+        const goneTokens = gone.map((g) => mediaTokenFromUrl(g.url)).filter(Boolean);
+        for (const token of unreferencedTokens(db, job.id, goneTokens)) {
+          try { fs.unlinkSync(`${mediaDir(resolvedDataDir)}/${token}.jpg`); } catch { /* already gone */ }
+        }
+        regenErrors.push(...result.errors);
       } else {
         return res.status(400).json({ error: 'Invalid action' });
       }
@@ -963,7 +988,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(payload), new Date().toISOString(), job.id);
 
-      res.json({ ok: true, gallery, dropped, cropped });
+      res.json({ ok: true, gallery, dropped, cropped, errors: regenErrors });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }

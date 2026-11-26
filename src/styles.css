@@ -3063,3 +3063,7 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
 .iv2-var-table-wrap { max-height: 220px; }
 .iv2-colour-picker-btn.on { border-color: #fff; }
 
+
+.iv2-regen-btn { margin-left: 6px; padding: 0 6px; height: 18px; font-size: 11px; line-height: 16px; background: transparent; color: inherit; border: 1px solid var(--line); border-radius: 0; cursor: pointer; opacity: .8; }
+.iv2-regen-btn:hover:not(:disabled) { opacity: 1; }
+.iv2-regen-btn:disabled { opacity: .4; cursor: default; }
