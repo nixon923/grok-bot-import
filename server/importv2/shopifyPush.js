@@ -23,7 +23,7 @@ import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
-import { stampColourPicks, variantImageAllowed, planVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
+import { stampColourPicks, variantImageAllowed, planVariantMedia, resolveVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
 import { capCompareAt, compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
@@ -267,15 +267,32 @@ export function buildReviewMediaQueue(payload, jobId = '') {
   return queue;
 }
 
-function buildColourToMediaMap(uploadedMedia, renames = {}) {
+function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null) {
   const map = {};
+  const put = (colourName, mediaId) => {
+    const colour = String(colourName).trim();
+    map[normColourKey(colour)] = mediaId;
+    for (const [from, to] of Object.entries(renames || {})) {
+      if (normColourKey(to) === normColourKey(colour)) map[normColourKey(from)] = mediaId;
+      if (normColourKey(from) === normColourKey(colour)) map[normColourKey(to)] = mediaId;
+    }
+  };
+  // Gallery colour tags first (the older, looser link)...
   for (const row of uploadedMedia) {
     if (!row.mediaId || !row.colour) continue;
-    const colour = String(row.colour).trim();
-    map[normColourKey(colour)] = row.mediaId;
-    for (const [from, to] of Object.entries(renames)) {
-      if (normColourKey(to) === normColourKey(colour)) map[normColourKey(from)] = row.mediaId;
-      if (normColourKey(from) === normColourKey(colour)) map[normColourKey(to)] = row.mediaId;
+    put(row.colour, row.mediaId);
+  }
+  // ...then the thumbnail the person actually picked for each colour always wins,
+  // so changing a thumbnail links the new photo and not a stale tag on the old one.
+  if (payload) {
+    const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+    for (const value of colorOpt?.values || []) {
+      const colour = value.name || value.value;
+      if (!colour) continue;
+      const resolved = resolveVariantMedia(payload, colour);
+      if (!resolved?.sourceKey) continue;
+      const row = uploadedMedia.find((r) => r.mediaId && r.sourceKey && r.sourceKey === resolved.sourceKey);
+      if (row) put(colour, row.mediaId);
     }
   }
   return map;
@@ -1218,7 +1235,7 @@ async function fixAndVerify(db, storeRow, {
       const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
       await linkVariantColourMedia(
         db, storeRow, productId, nodes, colorLabel,
-        buildColourToMediaMap(linkedMedia, payload._colourRenames || {}),
+        buildColourToMediaMap(linkedMedia, payload._colourRenames || {}, payload),
         fetchImpl,
       );
     }
@@ -1472,7 +1489,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       ? []
       : await uploadMissingVariantMedia(db, storeRow, productId, payload, uploadedMedia, dataDir, fetchImpl);
     for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
-    const colourToMediaId = singleColour ? {} : buildColourToMediaMap(uploadedMedia, colourRenames);
+    const colourToMediaId = singleColour ? {} : buildColourToMediaMap(uploadedMedia, colourRenames, payload);
     if (colourToMediaId && Object.keys(colourToMediaId).length && variantNodes.length) {
       try {
         await linkVariantColourMedia(db, storeRow, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl);

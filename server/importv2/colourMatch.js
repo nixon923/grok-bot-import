@@ -188,9 +188,14 @@ export function planVariantMedia(payload, uploaded = []) {
   return colours.map((colour) => {
     const resolved = resolveVariantMedia(payload, colour);
     if (!resolved) return { colour, skip: true, warning: `No image for ${colour}` };
-    const existing = uploaded.find((row) =>
-      (row.sourceKey && row.sourceKey === resolved.sourceKey)
-      || (row.colour && normColour(row.colour) === normColour(colour)));
+    // The picked photo is identified by its source key. A colour tag is only a fallback for
+    // uploads that have no key, otherwise a stale tag on the OLD thumbnail would be treated
+    // as "already uploaded" and the newly chosen photo would never be pushed or linked.
+    const sameColour = (row) => row.colour && normColour(row.colour) === normColour(colour);
+    const existing = resolved.sourceKey
+      ? uploaded.find((row) => row.sourceKey && row.sourceKey === resolved.sourceKey)
+        || uploaded.find((row) => !row.sourceKey && sameColour(row))
+      : uploaded.find(sameColour);
     if (existing?.mediaId) return { colour, upload: false, mediaId: existing.mediaId, sourceKey: resolved.sourceKey };
     return { colour, upload: true, ...resolved };
   });
