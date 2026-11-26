@@ -696,6 +696,14 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
             gallery.splice(0, gallery.length, ...pipeline.gallery);
             learn('photo_swap', 'hero', `prefer ${hit.img.type || 'detail'} hero`);
           }
+        } else {
+          // Not in the desk list yet (no servable url): move it to the front of the gallery.
+          const inGallery = findPipelineImage(payload, String(imageId), { pools: ['gallery'] });
+          if (inGallery && inGallery.index > 0) {
+            const [item] = gallery.splice(inGallery.index, 1);
+            gallery.unshift(item);
+            learn('photo_swap', 'hero', `prefer ${item.type || 'detail'} hero`);
+          }
         }
       } else if (action === 'rename_variant') {
         const before = String(req.body.before || '').trim();
