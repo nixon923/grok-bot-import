@@ -47,6 +47,22 @@ export function cropImageSrc(img, jobId = '') {
   return displayImageUrl(img?.source_url || img?.url || own || '');
 }
 
+/**
+ * Image the crop editor should load. A saved crop_box is a fraction of the
+ * ORIGINAL picture, so once an image has been cropped the editor must open the
+ * original and not the already-cropped file; otherwise the box lands in the wrong place
+ * (and "Crop all" would leave nothing to move).
+ */
+export function cropEditorSrc(img, jobId = '') {
+  if (img?.crop_box) {
+    const source = String(img.source_url || '').trim();
+    if (source) return displayImageUrl(source);
+    const url = String(img.url || '').trim();
+    if (url && url !== img.pipeline_url && !url.includes('/m/pipeline/')) return displayImageUrl(url);
+  }
+  return cropImageSrc(img, jobId);
+}
+
 export async function readSupplierImage(url, fetchImpl = fetch) {
   if (!supplierHostAllowed(url)) {
     const error = new Error('Image host is not allowed.');

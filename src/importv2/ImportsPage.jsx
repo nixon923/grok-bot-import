@@ -19,7 +19,7 @@ import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, se
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
-import { cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
+import { cropEditorSrc, cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
 import { applyImageOrder, imageOrderKeys, moveKeyToIndex, nearestSlotIndex, stableImageKey } from '../../server/importv2/galleryReorder.js';
 
 // Two-tab system: Review first (default), then In Progress
@@ -842,7 +842,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
                 const galleryImg = (payload.image_pipeline?.gallery || []).find(
                   (g) => (g.id && g.id === current.id) || pipelineImgUrl(g, job.id) === current.url,
                 );
-                const src = cropImageSrc(galleryImg || current, job.id) || displayImageUrl(galleryImg?.source_url || current.source_url || current.url);
+                const cropFrom = { ...current, ...(galleryImg || {}), crop_box: galleryImg?.crop_box || current.crop_box || null };
+                const src = cropEditorSrc(cropFrom, job.id) || displayImageUrl(galleryImg?.source_url || current.source_url || current.url);
                 const generated = current.type === 'generated' || /\/m\/[a-f0-9]{20,}/i.test(String(src || ''));
                 if ((job.source === 'plugin' || generated) && src) {
                   window.dispatchEvent(new CustomEvent('iv2-open-crop', {
@@ -2615,7 +2616,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                       const target = { ...(galleryImg || img), id: pickId };
                       setCropTarget(cropTarget?.img?.id === pickId ? null : {
                         img: target,
-                        src: cropImageSrc(galleryImg || img, jobId) || displayImageUrl(originalUrl),
+                        src: cropEditorSrc({ ...img, ...(galleryImg || {}), crop_box: galleryImg?.crop_box || img.crop_box || null }, jobId) || displayImageUrl(originalUrl),
                         cropBox: galleryImg?.crop_box || img.crop_box || null,
                       });
                     }}
@@ -2723,7 +2724,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
                         type="button"
                         className="iv2-tray-crop"
                         disabled={busy}
-                        onClick={(e) => { e.stopPropagation(); setCropTarget({ img, src: cropImageSrc(img, jobId) || displayImageUrl(img.source_url || img.url), cropBox: img.crop_box || null }); }}
+                        onClick={(e) => { e.stopPropagation(); setCropTarget({ img, src: cropEditorSrc(img, jobId) || displayImageUrl(img.source_url || img.url), cropBox: img.crop_box || null }); }}
                         title="Crop"
                         aria-label="Crop"
                       ><CropIcon /></button>
