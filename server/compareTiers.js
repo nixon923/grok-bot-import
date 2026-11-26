@@ -24,12 +24,31 @@ export function roundUpToFive(value) {
   return Math.ceil(n / 5) * 5;
 }
 
+/** Never advertise more than 50% off (Google Merchant Center flags bigger discounts). */
+export const MAX_DISCOUNT = 0.5;
+
+/**
+ * Cap a compare-at price at 50% off. When the cap bites, use the largest whole
+ * dollar ending in 9 that stays at or under 2 x the sale price (44.99 -> 89).
+ */
+export function capCompareAt(price, compare) {
+  const sale = Number(price);
+  const value = Number(compare);
+  if (!(sale > 0) || !(value > 0)) return compare ?? null;
+  const max = sale / (1 - MAX_DISCOUNT);
+  if (value <= max + 1e-9) return value;
+  const whole = Math.floor(max + 1e-9);
+  const endsInNine = whole - ((whole % 10) + 1) % 10;
+  const pick = endsInNine > sale ? endsInNine : whole;
+  return pick > sale ? pick : null;
+}
+
 export function compareForTier(price, tier) {
   const sale = Number(price);
   if (!(sale > 0) || tier === 'none' || !tier) return null;
   const keep = tier === 'deep' ? 0.51 : tier === 'mid' ? 0.7 : tier === 'light' ? 0.9 : null;
   if (!keep) return null;
-  return roundUpToFive(sale / keep);
+  return capCompareAt(sale, roundUpToFive(sale / keep));
 }
 
 export function slotsFor(batchSize = BATCH_SIZE) {

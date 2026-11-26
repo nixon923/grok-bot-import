@@ -24,7 +24,7 @@ import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { buildPanelImages } from './panelImages.js';
 import { stampColourPicks, variantImageAllowed, planVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
-import { compareForTier } from '../compareTiers.js';
+import { capCompareAt, compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 
 function gidSuffix(gid) {
@@ -600,7 +600,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         };
         const sale = Number(price || basePrice);
         const tier = copy.compare_tier || copy.compareTier || 'deep';
-        const compareAt = tier === 'none' ? null : compareForTier(sale, tier);
+        const compareAt = tier === 'none' ? null : capCompareAt(sale, compareForTier(sale, tier));
         return {
           price: price || basePrice,
           sku,
@@ -616,7 +616,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
       sku: `${offerId}-1`,
       ...((() => {
         const tier = copy.compare_tier || copy.compareTier || 'deep';
-        const compareAt = tier === 'none' ? null : compareForTier(Number(basePrice), tier);
+        const compareAt = tier === 'none' ? null : capCompareAt(Number(basePrice), compareForTier(Number(basePrice), tier));
         return compareAt ? { compareAtPrice: Number(compareAt).toFixed(2) } : {};
       })()),
       inventoryItem: { sku: `${offerId}-1`, tracked: false, ...(baseLanded > 0 ? { cost: baseLanded.toFixed(2) } : {}) },

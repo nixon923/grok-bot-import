@@ -3,7 +3,7 @@
  */
 import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
-import { compareForTier } from '../compareTiers.js';
+import { capCompareAt, compareForTier } from '../compareTiers.js';
 import {
   resolveCostCny,
   resolveWeightG,
@@ -79,7 +79,7 @@ function quoteGroup(store, payload, group, copy = {}) {
   });
   const quote = quoteFromCogsV2(landed, store);
   const tier = copy.compare_tier || copy.compareTier || 'none';
-  const compareAt = tier && tier !== 'none' ? compareForTier(quote.price, tier) : copy.compare_at;
+  const compareAt = tier && tier !== 'none' ? compareForTier(quote.price, tier) : capCompareAt(quote.price, copy.compare_at);
   const econ = computeReviewEconomics(
     { ...payload, cost_cny: group.cost_cny, weight_g: weightG },
     { price: quote.price, sale_price: quote.price },

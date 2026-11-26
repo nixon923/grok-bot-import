@@ -101,7 +101,7 @@ Compare-at, per shop, per ISO week, in batches of 50 (proportional 40/20/20/20):
 - 10 at 10% off (`light`, / 0.9)
 - 10 with no discount (`none`)
 
-Tiers are assigned by `perceived_value` and counted in `compare_batches`. Example: $44.99 deep → $90.
+Tiers are assigned by `perceived_value` and counted in `compare_batches`. Compare-at is never more than 50% off (Google Merchant Center): if rounding would pass 2 × price, it drops to the largest whole dollar ending in 9. Example: $44.99 deep → $89.
 
 ## Model rules
 

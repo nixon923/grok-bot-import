@@ -17,7 +17,7 @@ describe('compare-at 49/30/10/none', () => {
     counts.mid = 10;
     counts.light = 10;
     assert.equal(assignCompareTier(counts, 10), 'none');
-    assert.equal(compareForTier(44.99, 'deep'), 90);
+    assert.equal(compareForTier(44.99, 'deep'), 89);
     assert.equal(compareForTier(44.99, 'none'), null);
   });
 
@@ -33,7 +33,7 @@ describe('compare-at 49/30/10/none', () => {
       { market: 'US', name: 'Adler House' },
     ).input;
     assert.equal(deep.status, 'DRAFT');
-    assert.equal(deep.variants[0].compareAtPrice, '90.00');
+    assert.equal(deep.variants[0].compareAtPrice, '89.00');
     const none = buildProductSetInput(
       { shopifyOptions: [], variantCombinations: [] },
       {},

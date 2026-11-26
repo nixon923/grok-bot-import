@@ -67,7 +67,7 @@ test('max COGS percent raises onto a charm price', () => {
 test('compare-at tiers split a batch 40/20/20/20 and round up to a clean five', () => {
   assert.deepEqual(slotsFor(50), { deep: 20, mid: 10, light: 10, none: 10 });
   assert.deepEqual(slotsFor(10), { deep: 4, mid: 2, light: 2, none: 2 });
-  assert.equal(compareForTier(44.99, 'deep'), 90);
+  assert.equal(compareForTier(44.99, 'deep'), 89);
   assert.equal(compareForTier(44.99, 'none'), null);
   const counts = { deep: 0, mid: 0, light: 0, none: 0 };
   assert.equal(assignCompareTier(counts, 10), 'deep');
