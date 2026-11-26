@@ -469,6 +469,12 @@ function collectSupplierImageUrls(payload) {
  * Uses descriptionHtml (not bodyHtml). Includes seo.title.
  * supplier_url metafield only added when value is a valid HTTP URL.
  */
+/** True when there is a single colour and dropping the colour option leaves variants distinct. */
+export function dropSingleColourOption(colorValues, sizeValues, variantCount) {
+  if ((colorValues || []).length > 1) return false;
+  return (sizeValues || []).length > 0 || variantCount <= 1;
+}
+
 function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, store, opts = {}) {
   const lang = store?._lang || 'en';
   const market = String(store?.market || 'US').toUpperCase();
@@ -516,8 +522,13 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const productOptions = [];
   const hasDefaultOnly = colorValues.length === 1 && colorValues[0] === 'Default' && !sizeValues.length;
 
+  // One colour is not a choice: sell it by size only. (Keep a lone colour option only
+  // when it is the only thing telling several variants apart.)
+  const dropColour = dropSingleColourOption(colorValues, sizeValues, variants.length);
+  const firstSupplierUrl = dropColour ? (collectSupplierImageUrls(payload)[0] || '') : '';
+
   if (!hasDefaultOnly) {
-    if (colorValues.length) {
+    if (colorValues.length && !dropColour) {
       productOptions.push({ name: colorLabel, values: colorValues.map((n) => ({ name: n })) });
     }
     if (sizeValues.length) {
@@ -575,8 +586,10 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         if (productOptions.some((o) => o.name === sizeLabel) && v.size) {
           optionValues.push({ optionName: sizeLabel, name: v.size });
         }
-        const file = opts.withFiles && v.imageUrl && isRealUrl(v.imageUrl)
-          ? { originalSource: v.imageUrl, contentType: 'IMAGE', alt: v.color || '' }
+        // Single colour: every variant shows the first image.
+        const variantImage = dropColour ? firstSupplierUrl : v.imageUrl;
+        const file = opts.withFiles && variantImage && isRealUrl(variantImage)
+          ? { originalSource: variantImage, contentType: 'IMAGE', alt: dropColour ? '' : (v.color || '') }
           : null;
         const weightG = Number(v.weightG || payload.weight_g || payload.weightG || 0);
         const inventoryItem = {
@@ -667,7 +680,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  return { input, variantInputs };
+  return { input, variantInputs, singleColour: dropColour };
 }
 
 const TAXONOMY_UPDATE_MUTATION = `
@@ -785,6 +798,16 @@ const VARIANT_APPEND_MEDIA_MUTATION = `
     }
   }
 `;
+
+/** Single-colour listings: every variant gets the first image as its thumbnail. */
+async function linkFirstMediaToVariants(db, store, productId, variantNodes, firstMediaId, fetchImpl) {
+  if (!firstMediaId) return;
+  const variantMedia = (variantNodes || []).filter((v) => v?.id).map((v) => ({ variantId: v.id, mediaIds: [firstMediaId] }));
+  if (!variantMedia.length) return;
+  const { data } = await gqlV2(db, store, VARIANT_APPEND_MEDIA_MUTATION, { productId, variantMedia }, fetchImpl);
+  const errors = data?.productVariantAppendMedia?.userErrors || [];
+  if (errors.length) throw new Error(`productVariantAppendMedia: ${errors[0].message}`);
+}
 
 async function linkVariantColourMedia(db, store, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl) {
   if (!colourToMediaId || !Object.keys(colourToMediaId).length) return;
@@ -1166,7 +1189,7 @@ async function fixAndVerify(db, storeRow, {
   const sizeLabel = storeRules.size_option_label || 'Size';
 
   const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-  const { input: baseInput, variantInputs } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  const { input: baseInput, variantInputs, singleColour } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
 
   // Use productSet with the existing product id to fix any mismatches
   try {
@@ -1186,14 +1209,19 @@ async function fixAndVerify(db, storeRow, {
         ? await uploadReviewMediaSequential(db, storeRow, productId, queue, dataDir, fetchImpl)
         : [];
     }
-    const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, linkedMedia, dataDir, fetchImpl);
-    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
-    const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
-    await linkVariantColourMedia(
-      db, storeRow, productId, nodes, colorLabel,
-      buildColourToMediaMap(linkedMedia, payload._colourRenames || {}),
-      fetchImpl,
-    );
+    if (singleColour) {
+      const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+      await linkFirstMediaToVariants(db, storeRow, productId, nodes, linkedMedia.find((m) => m.mediaId)?.mediaId, fetchImpl);
+    } else {
+      const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, linkedMedia, dataDir, fetchImpl);
+      for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
+      const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+      await linkVariantColourMedia(
+        db, storeRow, productId, nodes, colorLabel,
+        buildColourToMediaMap(linkedMedia, payload._colourRenames || {}),
+        fetchImpl,
+      );
+    }
   } catch (linkErr) {
     recordPushWarning(db, jobId, `Variant images were not linked: ${safeErr(linkErr.message)}`);
   }
@@ -1359,7 +1387,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
-    const { input: productSetInput, variantInputs } = buildProductSetInput(
+    const { input: productSetInput, variantInputs, singleColour } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
         withFiles: useSupplierFiles,
       },
@@ -1432,10 +1460,19 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     // No Review media: supplier gallery + colour images were sent in productSet.files.
 
     const colourRenames = payload._colourRenames || {};
-    const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, uploadedMedia, dataDir, fetchImpl);
-    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
-    const colourToMediaId = buildColourToMediaMap(uploadedMedia, colourRenames);
     const variantNodes = created.variants?.nodes || [];
+    if (singleColour) {
+      try {
+        await linkFirstMediaToVariants(db, storeRow, productId, variantNodes, orderedIds[0], fetchImpl);
+      } catch (linkErr) {
+        console.warn(`[shopifyPush] first image link: ${safeErr(linkErr.message)}`);
+      }
+    }
+    const variantWarnings = singleColour
+      ? []
+      : await uploadMissingVariantMedia(db, storeRow, productId, payload, uploadedMedia, dataDir, fetchImpl);
+    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
+    const colourToMediaId = singleColour ? {} : buildColourToMediaMap(uploadedMedia, colourRenames);
     if (colourToMediaId && Object.keys(colourToMediaId).length && variantNodes.length) {
       try {
         await linkVariantColourMedia(db, storeRow, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl);

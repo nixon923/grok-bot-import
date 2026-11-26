@@ -1967,7 +1967,7 @@ function VariantChips({ job, payload, onRefresh }) {
         </>
       ) : (
         <div className="iv2-variant-pills">
-          {colours.length ? (
+          {colours.length > 1 || (colours.length === 1 && !sizePills.length) ? (
             <div className="iv2-variant-group">
               <span className="iv2-field-label">Colour</span>
               <div className="iv2-variant-chips">
