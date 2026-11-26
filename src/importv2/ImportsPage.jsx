@@ -20,7 +20,7 @@ import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
 import { cropImageSrc, displayImageUrl } from '../../server/importv2/imageProxy.js';
-import { computeGallerySlots, stableImageKey } from '../../server/importv2/galleryReorder.js';
+import { applyImageOrder, imageOrderKeys, moveKeyToIndex, nearestSlotIndex, stableImageKey } from '../../server/importv2/galleryReorder.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -865,6 +865,13 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             panelImages={panelImages}
             shot={shot}
             setShot={setShot}
+            onReorder={(keys) => {
+              const current = panelImages[shot];
+              const next = applyImageOrder(panelImages, keys);
+              setPanelImages(next);
+              const idx = current ? next.indexOf(current) : -1;
+              if (idx >= 0) setShot(idx);
+            }}
             onCropped={(pairs) => {
               if (!pairs?.length) return;
               setPanelImages((imgs) => imgs.map((im) => {
@@ -2216,7 +2223,7 @@ function CropIcon() {
   return <span className="iv2-crop-icon" aria-hidden="true" />;
 }
 
-function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, setShot, onCropped }) {
+function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, setShot, onCropped, onReorder }) {
   const [showDropped, setShowDropped] = useState(false);
   const [showTray, setShowTray] = useState(false);
   const [cropTarget, setCropTarget] = useState(null); // { img, src, cropBox }
@@ -2224,11 +2231,15 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   const [picked, setPicked] = useState(() => new Set());
   const [bulkShape, setBulkShape] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [dragId, setDragId] = useState(null);    // stable image id being dragged
-  const [dragOverId, setDragOverId] = useState(null); // stable id of drop target
+  const [dragKey, setDragKey] = useState(null);     // stable key of the tile being dragged
+  const [previewKeys, setPreviewKeys] = useState(null); // live order while dragging
   const gridRef = useRef(null);
   const flipFrom = useRef(null);
-  const touchDragRef = useRef(null); // { id, startX, startY, clone, active }
+  const dragRef = useRef(null);       // { key, startX, startY, active, ghost, touchTimer, ... }
+  const previewRef = useRef(null);
+  const suppressClickRef = useRef(false);
+  const pendingOrderRef = useRef(null); // latest order waiting to be saved
+  const flushingRef = useRef(false);
   // Listen for double-click crop trigger from hero image
   useEffect(() => {
     function onOpenCrop(e) { setCropTarget(e.detail); }
@@ -2337,23 +2348,30 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     return match?.id || '';
   }
 
-  async function reorderImages(fromId, toId) {
-    if (!fromId || !toId || fromId === toId) return;
-    const imgs = panelImages || [];
-    const fromIdx = imgs.findIndex((im) => mediaKey(im) === fromId);
-    const toIdx = imgs.findIndex((im) => mediaKey(im) === toId);
-    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
-    const next = imgs.slice();
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    const ids = next.map(galleryIdForPanel).filter(Boolean);
-    if (!ids.length) return;
-    setBusy(true);
+  // Apply the new order at once, then save. Saves go one at a time and only the
+  // latest order is sent, so quick drags never race each other.
+  async function flushOrder() {
+    if (flushingRef.current) return;
+    flushingRef.current = true;
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'reorder', order: ids } });
-      onRefresh?.();
-    } catch {}
-    setBusy(false);
+      while (pendingOrderRef.current) {
+        const order = pendingOrderRef.current;
+        pendingOrderRef.current = null;
+        try {
+          await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'reorder', order } });
+        } catch { /* refresh below restores the saved order */ }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+    onRefresh?.();
+  }
+
+  function commitOrder(keys) {
+    if (!keys?.length) return;
+    onReorder?.(keys);
+    pendingOrderRef.current = keys;
+    flushOrder();
   }
 
   // Keyboard: X removes focused gallery image
@@ -2381,7 +2399,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  // Drag handlers for smooth reorder — keyed by stable image ID, never index
+  // Pointer-event drag: starts after 4px (touch: short press), no hover delay. Tiles stay
+  // mounted and keyed by stable id, so nothing flashes grey; the order previews live.
   function captureFlip() {
     const root = gridRef.current;
     if (!root) return;
@@ -2398,6 +2417,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     if (!first || !root) return;
     flipFrom.current = null;
     root.querySelectorAll('[data-flip]').forEach((node) => {
+      if (node.dataset.flip === dragRef.current?.key) return;
       const before = first.get(node.dataset.flip);
       if (!before) return;
       const after = node.getBoundingClientRect();
@@ -2406,121 +2426,126 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       if (!dx && !dy) return;
       node.animate(
         [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'translate(0, 0)' }],
-        { duration: 180, easing: 'ease' },
+        { duration: 140, easing: 'ease-out' },
       );
     });
   });
 
-  function resetDrag() {
-    setDragId(null);
-    setDragOverId(null);
-    const td = touchDragRef.current;
-    if (td?.clone?.parentNode) td.clone.parentNode.removeChild(td.clone);
-    touchDragRef.current = null;
+  function endDrag(commit) {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (!d) return;
+    clearTimeout(d.touchTimer);
+    d.cleanup?.();
+    if (d.ghost?.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+    const final = previewRef.current;
+    previewRef.current = null;
+    setDragKey(null);
+    setPreviewKeys(null);
+    if (d.active) {
+      suppressClickRef.current = true;
+      setTimeout(() => { suppressClickRef.current = false; }, 0);
+    }
+    if (commit && d.active && final && final.join('|') !== d.originKeys.join('|')) commitOrder(final);
   }
 
-  function stableId(idx) {
-    const img = panelImages?.[idx];
-    return img ? (mediaKey(img) || `idx-${idx}`) : null;
-  }
-
-  function onDragStart(e, idx) {
-    const id = stableId(idx);
-    if (!id) return;
-    setDragId(id);
-    setDragOverId(id);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', id);
-  }
-  function onDragOverSlot(e, idx) {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const id = stableId(idx);
-    if (id && id !== dragOverId) {
+  function moveDrag(clientX, clientY) {
+    const d = dragRef.current;
+    if (!d?.active) return;
+    if (d.ghost) {
+      d.ghost.style.left = `${clientX - d.offX}px`;
+      d.ghost.style.top = `${clientY - d.offY}px`;
+    }
+    if (d.raf) return;
+    d.raf = requestAnimationFrame(() => {
+      d.raf = 0;
+      const root = gridRef.current;
+      if (!root || dragRef.current !== d) return;
+      const tiles = [...root.querySelectorAll('[data-flip]')];
+      const rects = tiles.map((n) => {
+        const r = n.getBoundingClientRect();
+        return { left: r.left, top: r.top, width: r.width, height: r.height };
+      });
+      const idx = nearestSlotIndex(rects, d.lastX, d.lastY);
+      const current = previewRef.current || d.originKeys;
+      const next = moveKeyToIndex(current, d.key, idx);
+      if (!next) return;
       captureFlip();
-      setDragOverId(id);
+      previewRef.current = next;
+      setPreviewKeys(next);
+    });
+  }
+
+  function activateDrag(tile) {
+    const d = dragRef.current;
+    if (!d || d.active) return;
+    d.active = true;
+    setDragKey(d.key);
+    previewRef.current = d.originKeys;
+    setPreviewKeys(d.originKeys);
+    const rect = tile.getBoundingClientRect();
+    d.offX = d.startX - rect.left;
+    d.offY = d.startY - rect.top;
+    const src = tile.querySelector('img');
+    if (src) {
+      const ghost = src.cloneNode(true);
+      ghost.style.cssText = `position:fixed;pointer-events:none;z-index:99999;width:${rect.width}px;height:${rect.height}px;object-fit:cover;opacity:0.9;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.45);left:${rect.left}px;top:${rect.top}px;`;
+      document.body.appendChild(ghost);
+      d.ghost = ghost;
     }
   }
-  function commitDrag(toId) {
-    const target = toId || dragOverId;
-    if (dragId && target && dragId !== target) reorderImages(dragId, target);
-    resetDrag();
-  }
-  function onDragEnd() { commitDrag(dragOverId); }
-  function onDrop(e, toId) {
-    e.preventDefault();
-    e.stopPropagation();
-    commitDrag(toId || dragOverId);
-  }
 
-  // Touch drag support
-  function onTouchStart(e, idx) {
-    if (cropMode) return;
-    const id = stableId(idx);
-    if (!id) return;
-    const touch = e.touches[0];
-    touchDragRef.current = { id, startX: touch.clientX, startY: touch.clientY, clone: null, active: false };
-  }
-  function onTouchMove(e) {
-    const td = touchDragRef.current;
-    if (!td) return;
-    const touch = e.touches[0];
-    if (!td.active) {
-      const dx = Math.abs(touch.clientX - td.startX);
-      const dy = Math.abs(touch.clientY - td.startY);
-      if (dx < 8 && dy < 8) return;
-      td.active = true;
-      setDragId(td.id);
-      setDragOverId(td.id);
-      // Create floating clone
-      const src = gridRef.current?.querySelector(`[data-flip="${td.id}"] img`);
-      if (src) {
-        const clone = src.cloneNode(true);
-        clone.style.cssText = 'position:fixed;pointer-events:none;z-index:99999;width:60px;height:60px;object-fit:cover;opacity:0.85;border-radius:6px;';
-        document.body.appendChild(clone);
-        td.clone = clone;
+  function onTilePointerDown(e, key, tile) {
+    if (cropMode || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (e.target.closest?.('button')) return;
+    const keys = imageOrderKeys(panelImages);
+    if (!key || keys.length < 2) return;
+    const d = {
+      key, originKeys: keys, startX: e.clientX, startY: e.clientY, active: false, ghost: null, raf: 0,
+      lastX: e.clientX, lastY: e.clientY, touch: e.pointerType === 'touch', ready: e.pointerType !== 'touch', touchTimer: 0,
+    };
+    dragRef.current = d;
+    if (d.touch) d.touchTimer = setTimeout(() => { d.ready = true; }, 220);
+    function onMove(ev) {
+      if (dragRef.current !== d) return;
+      d.lastX = ev.clientX;
+      d.lastY = ev.clientY;
+      if (!d.active) {
+        const dist = Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY);
+        if (d.touch && !d.ready) { if (dist > 8) endDrag(false); return; }
+        if (dist < 4) return;
+        activateDrag(tile);
       }
+      if (ev.cancelable) ev.preventDefault();
+      moveDrag(ev.clientX, ev.clientY);
     }
-    if (!td.active) return;
-    e.preventDefault();
-    if (td.clone) {
-      td.clone.style.left = `${touch.clientX - 30}px`;
-      td.clone.style.top = `${touch.clientY - 30}px`;
-    }
-    // Hit-test which tile we're over
-    const el = document.elementFromPoint(touch.clientX, touch.clientY);
-    const tile = el?.closest?.('[data-flip]');
-    if (tile?.dataset?.flip && tile.dataset.flip !== dragOverId) {
-      captureFlip();
-      setDragOverId(tile.dataset.flip);
-    }
-  }
-  function onTouchEnd() {
-    const td = touchDragRef.current;
-    if (td?.active && dragId && dragOverId && dragId !== dragOverId) {
-      reorderImages(dragId, dragOverId);
-    }
-    resetDrag();
+    function onUp() { endDrag(true); }
+    function onCancel() { endDrag(false); }
+    function onKey(ev) { if (ev.key === 'Escape') endDrag(false); }
+    function onTouchMove(ev) { if (d.active && ev.cancelable) ev.preventDefault(); }
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    d.cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('touchmove', onTouchMove);
+    };
   }
 
-  // Escape cancels; dragend on the window still fires after the source tile unmounts.
-  useEffect(() => {
-    function onKey(e) {
-      if (e.key === 'Escape' && dragId) { e.preventDefault(); resetDrag(); }
-    }
-    function onWindowDragEnd() { commitDrag(dragOverId); }
-    if (dragId) {
-      window.addEventListener('keydown', onKey);
-      window.addEventListener('dragend', onWindowDragEnd);
-      return () => {
-        window.removeEventListener('keydown', onKey);
-        window.removeEventListener('dragend', onWindowDragEnd);
-      };
-    }
-  }, [dragId, dragOverId]);
+  // Leaving the page mid-drag must not leave a ghost behind.
+  useEffect(() => () => endDrag(false), []);
 
-  function gallerySlots() {
-    return computeGallerySlots(panelImages, dragId, dragOverId);
+  function orderedTiles() {
+    const items = (panelImages || []).map((img, i) => ({ img, i, key: mediaKey(img) || `idx-${i}` }));
+    if (!previewKeys) return items;
+    const byKey = new Map(items.map((it) => [it.key, it]));
+    const out = previewKeys.map((k) => byKey.get(k)).filter(Boolean);
+    return out.length === items.length ? out : items;
   }
 
   async function cropAll() {
@@ -2541,19 +2566,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       {/* Gallery grid — thumbnails follow selected ratio */}
       {panelImages && panelImages.length > 0 ? (
         <div ref={gridRef} className={`iv2-gallery-grid${cropMode ? ' is-crop-mode' : ''}`} style={{ '--tile-aspect': tileAspect }}>
-          {gallerySlots().map((slot) => {
-            if (slot.kind === 'placeholder') {
-              return (
-                <div
-                  key={slot.key}
-                  className="iv2-gallery-placeholder"
-                  data-flip={slot.id}
-                  style={{ aspectRatio: tileAspect }}
-                  onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
-                  onDrop={(e) => onDrop(e, dragOverId || slot.id)}
-                />
-              );
-            }
+          {orderedTiles().map((slot) => {
             const i = slot.i;
             const img = panelImages[i];
             const galleryImg = gallery.find((g) => (g.id && g.id === img.id) || pipelineImgUrl(g, jobId) === img.url);
@@ -2564,17 +2577,11 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
             return (
               <div
                 key={slot.key}
-                data-flip={slot.id}
-                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragId === slot.id ? ' dragging' : ''}`}
-                draggable={!cropMode}
-                onDragStart={(e) => onDragStart(e, i)}
-                onDragOver={(e) => onDragOverSlot(e, i)}
-                onDragEnd={onDragEnd}
-                onDrop={(e) => onDrop(e, slot.id)}
-                onTouchStart={(e) => onTouchStart(e, i)}
-                onTouchMove={onTouchMove}
-                onTouchEnd={onTouchEnd}
+                data-flip={slot.key}
+                className={`iv2-gallery-tile${isFocused ? ' focused' : ''}${isPicked ? ' picked' : ''}${dragKey === slot.key ? ' dragging' : ''}`}
+                onPointerDown={(e) => onTilePointerDown(e, slot.key, e.currentTarget)}
                 onClick={() => {
+                  if (suppressClickRef.current) return;
                   if (cropMode && pickId) togglePick(pickId);
                   else setShot(i);
                 }}

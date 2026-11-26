@@ -2,6 +2,8 @@
  * Review panel image list (generated + pipeline gallery only).
  */
 
+import { applyImageOrder } from './galleryReorder.js';
+
 const SIZE_CHART_HINT = /size[\s_-]*chart|尺码|尺寸表/i;
 
 function isSizeChartEntry(img, payload = {}) {
@@ -80,7 +82,9 @@ export function buildPanelImages(payload, jobId) {
     add(pipelineImgUrl(img, jobId), img);
   }
 
-  return sortPanelImages(out);
+  const sorted = sortPanelImages(out);
+  // A manual drag order wins over the default sort, on the desk and in the Shopify push.
+  return applyImageOrder(sorted, payload.image_pipeline?.image_order);
 }
 
 /**

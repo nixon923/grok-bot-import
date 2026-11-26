@@ -9,6 +9,7 @@ import { withReviewSwatches } from './colourMatch.js';
 import { findTrayEntry, galleryHasTrayImage, traySourceUrl, canFetchTrayUrl } from './supplierTray.js';
 import { unwrapProxiedUrl, readSupplierImage, supplierHostAllowed } from './imageProxy.js';
 import { patchImportItem } from './editItem.js';
+import { commitImageOrder } from './galleryReorder.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
@@ -699,15 +700,11 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         learn('variant_rename', before, after);
         learnVariantAlias(db, job.store_slug, before, after);
       } else if (action === 'reorder' && Array.isArray(order)) {
-        // Reorder gallery by provided ID order
-        const byId = new Map(gallery.map((g) => [g.id, g]));
-        const reordered = order.map((id) => byId.get(id)).filter(Boolean);
-        // Append any not in the new order
-        for (const g of gallery) {
-          if (!order.includes(g.id)) reordered.push(g);
-        }
-        gallery.length = 0;
-        gallery.push(...reordered);
+        // Panel order (gallery + generated) is saved as image_order; the desk and the
+        // Shopify push both read it, so what you drag is what gets pushed.
+        pipeline.gallery = gallery;
+        commitImageOrder(pipeline, order);
+        gallery.splice(0, gallery.length, ...pipeline.gallery);
       } else if (action === 'crop' && imageId) {
         const cropBox = req.body.cropBox;
         if (!cropBox || typeof cropBox.left !== 'number' || typeof cropBox.top !== 'number'
