@@ -9,7 +9,9 @@ import { withReviewSwatches } from './colourMatch.js';
 import { findTrayEntry, galleryHasTrayImage, traySourceUrl, canFetchTrayUrl } from './supplierTray.js';
 import { unwrapProxiedUrl, readSupplierImage, supplierHostAllowed } from './imageProxy.js';
 import { patchImportItem } from './editItem.js';
-import { commitImageOrder } from './galleryReorder.js';
+import { commitImageOrder, imageOrderKeys, moveKeyToIndex } from './galleryReorder.js';
+import { buildPanelImages } from './panelImages.js';
+import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelineImageRef.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
@@ -644,11 +646,13 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       };
 
       if (action === 'keep' && imageId) {
-        // Move from dropped to gallery (re-crop server-side would go here)
-        const idx = dropped.findIndex((d) => d.id === imageId);
-        if (idx >= 0) {
-          const restored = dropped.splice(idx, 1)[0];
-          gallery.push({ id: restored.id, url: restored.url, source_url: restored.source_url || restored.url || '', type: restored.type || 'detail', view: 'na', hero_score: 3, colour: null, quality: 3 });
+        // Move from dropped back to the gallery, keeping its file and crop so it still renders.
+        const hit = findPipelineImage(payload, String(imageId), { pools: ['dropped'] });
+        if (hit) {
+          const restored = dropped.splice(hit.index, 1)[0];
+          if (!findPipelineImage(payload, restored.id || restored.url, { pools: ['gallery'] })) {
+            gallery.push(galleryEntryFrom(restored));
+          }
           learn('photo_swap', 'keep', restored.type || restored.id || 'detail');
         }
       } else if (action === 'drop' && imageId) {
@@ -679,11 +683,19 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const genNext = generated.filter((g) => !imageRefHits(g, ref) && !(removed && (g.url === removed.url || g.id === removed.id)));
         if (genNext.length !== generated.length) payload.generated_images = genNext;
       } else if (action === 'hero' && imageId) {
-        const idx = gallery.findIndex((g) => g.id === imageId);
-        if (idx > 0) {
-          const [item] = gallery.splice(idx, 1);
-          gallery.unshift(item);
-          learn('photo_swap', 'hero', `prefer ${item.type || 'detail'} hero`);
+        // Make it the first image in the saved panel order, which is what the desk shows
+        // and what the Shopify push uploads first.
+        const panel = buildPanelImages(payload, job.id);
+        const hit = findPipelineImage({ image_pipeline: { gallery: panel } }, String(imageId), { pools: ['gallery'] });
+        if (hit) {
+          const keys = imageOrderKeys(panel);
+          const next = moveKeyToIndex(keys, keys[hit.index], 0);
+          if (next) {
+            pipeline.gallery = gallery;
+            commitImageOrder(pipeline, next);
+            gallery.splice(0, gallery.length, ...pipeline.gallery);
+            learn('photo_swap', 'hero', `prefer ${hit.img.type || 'detail'} hero`);
+          }
         }
       } else if (action === 'rename_variant') {
         const before = String(req.body.before || '').trim();
@@ -781,10 +793,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       } else if (action === 'add_option_value' || action === 'remove_option_value' || action === 'remove_variant') {
         let imageUrl = '';
         if (action === 'add_option_value' && req.body.imageId) {
-          const ref = String(req.body.imageId);
-          const img = gallery.find((g) => g.id === ref || g.filename === ref || g.pipeline_url?.includes(ref));
-          imageUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '') || (img?.url || '');
-          if (!imageUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
+          const found = resolveThumbnail(payload, gallery, String(req.body.imageId), job.id);
+          if (!found) return res.status(404).json({ error: 'Image not in pipeline gallery' });
+          imageUrl = found.url;
         }
         const result = action === 'add_option_value'
           ? addOptionValue(payload, { option: req.body.option, name: req.body.name, imageUrl })
@@ -801,21 +812,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const colour = String(req.body.colour || '').trim();
         const imageId = String(req.body.imageId || '').trim();
         if (!colour || !imageId) return res.status(400).json({ error: 'colour and imageId required' });
-        const img = gallery.find((g) => g.id === imageId || g.filename === imageId || g.pipeline_url?.includes(imageId));
-        let pipelineUrl = img?.pipeline_url || (img?.filename ? `/m/pipeline/${job.id}/${img.filename}` : '');
-        let mediaRef = img?.id || imageId;
-        if (!pipelineUrl) {
-          const generated = (payload.generated_images || []).find((g) => (
-            g.url === imageId
-            || imageId.includes(g.url || '')
-            || (g.url && imageId.includes(g.url.split('/').pop()))
-          ));
-          if (generated?.url) {
-            pipelineUrl = generated.url;
-            mediaRef = generated.url;
-          }
-        }
-        if (!pipelineUrl) return res.status(404).json({ error: 'Image not in pipeline gallery' });
+        const found = resolveThumbnail(payload, gallery, imageId, job.id);
+        if (!found) return res.status(404).json({ error: 'Image not in pipeline gallery' });
+        const pipelineUrl = found.url;
         const painted = setColourVariantImage(payload, { colour, imageUrl: pipelineUrl });
         if (painted.error) return res.status(400).json({ error: painted.error });
       } else if (action === 'shape' && req.body.shape) {
