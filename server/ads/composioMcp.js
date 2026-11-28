@@ -14,6 +14,15 @@ import zlib from 'node:zlib';
 export const MCP_URL_DEFAULT = 'https://connect.composio.dev/mcp';
 export const CHUNK = 30000; // chars per stdout read; the sandbox cuts stdout near 40,000
 export const INLINE = 24000; // first part rides along with the summary (tool logs share that stdout)
+
+export const DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT = 'googleads_coft-refall';
+
+/** Connected-account alias for Google Ads when more than one is linked in Composio. */
+export function composioGoogleAdsAccount() {
+  const value = (process.env.GOOGLEADS_COMPOSIO_ACCOUNT || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT).trim();
+  return value || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
+}
+
 const MARK = /MOAR<([\s\S]*?)>MOAR/;
 
 export function mcpError(message, code = 'MCP_ERROR') {
@@ -64,7 +73,10 @@ export async function mcpCall(name, args, { fetchImpl = fetch, stats } = {}) {
 // response that was offloaded to the workbench (inline data may be a preview).
 export function buildMultiExecuteArgs(slug, args, { account, thought } = {}) {
   const item = { tool_slug: slug, arguments: args || {} };
-  if (account) item.account = String(account);
+  const resolved = String(slug || '').startsWith('GOOGLEADS_')
+    ? composioGoogleAdsAccount()
+    : account;
+  if (resolved) item.account = String(resolved);
   return {
     tools: [item],
     sync_response_to_workbench: false,
@@ -154,7 +166,7 @@ def gaql(q):
     CALLS[0] += 1
     # Tool logs print to stdout; keep them out so the 40k stdout budget is ours.
     with contextlib.redirect_stdout(io.StringIO()):
-        res, err = run_composio_tool("GOOGLEADS_SEARCH_STREAM_GAQL", {"query": q, "customer_id": P["customer_id"]})
+        res, err = run_composio_tool("GOOGLEADS_SEARCH_STREAM_GAQL", {"query": q, "customer_id": P["customer_id"]}, account=P["account"])
     if err:
         raise Exception(str(err))
     return rows_of(res)
@@ -286,7 +298,7 @@ function mapGoogleError(text) {
 
 // Generic GAQL read (small queries: customer, campaigns, setup checks). Full row objects.
 export async function mcpSearch(query, account, { fetchImpl = fetch, stats } = {}) {
-  const { payload } = await pull({ shape: 'rows', query, customer_id: String(account.customer_id || '') }, { fetchImpl, stats });
+  const { payload } = await pull({ shape: 'rows', query, customer_id: String(account.customer_id || ''), account: composioGoogleAdsAccount() }, { fetchImpl, stats });
   return payload;
 }
 
@@ -371,6 +383,7 @@ export async function mcpShoppingDays(account, dates, { fetchImpl = fetch, stats
     windows: windowsOf(dates, Number(process.env.ADS_MCP_WINDOW_DAYS) || 7),
     check_query: shoppingCheckQuery(from, to),
     customer_id: String(account.customer_id || ''),
+    account: composioGoogleAdsAccount(),
   }, { fetchImpl, stats });
   const byDate = new Map(dates.map((date) => [date, []]));
   for (const [date, item, impressions, clicks, cost, conversions, value] of payload) {

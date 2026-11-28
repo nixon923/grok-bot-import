@@ -3,7 +3,7 @@
 // Never import the ads read-client here; keep these two clients separate.
 
 import { composioTransport } from '../ads/composio.js';
-import { mcpExecuteTool } from '../ads/composioMcp.js';
+import { composioGoogleAdsAccount, mcpExecuteTool } from '../ads/composioMcp.js';
 
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
@@ -79,6 +79,7 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
   if (!key) throw trackingError('COMPOSIO_API_KEY is not set on the server.', 'NO_KEY');
 
   const body = { arguments: args };
+  body.account = composioGoogleAdsAccount();
   if (config.composio_connected_account_id) body.connected_account_id = config.composio_connected_account_id;
   const userId = config.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;

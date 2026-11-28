@@ -60,7 +60,7 @@ test('executeTracking (ck_ key) calls COMPOSIO_MULTI_EXECUTE_TOOL over MCP', asy
   const args = { customer_id: '1', conversions: [], validate_only: true, partial_failure: true };
   const data = await executeTracking('GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', args, {}, fetchImpl);
   assert.equal(calls[0].body.params.name, 'COMPOSIO_MULTI_EXECUTE_TOOL');
-  assert.deepEqual(calls[0].body.params.arguments.tools[0], { tool_slug: 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', arguments: args });
+  assert.deepEqual(calls[0].body.params.arguments.tools[0], { tool_slug: 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', arguments: args, account: 'googleads_coft-refall' });
   assert.deepEqual(data, { ok: 1 });
 });
 
@@ -187,4 +187,39 @@ test('processQueueRow over MCP: string data with partial_failure_error is reject
   assert.equal(outcome, 'rejected', after.error);
   assert.ok(calls.length >= 1);
   assert.ok(calls.every((c) => c.body.params.name === 'COMPOSIO_MULTI_EXECUTE_TOOL'));
+});
+
+test('GOOGLEADS Multi-Execute and REST calls pin the coft-refall account by default', async () => {
+  const { composioGoogleAdsAccount, buildMultiExecuteArgs } = await import('../server/ads/composioMcp.js');
+  const { execute } = await import('../server/ads/composio.js');
+  const prev = process.env.GOOGLEADS_COMPOSIO_ACCOUNT;
+  const prevKey = process.env.COMPOSIO_API_KEY;
+  const prevTransport = process.env.COMPOSIO_TRANSPORT;
+  delete process.env.GOOGLEADS_COMPOSIO_ACCOUNT;
+  try {
+    assert.equal(composioGoogleAdsAccount(), 'googleads_coft-refall');
+    const mcp = buildMultiExecuteArgs('GOOGLEADS_SEARCH_STREAM_GAQL', { query: 'SELECT 1', customer_id: '1' });
+    assert.equal(mcp.tools[0].account, 'googleads_coft-refall');
+    const merchant = buildMultiExecuteArgs('GOOGLE_MERCHANT_LIST_PRODUCTS', { parent_account_name: 'accounts/1' });
+    assert.equal(merchant.tools[0].account, undefined);
+    process.env.GOOGLEADS_COMPOSIO_ACCOUNT = 'googleads_other';
+    assert.equal(composioGoogleAdsAccount(), 'googleads_other');
+    const bodies = [];
+    const fetchImpl = async (url, opts) => {
+      bodies.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ successful: true, data: { results: [] } }) };
+    };
+    delete process.env.GOOGLEADS_COMPOSIO_ACCOUNT;
+    process.env.COMPOSIO_TRANSPORT = 'rest';
+    process.env.COMPOSIO_API_KEY = 'ak_test_key';
+    await execute('GOOGLEADS_SEARCH_STREAM_GAQL', { query: 'SELECT 1', customer_id: '1' }, {}, fetchImpl);
+    assert.equal(bodies[0].account, 'googleads_coft-refall');
+  } finally {
+    if (prev === undefined) delete process.env.GOOGLEADS_COMPOSIO_ACCOUNT;
+    else process.env.GOOGLEADS_COMPOSIO_ACCOUNT = prev;
+    if (prevKey === undefined) delete process.env.COMPOSIO_API_KEY;
+    else process.env.COMPOSIO_API_KEY = prevKey;
+    if (prevTransport === undefined) delete process.env.COMPOSIO_TRANSPORT;
+    else process.env.COMPOSIO_TRANSPORT = prevTransport;
+  }
 });

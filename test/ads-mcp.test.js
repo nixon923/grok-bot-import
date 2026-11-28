@@ -64,7 +64,7 @@ function fakeMcp(answer, { tamper, maxSpan = 999 } = {}) {
     const prelude = `import json, re\n__ANS = json.loads(${JSON.stringify(JSON.stringify(answers))})\n`
       + `__ALL = json.loads(${JSON.stringify(JSON.stringify(all))})\n__MAXSPAN = ${maxSpan}\n`
       + 'import datetime\n'
-      + 'def run_composio_tool(slug, args):\n    assert slug == "GOOGLEADS_SEARCH_STREAM_GAQL"\n'
+      + 'def run_composio_tool(slug, args, *, account=None):\n    assert slug == "GOOGLEADS_SEARCH_STREAM_GAQL"\n    assert account == "googleads_coft-refall"\n'
       + '    print("[INFO] Response schema for " + slug + " " + "x" * 3000)\n'
       + '    q = args["query"]\n'
       + '    if q in __ANS:\n        return ({"data": {"results": __ANS[q]}}, None)\n'
