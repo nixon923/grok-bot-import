@@ -644,6 +644,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   const activeDescAngle = copy.description_angle || copy.description_tone || 'Persuasive';
   const prevJobIdRef = useRef(job.id);
   const shotRef = useRef(0);
+  const seoDebounceRef = useRef(null);
   shotRef.current = shot;
 
   useEffect(() => {
@@ -948,8 +949,24 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               className="iv2-seo-input"
               rows={1}
               value={draftSeo}
-              onChange={(e) => setDraftSeo(e.target.value)}
-              onBlur={() => { if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo }); }}
+              onChange={(e) => {
+                setDraftSeo(e.target.value);
+                clearTimeout(seoDebounceRef.current);
+                seoDebounceRef.current = setTimeout(() => {
+                  if (e.target.value !== (copy.seo_title || '')) persistFields({ seo_title: e.target.value });
+                }, 600);
+              }}
+              onBlur={() => {
+                clearTimeout(seoDebounceRef.current);
+                if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  clearTimeout(seoDebounceRef.current);
+                  if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo });
+                }
+              }}
               aria-label="SEO title"
             />
             <SeoAlternates
@@ -1072,6 +1089,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             trayImages={(payload.image_pipeline?.tray || []).filter((t) => t.url)}
             onRefresh={onRefresh}
           />
+
+          <ApplyGalleryToAllStores jobId={job.id} groupId={job.group_id} />
 
           {(job.lane === 'failed' || job.lane === 'doubt') ? (
             <div className="iv2-retry-row">
@@ -1281,6 +1300,39 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
   );
 }
 
+/* B1b — Apply gallery to sibling store jobs */
+function ApplyGalleryToAllStores({ jobId, groupId }) {
+  const [siblings, setSiblings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+
+  useEffect(() => {
+    if (!groupId) return;
+    api(`/api/v2/jobs/${jobId}/apply-gallery`, { method: 'POST', body: { dry_run: true } })
+      .then((r) => setSiblings(r.siblings || []))
+      .catch(() => {});
+  }, [jobId, groupId]);
+
+  if (!siblings?.length || done) return null;
+
+  async function applyAll() {
+    setBusy(true);
+    try {
+      await api(`/api/v2/jobs/${jobId}/apply-gallery`, { method: 'POST' });
+      setDone(true);
+    } catch { /* ignore */ }
+    setBusy(false);
+  }
+
+  return (
+    <div className="iv2-apply-gallery">
+      <button type="button" className="iv2-apply-gallery-btn" disabled={busy} onClick={applyAll}>
+        {busy ? 'Applying\u2026' : `Apply gallery to ${siblings.length} other store${siblings.length > 1 ? 's' : ''}`}
+      </button>
+    </div>
+  );
+}
+
 /* B2 — Variant pricing table (grouped mode only) */
 function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
   const [saving, setSaving] = useState(null);
@@ -1375,6 +1427,30 @@ function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
           })}
         </tbody>
       </table>
+      {groups.length > 1 && (
+        <div className="iv2-vp-apply-all">
+          <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
+            const anyPrice = drafts[`${groups[0].id}.price`] ?? groups[0].price;
+            if (!anyPrice) return;
+            setSaving('__all__');
+            try {
+              await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group_all: { price: Number(anyPrice) } } });
+              onRefresh?.();
+            } catch { /* ignore */ }
+            setSaving(null);
+          }}>Apply price to all</button>
+          <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
+            const anyCompare = drafts[`${groups[0].id}.compare_at`] ?? groups[0].compare_at;
+            if (anyCompare == null) return;
+            setSaving('__all__');
+            try {
+              await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group_all: { compare_at: Number(anyCompare) } } });
+              onRefresh?.();
+            } catch { /* ignore */ }
+            setSaving(null);
+          }}>Apply compare-at to all</button>
+        </div>
+      )}
     </div>
   );
 }
