@@ -120,7 +120,7 @@ describe('cleanColourOptions', () => {
 // ---------------------------------------------------------------------------
 describe('checkSizeSanity', () => {
   test('no doubts for valid size run', () => {
-    const doubts = checkSizeSanity(['36', '37', '38', '39', '40']);
+    const { doubts } = checkSizeSanity(['36', '37', '38', '39', '40']);
     // With no gender specified and spanning 36-40, it may flag mixed sizing
     // but no gaps
     const gapDoubts = doubts.filter(d => d.message.includes('Gap'));
@@ -128,7 +128,7 @@ describe('checkSizeSanity', () => {
   });
 
   test('detects gap in consecutive sizes', () => {
-    const doubts = checkSizeSanity(['36', '37', '39', '40']);
+    const { doubts } = checkSizeSanity(['36', '37', '39', '40']);
     const gapDoubts = doubts.filter(d => d.message.includes('Gap'));
     assert.equal(gapDoubts.length, 1);
     assert.ok(gapDoubts[0].message.includes('37'));
@@ -136,7 +136,7 @@ describe('checkSizeSanity', () => {
   });
 
   test('detects size not in chart', () => {
-    const doubts = checkSizeSanity(['36', '37', '38', '42'], {
+    const { doubts } = checkSizeSanity(['36', '37', '38', '42'], {
       sizeChartSizes: ['36', '37', '38', '39', '40'],
     });
     const chartDoubts = doubts.filter(d => d.message.includes('not in the original chart'));
@@ -145,25 +145,25 @@ describe('checkSizeSanity', () => {
   });
 
   test('detects mixed women/men sizing without gender', () => {
-    const doubts = checkSizeSanity(['35', '36', '37', '43', '44', '45']);
+    const { doubts } = checkSizeSanity(['35', '36', '37', '43', '44', '45']);
     const mixedDoubts = doubts.filter(d => d.message.includes('mixed'));
     assert.equal(mixedDoubts.length, 1);
   });
 
   test('no mixed warning when gender is specified', () => {
-    const doubts = checkSizeSanity(['35', '36', '37', '43', '44', '45'], { gender: 'women' });
+    const { doubts } = checkSizeSanity(['35', '36', '37', '43', '44', '45'], { gender: 'women' });
     const mixedDoubts = doubts.filter(d => d.message.includes('mixed'));
     assert.equal(mixedDoubts.length, 0);
   });
 
   test('detects mixed letter and numeric sizes without chart', () => {
-    const doubts = checkSizeSanity(['S', 'M', 'L', '38', '39']);
+    const { doubts } = checkSizeSanity(['S', 'M', 'L', '38', '39']);
     const mixedDoubts = doubts.filter(d => d.message.includes('Mixed letter'));
     assert.equal(mixedDoubts.length, 1);
   });
 
   test('no mixed label warning when chart exists', () => {
-    const doubts = checkSizeSanity(['S', 'M', '38', '39'], {
+    const { doubts } = checkSizeSanity(['S', 'M', '38', '39'], {
       sizeChartSizes: ['S', 'M', '38', '39'],
     });
     const mixedDoubts = doubts.filter(d => d.message.includes('Mixed letter'));
@@ -171,11 +171,11 @@ describe('checkSizeSanity', () => {
   });
 
   test('empty sizes returns no doubts', () => {
-    assert.deepEqual(checkSizeSanity([]), []);
+    assert.deepEqual(checkSizeSanity([]), { doubts: [], toRemove: [] });
   });
 
   test('half-step size run gap detected', () => {
-    const doubts = checkSizeSanity(['36', '36.5', '37.5', '38']);
+    const { doubts } = checkSizeSanity(['36', '36.5', '37.5', '38']);
     const gapDoubts = doubts.filter(d => d.message.includes('Gap'));
     assert.equal(gapDoubts.length, 1);
     assert.ok(gapDoubts[0].message.includes('37'));

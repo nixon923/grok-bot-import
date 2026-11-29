@@ -679,11 +679,24 @@ export async function processV2Job(db, jobId, options = {}) {
     const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
     if (sizeOpt) {
       const sizes = (sizeOpt.values || []).map((v) => v.name || v.value || '');
-      const sizeDoubts = checkSizeSanity(sizes, {
+      const { doubts: sizeDoubts, toRemove: sizesToRemove } = checkSizeSanity(sizes, {
         sizeChartSizes: stage1?.size_chart?.sizes || [],
         gender: stage1?.gender,
+        isShoe: detectShoeListing(payload.tags || payload.stage1?.tags || []),
       });
       variantCleanupDoubts.push(...sizeDoubts);
+      // For shoe products: actually drop out-of-chart sizes from the payload
+      if (sizesToRemove.length && sizeOpt) {
+        const removeSet = new Set(sizesToRemove);
+        sizeOpt.values = (sizeOpt.values || []).filter((v) => !removeSet.has(String(v.name || v.value || '')));
+        const sizeOptIdx = (payload.shopifyOptions || []).indexOf(sizeOpt);
+        if (sizeOptIdx >= 0 && Array.isArray(payload.variantCombinations)) {
+          payload.variantCombinations = payload.variantCombinations.filter((combo) => {
+            const sz = String((combo.optionValues || [])[sizeOptIdx] || '').trim();
+            return !removeSet.has(sz);
+          });
+        }
+      }
     }
   } catch (err) {
     console.warn(`[pipeline] variant cleanup failed: ${err.message}`);

@@ -192,17 +192,19 @@ export function cleanColourOptions(rawColours, opts = {}) {
 
 /**
  * Check size options for sanity issues.
- * Returns an array of Doubt-like objects.
+ * Returns `{ doubts, toRemove }`.
  * @param {string[]} sizes - size option values
  * @param {Object} [opts]
  * @param {string[]} [opts.sizeChartSizes] - sizes from the original chart
  * @param {string} [opts.gender] - women/men/unisex
- * @returns {Object[]} doubts
+ * @param {boolean} [opts.isShoe] - when true, out-of-chart numeric sizes go to toRemove not doubts
+ * @returns {{ doubts: Object[], toRemove: string[] }}
  */
 export function checkSizeSanity(sizes, opts = {}) {
-  const { sizeChartSizes = [], gender } = opts;
+  const { sizeChartSizes = [], gender, isShoe = false } = opts;
   const doubts = [];
-  if (!sizes.length) return doubts;
+  const toRemove = [];
+  if (!sizes.length) return { doubts, toRemove };
 
   // Extract numeric sizes
   const numericSizes = sizes.map((s) => Number(s)).filter((n) => !isNaN(n) && n > 0);
@@ -210,9 +212,14 @@ export function checkSizeSanity(sizes, opts = {}) {
   // Check if shoe sizes are in the original chart
   if (sizeChartSizes.length && numericSizes.length) {
     const chartNums = new Set(sizeChartSizes.map((s) => Number(s)).filter((n) => !isNaN(n)));
-    for (const n of numericSizes) {
-      if (chartNums.size > 0 && !chartNums.has(n)) {
-        doubts.push({ code: 'size_sanity', message: `Size ${n} is not in the original chart` });
+    for (const size of sizes) {
+      const n = Number(size);
+      if (!isNaN(n) && n > 0 && chartNums.size > 0 && !chartNums.has(n)) {
+        if (isShoe) {
+          toRemove.push(String(size));
+        } else {
+          doubts.push({ code: 'size_sanity', message: `Size ${n} is not in the original chart` });
+        }
       }
     }
   }
@@ -247,7 +254,7 @@ export function checkSizeSanity(sizes, opts = {}) {
     doubts.push({ code: 'size_sanity', message: 'Mixed letter (S/M/L) and numeric sizes with no chart to reconcile them' });
   }
 
-  return doubts;
+  return { doubts, toRemove };
 }
 
 // Test exports

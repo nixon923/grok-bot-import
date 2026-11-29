@@ -78,6 +78,11 @@ export function applyMarketShoeSizes(payload, store = {}) {
     const eu = parseCnSize(parts[sizeIdx]);
     const pair = eu != null ? chart[Math.round(eu)] : null;
     if (!pair) {
+      if (eu != null) {
+        // Recognized EU/CN size not on this store's chart → drop
+        continue;
+      }
+      // Non-EU label (e.g., "One Size", "M") → keep as-is
       const key = parts.join('\0');
       if (!seen.has(key)) { seen.add(key); expanded.push(combo); }
       continue;
