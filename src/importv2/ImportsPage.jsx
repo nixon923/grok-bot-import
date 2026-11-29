@@ -824,6 +824,14 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         {job.url && /1688\.com/.test(job.url) ? (
           <a className="iv2-head-link" href={job.url} target="_blank" rel="noreferrer" title="View on 1688">1688 ↗</a>
         ) : null}
+        {payload?.competitor_url ? (
+          <a className="iv2-head-link" href={payload.competitor_url} target="_blank" rel="noreferrer" title="View original listing">Listing ↗</a>
+        ) : null}
+        {payload?.competitor_price_converted && payload?.source === 'spy' ? (
+          <span className="iv2-head-competitor-price" title="Competitor price in store currency">
+            {new Intl.NumberFormat(undefined, { style: 'currency', currency: payload?.competitor_currency || store?.currency || 'USD', currencyDisplay: 'narrowSymbol' }).format(payload.competitor_price_converted)}
+          </span>
+        ) : null}
         <div className="iv2-shop-head-actions">
           <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
           <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
