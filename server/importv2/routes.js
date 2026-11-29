@@ -972,6 +972,28 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(payload), new Date().toISOString(), job.id);
 
+      // After regen_colour_images: propagate new generated_images to sibling jobs and group
+      if (action === 'regen_colour_images' && job.group_id) {
+        const stamp = new Date().toISOString();
+        const genImages = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+        const siblingGallery = payload.image_pipeline?.gallery || gallery;
+        const groupImages = [...genImages, ...siblingGallery];
+        if (groupImages.length) {
+          db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(groupImages), stamp, job.group_id);
+        }
+        const siblings = db.prepare('SELECT id, payload_json FROM intake_jobs WHERE group_id = ? AND id != ?')
+          .all(job.group_id, job.id);
+        for (const sib of siblings) {
+          try {
+            const sp = JSON.parse(sib.payload_json || '{}');
+            sp.generated_images = genImages;
+            db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+              .run(JSON.stringify(sp), stamp, sib.id);
+          } catch { /* non-critical */ }
+        }
+      }
+
       res.json({ ok: true, gallery, dropped, cropped, errors: regenErrors });
     } catch (err) {
       res.status(500).json({ error: err.message });
