@@ -569,12 +569,18 @@ function AgentSteps({ job, compact }) {
   if (compact) {
     const activeStep = AGENT_STEPS[currentIdx] || AGENT_STEPS[0];
     const pct = isFailed ? 100 : Math.round((currentIdx / (AGENT_STEPS.length - 1)) * 100);
+    // Queue position / retry badge when job is waiting in the import queue
+    let stepLabel = isFailed ? 'Failed' : activeStep.label;
+    if (!isFailed) {
+      if (job.queue_status === 'queued' && job.queue_position > 1) stepLabel = `#${job.queue_position} in queue`;
+      else if (job.queue_status === 'retrying') stepLabel = 'Retrying…';
+    }
     return (
       <>
         <div className="iv2-card-progress">
           <div className={`iv2-card-progress-bar ${isFailed ? 'failed' : ''}`} style={{ width: `${pct}%` }} />
         </div>
-        <p className="iv2-card-step">{isFailed ? 'Failed' : activeStep.label}</p>
+        <p className="iv2-card-step">{stepLabel}</p>
       </>
     );
   }

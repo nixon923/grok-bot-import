@@ -4,7 +4,8 @@
  */
 import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
-import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
+import { createImportGroup, listV2Jobs, laneCountsV2, deleteImportJob } from './pipeline.js';
+import { enqueueImportJob, getQueueInfoBatch } from './jobQueue.js';
 import { withReviewSwatches } from './colourMatch.js';
 import { findTrayEntry, galleryHasTrayImage, traySourceUrl, canFetchTrayUrl } from './supplierTray.js';
 import { unwrapProxiedUrl, readSupplierImage, supplierHostAllowed } from './imageProxy.js';
@@ -82,25 +83,11 @@ export function v2ImportHandler(db, { vertex = null, geminiPool = null, kiePool 
       }));
       res.json({ group_id: result.group_id, jobs: jobsOut });
 
-      // Fire-and-forget background processing
-      setImmediate(async () => {
-        for (const job of result.jobs) {
-          if (job.deduped) continue;
-          try {
-            await processV2Job(db, job.id, {
-              mock: isMock,
-              vertex: isMock ? null : vertex,
-              geminiPool: isMock ? null : geminiPool,
-              kiePool: isMock ? null : kiePool,
-            });
-          } catch (err) {
-            try {
-              db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
-                .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), new Date().toISOString(), job.id);
-            } catch { /* ignore */ }
-          }
-        }
-      });
+      // Enqueue jobs — the import queue runner handles concurrency and retries
+      for (const job of result.jobs) {
+        if (job.deduped) continue;
+        enqueueImportJob(db, job.id, { mock: isMock });
+      }
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
@@ -205,7 +192,15 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       limit: limit ? Number(limit) : 50,
       offset: offset ? Number(offset) : 0,
     });
-    res.json({ jobs: jobs.map(withReviewSwatches) });
+    const queueMap = getQueueInfoBatch(db, jobs.map((j) => j.id));
+    res.json({
+      jobs: jobs.map((j) => {
+        const q = queueMap.get(j.id);
+        const base = withReviewSwatches(j);
+        if (!q) return base;
+        return { ...base, queue_status: q.status, queue_position: q.position };
+      }),
+    });
   });
 
   router.get('/v2/imports/counts', (req, res) => {
@@ -255,19 +250,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     const stamp = new Date().toISOString();
     db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', updated_at = ? WHERE id = ?").run(stamp, job.id);
     res.json({ reprocessing: true, id: job.id });
-    setImmediate(() => {
-      processV2Job(db, job.id, {
-        mock: isMock,
-        vertex: isMock ? null : vertex,
-        geminiPool: isMock ? null : geminiPool,
-        kiePool: isMock ? null : kiePool,
-      }).catch((err) => {
-        try {
-          db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
-            .run(JSON.stringify([{ type: 'hard', code: 'pipeline_error', message: err.message }]), stamp, job.id);
-        } catch { /* ignore */ }
-      });
-    });
+    enqueueImportJob(db, job.id, { mock: isMock });
   }
 
   // ---- Review / Approve ----
@@ -1024,17 +1007,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       const result = cloneFeedToStore(db, { source_store, source_product_id, dest_store });
       const isMock = process.env.IMPORT_V2_MOCK === '1';
       res.json({ ok: true, group_id: result.group_id, jobs: result.jobs, source_job_id: result.source_job_id });
-      setImmediate(() => {
-        for (const job of result.jobs) {
-          if (job.deduped) continue;
-          processV2Job(db, job.id, {
-            mock: isMock,
-            vertex: isMock ? null : vertex,
-            geminiPool: isMock ? null : geminiPool,
-            kiePool: isMock ? null : kiePool,
-          }).catch(() => {});
-        }
-      });
+      for (const job of result.jobs) {
+        if (job.deduped) continue;
+        enqueueImportJob(db, job.id, { mock: isMock });
+      }
     } catch (err) {
       res.status(400).json({ error: err.message });
     }

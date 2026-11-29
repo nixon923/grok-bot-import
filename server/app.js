@@ -129,6 +129,7 @@ import { createImportV2Router, v2ImportHandler, scenesHandler } from './importv2
 import { createBotV2Router } from './importv2/botRoutes.js';
 import { createGeminiPool, createKiePool } from './importv2/keyPool.js';
 import { FIXED_CATEGORIES } from './importv2/categories.js';
+import { enqueueImportJob, startImportQueue } from './importv2/jobQueue.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -1015,7 +1016,7 @@ export function createApp(db) {
     if (!storeSlug) return res.status(400).json({ error: 'Pick a target store.' });
     const costCny = req.body?.cost_cny;
     const { buildSpyV2Import } = await import('./spy/v2Import.js');
-    const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
+    const { createImportGroup } = await import('./importv2/pipeline.js');
     const { params, warnings } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, {
       costCny,
       supplierUrl: req.body?.supplier_url || req.body?.link_1688 || null,
@@ -1044,20 +1045,10 @@ export function createApp(db) {
       warnings: warnings || [],
     });
     const isMock = process.env.IMPORT_V2_MOCK === '1';
-    const vertex = resolveVertex(db);
-    setImmediate(async () => {
-      for (const job of result.jobs) {
-        if (job.deduped) continue;
-        try {
-          await processV2Job(db, job.id, {
-            mock: isMock,
-            vertex: isMock ? null : vertex,
-            geminiPool,
-            kiePool,
-          });
-        } catch { /* pipeline marks failed */ }
-      }
-    });
+    for (const job of result.jobs) {
+      if (job.deduped) continue;
+      enqueueImportJob(db, job.id, { mock: isMock });
+    }
   }));
   api.post('/spy/products/:id/skip', (req, res) => {
     try {
@@ -1078,9 +1069,8 @@ export function createApp(db) {
       return res.status(400).json({ error: 'At most 50 items per request.' });
     }
     const { buildSpyV2Import } = await import('./spy/v2Import.js');
-    const { createImportGroup, processV2Job } = await import('./importv2/pipeline.js');
+    const { createImportGroup } = await import('./importv2/pipeline.js');
     const isMock = process.env.IMPORT_V2_MOCK === '1';
-    const vertex = resolveVertex(db);
     const results = [];
 
     for (const item of items) {
@@ -1119,20 +1109,10 @@ export function createApp(db) {
             jobs: result.jobs.map((j) => ({ id: j.id, store: j.store_slug, deduped: j.deduped })),
             warnings: warnings || [],
           });
-          // Fire-and-forget background processing
-          setImmediate(async () => {
-            for (const job of result.jobs) {
-              if (job.deduped) continue;
-              try {
-                await processV2Job(db, job.id, {
-                  mock: isMock,
-                  vertex: isMock ? null : vertex,
-                  geminiPool,
-                  kiePool,
-                });
-              } catch { /* pipeline marks failed */ }
-            }
-          });
+          for (const job of result.jobs) {
+            if (job.deduped) continue;
+            enqueueImportJob(db, job.id, { mock: isMock });
+          }
         }
       } catch (err) {
         results.push({ spy_product_id: spyProductId, error: err.message });
@@ -1247,11 +1227,11 @@ export function createApp(db) {
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
-  import('./importv2/pipeline.js').then(({ processV2Job, requeueSharpFailures }) => {
+  // Start the import job queue — must be after pools are created.
+  startImportQueue(db, { vertex: resolveVertex(db), geminiPool, kiePool });
+  import('./importv2/pipeline.js').then(({ requeueSharpFailures }) => {
     for (const id of requeueSharpFailures(db)) {
-      processV2Job(db, id, { vertex: resolveVertex(db), geminiPool, kiePool }).catch((err) => {
-        console.error(`[boot] sharp-failure retry ${id}:`, err.message);
-      });
+      enqueueImportJob(db, id);
     }
   }).catch(() => {});
   // BRANDR Chrome plugin: plugin token (minted in Settings) or the bot key. No admin password.
