@@ -10,6 +10,7 @@ import {
   buildVariantPricing,
   patchVariantGroup,
   refreshVariantPricingMetrics,
+  applyToAllVariantGroups,
 } from './variantPricing.js';
 
 function coerceMoney(value) {
@@ -135,6 +136,11 @@ export function patchImportItem(db, jobId, fields = {}) {
     if (vg.error) return vg;
     if (vg.group?.price != null) setCopy('price', coerceMoney(vg.group.price));
     if (vg.group?.compare_at !== undefined) setCopy('compare_at', coerceMoney(vg.group.compare_at ?? ''));
+  }
+
+  if (fields.variant_group_all) {
+    const vga = applyToAllVariantGroups(payload, store, copy, fields.variant_group_all);
+    if (vga.error) return vga;
   }
 
   if (fields.compare_tier !== undefined) {

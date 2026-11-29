@@ -235,8 +235,54 @@ export function patchVariantGroup(payload, store, copy, { id, price, weight_g, c
   return { ok: true, group: g, variant_pricing: vp };
 }
 
+/**
+ * Apply a price or compare_at to all groups (apply-to-all from the desk).
+ * Always runs capCompareAt so the 50% rule is respected.
+ */
+export function applyToAllVariantGroups(payload, store, copy, { price, compare_at } = {}) {
+  const vp = payload.variant_pricing;
+  if (!vp?.groups?.length || !store) return { error: 'No variant pricing', status: 400 };
+
+  for (const g of vp.groups) {
+    if (price !== undefined) g.price = Number(price);
+    if (compare_at !== undefined) {
+      const rawCa = compare_at === '' ? null : Number(compare_at);
+      g.compare_at = rawCa != null && g.price > 0 ? capCompareAt(g.price, rawCa) : rawCa;
+    }
+  }
+
+  // Refresh metrics for all groups
+  for (const g of vp.groups) {
+    const p = Number(g.price);
+    if (!(p > 0)) continue;
+    const econ = computeReviewEconomics(
+      { ...payload, cost_cny: g.cost_cny, weight_g: g.weight_g },
+      { price: p },
+      p,
+      store,
+    );
+    g.cogsPct = econ.cogsPct;
+    g.margin = econ.margin;
+    g.beroas = econ.beroas;
+  }
+
+  payload.variant_pricing = vp;
+
+  // Also update copy fields to match the first group (or single price)
+  if (price !== undefined && vp.groups[0]) {
+    copy.price = vp.groups[0].price;
+    copy.sale_price = vp.groups[0].price;
+  }
+  if (compare_at !== undefined && vp.groups[0]) {
+    copy.compare_at = vp.groups[0].compare_at;
+  }
+
+  return { ok: true, groups: vp.groups.length };
+}
+
 export const _test = {
   clusterGroups,
   shouldUseGroupedMode,
   quoteGroup,
+  applyToAllVariantGroups,
 };
