@@ -258,7 +258,24 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   }
 
   function handleBulkKeyDown(e, id) {
-    if (e.key === ' ') { e.preventDefault(); bulkTogglePick(id, e); }
+    if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); bulkTogglePick(id, e.nativeEvent || e); }
+  }
+
+  function handleBulkGridKeyDown(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setBulkPicked(new Set());
+      return;
+    }
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    const all = Array.from(e.currentTarget.querySelectorAll('[data-bulk-check]'));
+    const focused = all.findIndex((el) => el === document.activeElement);
+    if (focused < 0) return;
+    e.preventDefault();
+    let target = focused;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') target = focused - 1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') target = focused + 1;
+    if (target >= 0 && target < all.length) all[target].focus();
   }
 
   function press(product) {
@@ -325,7 +342,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       {products && !products.length ? <p className="spy2-empty">Nothing here{active ? ' with these filters' : ''}.</p> : null}
       {active && shown != null ? <p className="spy2-match">{Number(shown).toLocaleString()} match · <button type="button" onClick={() => { setSeason(''); setDepartment(''); }}>Clear</button></p> : null}
 
-      <div className={`spy2-grid g-${density}`}>
+      <div className={`spy2-grid g-${density}`} onKeyDown={bulkMode ? handleBulkGridKeyDown : undefined}>
         {(products || []).map((product) => {
           if (bulkMode) {
             const on = bulkPicked.has(product.id);
@@ -334,16 +351,21 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
             const dept = cd.tags?.[1] || '';
             return (
               <article key={product.id} className={`spy2-card ${on ? 'bulk-picked' : ''}`}>
-                <button
-                  type="button"
-                  className="spy2-frame spy2-frame-bulk"
-                  onClick={(e) => bulkTogglePick(product.id, e.nativeEvent)}
-                  onKeyDown={(e) => handleBulkKeyDown(e, product.id)}
-                  aria-label={`${on ? 'Deselect' : 'Select'} ${product.title}`}
-                >
+                <div className="spy2-frame spy2-frame-bulk">
                   {product.image_url ? <img src={product.image_url} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable="false" /> : <span className="ph" />}
-                  {on ? <span className="spy2-bulk-badge" aria-hidden="true">&#10003;</span> : null}
-                </button>
+                  <button
+                    type="button"
+                    className={`spy2-bulk-check${on ? ' on' : ''}`}
+                    tabIndex={0}
+                    data-bulk-check
+                    onClick={(e) => bulkTogglePick(product.id, e.nativeEvent)}
+                    onKeyDown={(e) => handleBulkKeyDown(e, product.id)}
+                    aria-label={`${on ? 'Deselect' : 'Select'} ${product.title}`}
+                    aria-pressed={on}
+                  >
+                    {on ? <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1.5 5l2.5 2.5 4.5-4.5" /></svg> : null}
+                  </button>
+                </div>
                 <p className="spy2-price">
                   <span>{money(product.price, product.currency)}</span>
                   {Number(product.compare_at_price) > Number(product.price) ? <s>{money(product.compare_at_price, product.currency)}</s> : null}
@@ -462,6 +484,19 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       {bulkMode ? (
         <div className="spy2-bulk-bar">
           <span className="spy2-bulk-bar-count">{bulkPicked.size > 0 ? `${bulkPicked.size} selected` : 'None selected'}</span>
+          <div className="spy2-bulk-bar-sel">
+            <button
+              type="button"
+              className="spy2-bulk-action-btn"
+              onClick={() => setBulkPicked(new Set((products || []).map((p) => p.id)))}
+            >All</button>
+            <button
+              type="button"
+              className="spy2-bulk-action-btn"
+              disabled={!bulkPicked.size}
+              onClick={() => setBulkPicked(new Set())}
+            >Clear</button>
+          </div>
           <div className="spy2-store-dropdown" ref={storeDropRef}>
             <button type="button" className="spy2-bulk-action-btn" onClick={() => setStoreDropOpen((o) => !o)}>
               {bulkInto.length ? bulkInto.map((s) => shops.find((sh) => sh.slug === s)?.name || s).join(', ') : 'Stores'}
