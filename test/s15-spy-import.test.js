@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../server/db.js';
-import { buildSpyScrapedPayload, fetchSpyShopifyProduct, applySpyJobPayload } from '../server/spy/v2Import.js';
+import { buildSpyScrapedPayload, fetchSpyShopifyProduct, applySpyJobPayload, buildSpyV2Import } from '../server/spy/v2Import.js';
 import { createImportGroup, processV2Job, listV2Jobs, laneCountsV2 } from '../server/importv2/pipeline.js';
 
 function freshDb() {
@@ -261,5 +261,101 @@ describe('Two-stage factory line', () => {
     assert.ok(ids.has('ij_d1'), 'includes doubt');
     assert.ok(!ids.has('ij_q1'), 'excludes processing');
     assert.ok(!ids.has('ij_f1'), 'excludes failed');
+  });
+});
+
+// ---- 7. USD COGS stored as cost_usd ----
+
+describe('USD COGS (AliPrice flow)', () => {
+  it('buildSpyV2Import with cogsOverride USD stores cost_usd on scraped (not cost_cny)', async () => {
+    const { db, dir } = freshDb();
+    try {
+      const spyProductId = seedSpyProduct(db);
+      const { buildSpyV2Import: buildFn } = await import('../server/spy/v2Import.js');
+      // Should throw "Spy product not found" with id 999999, NOT on param shapes
+      // We test a valid product but with a mock fetchImpl to avoid real HTTP
+      const mockFetch = async () => {
+        const product = {
+          title: 'Test Dress',
+          handle: 'test-dress',
+          body_html: '<p>desc</p>',
+          variants: [{ title: 'S', price: '49.99', available: true, options: { Size: 'S' } }],
+          images: [{ src: 'https://cdn.shopify.com/test.jpg' }],
+        };
+        return { ok: true, json: async () => ({ product }) };
+      };
+      const result = await buildFn(db, spyProductId, 'adler-house', {
+        cogsOverride: { amount: 12, currency: 'USD' },
+        fetchImpl: mockFetch,
+      });
+      assert.equal(result.params.scraped.cost_usd, 12, 'cost_usd should be 12');
+      assert.ok(!result.params.scraped.cost_cny, 'cost_cny should not be set for USD COGS');
+    } finally {
+      cleanup(db, dir);
+    }
+  });
+});
+
+// ---- 8. Competitor URL in scraped payload ----
+
+describe('Competitor URL in scraped payload', () => {
+  it('buildSpyV2Import result has competitor_url equal to product_url', async () => {
+    const { db, dir } = freshDb();
+    try {
+      const spyProductId = seedSpyProduct(db);
+      const { buildSpyV2Import: buildFn } = await import('../server/spy/v2Import.js');
+      const mockFetch = async () => {
+        const product = {
+          title: 'Test Dress',
+          handle: 'test-dress',
+          body_html: '<p>desc</p>',
+          variants: [{ title: 'S', price: '49.99', available: true, options: { Size: 'S' } }],
+          images: [{ src: 'https://cdn.shopify.com/test.jpg' }],
+        };
+        return { ok: true, json: async () => ({ product }) };
+      };
+      const result = await buildFn(db, spyProductId, 'adler-house', { fetchImpl: mockFetch });
+      assert.ok(result.params.scraped.competitor_url, 'competitor_url should be set');
+      assert.match(result.params.scraped.competitor_url, /competitor[^/]*\.test\/products\/test-dress/, 'competitor_url should match product_url');
+    } finally {
+      cleanup(db, dir);
+    }
+  });
+});
+
+// ---- 9. Competitor variant thumbs on shopifyOptions ----
+
+describe('Competitor variant thumbs on shopifyOptions', () => {
+  it('shopifyOptionsFromScraped picks up imageUrl from variant image_id', () => {
+    const productRow = {
+      id: 1, product_url: 'https://competitor.test/products/dress', domain: 'competitor.test',
+      class_department: 'women', category_path: 'WOMEN>CLOTHING',
+    };
+    // Shopify product format: options array for scrapedFromShopifyProduct, image_id on variants for colourImageMap
+    const shopifyProduct = {
+      title: 'Test Dress',
+      body_html: '<p>desc</p>',
+      handle: 'test-dress',
+      options: [{ name: 'Color' }, { name: 'Size' }],
+      variants: [
+        { title: 'Red / S', price: '49.99', available: true, option1: 'Red', option2: 'S', image_id: 1001 },
+        { title: 'Blue / M', price: '49.99', available: true, option1: 'Blue', option2: 'M', image_id: 1002 },
+      ],
+      images: [
+        { id: 1001, src: 'https://cdn.shopify.com/red.jpg' },
+        { id: 1002, src: 'https://cdn.shopify.com/blue.jpg' },
+      ],
+    };
+    const targetStore = { slug: 'adler-house', currency: 'USD', market: 'US' };
+    const params = buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 'USD');
+
+    const colorOpt = (params.scraped.shopifyOptions || []).find((o) => o.name === 'Color');
+    assert.ok(colorOpt, 'Color option should exist');
+    const redVal = colorOpt.values.find((v) => v.name === 'Red');
+    const blueVal = colorOpt.values.find((v) => v.name === 'Blue');
+    assert.ok(redVal, 'Red colour value should exist');
+    assert.ok(blueVal, 'Blue colour value should exist');
+    assert.equal(redVal.imageUrl, 'https://cdn.shopify.com/red.jpg', 'Red should have its image URL');
+    assert.equal(blueVal.imageUrl, 'https://cdn.shopify.com/blue.jpg', 'Blue should have its image URL');
   });
 });
