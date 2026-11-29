@@ -35,7 +35,7 @@ function freshDb() {
 
 describe('s7 part A', () => {
   describe('A1 weight + landed economics', () => {
-    it('0.67 kg + 670g combos → 670g, quote ~79.99', () => {
+    it('0.67 kg + 670g combos → 670g, quote ~75.99', () => {
       const payload = {
         unitPriceRMB: 76,
         domesticShippingRMB: 10,
@@ -50,12 +50,12 @@ describe('s7 part A', () => {
       const copy = {};
       applyPipelineEconomics(db, store, payload, copy, { perceived: 5 });
       assert.equal(payload.weight_g, 670);
-      assert.equal(copy.price, 79.99);
+      assert.equal(copy.price, 75.99); // 25.59 / 0.34 = 75.26 → charmPrice → 75.99
       const landed = landedFromSupplier(76, store, { domesticCny: 10, weightG: 670, route: 'clothing' });
       assert.ok(Math.abs(landed - 25.59) < 0.02);
       const econ = computeReviewEconomics(payload, copy, copy.price, store);
       assert.ok(Math.abs(econ.cogsUsd - 25.59) < 0.05);
-      assert.ok(Math.abs(econ.cogsPct - (25.59 / 79.99) * 100) < 1);
+      assert.ok(Math.abs(econ.cogsPct - (25.59 / 75.99) * 100) < 1);
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     });
 

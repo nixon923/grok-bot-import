@@ -65,13 +65,14 @@ test('charm pricing: ~33.5% COGS of sale + $7.99, never under ~32%, $29.99 under
   assert.equal(quoteFromCogs(0, {}).price, null);
 });
 
-test('competitor price is used exactly (no charm snap) and is provisional', () => {
-  assert.equal(provisionalQuote(48, {}).price, 48);
-  assert.equal(provisionalQuote(64.95, {}).price, 64.95);
-  assert.equal(provisionalQuote(54.99, {}).price, 54.99);
+test('competitor price is snapped to store ending (default .99) and is provisional', () => {
+  // No store ending → default .99; charmPrice rounds up to next X.99
+  assert.equal(provisionalQuote(48, {}).price, 48.99);
+  assert.equal(provisionalQuote(64.95, {}).price, 64.99);
+  assert.equal(provisionalQuote(54.99, {}).price, 54.99); // already .99
   assert.equal(provisionalQuote(0, {}), null);
   const quote = intakeQuote({ price: 62, currency: '' }, 'shopify', {});
-  assert.equal(quote.price, 62);
+  assert.equal(quote.price, 62.99);
   assert.equal(quote.needs_cost, true);
   assert.equal(quote.provisional, true);
   const cny = intakeQuote({ price: 48, currency: 'CNY' }, '1688', {});
@@ -102,10 +103,10 @@ test('competitor job gets the competitor price, Needs cost reprices, approve blo
   }, { kind: 'bot', id: 'bot' }, { process: false });
   const job = await runIntakeJob(db, enq.jobs[0].id, { generateCopy: fakeCopy(), kie: null, client: null });
   assert.equal(job.stage, 'ready_for_review');
-  assert.equal(job.quote.price, 58);
+  assert.equal(job.quote.price, 58.99); // $58 → charmPrice → $58.99
   assert.equal(job.quote.needs_cost, true);
   assert.ok(job.quote.compare_tier);
-  assert.equal(job.quote.compare_at, compareForTier(58, job.quote.compare_tier));
+  assert.equal(job.quote.compare_at, compareForTier(58.99, job.quote.compare_tier));
 
   const costed = setJobCost(db, job.id, 18.84);
   assert.equal(costed.quote.needs_cost, false);
@@ -114,7 +115,7 @@ test('competitor job gets the competitor price, Needs cost reprices, approve blo
   assert.equal(costed.quote.compare_tier, job.quote.compare_tier);
   assert.throws(() => setJobCost(db, job.id, 0), /COGS/);
   const cleared = setJobCost(db, job.id, null);
-  assert.equal(cleared.quote.price, 58);
+  assert.equal(cleared.quote.price, 58.99);
   assert.equal(cleared.quote.needs_cost, true);
   assert.equal(cleared.quote.compare_tier, job.quote.compare_tier);
 
@@ -161,7 +162,7 @@ test('reprice migration moves old 45% jobs onto charm pricing once', async () =>
   assert.equal(repriceIntakeJobs(db, [job.id]).jobs[0].after, after.quote.price);
 });
 
-test('competitor price migration moves provisional jobs to the exact competitor price', async () => {
+test('competitor price migration moves provisional jobs to the snapped competitor price', async () => {
   const db = freshDb();
   const enq = enqueueIntake(db, {
     url: 'https://competitor.test/products/zip',
@@ -187,9 +188,9 @@ test('competitor price migration moves provisional jobs to the exact competitor 
   const result = repriceProvisionalJobs(db);
   assert.equal(result.jobs.length, 2);
   const a = getIntakeJob(db, job.id);
-  assert.equal(a.quote.price, 64.95);
+  assert.equal(a.quote.price, 64.99); // 64.95 → charmPrice → 64.99
   assert.equal(a.quote.compare_tier, tier);
-  assert.equal(a.quote.compare_at, compareForTier(64.95, tier));
-  assert.equal(getIntakeJob(db, job2.id).quote.price, 39.5);
+  assert.equal(a.quote.compare_at, compareForTier(64.99, tier));
+  assert.equal(getIntakeJob(db, job2.id).quote.price, 39.99); // 39.50 → charmPrice → 39.99
   assert.equal(getIntakeJob(db, job2.id).quote.needs_cost, true);
 });

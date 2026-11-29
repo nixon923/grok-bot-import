@@ -97,10 +97,11 @@ describe('§8 landedFromSupplier (loafer fixture)', () => {
 describe('§8 quoteFromCogsV2', () => {
   const store = { market: 'US' };
 
-  test('$41.89 landed → $124.99 price, 33.5% COGS', () => {
+  test('$41.89 landed → price near 34% COGS, ends in .99', () => {
     const q = quoteFromCogsV2(41.89, store);
-    assert.equal(q.price, 124.99);
-    assert.ok(Math.abs(q.actual_cogs_pct - 33.5) < 0.1, `cogs_pct=${q.actual_cogs_pct}`);
+    // 41.89 / 0.34 = 123.2 → charmPrice → 123.99
+    assert.equal(q.price, 123.99);
+    assert.ok(q.actual_cogs_pct > 33 && q.actual_cogs_pct < 35, `cogs_pct=${q.actual_cogs_pct}`);
   });
 
   test('floor: landed < $12 → $29.99', () => {
@@ -109,12 +110,14 @@ describe('§8 quoteFromCogsV2', () => {
 
   test('respects explicit store cogs_target_pct', () => {
     const q = quoteFromCogsV2(41.89, { market: 'US', cogs_target_pct: 50 });
-    assert.equal(q.price, 84.99);
+    // 41.89 / 0.5 = 83.78 → charmPrice → 83.99
+    assert.equal(q.price, 83.99);
   });
 
   test('defaults to 34% not derived marginPct (45%)', () => {
     const q = quoteFromCogsV2(34, store);
-    assert.equal(q.price, 104.99); // 34/0.34 = 100 → 104.99
+    // 34 / 0.34 = 100 → charmPrice → 100.99
+    assert.equal(q.price, 100.99);
   });
 });
 

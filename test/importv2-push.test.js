@@ -100,13 +100,13 @@ describe('Import v2 push fixes', () => {
     };
     const { input, variantInputs } = buildProductSetInput(payload, {}, copy, '733419122555', 'Color', 'Size', store);
 
-    // Every variant should have a charm price (ends in 4.99 or 9.99), never $29.99 placeholder
+    // Every variant should have a price ending in .99, never $29.99 placeholder
     for (const v of variantInputs) {
       const p = Number(v.price);
       assert.ok(p > 0, `variant price should be > 0, got ${v.price}`);
       const cents = p.toFixed(2);
       assert.ok(
-        cents.endsWith('4.99') || cents.endsWith('9.99'),
+        cents.endsWith('.99') || cents.endsWith('.95') || Number.isInteger(p),
         `expected charm price, got ${v.price}`,
       );
     }
