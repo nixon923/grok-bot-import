@@ -9,6 +9,7 @@ import {
   spySku,
   v2Metafields,
 } from '../server/importv2/locale.js';
+import { cleanColourOptions } from '../server/importv2/variantCleanup.js';
 
 describe('optionLabels', () => {
   it('returns localized labels for adler-bay (UK)', () => {
@@ -157,6 +158,23 @@ describe('v2 SKU', () => {
   it('v1 jobs unchanged — productSku with no offerId returns empty', () => {
     assert.equal(productSku(''), '');
     assert.equal(productSku(null), '');
+  });
+});
+
+describe('cleanColourOptions lang support', () => {
+  it('cleanColourOptions with lang=de returns a German translation (not English) for Chinese colour', () => {
+    // 红色 = Red in Chinese
+    const { cleaned } = cleanColourOptions(['红色'], { lang: 'de' });
+    assert.ok(cleaned.length > 0, 'should produce a cleaned colour');
+    // In German, Red should be "Rot" not "Red"
+    const result = cleaned[0];
+    assert.notEqual(result, 'Red', 'German translation should not be English "Red"');
+    assert.equal(result, 'Rot', 'German translation of 红色 should be Rot');
+  });
+
+  it('cleanColourOptions with lang=en returns English for Chinese colour', () => {
+    const { cleaned } = cleanColourOptions(['红色'], { lang: 'en' });
+    assert.equal(cleaned[0], 'Red', 'English translation of 红色 should be Red');
   });
 });
 

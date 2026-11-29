@@ -79,7 +79,7 @@ const FLEECE_RE = /加绒|plus velvet|velvet[- ]?lined|fleece[- ]?lined|plush|�
  * @returns {string} cleaned colour name
  */
 export function cleanColourName(raw, opts = {}) {
-  const { geminiColour: geminiIn, doubts, galleryColour } = opts;
+  const { geminiColour: geminiIn, doubts, galleryColour, lang = 'en' } = opts;
   let geminiColour = geminiIn;
   if (isUselessDetection(raw, geminiColour)) geminiColour = null;
   let name = String(raw || '').trim();
@@ -109,9 +109,9 @@ export function cleanColourName(raw, opts = {}) {
   // Strip emoji
   name = name.replace(EMOJI_RE, '').trim();
 
-  // Translate Chinese to English (translateVariant does this + Title Case)
+  // Translate Chinese to store language (translateVariant does this + Title Case)
   if (HAS_CJK_RE.test(name)) {
-    name = translateVariant(name, 'en');
+    name = translateVariant(name, lang);
   }
 
   // Strip leftover Chinese after translation
@@ -152,7 +152,7 @@ function titleCase(s) {
  * @returns {{ cleaned: string[], renames: Map<string, string>, doubts: Object[] }}
  */
 export function cleanColourOptions(rawColours, opts = {}) {
-  const { geminiColourMap = {}, galleryColourMap = {} } = opts;
+  const { geminiColourMap = {}, galleryColourMap = {}, lang = 'en' } = opts;
   const doubts = [];
   const renames = new Map();
   const seen = new Map(); // lowercase → canonical
@@ -161,7 +161,7 @@ export function cleanColourOptions(rawColours, opts = {}) {
   for (const raw of rawColours) {
     const geminiColour = geminiColourMap[raw] || null;
     const galleryColour = galleryColourMap[raw] || null;
-    let name = cleanColourName(raw, { geminiColour, galleryColour, doubts });
+    let name = cleanColourName(raw, { geminiColour, galleryColour, doubts, lang });
 
     // Dedupe: "Black" and "BLACK" → keep the first
     const key = name.toLowerCase();
