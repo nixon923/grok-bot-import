@@ -202,9 +202,13 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
   const isHome = HOME_CATEGORIES.has(categoryId);
   const dir = dataDirectory();
 
-  const promptResult = resolvePromptWithFallback(db, categoryId, storeSlug, aspect);
+  let promptResult = resolvePromptWithFallback(db, categoryId, storeSlug, aspect);
   if (!promptResult) {
-    return { urls: [], images: [], errors: [`No image prompt found for category ${categoryId}.`] };
+    // Generic fallback: clean white-background product photo
+    promptResult = {
+      ok: true,
+      prompt: 'Professional product photo on clean white background, soft natural lighting, high detail.',
+    };
   }
 
   const urls = [];
