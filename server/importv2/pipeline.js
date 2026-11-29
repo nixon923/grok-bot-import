@@ -330,9 +330,8 @@ export async function processV2Job(db, jobId, options = {}) {
     const referenceImages = allImages.filter((img) => img?.reference_only);
     const pushableImages = allImages.filter((img) => !img?.reference_only);
     if (referenceImages.length && !pushableImages.length) {
-      // No pushable images — keep references for vision/copy, flag for review
+      // No pushable images — keep references for copy/vision; Kie generates on demand
       payload._competitor_reference_images = referenceImages;
-      payload._needs_supplier_images = true;
     } else if (pushableImages.length) {
       payload.images = pushableImages;
     }

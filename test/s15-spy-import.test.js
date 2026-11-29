@@ -72,9 +72,9 @@ describe('Spy inspiration import', () => {
     assert.ok(params.scraped.competitor_description || true, 'should have competitor description');
   });
 
-  it('pipeline flags needs_supplier_images for spy jobs with only reference images', () => {
+  it('pipeline does NOT flag needs_supplier_images for spy jobs with only reference images', () => {
     const stamp = new Date().toISOString();
-    // Create a spy import job with reference-only images
+    // Spy jobs with only competitor reference images should land in Review, not get blocked
     const jobId = 'ij_spy_ref_test';
     db.prepare(
       `INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, group_id, lane, payload_json, created_at, updated_at)
@@ -92,16 +92,21 @@ describe('Spy inspiration import', () => {
     }), stamp, stamp);
 
     // Process with mock
-    return processV2Job(db, jobId, { mock: true }).then((result) => {
+    return processV2Job(db, jobId, { mock: true }).then(() => {
       const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
       const payload = JSON.parse(job.payload_json);
-      // Should have the needs_supplier_images flag
       const flags = JSON.parse(job.flags_json || '[]');
+      // Must NOT be blocked by needs_supplier_images
       assert.ok(
-        flags.some((f) => f.code === 'needs_supplier_images'),
-        'should flag needs_supplier_images',
+        !flags.some((f) => f.code === 'needs_supplier_images'),
+        'spy job must not have needs_supplier_images flag',
       );
-      assert.ok(payload._needs_supplier_images, 'payload should mark _needs_supplier_images');
+      assert.ok(!payload._needs_supplier_images, 'payload must not mark _needs_supplier_images');
+      // Competitor reference images should still be preserved for copy
+      assert.ok(
+        Array.isArray(payload._competitor_reference_images) && payload._competitor_reference_images.length > 0,
+        'competitor reference images should be preserved for copy',
+      );
     });
   });
 });
