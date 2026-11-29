@@ -27,6 +27,7 @@ import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage 
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, normalizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
+import { charmPrice, effectiveEnding } from '../pricing.js';
 import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
@@ -543,8 +544,9 @@ export async function processV2Job(db, jobId, options = {}) {
   if ((job.source === 'spy' || payload.source === 'spy') && copyResult && !hasCost && spyRetail) {
     const retail = Number(payload.competitor_price_converted || payload.price);
     if (retail > 0) {
-      copyResult.price = retail;
-      copyResult.sale_price = retail;
+      const snapped = charmPrice(retail, effectiveEnding(store));
+      copyResult.price = snapped;
+      copyResult.sale_price = snapped;
       copyResult.provisional = true;
       copyResult.needs_cost = true;
     }
@@ -774,9 +776,9 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
-  // Kie image generation (only when explicitly enabled in settings)
+  // Kie image generation (only when explicitly enabled in settings and not reusing group images)
   let kieImages = null;
-  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate)) {
+  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate) && !imageResult?.reused) {
     try {
       kieImages = await generateV2Images({
         db,

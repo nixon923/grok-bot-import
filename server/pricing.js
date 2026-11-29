@@ -9,6 +9,12 @@ import {
 } from './charmPricing.js';
 import { compareForTier } from './compareTiers.js';
 
+/** Resolve the store's price-ending preference; treat 'none'/empty as '.99'. */
+export function effectiveEnding(store) {
+  const e = store?.price_ending;
+  return (e === '.99' || e === '.95' || e === 'whole') ? e : '.99';
+}
+
 export function money(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -216,15 +222,16 @@ export function quoteFromCogsV2(landed, store = {}, now = new Date()) {
   const launch = launchActive.launch;
   const targetPct = launchPct || explicitPct || 34;
 
+  const ending = effectiveEnding(store);
   let price;
   if (cogs < 12 && !launchPct && !explicitPct) {
     price = 29.99;
   } else {
-    price = snapUpToCharmPrice(cogs / (targetPct / 100));
+    price = charmPrice(cogs / (targetPct / 100), ending);
   }
 
   if (store.price_floor && price < Number(store.price_floor)) {
-    price = snapUpToCharmPrice(Number(store.price_floor));
+    price = charmPrice(Number(store.price_floor), ending);
   }
 
   const actual_cogs_pct = price > 0 ? Math.round((cogs / price) * 1000) / 10 : null;
@@ -246,16 +253,17 @@ export function quoteFromCogsV2(landed, store = {}, now = new Date()) {
 export function provisionalQuote(competitorPrice, store = {}) {
   const n = Number(competitorPrice);
   if (!(n > 0)) return null;
+  const snapped = charmPrice(n, effectiveEnding(store));
   return {
     cogs: null,
-    price: money(n),
+    price: snapped,
     compare_at: null,
     compare_tier: null,
     cogs_pct: null,
     launch: false,
     provisional: true,
     needs_cost: true,
-    competitor_price: money(n),
+    competitor_price: snapped,
     currency: store.currency || '',
     shipping_suggestion: SUGGESTION_SHIPPING,
   };

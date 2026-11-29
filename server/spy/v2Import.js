@@ -9,6 +9,7 @@ import { convertToStoreCurrency } from './fx.js';
 import { extractSpySizeChart } from './sizeChartExtract.js';
 import { applySpyShoeSizeOption } from './shoeNormalize.js';
 import { detectShoeListing } from '../importv2/shoeSizes.js';
+import { charmPrice, effectiveEnding } from '../pricing.js';
 
 function shopifyOptionsFromScraped(scraped, shopifyProduct) {
   const colors = new Set();
@@ -125,7 +126,8 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
   const scraped = scrapedFromShopifyProduct(shopifyProduct, storefrontPrice);
   const fromCur = competitorCurrency || scraped.currency || 'USD';
   const rawPrice = Number(scraped.price);
-  const converted = rawPrice > 0 ? convertToStoreCurrency(rawPrice, fromCur, targetStore) : null;
+  const rawConverted = rawPrice > 0 ? convertToStoreCurrency(rawPrice, fromCur, targetStore) : null;
+  const converted = rawConverted != null ? charmPrice(rawConverted, effectiveEnding(targetStore)) : null;
 
   scraped.currency = targetStore?.currency || 'USD';
   scraped.price = converted;
