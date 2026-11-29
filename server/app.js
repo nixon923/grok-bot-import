@@ -1014,11 +1014,11 @@ export function createApp(db) {
   api.post('/spy/products/:id/import', asyncRoute(async (req, res) => {
     const storeSlug = String(req.body?.store || '');
     if (!storeSlug) return res.status(400).json({ error: 'Pick a target store.' });
-    const costCny = req.body?.cost_cny;
+    const costUsd = req.body?.cost_usd;
     const { buildSpyV2Import } = await import('./spy/v2Import.js');
     const { createImportGroup } = await import('./importv2/pipeline.js');
     const { params, warnings } = await buildSpyV2Import(db, Number(req.params.id), storeSlug, {
-      costCny,
+      cogsOverride: costUsd != null && Number(costUsd) > 0 ? { amount: Number(costUsd), currency: 'USD' } : null,
       supplierUrl: req.body?.supplier_url || req.body?.link_1688 || null,
       generateImages: req.body?.generate_images === true,
       tags: Array.isArray(req.body?.tags) ? req.body.tags : [],
@@ -1081,6 +1081,7 @@ export function createApp(db) {
         continue;
       }
       try {
+        let sharedGroupId = null;
         for (const storeSlug of storeIds) {
           const { params, warnings } = await buildSpyV2Import(db, spyProductId, String(storeSlug), {
             cogsOverride: item.cogs_override || null,
@@ -1089,7 +1090,9 @@ export function createApp(db) {
             sizeChartText: item.size_chart_text || null,
             tags: item.tags || [],
           });
+          if (sharedGroupId) params.existing_group_id = sharedGroupId;
           const result = createImportGroup(db, params);
+          if (!sharedGroupId) sharedGroupId = result.group_id;
           setSpyProductStatus(db, spyProductId, 'approved');
           // Attach spy warnings as flags
           if (warnings?.length) {

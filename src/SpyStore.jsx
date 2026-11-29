@@ -167,7 +167,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   async function importOne(product) {
     const body = { store: into };
     const cny = Number(costCny);
-    if (Number.isFinite(cny) && cny > 0) body.cost_cny = cny;
+    if (Number.isFinite(cny) && cny > 0) body.cost_usd = cny;
     const data = await api(`/api/spy/products/${product.id}/import`, { method: 'POST', body });
     setSent((current) => ({ ...current, [product.id]: true }));
     return data.jobs?.[0];
@@ -199,7 +199,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
         tags: cardData.tags || [],
       };
       const cny = Number(cardData.cogs);
-      if (Number.isFinite(cny) && cny > 0) body.cost_cny = cny;
+      if (Number.isFinite(cny) && cny > 0) body.cost_usd = cny;
       const supplier = String(cardData.supplierUrl || cardData.link1688 || '').trim();
       if (supplier) body.supplier_url = supplier;
       for (const store of bulkInto) {
@@ -404,11 +404,11 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                     </button>
                   </div>
                   <label className="spy2-field">
-                    <span>COGS</span>
+                    <span>COGS (USD)</span>
                     <input
                       type="text"
                       inputMode="decimal"
-                      aria-label="COGS"
+                      aria-label="COGS (USD)"
                       value={cd.cogs || ''}
                       onChange={(e) => setCardData(product.id, { cogs: e.target.value })}
                     />
@@ -578,9 +578,9 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                 <span>{money(quick.price, quick.currency)}</span>
                 {Number(quick.compare_at_price) > Number(quick.price) ? <s>{money(quick.compare_at_price, quick.currency)}</s> : null}
               </p>
-              <p className="spy2-hint">Imports at converted competitor price unless you enter supplier COGS (CNY).</p>
+              <p className="spy2-hint">Imports at converted competitor price unless you enter supplier COGS (USD).</p>
               <label className="spy2-cogs">
-                <span>Supplier COGS (CNY)</span>
+                <span>Supplier COGS (USD)</span>
                 <input
                   type="text"
                   inputMode="decimal"

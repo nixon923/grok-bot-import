@@ -10,16 +10,27 @@ import { extractSpySizeChart } from './sizeChartExtract.js';
 import { applySpyShoeSizeOption } from './shoeNormalize.js';
 import { detectShoeListing } from '../importv2/shoeSizes.js';
 
-function shopifyOptionsFromScraped(scraped) {
+function shopifyOptionsFromScraped(scraped, shopifyProduct) {
   const colors = new Set();
   const sizes = new Set();
   for (const v of scraped.variants || []) {
     if (v.options?.Color) colors.add(v.options.Color);
     if (v.options?.Size) sizes.add(v.options.Size);
   }
+
+  // Map competitor colour → its featured image URL
+  const colourImageMap = {};
+  for (const v of shopifyProduct?.variants || []) {
+    const colourName = v.options?.Color || v.option1;
+    if (colourName && v.image_id) {
+      const img = (shopifyProduct.images || []).find((i) => i.id === v.image_id);
+      if (img?.src) colourImageMap[colourName] = img.src;
+    }
+  }
+
   const opts = [];
   if (colors.size) {
-    opts.push({ name: 'Color', values: [...colors].map((n) => ({ name: n, value: n })) });
+    opts.push({ name: 'Color', values: [...colors].map((n) => ({ name: n, value: n, imageUrl: colourImageMap[n] || undefined })) });
   }
   if (sizes.size) {
     opts.push({ name: 'Size', values: [...sizes].map((n) => ({ name: n, value: n })) });
@@ -138,7 +149,7 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
     scraped.size_table = chart.html ? { html: chart.html, source: chart.source } : null;
   }
 
-  let shopifyOptions = shopifyOptionsFromScraped(scraped);
+  let shopifyOptions = shopifyOptionsFromScraped(scraped, shopifyProduct);
   shopifyOptions = applySpyShoeSizeOption(shopifyOptions, tags, targetStore, {
     competitor_currency: fromCur,
   });
@@ -180,6 +191,7 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
       offer_id: offerId,
       url_key: key,
       cost_cny: Number(productRow._cost_cny) > 0 ? Number(productRow._cost_cny) : undefined,
+      cost_usd: Number(productRow._cost_usd) > 0 ? Number(productRow._cost_usd) : undefined,
       competitor_title: scraped.title || shopifyProduct.title || '',
       competitor_description: description,
     },
@@ -211,8 +223,8 @@ export async function buildSpyV2Import(db, productId, storeSlug, {
       if (cur === 'CNY') {
         row._cost_cny = amt;
       } else {
-        // Convert to CNY using store's FX rate if same currency, else store raw
-        row._cost_cny = amt; // Will be treated as estimated in the target currency
+        // Non-CNY cost (e.g. USD from AliPrice) — store as cost_usd for direct store-currency pricing
+        row._cost_usd = amt;
         row._cogs_currency = cur;
       }
       row._cogs_estimated = true;
@@ -222,6 +234,9 @@ export async function buildSpyV2Import(db, productId, storeSlug, {
   }
 
   const params = buildSpyScrapedPayload(row, shopifyProduct, targetStore, row.spy_currency);
+
+  // Persist competitor URL so review can show the original listing link
+  params.scraped.competitor_url = row.product_url;
 
   // Merge extra tags
   if (Array.isArray(extraTags) && extraTags.length) {
@@ -267,7 +282,7 @@ export function applySpyJobPayload(payload, store) {
   if (payload.source !== 'spy' && !payload.competitor_price) return payload;
   payload.source = 'spy';
   const converted = Number(payload.converted_price || payload.price);
-  if (converted > 0 && !payload.cost_cny) {
+  if (converted > 0 && !payload.cost_cny && !payload.cost_usd) {
     payload.competitor_price_converted = converted;
     payload.provisional = true;
     payload.needs_cost = true;

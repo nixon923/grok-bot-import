@@ -185,6 +185,8 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'pl
     offer_id: offer_id || scraped.offer_id || '',
     shopifyOptions: scraped.shopifyOptions || scraped.shopify_options,
     cost_cny: scraped.cost_cny,
+    cost_usd: scraped.cost_usd,
+    competitor_url: scraped.competitor_url,
     competitor_price_converted: scraped.converted_price || scraped.competitor_price_converted,
     competitor_currency: scraped.competitor_currency,
     spy_use_store_shoe_chart: scraped.spy_use_store_shoe_chart,
@@ -215,22 +217,29 @@ export function createImportGroup(db, params) {
     tags,
     note,
     dataDir = dataDirectory(),
+    existing_group_id,
   } = params;
 
   if (!stores.length) throw new Error('At least one store is required.');
 
-  const groupId = `ig_${randomId()}`;
   const stamp = now();
 
-  // Create the import group
-  db.prepare(`
-    INSERT INTO import_groups (id, source, source_url, offer_id, settings_json, images_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
-  `).run(groupId, source, url, offer_id, JSON.stringify({
-      ...(settings || {}),
-      ...(Array.isArray(tags) ? { tags } : {}),
-      ...(note ? { note } : {}),
-    }), stamp, stamp);
+  let groupId;
+  if (existing_group_id) {
+    // Use existing group (shared across stores for same spy product)
+    groupId = existing_group_id;
+  } else {
+    groupId = `ig_${randomId()}`;
+    // Create the import group
+    db.prepare(`
+      INSERT INTO import_groups (id, source, source_url, offer_id, settings_json, images_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, '[]', ?, ?)
+    `).run(groupId, source, url, offer_id, JSON.stringify({
+        ...(settings || {}),
+        ...(Array.isArray(tags) ? { tags } : {}),
+        ...(note ? { note } : {}),
+      }), stamp, stamp);
+  }
 
   // Create one intake_job per store
   const jobs = [];
@@ -358,7 +367,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const isApparel = isApparelCategory(payload.category || payload.tags);
   const needsSizeChart = isApparel && !isFootwearOrBags(payload.category || payload.tags);
   const isSpy = job.source === 'spy' || payload.source === 'spy';
-  const hasSupplierCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0) > 0;
+  const hasSupplierCost = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || payload.cost_usd || 0) > 0;
   const hasVariantCost = Array.isArray(payload.variants) && payload.variants.some((v) => Number(v.price) > 0);
   // Spy variant prices are competitor retail, not supplier COGS.
   const hasCost = hasSupplierCost || (!isSpy && hasVariantCost);
@@ -658,7 +667,7 @@ export async function processV2Job(db, jobId, options = {}) {
     learnedHero = learnedHeroPreference(learnedRows);
     rawColours = deriveColourOptions(payload);
     if (rawColours.length) {
-      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours);
+      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours, { lang: storeRules?.language || store?.language || 'en' });
       variantCleanupDoubts.push(...colourDoubts);
       const applied = applyLearnedRenames(cleaned, learnedRows);
       colourOptionsForImages = applied.colours;
@@ -736,6 +745,7 @@ export async function processV2Job(db, jobId, options = {}) {
         const { cleaned, renames, doubts: colourDoubts2 } = cleanAgain(rawColours, {
           geminiColourMap: imageResult.colourDetections,
           galleryColourMap,
+          lang: storeRules?.language || store?.language || 'en',
         });
         variantCleanupDoubts.push(...colourDoubts2);
         const { applyLearnedRenames } = await import('./learnedDefaults.js');
@@ -813,7 +823,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const variantSizesExist = sizeOptForFlag
     ? (sizeOptForFlag.values || []).some((v) => String(v.name || v.value || '').trim())
     : (stage1?.variants || []).some((v) => v.size);
-  const sizeChartFlagType = variantSizesExist ? 'soft' : 'hard';
+  const sizeChartFlagType = 'soft'; // size chart is a warning only, not an import blocker
   // seo_title_lint: soft if at least one candidate has a title (partial pass), hard if no candidates at all
   const seoHasAnyCandidates = (copyResult?.seo_titles || []).some((t) => t);
   const seoLintFlagType = seoHasAnyCandidates ? 'soft' : 'hard';

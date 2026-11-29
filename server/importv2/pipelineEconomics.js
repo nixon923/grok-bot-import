@@ -4,6 +4,7 @@
 import { landedFromSupplier, detectShippingRoute, yunexpressCny, PLATFORM_RMB, VALUE_ADDED_RMB } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { compareForTier, takeCompareTier } from '../compareTiers.js';
+import { convertToStoreCurrency } from '../spy/fx.js';
 
 export function medianComboWeightGrams(payload) {
   const combos = payload?.variantCombinations || [];
@@ -63,6 +64,29 @@ export function applyPipelineEconomics(db, store, payload, copyResult, opts = {}
   const isSpyRetail = opts.spyRetailOnly;
   if (isSpyRetail) return copyResult;
 
+  // USD landed cost (from AliPrice) — convert directly to store currency, skip CNY path
+  const costUsd = Number(payload?.cost_usd || 0);
+  if (costUsd > 0 && store) {
+    const landed = convertToStoreCurrency(costUsd, 'USD', store) || costUsd;
+    const weightG = resolveWeightG(payload);
+    if (weightG > 0) payload.weight_g = weightG;
+    const quote = quoteFromCogsV2(landed, store);
+    if (quote?.price) {
+      copyResult.price = quote.price;
+      copyResult.sale_price = quote.price;
+      if (db && store.slug && !copyResult.compare_tier) {
+        const perceived = Number(opts.perceived ?? copyResult.perceived_value ?? 5);
+        const { tier } = takeCompareTier(db, store.slug, perceived);
+        copyResult.compare_tier = tier;
+        if (!copyResult.compare_at) {
+          const compare = compareForTier(quote.price, tier);
+          if (compare) copyResult.compare_at = compare;
+        }
+      }
+    }
+    return copyResult;
+  }
+
   const costCny = resolveCostCny(payload);
   if (costCny > 0) {
     payload.cost_cny = costCny;
@@ -106,6 +130,7 @@ export function applyPipelineEconomics(db, store, payload, copyResult, opts = {}
 
 export function computeReviewEconomics(payload, copy, priceOverride, store = {}) {
   const costCny = resolveCostCny(payload);
+  const costUsdDirect = Number(payload?.cost_usd || 0);
   const weightG = resolveWeightG(payload);
   const price = Number(priceOverride ?? copy?.price ?? copy?.sale_price ?? 0);
   let landedUsd = null;
@@ -117,7 +142,12 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
   let landedComputable = false;
 
   const dims = payload?.package_dims || {};
-  if (costCny > 0 && store) {
+  if (costUsdDirect > 0 && store) {
+    // Direct USD cost — convert to store currency and use as landed cost
+    landedUsd = convertToStoreCurrency(costUsdDirect, 'USD', store) || costUsdDirect;
+    landedComputable = true;
+    breakdown = { productUsd: costUsdDirect };
+  } else if (costCny > 0 && store) {
     const domesticCny = Number(payload?.domesticShippingRMB || 0);
     const route = detectShippingRoute(payload?.tags || []);
     const freightCny = yunexpressCny(weightG || undefined, store.market, route, {
