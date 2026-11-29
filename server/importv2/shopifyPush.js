@@ -23,7 +23,7 @@ import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { unreferencedTokens } from './sharedFiles.js';
-import { buildPanelImages } from './panelImages.js';
+import { buildPanelImages, isSizeChartEntry } from './panelImages.js';
 import { stampColourPicks, variantImageAllowed, planVariantMedia, resolveVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
 import { capCompareAt, compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
@@ -239,6 +239,7 @@ export function buildReviewMediaQueue(payload, jobId = '') {
     const key = img.file || img.url || img.id;
     if (!key || seen.has(key)) continue;
     if (!img.file && !img.url && !img.pipeline_url) continue;
+    if (isSizeChartEntry(img, payload)) continue;
     seen.add(key);
     rows.push(img);
   }
@@ -265,7 +266,8 @@ export function buildReviewMediaQueue(payload, jobId = '') {
       sourceKey: imageSourceKey(source || url || img.id),
     });
   }
-  return queue;
+  const scUrl = payload?.sizeChartImageUrl || payload?.size_chart_image_url || '';
+  return scUrl ? queue.filter((item) => item.fetchUrl !== scUrl && item.dedupeKey !== scUrl) : queue;
 }
 
 function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null) {
@@ -517,8 +519,13 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
       // Still append the women's chart as a fallback.
       extraChartHtml = shoeChart || shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market, locale });
     } else {
-      const expandedVariants = expandShoeVariants(variants, isUkMarket ? 'UK' : market, shoeGender, offerId);
-      if (expandedVariants.length) variants = expandedVariants;
+      if (!payload._shoe_market) {
+        // Only re-expand if the pipeline hasn't already done shoe size expansion.
+        // When _shoe_market is set, variantCombinations already has US/UK sizes; re-expanding
+        // would clobber user edits (deleted/renamed sizes).
+        const expandedVariants = expandShoeVariants(variants, isUkMarket ? 'UK' : market, shoeGender, offerId);
+        if (expandedVariants.length) variants = expandedVariants;
+      }
       extraChartHtml = shoeChart || shoeChartForListing({ tags, category: categoryBlob, gender: shoeGender, market, locale });
     }
   } else if (isClothingProduct(tags)) {

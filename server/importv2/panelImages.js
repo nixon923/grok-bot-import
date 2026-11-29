@@ -6,7 +6,7 @@ import { applyImageOrder } from './galleryReorder.js';
 
 const SIZE_CHART_HINT = /size[\s_-]*chart|尺码|尺寸表/i;
 
-function isSizeChartEntry(img, payload = {}) {
+export function isSizeChartEntry(img, payload = {}) {
   const url = String(img?.url || img || '');
   if (SIZE_CHART_HINT.test(url)) return true;
   const scUrl = payload.sizeChartImageUrl || payload.size_chart_image_url || '';
@@ -18,7 +18,8 @@ function isSizeChartEntry(img, payload = {}) {
   }
   const chartIds = (payload.image_pipeline?.sizeCharts || []).map((s) => s.id || s);
   if (img?.id && chartIds.includes(img.id)) return true;
-  if (img?.type === 'size_chart' || img?.type === 'description') {
+  if (img?.type === 'size_chart') return true;
+  if (img?.type === 'description') {
     if (SIZE_CHART_HINT.test(String(img?.alt || ''))) return true;
   }
   return false;
