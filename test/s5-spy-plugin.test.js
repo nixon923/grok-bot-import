@@ -38,10 +38,18 @@ describe('spy_listing does not alter locked listing prompts', () => {
     assert.match(SPY_LISTING_SYSTEM_PROMPT, /do not/i);
   });
 
-  it('buildV2ListingPrompt uses spy_listing when source is spy', () => {
+  it('buildV2ListingPrompt injects competitor inspiration when source is spy', () => {
+    // Spy source with competitor_title: should inject "Competitor title (inspiration, do not copy verbatim)"
+    // into CUSTOM_INSTRUCTIONS, so "Competitor title" appears in the user prompt (or system if template uses it).
     const spy = buildV2ListingPrompt({
       product: { keyword_phrase: 'Women Heels', variants: [] },
-      payload: { source: 'spy', title: 'Competitor Title', tags: ['WOMEN', 'SHOES'] },
+      payload: {
+        source: 'spy',
+        title: 'Competitor Title',
+        competitor_title: 'Rival Brand Heels',
+        competitor_description: '<p>Beautiful heels for every occasion.</p>',
+        tags: ['WOMEN', 'SHOES'],
+      },
       store: { market: 'US', name: 'Adler House' },
       brandName: 'Elara',
       productType: 'WOMEN>SHOES',
@@ -53,8 +61,11 @@ describe('spy_listing does not alter locked listing prompts', () => {
       brandName: 'Elara',
       productType: 'WOMEN>SHOES',
     });
+    // Spy and plugin prompts must differ (competitor inspiration is injected for spy)
     assert.notEqual(spy.system, plugin.system);
-    assert.match(spy.system, /competitor|DO NOT|fresh/i);
+    // The user or system prompt must contain "competitor" from the injected inspiration line
+    const combined = spy.system + spy.user;
+    assert.match(combined, /competitor/i);
   });
 });
 

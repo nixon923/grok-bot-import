@@ -507,6 +507,18 @@ export function buildV2ListingPrompt({
   ).join('\n---\n');
   const customParts = [learnBlock, houseRules, exBlock ? `EXAMPLES:\n${exBlock}` : ''].filter(Boolean);
 
+  // Inject competitor title/description as inspiration for spy source (before building vars)
+  const promptId = 'listing';
+  if (payload?.source === 'spy' && (payload?.competitor_title || payload?.competitor_description)) {
+    const lines = [];
+    if (payload.competitor_title) lines.push(`Competitor title (inspiration, do not copy verbatim): ${payload.competitor_title}`);
+    if (payload.competitor_description) {
+      const desc = String(payload.competitor_description).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (desc) lines.push(`Competitor description (inspiration): ${desc}`);
+    }
+    if (lines.length) customParts.push(lines.join('\n'));
+  }
+
   const vars = {
     BRAND_NAME: brandName,
     TARGET_MARKET: market,
@@ -525,7 +537,6 @@ export function buildV2ListingPrompt({
     CUSTOM_INSTRUCTIONS: customParts.join('\n') || 'None.',
   };
 
-  const promptId = payload?.source === 'spy' ? 'spy_listing' : 'listing';
   const listing = copyPromptPair(copyPrompts, promptId);
   let systemText = fillTemplate(listing.system, vars);
   const userText = fillTemplate(listing.user, vars);
