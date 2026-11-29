@@ -15,6 +15,7 @@ import { buildPanelImages } from './panelImages.js';
 import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelineImageRef.js';
 import { unreferencedTokens } from './sharedFiles.js';
 import { applySizeChartAction } from './sizeChartApi.js';
+import { findSiblingReviewJobs, applyGalleryToJob } from './sharedGallery.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
@@ -996,6 +997,35 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     } catch (err) {
       res.status(400).json({ error: err.message });
     }
+  });
+
+  // Apply gallery to sibling store jobs
+  router.post('/v2/jobs/:id/apply-gallery', async (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    if (!job.group_id) return res.status(400).json({ error: 'Job has no group' });
+
+    const siblings = findSiblingReviewJobs(db, job.id, job.group_id);
+    if (!siblings.length) return res.json({ ok: true, applied: 0, siblings: [] });
+
+    if (req.body?.dry_run) {
+      return res.json({ ok: true, siblings });
+    }
+
+    const targetIds = req.body?.targets
+      ? (Array.isArray(req.body.targets) ? req.body.targets : [req.body.targets])
+      : siblings.map((s) => s.id);
+
+    const results = [];
+    const { dataDirectory } = await import('../media.js');
+    const dataDir = dataDirectory();
+    for (const targetId of targetIds) {
+      const r = applyGalleryToJob(db, job.id, String(targetId), dataDir);
+      results.push({ id: targetId, ...r });
+    }
+
+    const failed = results.filter((r) => r.error);
+    res.json({ ok: failed.length === 0, applied: results.filter((r) => r.ok).length, results });
   });
 
   router.post('/v2/feed/clone', (req, res) => {
