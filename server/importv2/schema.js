@@ -188,6 +188,14 @@ export function ensureImportV2Schema(db) {
       created_at TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_brand_recent_store ON brand_recent(store_slug, created_at);
+
+    CREATE TABLE IF NOT EXISTS source_galleries (
+      listing_source_key TEXT PRIMARY KEY,
+      gallery_json TEXT NOT NULL DEFAULT '{}',
+      rev INTEGER NOT NULL DEFAULT 1,
+      updated_by_job_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
   `);
 
   // --- Additive columns on intake_jobs (guarded by PRAGMA table_info) ---
