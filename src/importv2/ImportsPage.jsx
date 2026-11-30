@@ -648,6 +648,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   const seoFocusedRef = useRef(false);
   const seoSavingRef = useRef(false);
   const seoJobIdRef = useRef(job.id);
+  const priceFocusedRef = useRef(false);
+  const weightFocusedRef = useRef(false);
   shotRef.current = shot;
 
   useEffect(() => {
@@ -671,13 +673,25 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       seoJobIdRef.current = job.id;
       seoFocusedRef.current = false;
       seoSavingRef.current = false;
+      priceFocusedRef.current = false;
+      weightFocusedRef.current = false;
       setDraftSeo(copy.seo_title || '');
-    } else if (!seoFocusedRef.current && !seoSavingRef.current) {
-      setDraftSeo(nextSeoDraft(copy.seo_title || '', '', { focused: false, saving: false }));
+      setDraftPrice(String(copy.price || copy.sale_price || ''));
+      setDraftCompare(compareAt > 0 ? String(compareAt) : '');
+      setDraftWeightG(String(reviewEconomics(payload, copy, undefined, store).weightG || ''));
+    } else {
+      if (!seoFocusedRef.current && !seoSavingRef.current) {
+        setDraftSeo(nextSeoDraft(copy.seo_title || '', '', { focused: false, saving: false }));
+      }
+      // Guard price/weight: don't clobber the input while the user is typing.
+      if (!priceFocusedRef.current) {
+        setDraftPrice(String(copy.price || copy.sale_price || ''));
+        setDraftCompare(compareAt > 0 ? String(compareAt) : '');
+      }
+      if (!weightFocusedRef.current) {
+        setDraftWeightG(String(reviewEconomics(payload, copy, undefined, store).weightG || ''));
+      }
     }
-    setDraftPrice(String(copy.price || copy.sale_price || ''));
-    setDraftCompare(compareAt > 0 ? String(compareAt) : '');
-    setDraftWeightG(String(reviewEconomics(payload, copy, undefined, store).weightG || ''));
     setDraftLanded(landedFieldValue(payload, copy, store));
     setDraftGmc(copy.gmc_description || '');
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
@@ -1037,6 +1051,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             persistFields={persistFields}
             store={store}
             payload={payload}
+            priceFocusedRef={priceFocusedRef}
+            weightFocusedRef={weightFocusedRef}
           />
           <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
 
@@ -1171,7 +1187,7 @@ function beroasBand(b) {
   return 'red';
 }
 
-function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, store, payload }) {
+function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDraftWeightG, draftPrice, setDraftPrice, persistFields, store, payload, priceFocusedRef, weightFocusedRef }) {
   const bd = econ.breakdown;
   const [infoOpen, setInfoOpen] = useState(false);
   const [dimsOpen, setDimsOpen] = useState(false);
@@ -1231,7 +1247,8 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
             aria-label="Price"
             value={draftPrice}
             onChange={(e) => setDraftPrice(e.target.value)}
-            onBlur={commitPrice}
+            onFocus={() => { if (priceFocusedRef) priceFocusedRef.current = true; }}
+            onBlur={() => { if (priceFocusedRef) priceFocusedRef.current = false; commitPrice(); }}
             onKeyDown={(e) => e.key === 'Enter' && commitPrice()}
           />
         </span>
@@ -1249,7 +1266,8 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
             aria-label="Weight"
             value={draftWeightG}
             onChange={(e) => setDraftWeightG(e.target.value)}
-            onBlur={commitWeight}
+            onFocus={() => { if (weightFocusedRef) weightFocusedRef.current = true; }}
+            onBlur={() => { if (weightFocusedRef) weightFocusedRef.current = false; commitWeight(); }}
             onKeyDown={(e) => e.key === 'Enter' && commitWeight()}
           />
           <span className="iv2-calc-sym">g</span>
@@ -1463,7 +1481,9 @@ function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
       {groups.length > 1 && (
         <div className="iv2-vp-apply-all">
           <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
-            const anyPrice = drafts[`${groups[0].id}.price`] ?? groups[0].price;
+            // Use first group with a typed draft, or the first group with any price.
+            const typedPrice = groups.map((g) => drafts[`${g.id}.price`]).find((v) => v !== undefined && v !== '');
+            const anyPrice = typedPrice ?? groups.find((g) => g.price)?.price;
             if (!anyPrice) return;
             setSaving('__all__');
             try {
@@ -1473,7 +1493,8 @@ function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
             setSaving(null);
           }}>Apply price to all</button>
           <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
-            const anyCompare = drafts[`${groups[0].id}.compare_at`] ?? groups[0].compare_at;
+            const typedCa = groups.map((g) => drafts[`${g.id}.compare_at`]).find((v) => v !== undefined && v !== '');
+            const anyCompare = typedCa ?? (groups.find((g) => g.compare_at != null)?.compare_at ?? null);
             if (anyCompare == null) return;
             setSaving('__all__');
             try {

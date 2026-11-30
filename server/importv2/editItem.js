@@ -12,6 +12,7 @@ import {
   refreshVariantPricingMetrics,
   applyToAllVariantGroups,
 } from './variantPricing.js';
+import { findSiblingReviewJobs } from './sharedGallery.js';
 
 function coerceMoney(value) {
   if (value === '' || value == null) return '';
@@ -176,8 +177,12 @@ export function patchImportItem(db, jobId, fields = {}) {
     if (payload.variant_pricing) {
       payload.variant_pricing = refreshVariantPricingMetrics(payload, store, copy);
     }
-  } else if (!landedOnly && store && resolveCostCny(payload) > 0) {
+  } else if (!landedOnly && !fields.variant_group_all && store && resolveCostCny(payload) > 0) {
+    // Do NOT rebuild when variant_group_all was applied — that would wipe the user's values.
     payload.variant_pricing = buildVariantPricing(payload, store, copy);
+  } else if (fields.variant_group_all && payload.variant_pricing) {
+    // Refresh metrics only; prices were already set by applyToAllVariantGroups.
+    payload.variant_pricing = refreshVariantPricingMetrics(payload, store, copy);
   }
 
   for (const edit of edits) {
@@ -187,6 +192,26 @@ export function patchImportItem(db, jobId, fields = {}) {
   const stamp = new Date().toISOString();
   db.prepare('UPDATE intake_jobs SET payload_json = ?, title = ?, updated_at = ? WHERE id = ?')
     .run(JSON.stringify(payload), copy.title || job.title || '', stamp, job.id);
+
+  // Sync weight_g to unpushed siblings (prices stay per-store).
+  if (fields.weight_g !== undefined && payload.weight_g > 0) {
+    try {
+      const siblings = findSiblingReviewJobs(db, job.id, job.group_id, job.url_key);
+      for (const sib of siblings) {
+        const sibRow = db.prepare(
+          'SELECT payload_json, shopify_product_id, lane FROM intake_jobs WHERE id = ?',
+        ).get(sib.id);
+        if (!sibRow || sibRow.shopify_product_id) continue;
+        if (sibRow.lane === 'done' || sibRow.lane === 'pushing') continue;
+        let sibPayload;
+        try { sibPayload = JSON.parse(sibRow.payload_json || '{}'); } catch { continue; }
+        sibPayload.weight_g = payload.weight_g;
+        sibPayload.landed_cost_override = false;
+        db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(sibPayload), new Date().toISOString(), sib.id);
+      }
+    } catch { /* non-critical — weight sync best-effort */ }
+  }
 
   return { ok: true, edits: edits.length, payload };
 }
