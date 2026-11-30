@@ -42,7 +42,9 @@
     'XXXL',
     '4XL',
     '5XL',
-    '6XL'
+    '6XL',
+    '7XL',
+    '8XL'
   ];
 
   const APPAREL_SIZE_ALIASES = {
@@ -50,7 +52,12 @@
     '3XL': 'XXXL',
     'XXXXL': '4XL',
     '2X': 'XXL',
-    '3X': 'XXXL'
+    '3X': 'XXXL',
+    '4X': '4XL',
+    '5X': '5XL',
+    '6X': '6XL',
+    '7X': '7XL',
+    '8X': '8XL'
   };
 
   function normalizeApparelSizeKey(raw) {

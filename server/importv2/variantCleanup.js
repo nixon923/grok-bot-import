@@ -248,7 +248,7 @@ export function checkSizeSanity(sizes, opts = {}) {
   }
 
   // Check for mixed label types (S/M/L plus numeric)
-  const hasLetterSizes = sizes.some((s) => /^(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL|4XL|5XL|ONE SIZE)$/i.test(s.trim()));
+  const hasLetterSizes = sizes.some((s) => /^(XXS|XS|S|M|L|XL|XXL|XXXL|2XL|3XL|4XL|5XL|6XL|7XL|8XL|ONE SIZE)$/i.test(s.trim()));
   const hasNumericSizes = numericSizes.length > 0;
   if (hasLetterSizes && hasNumericSizes && !sizeChartSizes.length) {
     doubts.push({ code: 'size_sanity', message: 'Mixed letter (S/M/L) and numeric sizes with no chart to reconcile them' });

@@ -87,7 +87,7 @@ function baseBrand(store) {
       seo_pattern: '{title} | {brand}',
       category: 'Apparel',
       aspect_ratio: '1:1',
-      variant_sort: 'Size: XS,S,M,L,XL,XXL,One Size; Color: as listed; Colour: as listed',
+      variant_sort: 'Size: XS,S,M,L,XL,XXL,3XL,4XL,5XL,6XL,7XL,8XL,One Size; Color: as listed; Colour: as listed',
     };
   }
   if (market === 'DE') {
@@ -100,7 +100,7 @@ function baseBrand(store) {
       seo_pattern: '{title} | {brand}',
       category: 'Apparel',
       aspect_ratio: '1:1',
-      variant_sort: 'Size: XS,S,M,L,XL,XXL,One Size; Color: as listed; Farbe: as listed',
+      variant_sort: 'Size: XS,S,M,L,XL,XXL,3XL,4XL,5XL,6XL,7XL,8XL,One Size; Color: as listed; Farbe: as listed',
     };
   }
   return {
@@ -112,6 +112,6 @@ function baseBrand(store) {
     seo_pattern: '{title} | {brand}',
     category: 'Apparel',
     aspect_ratio: '1:1',
-    variant_sort: 'Size: XS,S,M,L,XL,XXL,One Size; Color: as listed',
+    variant_sort: 'Size: XS,S,M,L,XL,XXL,3XL,4XL,5XL,6XL,7XL,8XL,One Size; Color: as listed',
   };
 }

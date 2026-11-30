@@ -48,7 +48,7 @@ describe('aspect ratio never pre-crops', () => {
     assert.match(dock, /photoShapeLocked = false/);
     assert.doesNotMatch(dock, /photoShapeLocked = !!value/);
     const manifest = JSON.parse(fs.readFileSync(new URL('../extension-brandr/manifest.json', import.meta.url), 'utf8'));
-    assert.equal(manifest.version, '1.7.14');
+    assert.equal(manifest.version, '1.7.15');
   });
 });
 

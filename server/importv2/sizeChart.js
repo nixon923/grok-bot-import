@@ -221,8 +221,8 @@ export function sizeChartHtmlForListing(payload, stage1) {
 }
 
 // Western clothing size order (small → large)
-export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL'];
-const SIZE_ALIASES = { '2XL': 'XXL', XXXL: '3XL' };
+export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL', '6XL', '7XL', '8XL'];
+const SIZE_ALIASES = { '2XL': 'XXL', XXXL: '3XL', '4X': '4XL', '5X': '5XL', '6X': '6XL', '7X': '7XL', '8X': '8XL' };
 
 /**
  * Shift a clothing size label DOWN by `steps` (CN runs large vs Western).
