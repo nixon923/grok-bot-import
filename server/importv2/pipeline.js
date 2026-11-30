@@ -33,6 +33,7 @@ import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour } from './colourMatch.js';
 import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
+import { loadSourceGallerySnapshot, applySnapshotToPayload } from './sharedGallery.js';
 
 /** Map a supplier option label to generated image URL via renames + case-insensitive match. */
 export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
@@ -704,6 +705,12 @@ export async function processV2Job(db, jobId, options = {}) {
     console.warn(`[pipeline] variant cleanup failed: ${err.message}`);
   }
 
+  // R24: Check for a source gallery snapshot (same 1688 offer or Spy product, possibly
+  // from a different store that was already edited). If found, skip the image pipeline
+  // and Kie — the snapshot contains the already-cropped gallery and generated images.
+  let gallerySnapshot = null;
+  try { gallerySnapshot = loadSourceGallerySnapshot(db, job); } catch { /* non-critical */ }
+
   // Image pipeline (§1-11): collect, filter, vision, crop, colour-map, order
   // S15: reuse shared images from group if another job already processed them
   const sharedMedia = await oncePerGroup(options.imageResult ? '' : job.group_id, async () => {
@@ -716,6 +723,11 @@ export async function processV2Job(db, jobId, options = {}) {
         payload.image_pipeline = imageResult;
       }
     } catch { /* ignore parse errors */ }
+  }
+  // R24: source gallery snapshot — reuse already-edited gallery, skip Kie
+  if (gallerySnapshot && !imageResult) {
+    imageResult = { gallery: gallerySnapshot.gallery || [], flags: [], reused: true };
+    payload.image_pipeline = imageResult;
   }
   if (!imageResult && !useMock) {
     try {
@@ -799,6 +811,10 @@ export async function processV2Job(db, jobId, options = {}) {
   // The image result is shared by every store in the group. Each job keeps its own copy of
   // the files so pushing one store never takes the pictures away from another.
   if (imageResult) payload.image_pipeline = adoptPipelineFiles(payload, imageResult, jobId, dataDirectory());
+  // R24: apply source gallery snapshot (overwrites pipeline result with edited gallery/order/drops/thumbs/generated)
+  if (gallerySnapshot) {
+    applySnapshotToPayload(payload, gallerySnapshot, jobId, dataDirectory());
+  }
   const pipelineImageFlags = imageResult?.flags || [];
 
   const spyRetailOnly = (job.source === 'spy' || payload.source === 'spy') && copyResult?.needs_cost && copyResult?.provisional;
