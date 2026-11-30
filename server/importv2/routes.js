@@ -15,7 +15,7 @@ import { buildPanelImages } from './panelImages.js';
 import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelineImageRef.js';
 import { unreferencedTokens } from './sharedFiles.js';
 import { applySizeChartAction } from './sizeChartApi.js';
-import { findSiblingReviewJobs, applyGalleryToJob } from './sharedGallery.js';
+import { findSiblingReviewJobs, applyGalleryToJob, syncGalleryFromJob } from './sharedGallery.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
@@ -972,24 +972,32 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(payload), new Date().toISOString(), job.id);
 
-      // After regen_colour_images: propagate new generated_images to sibling jobs and group
-      if (action === 'regen_colour_images' && job.group_id) {
-        const stamp = new Date().toISOString();
-        const genImages = Array.isArray(payload.generated_images) ? payload.generated_images : [];
-        const siblingGallery = payload.image_pipeline?.gallery || gallery;
-        const groupImages = [...genImages, ...siblingGallery];
-        if (groupImages.length) {
-          db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
-            .run(JSON.stringify(groupImages), stamp, job.group_id);
+      // R24: auto-sync gallery edits to all unpushed siblings (same source or group).
+      // Covers reorder, crop, crop_many, drop, keep, add_from_tray, set_variant_image,
+      // hero, recrop_all, regen_colour_images.  Excludes variant-name / size edits.
+      const GALLERY_SYNC_ACTIONS = new Set([
+        'reorder', 'crop', 'crop_many', 'drop', 'keep', 'add_from_tray',
+        'set_variant_image', 'hero', 'recrop_all', 'regen_colour_images',
+      ]);
+      if (GALLERY_SYNC_ACTIONS.has(action)) {
+        try {
+          const { dataDirectory: dataDirFn } = await import('../media.js');
+          syncGalleryFromJob(db, job.id, dataDirFn());
+        } catch (syncErr) {
+          console.warn('[routes] syncGalleryFromJob failed:', syncErr.message);
         }
-        const siblings = db.prepare('SELECT id, payload_json FROM intake_jobs WHERE group_id = ? AND id != ?')
-          .all(job.group_id, job.id);
-        for (const sib of siblings) {
+        // Also update the group's images_json for intra-group reuse (regen already did this via sync)
+        if (job.group_id) {
           try {
-            const sp = JSON.parse(sib.payload_json || '{}');
-            sp.generated_images = genImages;
-            db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
-              .run(JSON.stringify(sp), stamp, sib.id);
+            const refreshed = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(job.id);
+            const rp = JSON.parse(refreshed?.payload_json || '{}');
+            const genImages = Array.isArray(rp.generated_images) ? rp.generated_images : [];
+            const sibGallery = rp.image_pipeline?.gallery || gallery;
+            const groupImages = [...genImages, ...sibGallery];
+            if (groupImages.length) {
+              db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
+                .run(JSON.stringify(groupImages), new Date().toISOString(), job.group_id);
+            }
           } catch { /* non-critical */ }
         }
       }
@@ -1021,13 +1029,13 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     }
   });
 
-  // Apply gallery to sibling store jobs
+  // Apply gallery to sibling store jobs (manual fallback; auto-sync via syncGalleryFromJob)
   router.post('/v2/jobs/:id/apply-gallery', async (req, res) => {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
-    if (!job.group_id) return res.status(400).json({ error: 'Job has no group' });
 
-    const siblings = findSiblingReviewJobs(db, job.id, job.group_id);
+    // Find siblings by url_key (cross-group) AND group_id
+    const siblings = findSiblingReviewJobs(db, job.id, job.group_id, job.url_key);
     if (!siblings.length) return res.json({ ok: true, applied: 0, siblings: [] });
 
     if (req.body?.dry_run) {
