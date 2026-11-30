@@ -28,7 +28,10 @@ export const CATEGORIES = [
   { id: 'women-dresses',   gender: 'women', department: 'clothing',    image_prompt_path: 'WOMEN>CLOTHING',    shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-4'    },
   { id: 'women-tops',      gender: 'women', department: 'clothing',    image_prompt_path: 'WOMEN>CLOTHING',    shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-12'   },
   { id: 'women-outerwear', gender: 'women', department: 'clothing',    image_prompt_path: 'WOMEN>CLOTHING',    shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-10-2' },
-  { id: 'women-bottoms',   gender: 'women', department: 'bottoms',     image_prompt_path: 'WOMEN>BOTTOMS',     shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-11'   },
+  // aa-1 (generic Clothing) prevents women's non-pants products from landing in Pants.
+  // Explicit pants/jeans products should use the pickDeepestTaxonomySuggestion refinement
+  // or be assigned a specific leaf by the AI stage1 category (e.g. women-skirts → aa-1-13).
+  { id: 'women-bottoms',   gender: 'women', department: 'bottoms',     image_prompt_path: 'WOMEN>BOTTOMS',     shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1'      },
   { id: 'women-skirts',    gender: 'women', department: 'bottoms',     image_prompt_path: 'WOMEN>BOTTOMS',     shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-13'   },
   { id: 'women-swimwear',  gender: 'women', department: 'clothing',    image_prompt_path: 'WOMEN>CLOTHING',    shopify_taxonomy_gid: 'gid://shopify/TaxonomyCategory/aa-1-16'   },
 
@@ -211,12 +214,20 @@ export function pickDeepestTaxonomySuggestion(suggestions, fallbackGid) {
   if (!nodes.length) return fallbackGid || null;
 
   const fallbackSuffix = gidSuffix(fallbackGid);
+  // Don't promote to the Pants taxonomy (aa-1-11) from a non-pants fallback.
+  // This prevents tops/dresses/outerwear products from inadvertently getting a Pants GID
+  // when Shopify's suggestion API offers a pants leaf for a vague "Clothing" query.
+  const PANTS_PREFIX = 'aa-1-11';
+  const fallbackIsPants = fallbackSuffix && fallbackSuffix.startsWith(PANTS_PREFIX);
+
   let best = null;
   let bestDepth = 0;
 
   for (const n of nodes) {
     const suffix = gidSuffix(n.id);
     const depth = suffix.split('-').length;
+    // Skip pants suggestions unless the fallback is already in the pants subtree.
+    if (!fallbackIsPants && suffix.startsWith(PANTS_PREFIX)) continue;
     const related = !fallbackSuffix
       || suffix.startsWith(fallbackSuffix)
       || fallbackSuffix.startsWith(suffix);

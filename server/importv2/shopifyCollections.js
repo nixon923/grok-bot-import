@@ -104,6 +104,9 @@ const DEPT_SYNONYMS = {
   apparel: 'clothing', tops: 'clothing', dresses: 'clothing', bottoms: 'clothing',
   outerwear: 'clothing', coats: 'clothing', jackets: 'clothing',
   pants: 'bottoms', jeans: 'bottoms', trousers: 'bottoms',
+  // clothing → fashion allows women's/men's clothing products to match
+  // "Women's Fashion" / "Men's Fashion" collections on Adler Bay.
+  clothing: 'fashion',
 };
 
 /**
