@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 
+const STORE_LABELS = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
+
 // Ads settings sheet (spec §9.4.8): account fields, setup checklist, sync buttons.
 // The Composio key itself lives only in env; the sheet just says whether it's set.
 export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
@@ -19,6 +21,7 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
   const [busy, setBusy] = useState('');
   const [checks, setChecks] = useState(null);
   const [error, setError] = useState('');
+  const [detectedIds, setDetectedIds] = useState(null);
 
   const field = (key) => (event) => setForm((old) => ({ ...old, [key]: event.target.value }));
 
@@ -30,6 +33,23 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
       onSaved?.();
     } catch (err) {
       setError(err.message || 'Could not save.');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function detectAccounts() {
+    setBusy('detect');
+    setError('');
+    setDetectedIds(null);
+    try {
+      const body = await api(`/api/ads/detect-accounts/${store}`, {
+        method: 'POST',
+        body: { composio_googleads_account: form.composio_googleads_account },
+      });
+      setDetectedIds(body.customer_ids || []);
+    } catch (err) {
+      setError(err.message || 'Could not detect accounts.');
     } finally {
       setBusy('');
     }
@@ -60,6 +80,31 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
       <div className="ads-setup-grid">
         <label className="sheet2-label">Customer ID
           <input type="text" inputMode="numeric" placeholder="5957841942" value={form.customer_id} onChange={field('customer_id')} />
+          <button
+            type="button" className="ghost" style={{ marginTop: 6, fontSize: 11 }}
+            disabled={Boolean(busy)} onClick={detectAccounts}
+          >
+            {busy === 'detect' ? 'Detecting…' : 'Detect accounts'}
+          </button>
+          {detectedIds !== null && (
+            detectedIds.length ? (
+              <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {detectedIds.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="ghost"
+                    style={{ fontSize: 11, padding: '1px 7px' }}
+                    onClick={() => setForm((old) => ({ ...old, customer_id: id }))}
+                  >
+                    {id}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: '#8b949e', marginTop: 4 }}>No accessible accounts found.</div>
+            )
+          )}
         </label>
         <label className="sheet2-label">Composio connected account
           <input type="text" placeholder="ca_…" value={form.composio_connected_account_id} onChange={field('composio_connected_account_id')} />

@@ -235,6 +235,10 @@ export function AdsPage() {
     setFilters(hasActiveFilters(model) ? model : null);
   }
 
+  // All known stores — always show both tabs so Adler Bay can be set up even before it has a customer ID.
+  const KNOWN_STORES = ['adler-house', 'adler-bay'];
+  const allStoreSlugs = [...new Set([...KNOWN_STORES, ...(info?.accounts?.map((r) => r.store_slug) || [])])];
+  // Only accounts with a customer_id are "configured" for data display / sync.
   const accounts = info?.accounts?.filter((row) => row.enabled && row.customer_id) || [];
   const account = accounts.find((row) => row.store_slug === store) || accounts[0] || null;
   const configured = Boolean(account);
@@ -275,11 +279,11 @@ export function AdsPage() {
         </button>
       </header>
 
-      {accounts.length > 1 ? (
+      {allStoreSlugs.length > 1 ? (
         <Seg
           label="Store"
           value={store}
-          options={accounts.map((row) => [row.store_slug, row.store_slug === 'adler-house' ? 'Adler House' : row.store_slug === 'adler-bay' ? 'Adler Bay' : row.store_slug])}
+          options={allStoreSlugs.map((s) => [s, s === 'adler-house' ? 'Adler House' : s === 'adler-bay' ? 'Adler Bay' : s])}
           onChange={(next) => { setStore(next); setPicked(new Set()); }}
         />
       ) : null}

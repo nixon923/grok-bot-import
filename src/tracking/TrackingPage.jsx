@@ -42,6 +42,9 @@ export function TrackingPage() {
   const [createConfirm, setCreateConfirm] = useState('');
   const [creating, setCreating] = useState(false);
   const [createResult, setCreateResult] = useState(null);
+  // Run queue state
+  const [runningQueue, setRunningQueue] = useState(false);
+  const [queueResult, setQueueResult] = useState(null);
 
   function showToast(msg) {
     setToast(msg);
@@ -80,7 +83,7 @@ export function TrackingPage() {
 
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
-    setCreateResult(null); setCreateConfirm('');
+    setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -156,6 +159,22 @@ export function TrackingPage() {
       setError(err.message || 'Failed to create conversion action.');
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function runQueueNow() {
+    setRunningQueue(true);
+    setQueueResult(null);
+    setError('');
+    try {
+      const body = await api(`/api/tracking/run-queue/${store}`, { method: 'POST' });
+      setQueueResult(body);
+      loadStats();
+      loadLog();
+    } catch (err) {
+      setError(err.message || 'Queue run failed.');
+    } finally {
+      setRunningQueue(false);
     }
   }
 
@@ -354,6 +373,43 @@ export function TrackingPage() {
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Run queue now */}
+          <div style={{ marginTop: 24, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '16px' }}>
+            <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 4 }}>Run queue now</div>
+            <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 10 }}>
+              Mode: <b style={{ color: liveMode ? '#1f6feb' : '#d29922' }}>{liveMode ? 'Live — conversions sent to Google Ads' : 'Validate-only — no conversions recorded'}</b>
+            </div>
+            {!config?.enabled ? (
+              <div style={{ fontSize: 12, color: '#8b949e' }}>Enabled must be on to process the queue.</div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-primary"
+                  onClick={runQueueNow}
+                  disabled={runningQueue}
+                >
+                  {runningQueue ? 'Running…' : 'Run queue now'}
+                </button>
+                {queueResult && (
+                  <span style={{ fontSize: 12, color: '#8b949e' }}>
+                    {queueResult.reason ? (
+                      <span>Skipped — {queueResult.reason}</span>
+                    ) : (
+                      <span>
+                        {queueResult.processed} processed ·{' '}
+                        {queueResult.accepted > 0 && <span style={{ color: '#3fb950' }}>{queueResult.accepted} accepted · </span>}
+                        {queueResult.validated > 0 && <span style={{ color: '#58a6ff' }}>{queueResult.validated} validated · </span>}
+                        {queueResult.retrying > 0 && <span style={{ color: '#d29922' }}>{queueResult.retrying} retrying · </span>}
+                        {queueResult.rejected > 0 && <span style={{ color: '#f85149' }}>{queueResult.rejected} rejected · </span>}
+                        {queueResult.expired > 0 && <span style={{ color: '#484f58' }}>{queueResult.expired} expired</span>}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Create conversion action panel */}
