@@ -21,6 +21,7 @@ import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js'
 import { importHash, importRouteFromHash } from './importRoute.js';
 import { cropEditorSrc, cropImageSrc, displayImageUrl, imageFallbackUrl, nextCandidateImage, swapToFallbackImage } from '../../server/importv2/imageProxy.js';
 import { applyImageOrder, imageOrderKeys, moveKeyToIndex, nearestSlotIndex, stableImageKey } from '../../server/importv2/galleryReorder.js';
+import { nextSeoDraft } from './seoDraft.js';
 
 // Two-tab system: Review first (default), then In Progress
 const TABS = [
@@ -644,7 +645,9 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   const activeDescAngle = copy.description_angle || copy.description_tone || 'Persuasive';
   const prevJobIdRef = useRef(job.id);
   const shotRef = useRef(0);
-  const seoDebounceRef = useRef(null);
+  const seoFocusedRef = useRef(false);
+  const seoSavingRef = useRef(false);
+  const seoJobIdRef = useRef(job.id);
   shotRef.current = shot;
 
   useEffect(() => {
@@ -663,7 +666,15 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   useEffect(() => {
     setBrandName(copy.brand_name || '');
     setDraftTitle(copy.title || title || '');
-    setDraftSeo(copy.seo_title || '');
+    const jobChanged = seoJobIdRef.current !== job.id;
+    if (jobChanged) {
+      seoJobIdRef.current = job.id;
+      seoFocusedRef.current = false;
+      seoSavingRef.current = false;
+      setDraftSeo(copy.seo_title || '');
+    } else if (!seoFocusedRef.current && !seoSavingRef.current) {
+      setDraftSeo(nextSeoDraft(copy.seo_title || '', '', { focused: false, saving: false }));
+    }
     setDraftPrice(String(copy.price || copy.sale_price || ''));
     setDraftCompare(compareAt > 0 ? String(compareAt) : '');
     setDraftWeightG(String(reviewEconomics(payload, copy, undefined, store).weightG || ''));
@@ -706,6 +717,16 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       onRefresh?.();
     } catch (err) {
       setSaveState({ status: 'error', message: err.message || 'Could not save' });
+    }
+  }
+
+  async function persistSeo(value) {
+    seoSavingRef.current = true;
+    try {
+      await persistFields({ seo_title: value });
+    } finally {
+      seoSavingRef.current = false;
+      seoFocusedRef.current = false;
     }
   }
 
@@ -949,22 +970,16 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               className="iv2-seo-input"
               rows={1}
               value={draftSeo}
-              onChange={(e) => {
-                setDraftSeo(e.target.value);
-                clearTimeout(seoDebounceRef.current);
-                seoDebounceRef.current = setTimeout(() => {
-                  if (e.target.value !== (copy.seo_title || '')) persistFields({ seo_title: e.target.value });
-                }, 600);
-              }}
+              onChange={(e) => setDraftSeo(e.target.value)}
+              onFocus={() => { seoFocusedRef.current = true; }}
               onBlur={() => {
-                clearTimeout(seoDebounceRef.current);
-                if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo });
+                if (draftSeo !== (copy.seo_title || '')) persistSeo(draftSeo);
+                else seoFocusedRef.current = false;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  clearTimeout(seoDebounceRef.current);
-                  if (draftSeo !== (copy.seo_title || '')) persistFields({ seo_title: draftSeo });
+                  e.currentTarget.blur();
                 }
               }}
               aria-label="SEO title"
