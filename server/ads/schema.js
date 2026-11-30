@@ -79,6 +79,11 @@ export function ensureAdsSchema(db) {
     );
   `);
 
+  // Migration: add composio_googleads_account for per-store account switching.
+  try {
+    db.exec(`ALTER TABLE ads_accounts ADD COLUMN composio_googleads_account TEXT NOT NULL DEFAULT ''`);
+  } catch { /* column already exists */ }
+
   const seeded = db
     .prepare(`SELECT COUNT(*) AS n FROM ads_accounts WHERE store_slug = 'adler-house'`)
     .get();

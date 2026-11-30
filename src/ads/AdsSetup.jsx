@@ -7,6 +7,7 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
   const [form, setForm] = useState({
     customer_id: account?.customer_id || '',
     composio_connected_account_id: account?.composio_connected_account_id || '',
+    composio_googleads_account: account?.composio_googleads_account || '',
     composio_user_id: account?.composio_user_id || '',
     login_customer_id: account?.login_customer_id || '',
     exclude_label_index: account?.exclude_label_index ?? 4,
@@ -62,6 +63,13 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
         </label>
         <label className="sheet2-label">Composio connected account
           <input type="text" placeholder="ca_…" value={form.composio_connected_account_id} onChange={field('composio_connected_account_id')} />
+        </label>
+        <label className="sheet2-label">Google Ads Composio account
+          <select value={form.composio_googleads_account} onChange={field('composio_googleads_account')}>
+            <option value="">Default (env)</option>
+            <option value="googleads_coft-refall">googleads_coft-refall</option>
+            <option value="googleads_chest-damped">googleads_chest-damped</option>
+          </select>
         </label>
         <label className="sheet2-label">Composio user ID (optional)
           <input type="text" value={form.composio_user_id} onChange={field('composio_user_id')} />

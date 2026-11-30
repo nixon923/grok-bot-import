@@ -27,6 +27,8 @@ export function mountAds(api, db) {
       }
     }
     const now = new Date().toISOString();
+    const KNOWN_GOOGLEADS_ACCOUNTS = ['googleads_coft-refall', 'googleads_chest-damped'];
+    const rawGoogleadsAccount = String(body.composio_googleads_account ?? existing?.composio_googleads_account ?? '').trim();
     const next = {
       customer_id: body.customer_id != null ? digits(body.customer_id) : existing?.customer_id || '',
       composio_connected_account_id: body.composio_connected_account_id ?? existing?.composio_connected_account_id ?? '',
@@ -37,24 +39,29 @@ export function mountAds(api, db) {
       roas_red_below: toNum(body.roas_red_below, existing?.roas_red_below ?? 1.5),
       roas_green_from: toNum(body.roas_green_from, existing?.roas_green_from ?? 3),
       enabled: body.enabled != null ? (body.enabled ? 1 : 0) : existing?.enabled ?? 1,
+      // Per-store Google Ads Composio account slug (read-only use, no activate/delete/exclude).
+      composio_googleads_account: KNOWN_GOOGLEADS_ACCOUNTS.includes(rawGoogleadsAccount) ? rawGoogleadsAccount : (existing?.composio_googleads_account || ''),
     };
     if (existing) {
       db.prepare(
         `UPDATE ads_accounts SET customer_id = ?, composio_connected_account_id = ?, composio_user_id = ?, login_customer_id = ?,
-         exclude_label_index = ?, exclude_label_value = ?, roas_red_below = ?, roas_green_from = ?, enabled = ?, updated_at = ?
+         exclude_label_index = ?, exclude_label_value = ?, roas_red_below = ?, roas_green_from = ?, enabled = ?,
+         composio_googleads_account = ?, updated_at = ?
          WHERE store_slug = ? AND channel = 'google'`,
       ).run(
         next.customer_id, next.composio_connected_account_id, next.composio_user_id, next.login_customer_id,
-        next.exclude_label_index, next.exclude_label_value, next.roas_red_below, next.roas_green_from, next.enabled, now, slug,
+        next.exclude_label_index, next.exclude_label_value, next.roas_red_below, next.roas_green_from, next.enabled,
+        next.composio_googleads_account, now, slug,
       );
     } else {
       db.prepare(
         `INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, login_customer_id,
-         exclude_label_index, exclude_label_value, roas_red_below, roas_green_from, enabled, created_at, updated_at)
-         VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         exclude_label_index, exclude_label_value, roas_red_below, roas_green_from, enabled, composio_googleads_account, created_at, updated_at)
+         VALUES (?, 'google', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         slug, next.customer_id, next.composio_connected_account_id, next.composio_user_id, next.login_customer_id,
-        next.exclude_label_index, next.exclude_label_value, next.roas_red_below, next.roas_green_from, next.enabled, now, now,
+        next.exclude_label_index, next.exclude_label_value, next.roas_red_below, next.roas_green_from, next.enabled,
+        next.composio_googleads_account, now, now,
       );
     }
     res.json({ account: publicAccount(getAccount(db, slug)) });
@@ -286,6 +293,7 @@ function publicAccount(row) {
     roas_red_below: row.roas_red_below,
     roas_green_from: row.roas_green_from,
     enabled: Boolean(row.enabled),
+    composio_googleads_account: row.composio_googleads_account || '',
     last_synced_at: row.last_synced_at,
     last_synced_through: row.last_synced_through,
     last_error: row.last_error,

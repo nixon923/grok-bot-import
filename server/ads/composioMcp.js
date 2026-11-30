@@ -17,8 +17,14 @@ export const INLINE = 24000; // first part rides along with the summary (tool lo
 
 export const DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT = 'googleads_coft-refall';
 
-/** Connected-account alias for Google Ads when more than one is linked in Composio. */
-export function composioGoogleAdsAccount() {
+/**
+ * Connected-account alias for Google Ads.
+ * Pass a per-store override (from ads_accounts.composio_googleads_account) to use a
+ * different linked account for a specific store. Falls back to the env default.
+ * Read-only: this value is used only in GAQL fetch calls, never in write operations.
+ */
+export function composioGoogleAdsAccount(accountOverride = null) {
+  if (accountOverride && String(accountOverride).trim()) return String(accountOverride).trim();
   const value = (process.env.GOOGLEADS_COMPOSIO_ACCOUNT || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT).trim();
   return value || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
 }
@@ -71,10 +77,10 @@ export async function mcpCall(name, args, { fetchImpl = fetch, stats } = {}) {
 // must go through COMPOSIO_MULTI_EXECUTE_TOOL. Callers run their own guards
 // BEFORE calling this. Fails closed on any error, a slug mismatch, or a
 // response that was offloaded to the workbench (inline data may be a preview).
-export function buildMultiExecuteArgs(slug, args, { account, thought } = {}) {
+export function buildMultiExecuteArgs(slug, args, { account, thought, googleadsAccount } = {}) {
   const item = { tool_slug: slug, arguments: args || {} };
   const resolved = String(slug || '').startsWith('GOOGLEADS_')
-    ? composioGoogleAdsAccount()
+    ? composioGoogleAdsAccount(googleadsAccount || null)
     : account;
   if (resolved) item.account = String(resolved);
   return {
@@ -86,8 +92,8 @@ export function buildMultiExecuteArgs(slug, args, { account, thought } = {}) {
   };
 }
 
-export async function mcpExecuteTool(slug, args, { fetchImpl = fetch, stats, account, thought } = {}) {
-  const parsed = await mcpCall('COMPOSIO_MULTI_EXECUTE_TOOL', buildMultiExecuteArgs(slug, args, { account, thought }), { fetchImpl, stats });
+export async function mcpExecuteTool(slug, args, { fetchImpl = fetch, stats, account, thought, googleadsAccount } = {}) {
+  const parsed = await mcpCall('COMPOSIO_MULTI_EXECUTE_TOOL', buildMultiExecuteArgs(slug, args, { account, thought, googleadsAccount }), { fetchImpl, stats });
   const data = parsed.data || {};
   const results = Array.isArray(data.results) ? data.results : [];
   const result = results.find((r) => r && r.index === 0) || results[0];
@@ -298,7 +304,7 @@ function mapGoogleError(text) {
 
 // Generic GAQL read (small queries: customer, campaigns, setup checks). Full row objects.
 export async function mcpSearch(query, account, { fetchImpl = fetch, stats } = {}) {
-  const { payload } = await pull({ shape: 'rows', query, customer_id: String(account.customer_id || ''), account: composioGoogleAdsAccount() }, { fetchImpl, stats });
+  const { payload } = await pull({ shape: 'rows', query, customer_id: String(account.customer_id || ''), account: composioGoogleAdsAccount(account.composio_googleads_account || null) }, { fetchImpl, stats });
   return payload;
 }
 
@@ -383,7 +389,7 @@ export async function mcpShoppingDays(account, dates, { fetchImpl = fetch, stats
     windows: windowsOf(dates, Number(process.env.ADS_MCP_WINDOW_DAYS) || 7),
     check_query: shoppingCheckQuery(from, to),
     customer_id: String(account.customer_id || ''),
-    account: composioGoogleAdsAccount(),
+    account: composioGoogleAdsAccount(account.composio_googleads_account || null),
   }, { fetchImpl, stats });
   const byDate = new Map(dates.map((date) => [date, []]));
   for (const [date, item, impressions, clicks, cost, conversions, value] of payload) {
