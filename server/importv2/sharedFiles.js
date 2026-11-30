@@ -161,7 +161,9 @@ export function adoptPipelineFiles(payload, pipeline, jobId, dataDir) {
       try {
         fs.mkdirSync(ownDir, { recursive: true });
         const dest = path.join(ownDir, path.basename(source));
-        if (!fs.existsSync(dest)) fs.copyFileSync(source, dest);
+        // Always overwrite: a later crop writes the same filename on the origin job,
+        // and the sibling must receive the new cropped bytes, not the first uncropped copy.
+        fs.copyFileSync(source, dest);
         if (img.file) img.file = dest;
         rewritten.add(foreign);
       } catch { failed.add(foreign); }
@@ -176,7 +178,7 @@ export function adoptPipelineFiles(payload, pipeline, jobId, dataDir) {
   }
   const next = JSON.parse(text);
   if (payload) {
-    for (const key of ['shopifyOptions', 'variantCombinations']) {
+    for (const key of ['shopifyOptions', 'variantCombinations', 'generated_images']) {
       if (!payload[key]) continue;
       let json = JSON.stringify(payload[key]);
       for (const foreign of rewritten) json = json.split(`/m/pipeline/${foreign}/`).join(`/m/pipeline/${safeId(jobId)}/`);

@@ -116,20 +116,22 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
   const srcPipeline = srcPayload.image_pipeline;
   if (!srcPipeline) return { error: 'Source has no image_pipeline' };
 
-  // Adopt files so target has its own copies
-  const adoptedPipeline = adoptPipelineFiles(dstPayload, srcPipeline, targetJobId, dataDir);
-
-  // Copy gallery-related fields; leave copy fields alone
+  // Copy gallery + thumbs onto the dest first (URLs may still point at the source job).
+  // Then adoptPipelineFiles copies the current (cropped) bytes into the sibling folder
+  // and rewrites /m/pipeline/<source>/… to the sibling's own paths — including
+  // shopifyOptions / variantCombinations / generated_images. Doing thumbs after adopt
+  // used to put the origin job's URLs back, so a later push of store A orphaned store B.
   dstPayload.image_pipeline = {
     ...(dstPayload.image_pipeline || {}),
-    gallery: adoptedPipeline.gallery || [],
-    supplier_tray: adoptedPipeline.supplier_tray || dstPayload.image_pipeline?.supplier_tray || [],
-    image_order: adoptedPipeline.image_order || null,
-    variantImages: adoptedPipeline.variantImages || dstPayload.image_pipeline?.variantImages,
-    dropped: adoptedPipeline.dropped || dstPayload.image_pipeline?.dropped || [],
+    gallery: srcPipeline.gallery || [],
+    supplier_tray: srcPipeline.supplier_tray || dstPayload.image_pipeline?.supplier_tray || [],
+    image_order: srcPipeline.image_order || null,
+    variantImages: srcPipeline.variantImages
+      ? { ...(dstPayload.image_pipeline?.variantImages || {}), ...srcPipeline.variantImages }
+      : (dstPayload.image_pipeline?.variantImages || srcPipeline.variantImages),
+    dropped: srcPipeline.dropped || dstPayload.image_pipeline?.dropped || [],
   };
 
-  // Copy variant thumbnails (from shopifyOptions colour values) but NOT size values
   const srcColourOpt = (srcPayload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   const dstColourOpt = (dstPayload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   if (srcColourOpt && dstColourOpt) {
@@ -145,18 +147,15 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
     });
   }
 
-  // Copy variantImages map (colour → imageUrl) if present
-  if (srcPipeline.variantImages) {
-    dstPayload.image_pipeline.variantImages = {
-      ...(dstPayload.image_pipeline.variantImages || {}),
-      ...srcPipeline.variantImages,
-    };
-  }
-
-  // Copy generated_images
   if (Array.isArray(srcPayload.generated_images)) {
     dstPayload.generated_images = srcPayload.generated_images.map((img) => ({ ...img }));
   }
+
+  const adoptedPipeline = adoptPipelineFiles(dstPayload, dstPayload.image_pipeline, targetJobId, dataDir);
+  dstPayload.image_pipeline = {
+    ...(dstPayload.image_pipeline || {}),
+    ...adoptedPipeline,
+  };
 
   db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
     .run(JSON.stringify(dstPayload), new Date().toISOString(), targetJobId);
@@ -206,19 +205,12 @@ export function applySnapshotToPayload(payload, snapshot, jobId, dataDir) {
     variantImages: snapshot.variantImages || null,
   };
 
-  const adopted = adoptPipelineFiles(payload, fakeSourcePipeline, jobId, dataDir);
-
-  payload.image_pipeline = {
-    ...(payload.image_pipeline || {}),
-    ...adopted,
-  };
-
-  // Apply generated_images from snapshot
+  // Apply colour thumbs and generated images before adopt so origin pipeline
+  // paths get rewritten to this job's folder (same as applyGalleryToJob).
   if (Array.isArray(snapshot.generated_images) && snapshot.generated_images.length) {
     payload.generated_images = snapshot.generated_images.map((img) => ({ ...img }));
   }
 
-  // Apply colour thumbs by normalised name (colour names may differ per store)
   if (Array.isArray(snapshot.colour_thumbs) && snapshot.colour_thumbs.length) {
     const thumbMap = new Map(snapshot.colour_thumbs.map((t) => [t.name, t.imageUrl]));
     const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
@@ -231,10 +223,17 @@ export function applySnapshotToPayload(payload, snapshot, jobId, dataDir) {
     }
   }
 
+  const adopted = adoptPipelineFiles(payload, fakeSourcePipeline, jobId, dataDir);
+
+  payload.image_pipeline = {
+    ...(payload.image_pipeline || {}),
+    ...adopted,
+  };
+
   if (snapshot.variantImages) {
     payload.image_pipeline.variantImages = {
       ...(payload.image_pipeline.variantImages || {}),
-      ...snapshot.variantImages,
+      ...adopted.variantImages,
     };
   }
 

@@ -166,7 +166,43 @@ function formatChartValue(raw, unit) {
  * Returns '' when the chart is missing or malformed.
  * @param {{ headers: string[], rows: string[][] }|null|undefined} chart
  */
-export function renderSizeChartHtml(chart) {
+/**
+ * Size labels currently sold on the listing (shopifyOptions Size values, after
+ * size up/down and deleted sizes). Empty when the listing has no size option.
+ */
+export function listingSizeLabels(payload = {}) {
+  const opts = Array.isArray(payload.shopifyOptions) ? payload.shopifyOptions : [];
+  const sizeOpt = opts.find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const labels = [];
+  if (sizeOpt) {
+    for (const v of sizeOpt.values || []) {
+      const label = String(v.name || v.value || '').trim();
+      if (label) labels.push(label);
+    }
+    if (!labels.length && Array.isArray(payload.variantCombinations)) {
+      const idx = opts.indexOf(sizeOpt);
+      for (const combo of payload.variantCombinations) {
+        const label = String(combo?.optionValues?.[idx] || '').trim();
+        if (label) labels.push(label);
+      }
+    }
+  }
+  return [...new Set(labels)];
+}
+
+function canonSizeLabel(s) {
+  const upper = String(s || '').toUpperCase().trim().replace(/\s+/g, '');
+  return SIZE_ALIASES[upper] || upper;
+}
+
+/** True when no allow-list is given, or the row's size is one of the listing sizes (2XL ≡ XXL). */
+export function chartRowSizeAllowed(label, allowedSizes) {
+  if (!allowedSizes || !allowedSizes.length) return true;
+  const wanted = new Set(allowedSizes.map(canonSizeLabel).filter(Boolean));
+  return wanted.has(canonSizeLabel(label));
+}
+
+export function renderSizeChartHtml(chart, allowedSizes) {
   if (!chart || !Array.isArray(chart.headers) || !Array.isArray(chart.rows)) return '';
   if (!chart.headers.length || !chart.rows.length) return '';
   const cols = chart.headers.map(parseChartHeader);
@@ -177,6 +213,7 @@ export function renderSizeChartHtml(chart) {
     .join('');
   const body = chart.rows
     .filter((row) => Array.isArray(row) && row.some((c) => cellText(c)))
+    .filter((row) => chartRowSizeAllowed(cellText(row[0]), allowedSizes))
     .map((row) => {
       const cells = cols.map((col, i) => (i === 0
         ? `<td class="label">${escHtml(cellText(row[i]))}</td>`
@@ -215,9 +252,15 @@ export function normalizeSizeChartHtml(html) {
 
 /** The size chart for a listing: the AI/pasted chart, else the Stage 1 chart, in store markup. */
 export function sizeChartHtmlForListing(payload, stage1) {
+  const sizes = listingSizeLabels(payload || {});
   const ai = payload?.ai_size_chart_html;
-  if (ai) return normalizeSizeChartHtml(ai);
-  return renderSizeChartHtml(stage1?.size_chart || payload?.stage1?.size_chart);
+  if (ai) {
+    const normalized = normalizeSizeChartHtml(ai);
+    if (!sizes.length) return normalized;
+    const parsed = parseChartTable(normalized);
+    return parsed ? (renderSizeChartHtml(parsed, sizes) || normalized) : normalized;
+  }
+  return renderSizeChartHtml(stage1?.size_chart || payload?.stage1?.size_chart, sizes);
 }
 
 // Western clothing size order (small → large)
