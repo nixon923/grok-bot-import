@@ -67,6 +67,8 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
       return await mcpExecuteTool(slug, args, {
         fetchImpl,
         account: config.composio_connected_account_id || undefined,
+        // Per-store Google Ads Composio account (from ads_accounts.composio_googleads_account).
+        googleadsAccount: config.composio_googleads_account || undefined,
         thought: 'MOAR server-side conversion tracking call',
       });
     } catch (err) {
@@ -79,7 +81,8 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
   if (!key) throw trackingError('COMPOSIO_API_KEY is not set on the server.', 'NO_KEY');
 
   const body = { arguments: args };
-  body.account = composioGoogleAdsAccount();
+  // Use per-store Composio account override when set.
+  body.account = composioGoogleAdsAccount(config.composio_googleads_account || null);
   if (config.composio_connected_account_id) body.connected_account_id = config.composio_connected_account_id;
   const userId = config.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;

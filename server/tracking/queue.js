@@ -71,6 +71,8 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     conversion_action_id: config.conversion_action_id || '',
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
     composio_user_id: adsAccount.composio_user_id || '',
+    // Per-store Google Ads Composio account for the write path (mirrors the read path).
+    composio_googleads_account: adsAccount.composio_googleads_account || '',
   };
 
   if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {

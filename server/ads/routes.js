@@ -1,6 +1,7 @@
 import { setDraft, setExcluded } from './actions.js';
 import { toCsv } from './csv.js';
 import { adsMockEnabled } from './mock.js';
+import { mcpExecuteTool } from './composioMcp.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
 import { runSetupCheck } from './setup.js';
@@ -73,6 +74,34 @@ export function mountAds(api, db) {
       res.json(await runSetupCheck(db, req.params.store));
     } catch (error) {
       res.status(502).json({ error: error?.message || 'Setup check failed.' });
+    }
+  });
+
+  // Read-only: list accessible Google Ads customer IDs via the store's Composio connection.
+  // The user picks a customer ID from the returned list and saves it via PUT /ads/accounts/:store.
+  api.post('/ads/detect-accounts/:store', async (req, res) => {
+    const slug = req.params.store;
+    const existing = getAccount(db, slug);
+    const composioAccount = String(req.body?.composio_googleads_account || existing?.composio_googleads_account || '').trim();
+    const key = (process.env.COMPOSIO_API_KEY || '').trim();
+    if (!key) return res.status(400).json({ error: 'COMPOSIO_API_KEY is not set on the server.' });
+    try {
+      const result = await mcpExecuteTool(
+        'GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS',
+        {},
+        { googleadsAccount: composioAccount || null, thought: 'MOAR read-only: list accessible Google Ads customers' },
+      );
+      // Composio returns { resource_names: ["customers/1234567890", ...] } or similar.
+      const resourceNames = Array.isArray(result?.resource_names) ? result.resource_names
+        : Array.isArray(result?.resourceNames) ? result.resourceNames
+        : Array.isArray(result) ? result
+        : [];
+      const customerIds = resourceNames
+        .map((name) => String(name).replace(/^customers\//, '').replace(/\D/g, ''))
+        .filter((id) => id.length >= 6);
+      res.json({ customer_ids: customerIds, composio_googleads_account: composioAccount });
+    } catch (err) {
+      res.status(502).json({ error: err?.message || 'Could not list accessible accounts.' });
     }
   });
 
