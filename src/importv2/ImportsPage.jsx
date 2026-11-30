@@ -1105,7 +1105,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             onRefresh={onRefresh}
           />
 
-          <ApplyGalleryToAllStores jobId={job.id} groupId={job.group_id} />
+          <ApplyGalleryToAllStores jobId={job.id} groupId={job.group_id} payload={payload} />
 
           {(job.lane === 'failed' || job.lane === 'doubt') ? (
             <div className="iv2-retry-row">
@@ -1315,20 +1315,25 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
   );
 }
 
-/* B1b — Apply gallery to sibling store jobs */
-function ApplyGalleryToAllStores({ jobId, groupId }) {
+/* B1b — Apply gallery to sibling store jobs.
+ * Auto-sync (R24) keeps siblings in sync after every image edit; this button is
+ * a fallback and shows a quiet "Synced" indicator when siblings are already in sync. */
+function ApplyGalleryToAllStores({ jobId, groupId, payload }) {
   const [siblings, setSiblings] = useState(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
 
   useEffect(() => {
-    if (!groupId) return;
+    // Probe even when groupId is absent — R24 finds siblings by url_key too
     api(`/api/v2/jobs/${jobId}/apply-gallery`, { method: 'POST', body: { dry_run: true } })
       .then((r) => setSiblings(r.siblings || []))
       .catch(() => {});
-  }, [jobId, groupId]);
+  }, [jobId]);
 
-  if (!siblings?.length || done) return null;
+  if (!siblings?.length) return null;
+
+  const syncRev = payload?._gallery_sync_rev;
+  const alreadySynced = done || (syncRev != null && syncRev > 0);
 
   async function applyAll() {
     setBusy(true);
@@ -1337,6 +1342,19 @@ function ApplyGalleryToAllStores({ jobId, groupId }) {
       setDone(true);
     } catch { /* ignore */ }
     setBusy(false);
+  }
+
+  if (alreadySynced) {
+    return (
+      <div className="iv2-apply-gallery iv2-apply-gallery--synced">
+        <span className="iv2-apply-gallery-status">
+          Synced to {siblings.length} other store{siblings.length > 1 ? 's' : ''}
+        </span>
+        <button type="button" className="iv2-apply-gallery-btn iv2-apply-gallery-btn--minor" disabled={busy} onClick={applyAll}>
+          {busy ? 'Re-syncing\u2026' : 'Re-sync'}
+        </button>
+      </div>
+    );
   }
 
   return (
