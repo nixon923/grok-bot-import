@@ -1,28 +1,102 @@
 /**
- * Cross-store gallery copy (R22).
- * When a 1688 listing's gallery is finalized, offer to apply it to sibling jobs
- * (same group_id) that are still in review. Copies only: gallery, crops, thumbs, image order.
- * Does NOT copy: title, SEO title, description, SEO description, shoe sizes.
+ * Cross-store gallery sync (R22 + R24).
+ *
+ * R22: manual "Apply gallery to other stores" button for same group_id.
+ * R24: automatic sync — every image edit saves a source_galleries snapshot
+ *      and applies it to all unpushed siblings (same listing_source_key OR
+ *      same group_id), including stores imported later.
  */
 import { adoptPipelineFiles } from './sharedFiles.js';
+import { normalizeIntakeUrl } from '../intake/normalize.js';
 
 /**
- * Find sibling jobs in review for the same group.
- * @returns {Object[]} rows with { id, store_slug }
+ * Compute a stable listing-source key from a job's identifying fields.
+ * Normalises canonicalUrlKey's `offer:xxx` prefix to `1688:xxx` to match
+ * normalizeIntakeUrl, so both code paths hash to the same key.
+ *
+ * Priority: url_key → offer_id → spy_product_id → url
  */
-export function findSiblingReviewJobs(db, jobId, groupId) {
-  if (!groupId) return [];
-  return db.prepare(`
-    SELECT id, store_slug FROM intake_jobs
-    WHERE group_id = ? AND id != ? AND lane IN ('review', 'ready')
-    ORDER BY store_slug
-  `).all(groupId, jobId);
+export function listingSourceKey({ offer_id, url, url_key, spy_product_id } = {}) {
+  if (url_key) {
+    const k = String(url_key).trim();
+    const offerMatch = k.match(/^offer:(\d+)$/);
+    if (offerMatch) return `1688:${offerMatch[1]}`;
+    return k;
+  }
+  if (offer_id) {
+    const oid = String(offer_id).trim();
+    if (/^\d+$/.test(oid)) return `1688:${oid}`;
+    if (/^1688:\d+$/.test(oid)) return oid;
+    const offerMatch = oid.match(/^offer:(\d+)$/);
+    if (offerMatch) return `1688:${offerMatch[1]}`;
+  }
+  if (spy_product_id) return `spy:${String(spy_product_id).trim()}`;
+  if (url) {
+    try {
+      const { key } = normalizeIntakeUrl(url);
+      return key;
+    } catch { /* fall through */ }
+  }
+  return '';
+}
+
+/**
+ * Find unpushed sibling jobs for the same listing source.
+ * Searches by url_key (covering different groups for the same offer) AND by
+ * group_id (original R22 coverage).  Includes all review lanes:
+ * 'check', 'doubt', 'ready'.  Excludes pushed jobs (shopify_product_id set
+ * or lane 'done'/'pushing').
+ *
+ * @param {Object} db
+ * @param {string} jobId — the source job (excluded from results)
+ * @param {string} [groupId]
+ * @param {string} [srcUrlKey] — intake_jobs.url_key of the source job
+ * @returns {Array<{id, store_slug}>}
+ */
+export function findSiblingReviewJobs(db, jobId, groupId, srcUrlKey) {
+  const seen = new Set();
+  const rows = [];
+
+  // By same url_key — covers sibling stores even when they have different group_ids
+  if (srcUrlKey) {
+    // Also match the alternative format: 1688:xxx ↔ offer:xxx
+    const altKey = srcUrlKey.match(/^1688:(\d+)$/) ? `offer:${srcUrlKey.slice(5)}` : null;
+    const keyParams = altKey ? [srcUrlKey, altKey] : [srcUrlKey];
+    const ph = keyParams.map(() => '?').join(',');
+    const byKey = db.prepare(`
+      SELECT id, store_slug FROM intake_jobs
+      WHERE url_key IN (${ph}) AND id != ?
+        AND (shopify_product_id IS NULL OR shopify_product_id = '')
+        AND lane NOT IN ('done', 'pushing')
+      ORDER BY store_slug
+    `).all(...keyParams, jobId);
+    for (const row of byKey) {
+      if (!seen.has(row.id)) { seen.add(row.id); rows.push(row); }
+    }
+  }
+
+  // By same group_id (original R22 coverage, includes check/doubt lanes)
+  if (groupId) {
+    const byGroup = db.prepare(`
+      SELECT id, store_slug FROM intake_jobs
+      WHERE group_id = ? AND id != ?
+        AND (shopify_product_id IS NULL OR shopify_product_id = '')
+        AND lane NOT IN ('done', 'pushing')
+      ORDER BY store_slug
+    `).all(groupId, jobId);
+    for (const row of byGroup) {
+      if (!seen.has(row.id)) { seen.add(row.id); rows.push(row); }
+    }
+  }
+
+  return rows;
 }
 
 /**
  * Copy gallery (image_pipeline subset) from source job to target job.
- * Preserves target's copy fields and shoe sizes.
- * Uses adoptPipelineFiles to avoid cross-job file deletion.
+ * Now also copies generated_images and dropped.
+ * Does NOT touch: title, SEO title, description, SEO description, shoe sizes,
+ * price / compare-at / currency.
  *
  * @param {Object} db - better-sqlite3 db
  * @param {string} sourceJobId
@@ -45,13 +119,14 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
   // Adopt files so target has its own copies
   const adoptedPipeline = adoptPipelineFiles(dstPayload, srcPipeline, targetJobId, dataDir);
 
-  // Copy only gallery-related fields; leave copy fields alone
+  // Copy gallery-related fields; leave copy fields alone
   dstPayload.image_pipeline = {
     ...(dstPayload.image_pipeline || {}),
     gallery: adoptedPipeline.gallery || [],
     supplier_tray: adoptedPipeline.supplier_tray || dstPayload.image_pipeline?.supplier_tray || [],
     image_order: adoptedPipeline.image_order || null,
     variantImages: adoptedPipeline.variantImages || dstPayload.image_pipeline?.variantImages,
+    dropped: adoptedPipeline.dropped || dstPayload.image_pipeline?.dropped || [],
   };
 
   // Copy variant thumbnails (from shopifyOptions colour values) but NOT size values
@@ -59,10 +134,9 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
   const dstColourOpt = (dstPayload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   if (srcColourOpt && dstColourOpt) {
     const srcThumbMap = new Map(
-      (srcColourOpt.values || []).map((v) => [
-        String(v.name || v.value || '').toLowerCase().trim(),
-        v.imageUrl,
-      ]).filter(([, url]) => url),
+      (srcColourOpt.values || [])
+        .map((v) => [String(v.name || v.value || '').toLowerCase().trim(), v.imageUrl])
+        .filter(([, url]) => url),
     );
     dstColourOpt.values = dstColourOpt.values.map((v) => {
       const key = String(v.name || v.value || '').toLowerCase().trim();
@@ -79,10 +153,203 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
     };
   }
 
+  // Copy generated_images
+  if (Array.isArray(srcPayload.generated_images)) {
+    dstPayload.generated_images = srcPayload.generated_images.map((img) => ({ ...img }));
+  }
+
   db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
     .run(JSON.stringify(dstPayload), new Date().toISOString(), targetJobId);
 
   return { ok: true };
 }
 
-export const _test = { findSiblingReviewJobs, applyGalleryToJob };
+/**
+ * Load a source gallery snapshot for a job (by its listing_source_key).
+ * Returns the parsed snapshot with a `_rev` field, or null if none exists.
+ */
+export function loadSourceGallerySnapshot(db, job) {
+  if (!job) return null;
+  let payload = {};
+  try { payload = JSON.parse(job.payload_json || '{}'); } catch {}
+
+  const srcKey = listingSourceKey({
+    offer_id: payload.offer_id || payload.offerId,
+    url: job.url,
+    url_key: job.url_key,
+  });
+  if (!srcKey) return null;
+
+  const row = db.prepare('SELECT gallery_json, rev FROM source_galleries WHERE listing_source_key = ?').get(srcKey);
+  if (!row) return null;
+
+  try {
+    const snap = JSON.parse(row.gallery_json);
+    snap._rev = row.rev;
+    return snap;
+  } catch { return null; }
+}
+
+/**
+ * Apply a source gallery snapshot onto a payload in-place.
+ * Used by pipeline.js when a new store imports a source that was already edited.
+ * Skips per-store fields: title, SEO, description, price, shoe sizes.
+ */
+export function applySnapshotToPayload(payload, snapshot, jobId, dataDir) {
+  if (!snapshot || !payload) return;
+
+  const fakeSourcePipeline = {
+    gallery: snapshot.gallery || [],
+    dropped: snapshot.dropped || [],
+    supplier_tray: snapshot.supplier_tray || [],
+    image_order: snapshot.image_order || null,
+    variantImages: snapshot.variantImages || null,
+  };
+
+  const adopted = adoptPipelineFiles(payload, fakeSourcePipeline, jobId, dataDir);
+
+  payload.image_pipeline = {
+    ...(payload.image_pipeline || {}),
+    ...adopted,
+  };
+
+  // Apply generated_images from snapshot
+  if (Array.isArray(snapshot.generated_images) && snapshot.generated_images.length) {
+    payload.generated_images = snapshot.generated_images.map((img) => ({ ...img }));
+  }
+
+  // Apply colour thumbs by normalised name (colour names may differ per store)
+  if (Array.isArray(snapshot.colour_thumbs) && snapshot.colour_thumbs.length) {
+    const thumbMap = new Map(snapshot.colour_thumbs.map((t) => [t.name, t.imageUrl]));
+    const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+    if (colourOpt) {
+      colourOpt.values = (colourOpt.values || []).map((v) => {
+        const name = String(v.name || v.value || '').toLowerCase().trim();
+        const thumb = thumbMap.get(name);
+        return thumb ? { ...v, imageUrl: thumb } : v;
+      });
+    }
+  }
+
+  if (snapshot.variantImages) {
+    payload.image_pipeline.variantImages = {
+      ...(payload.image_pipeline.variantImages || {}),
+      ...snapshot.variantImages,
+    };
+  }
+
+  payload._gallery_sync_rev = snapshot._rev || 0;
+}
+
+/**
+ * Save a gallery snapshot for the source listing, then apply it automatically
+ * to every unpushed sibling (same listing_source_key OR same group_id).
+ *
+ * Called after any image-edit action on POST /v2/jobs/:id/images
+ * (drop, keep, hero, reorder, crop, crop_many, add_from_tray,
+ *  set_variant_image, recrop_all, regen_colour_images).
+ *
+ * Safe rule: never touches jobs with shopify_product_id set or lane
+ * 'done'/'pushing'.  Uses _gallery_sync_rev to avoid infinite sync loops
+ * and to skip concurrent edits on siblings.
+ *
+ * @returns {{ ok: boolean, rev?: number, synced?: number, siblingCount?: number, error?: string }}
+ */
+export function syncGalleryFromJob(db, jobId, dataDir) {
+  const job = db.prepare(
+    'SELECT id, url, url_key, group_id, payload_json FROM intake_jobs WHERE id = ?',
+  ).get(jobId);
+  if (!job) return { ok: false, error: 'Job not found' };
+
+  let payload;
+  try { payload = JSON.parse(job.payload_json || '{}'); } catch { return { ok: false, error: 'Bad JSON' }; }
+
+  const srcKey = listingSourceKey({
+    offer_id: payload.offer_id || payload.offerId,
+    url: job.url,
+    url_key: job.url_key,
+  });
+  if (!srcKey) return { ok: false, error: 'No source key' };
+
+  const pipeline = payload.image_pipeline || {};
+
+  // Build snapshot from current job state
+  const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const snapshot = {
+    gallery: pipeline.gallery || [],
+    dropped: pipeline.dropped || [],
+    supplier_tray: pipeline.supplier_tray || [],
+    image_order: pipeline.image_order || null,
+    variantImages: pipeline.variantImages || null,
+    generated_images: payload.generated_images || [],
+    colour_thumbs: colourOpt
+      ? (colourOpt.values || [])
+          .filter((v) => v.imageUrl)
+          .map((v) => ({ name: String(v.name || v.value || '').toLowerCase().trim(), imageUrl: v.imageUrl }))
+      : null,
+  };
+
+  // Monotonically incrementing rev
+  const existing = db.prepare('SELECT rev FROM source_galleries WHERE listing_source_key = ?').get(srcKey);
+  const newRev = (existing?.rev || 0) + 1;
+
+  // Upsert snapshot
+  db.prepare(`
+    INSERT INTO source_galleries (listing_source_key, gallery_json, rev, updated_by_job_id, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(listing_source_key) DO UPDATE SET
+      gallery_json = excluded.gallery_json,
+      rev = excluded.rev,
+      updated_by_job_id = excluded.updated_by_job_id,
+      updated_at = excluded.updated_at
+  `).run(srcKey, JSON.stringify(snapshot), newRev, jobId, new Date().toISOString());
+
+  // Stamp source job to prevent it from being overwritten by its own sync bounce
+  payload._gallery_sync_rev = newRev;
+  db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+    .run(JSON.stringify(payload), new Date().toISOString(), jobId);
+
+  // Find all unpushed siblings
+  const siblings = findSiblingReviewJobs(db, jobId, job.group_id, job.url_key);
+
+  let synced = 0;
+  for (const sib of siblings) {
+    // Re-fetch to get latest payload (another edit may have landed)
+    const sibRow = db.prepare(
+      'SELECT payload_json, shopify_product_id, lane FROM intake_jobs WHERE id = ?',
+    ).get(sib.id);
+    if (!sibRow) continue;
+    // Double-check safe rule
+    if (sibRow.shopify_product_id) continue;
+    if (sibRow.lane === 'done' || sibRow.lane === 'pushing') continue;
+
+    let sibPayload;
+    try { sibPayload = JSON.parse(sibRow.payload_json || '{}'); } catch { continue; }
+
+    // Skip if sibling is already at this rev or newer (concurrent edit on B)
+    if ((sibPayload._gallery_sync_rev || 0) >= newRev) continue;
+
+    const r = applyGalleryToJob(db, jobId, sib.id, dataDir);
+    if (r.ok) {
+      // Re-read updated payload and stamp with rev
+      try {
+        const after = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(sib.id);
+        const sp = JSON.parse(after?.payload_json || '{}');
+        sp._gallery_sync_rev = newRev;
+        db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(sp), new Date().toISOString(), sib.id);
+      } catch { /* non-critical */ }
+      synced++;
+    }
+  }
+
+  return { ok: true, rev: newRev, synced, siblingCount: siblings.length };
+}
+
+export const _test = {
+  findSiblingReviewJobs,
+  applyGalleryToJob,
+  listingSourceKey,
+  syncGalleryFromJob,
+  loadSourceGallerySnapshot,
+};
