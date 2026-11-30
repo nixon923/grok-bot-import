@@ -57,8 +57,22 @@ export function liveReferences(db, jobId, tokens = []) {
     rows = db.prepare(`SELECT payload_json FROM intake_jobs WHERE id != ? AND (${where})`)
       .all(id, ...needles.map((n) => `%${n}%`));
   } catch { return { files, tokens: usedTokens }; }
-  for (const row of rows) {
-    const refs = referencesInText(row.payload_json);
+
+  // Also scan source_galleries: a snapshot may still reference files from this job's
+  // pipeline folder or /m/ tokens from its generated images.
+  let galRows = [];
+  try {
+    const where2 = needles.map(() => 'gallery_json LIKE ?').join(' OR ');
+    galRows = db.prepare(`SELECT gallery_json FROM source_galleries WHERE (${where2})`)
+      .all(...needles.map((n) => `%${n}%`));
+  } catch { /* table may not exist in very old DBs */ }
+
+  const allTexts = [
+    ...rows.map((r) => r.payload_json),
+    ...galRows.map((r) => r.gallery_json),
+  ];
+  for (const text of allTexts) {
+    const refs = referencesInText(text);
     for (const name of refs.files.get(safeId(id)) || []) files.add(name);
     for (const token of refs.tokens) if (wanted.includes(token)) usedTokens.add(token);
   }
