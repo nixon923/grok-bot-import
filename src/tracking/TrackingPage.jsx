@@ -67,6 +67,7 @@ function ToggleSwitch({ on, onClick, disabled, color }) {
 export function TrackingPage() {
   const [store, setStore] = useState('adler-house');
   const [config, setConfig] = useState(null);
+  const [pixelLoader, setPixelLoader] = useState('');
   const [adsAccount, setAdsAccount] = useState(null);
   const [configEdit, setConfigEdit] = useState({});
   const [saving, setSaving] = useState(false);
@@ -108,6 +109,7 @@ export function TrackingPage() {
     api(`/api/tracking/config/${store}`)
       .then((body) => {
         setConfig(body.config);
+        setPixelLoader(body.pixel_loader || '');
         setAdsAccount(body.ads_account || null);
         setManagerId(body.ads_account?.login_customer_id || '');
         setConfigEdit({
@@ -139,7 +141,7 @@ export function TrackingPage() {
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
-    setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7);
+    setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7); setPixelLoader('');
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -321,8 +323,11 @@ export function TrackingPage() {
   const step3Ok = hasProtectedData;
   const step4Ok = Boolean(serverAction || config?.conversion_action_id || config?.conversion_action_created_at);
   const step5Ok = Boolean(registerResult?.registered?.length > 0 || registerResult?.existing?.length > 0);
-  const step6Ok = Boolean(config?.enabled);
-  const allStepsOk = step1Ok && step2Ok && step3Ok && step4Ok && step5Ok && step6Ok;
+  // Step 6: Install pixel — ticks when pixel_last_event_at is set. NOT part of allStepsOk.
+  const step6Ok = Boolean(config?.pixel_last_event_at);
+  // Step 7: Test mode (was 6)
+  const step7Ok = Boolean(config?.enabled);
+  const allStepsOk = step1Ok && step2Ok && step3Ok && step4Ok && step5Ok && step7Ok;
 
   return (
     <div className="page tracking-page" style={{ maxWidth: 900, margin: '0 auto', padding: '24px 16px' }}>
@@ -499,12 +504,52 @@ export function TrackingPage() {
           }
         />
 
-        {/* Step 6: Test mode */}
+        {/* Step 6: Install pixel */}
         <SetupRow
           done={step6Ok}
-          label="Test mode"
+          warn={!step6Ok}
+          label="Install pixel"
           detail={
             step6Ok
+              ? `Pixel seen: last event at ${new Date(config.pixel_last_event_at).toLocaleString('en-CA', { timeZone: 'America/Vancouver' })}`
+              : 'Not seen yet — paste the script, then open the storefront once.'
+          }
+          action={
+            <div style={{ marginTop: 6 }}>
+              <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 6 }}>
+                Shopify Admin → Settings → Customer events → Add custom pixel → name it <b>MOAR Tracking</b> → paste this script → Save → Connect.
+                Leave the WeTracked pixel in place.
+              </div>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+                <textarea
+                  readOnly
+                  value={pixelLoader}
+                  rows={2}
+                  style={{
+                    flex: 1, fontSize: 10, fontFamily: 'monospace', background: '#161b22',
+                    border: '1px solid #30363d', borderRadius: 4, color: '#e6edf3',
+                    padding: '6px 8px', resize: 'none', wordBreak: 'break-all',
+                  }}
+                  onClick={(e) => e.target.select()}
+                />
+                <button
+                  className="btn btn-sm"
+                  style={{ fontSize: 11, flexShrink: 0 }}
+                  onClick={() => navigator.clipboard?.writeText(pixelLoader).then(() => showToast('Copied!')).catch(() => {})}
+                >
+                  Copy
+                </button>
+              </div>
+            </div>
+          }
+        />
+
+        {/* Step 7: Test mode (was step 6) */}
+        <SetupRow
+          done={step7Ok}
+          label="Test mode"
+          detail={
+            step7Ok
               ? (liveMode ? 'Live — conversions will be sent' : 'Validate-only — no conversions recorded')
               : "Disabled — queue won't process"
           }
@@ -551,11 +596,11 @@ export function TrackingPage() {
           )}
         </div>
 
-        {/* Step 7: Go live */}
+        {/* Step 8: Go live */}
         <SetupRow
           done={liveMode}
           label="Go live"
-          detail={liveMode ? 'Live uploads enabled' : 'Enable once steps 1–6 are complete'}
+          detail={liveMode ? 'Live uploads enabled' : 'Enable once steps 1–7 are complete'}
           last
           action={
             <span style={{ marginLeft: 8, display: 'inline-flex', gap: 8, alignItems: 'center' }}>
