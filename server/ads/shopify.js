@@ -39,6 +39,34 @@ export function makeGraphql(db, store, { fetchImpl = fetch, mock = false } = {})
   };
 }
 
+// Like makeGraphql, but returns { data, errors } so protected-field redaction
+// (HTTP 200 + errors[]) can be inspected instead of thrown.
+export function makeGraphqlWithErrors(db, store, { fetchImpl = fetch, mock = false } = {}) {
+  const domain = mock
+    ? `${store?.slug || 'mock-shop'}.mock.myshopify.com`
+    : String(store?.shopify_domain || store?.shop_domain || '').trim();
+  const url = `https://${domain}/admin/api/${ADS_API_VERSION}/graphql.json`;
+  return async function graphql(query, variables = {}, attempt = 0) {
+    const init = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables }),
+    };
+    let response;
+    if (mock) response = await fetchImpl(url, init);
+    else response = await shopifyAdminFetch(db, store, url, init, { fetchImpl });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(`Shopify GraphQL ${response.status}`);
+    const errors = Array.isArray(json.errors) ? json.errors : [];
+    const throttled = errors.some((e) => e?.extensions?.code === 'THROTTLED');
+    if (throttled && attempt < 5) {
+      await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+      return graphql(query, variables, attempt + 1);
+    }
+    return { data: json.data || {}, errors };
+  };
+}
+
 export async function fetchShop(graphql) {
   const data = await graphql('{ shop { ianaTimezone currencyCode } }');
   return data.shop || { ianaTimezone: 'UTC', currencyCode: '' };

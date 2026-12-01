@@ -421,15 +421,8 @@ export function TrackingPage() {
           label="Shopify customer data access"
           detail={
             !discovery ? 'Run check first' :
-            step3Ok ? 'protected_customer_data granted ✓' :
-            'Not granted — needed for accurate matching'
+            (scopesCheck?.detail || (step3Ok ? 'Customer data is available for this store.' : 'Not available yet'))
           }
-          action={!step3Ok && discovery && (
-            <span style={{ fontSize: 11, color: '#8b949e', marginLeft: 8 }}>
-              In Shopify Partners → your app → API access → Protected customer data → request access, then reinstall.{' '}
-              <a href="https://shopify.dev/docs/apps/launch/protected-customer-data" target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>Docs ↗</a>
-            </span>
-          )}
         />
 
         {/* Step 4: Server purchase goal */}

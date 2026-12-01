@@ -4,7 +4,8 @@
 import { getStore } from '../db.js';
 import { searchGaql, composioTransport } from '../ads/composio.js';
 import { explainGoogleAdsError } from '../ads/googleAdsArgs.js';
-import { makeGraphql } from '../ads/shopify.js';
+import { makeGraphql, makeGraphqlWithErrors } from '../ads/shopify.js';
+import { analyzeProtectedAccess, describeProtectedAccess, PROTECTED_ACCESS_QUERY, PROTECTED_ACCESS_QUERY_NO_CUSTOMER } from './protectedAccess.js';
 import { listGoogleAdsTools, ALLOW_LIST } from './composio.js';
 import { parseClickIds, isOnlineStoreOrder } from './capture.js';
 import { REQUIRED_SCOPES } from './webhooks.js';
@@ -171,30 +172,79 @@ async function checkConversionActions(account, fetchImpl) {
   }
 }
 
-async function checkShopifyScopes(store) {
-  const granted = String(store?.shopify_scopes || '').split(/[,\s]+/).filter(Boolean);
-  const grantedSet = new Set(granted);
+async function probeProtectedAccess(db, store, fetchImpl) {
+  const graphql = makeGraphqlWithErrors(db, store, { fetchImpl });
+  let result = await graphql(PROTECTED_ACCESS_QUERY);
+  const firstText = (result.errors || []).map((e) => e?.message || '').join(' ');
+  if (/read_customers/i.test(firstText)) {
+    result = await graphql(PROTECTED_ACCESS_QUERY_NO_CUSTOMER);
+  }
+  return analyzeProtectedAccess(result, { fallbackScopes: store?.shopify_scopes || '' });
+}
 
-  function has(scope) {
-    if (grantedSet.has(scope)) return true;
-    if (scope.startsWith('read_') && grantedSet.has(`write_${scope.slice(5)}`)) return true;
+async function checkShopifyScopes(store, { db, fetchImpl } = {}) {
+  const stored = String(store?.shopify_scopes || '').split(/[,\s]+/).filter(Boolean);
+
+  function hasStored(scope) {
+    const set = new Set(stored);
+    if (set.has(scope)) return true;
+    if (scope.startsWith('read_') && set.has(`write_${scope.slice(5)}`)) return true;
     return false;
   }
 
-  const missing = REQUIRED_SCOPES.filter((s) => !has(s));
-  const hasProtected = has('read_customer_data_access') || has('write_customer_data_access');
+  let analysis = null;
+  if (db && store?.shopify_domain) {
+    try {
+      analysis = await probeProtectedAccess(db, store, fetchImpl);
+    } catch (err) {
+      analysis = {
+        access_ok: false,
+        query_worked: false,
+        granted: stored,
+        has_read_orders: hasStored('read_orders'),
+        has_read_customers: hasStored('read_customers'),
+        needs_read_customers: false,
+        orders_sampled: 0,
+        error: String(err?.message || err),
+      };
+    }
+  }
+
+  const granted = analysis?.granted?.length ? analysis.granted : stored;
+  const missing = REQUIRED_SCOPES.filter((s) => {
+    const set = new Set(granted);
+    if (set.has(s)) return false;
+    if (s.startsWith('read_') && set.has(`write_${s.slice(5)}`)) return false;
+    return true;
+  });
+
+  const described = analysis
+    ? describeProtectedAccess(analysis)
+    : { state: stored.length ? 'warn' : 'warn', detail: 'Click Run check to test customer data access on Shopify.' };
+
+  const scopeBit = missing.length ? `Missing: ${missing.join(', ')}.` : 'Orders permission is in place.';
+  const state = missing.length ? 'warn' : described.state;
+  const hasProtected = Boolean(analysis?.access_ok) && missing.length === 0;
 
   return {
     id: 'shopify_scopes',
     label: 'Shopify API scopes',
-    state: missing.length ? 'warn' : 'ok',
-    detail: [
-      missing.length ? `Missing: ${missing.join(', ')}` : 'read_orders ✓',
-      hasProtected ? 'protected_customer_data ✓' : '⚠ protected_customer_data not granted — customerJourneySummary and hashed user identifiers may be unavailable',
-    ].join(' · '),
+    state,
+    detail: `${scopeBit} ${described.detail}`,
     granted,
     missing,
     has_protected_customer_data: hasProtected,
+    access: analysis
+      ? {
+          orders_sampled: analysis.orders_sampled,
+          email_visible: analysis.email_visible,
+          phone_visible: analysis.phone_visible,
+          address_visible: analysis.address_visible,
+          journey_returned: analysis.journey_returned,
+          needs_read_customers: analysis.needs_read_customers,
+          has_read_customers: analysis.has_read_customers,
+        }
+      : undefined,
   };
 }
 
@@ -382,7 +432,7 @@ export async function runDiscovery(db, slug, { fetchImpl } = {}) {
 
   // 3. Shopify scopes
   if (store) {
-    checks.push(await checkShopifyScopes(store));
+    checks.push(await checkShopifyScopes(store, { db, fetchImpl: doFetch }));
   } else {
     checks.push(item('shopify_scopes', 'Shopify API scopes', 'warn', `Store "${slug}" not found in database.`));
   }
