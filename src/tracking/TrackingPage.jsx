@@ -23,9 +23,46 @@ function StatusBadge({ status }) {
   );
 }
 
+function StepDot({ done, warn }) {
+  if (done) return <span style={{ color: '#3fb950', fontSize: 16, lineHeight: 1 }}>✓</span>;
+  if (warn) return <span style={{ color: '#d29922', fontSize: 16, lineHeight: 1 }}>⚠</span>;
+  return <span style={{ color: '#484f58', fontSize: 16, lineHeight: 1 }}>○</span>;
+}
+
+function SetupRow({ done, warn, label, detail, action, last }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 0',
+      borderBottom: last ? 'none' : '1px solid #21262d', flexWrap: 'wrap',
+    }}>
+      <StepDot done={done} warn={warn} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontWeight: 500, fontSize: 13 }}>{label}</div>
+        {detail && <div style={{ fontSize: 12, color: '#8b949e', marginTop: 2 }}>{detail}</div>}
+        {action && <div style={{ marginTop: 6 }}>{action}</div>}
+      </div>
+    </div>
+  );
+}
+
+function ToggleSwitch({ on, onClick, disabled, color }) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      style={{
+        width: 36, height: 20, borderRadius: 10, border: 'none', cursor: disabled ? 'not-allowed' : 'pointer',
+        background: on ? (color || '#238636') : '#30363d',
+        flexShrink: 0, opacity: disabled ? 0.5 : 1,
+      }}
+    />
+  );
+}
+
 export function TrackingPage() {
   const [store, setStore] = useState('adler-house');
   const [config, setConfig] = useState(null);
+  const [adsAccount, setAdsAccount] = useState(null);
   const [configEdit, setConfigEdit] = useState({});
   const [saving, setSaving] = useState(false);
   const [discovery, setDiscovery] = useState(null);
@@ -34,7 +71,9 @@ export function TrackingPage() {
   const [log, setLog] = useState([]);
   const [logTotal, setLogTotal] = useState(0);
   const [tab, setTab] = useState('discovery');
-  const [registerUrl, setRegisterUrl] = useState('');
+  const [registerUrl, setRegisterUrl] = useState(() => {
+    try { return window.location.origin; } catch { return ''; }
+  });
   const [registerResult, setRegisterResult] = useState(null);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
@@ -45,6 +84,11 @@ export function TrackingPage() {
   // Run queue state
   const [runningQueue, setRunningQueue] = useState(false);
   const [queueResult, setQueueResult] = useState(null);
+  // Account detection state
+  const [detectingAccounts, setDetectingAccounts] = useState(false);
+  const [detectedIds, setDetectedIds] = useState(null);
+  // Conversion actions table toggle
+  const [showAllActions, setShowAllActions] = useState(false);
 
   function showToast(msg) {
     setToast(msg);
@@ -55,8 +99,9 @@ export function TrackingPage() {
     api(`/api/tracking/config/${store}`)
       .then((body) => {
         setConfig(body.config);
+        setAdsAccount(body.ads_account || null);
         setConfigEdit({
-          ads_customer_id: body.config?.ads_customer_id || '',
+          ads_customer_id: body.config?.ads_customer_id || body.ads_account?.customer_id || '',
           conversion_action_id: body.config?.conversion_action_id || '',
         });
       })
@@ -84,6 +129,7 @@ export function TrackingPage() {
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
+    setDetectedIds(null); setAdsAccount(null);
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -93,6 +139,7 @@ export function TrackingPage() {
     try {
       const body = await api(`/api/tracking/discovery/${store}`, { method: 'POST' });
       setDiscovery(body);
+      loadConfig(); // refresh to pick up auto-filled conversion_action_id
     } catch (err) {
       setError(err.message || 'Discovery failed.');
     } finally {
@@ -178,8 +225,53 @@ export function TrackingPage() {
     }
   }
 
+  async function detectAccounts() {
+    setDetectingAccounts(true);
+    setDetectedIds(null);
+    try {
+      const body = await api(`/api/ads/detect-accounts/${store}`, {
+        method: 'POST',
+        body: { composio_googleads_account: adsAccount?.composio_googleads_account || '' },
+      });
+      setDetectedIds(body.customer_ids || []);
+    } catch (err) {
+      setError(err.message || 'Could not detect accounts.');
+    } finally {
+      setDetectingAccounts(false);
+    }
+  }
+
+  async function selectAccount(id) {
+    try {
+      await api(`/api/ads/accounts/${store}`, { method: 'PUT', body: { customer_id: id } });
+      await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { ads_customer_id: id } });
+      loadConfig();
+      setDetectedIds(null);
+      showToast('Account saved.');
+    } catch (err) {
+      setError(err.message || 'Could not save account.');
+    }
+  }
+
   const liveMode = Boolean(config?.live && !config?.kill_switch);
   const canCreate = createConfirm.trim() === 'Purchase (Server)';
+
+  // Computed values for checklist
+  const actionsCheck = discovery?.checks?.find(c => c.id === 'conversion_actions');
+  const serverAction = actionsCheck?.actions?.find(a => a.name === 'Purchase (Server)');
+  const otherPrimaryPurchase = actionsCheck?.actions?.find(
+    a => a.category === 'PURCHASE' && a.primary && a.name !== 'Purchase (Server)'
+  );
+  const scopesCheck = discovery?.checks?.find(c => c.id === 'shopify_scopes');
+  const hasProtectedData = scopesCheck?.has_protected_customer_data || false;
+  const connectionOk = discovery && discovery.summary?.fail === 0;
+  const step1Ok = Boolean(adsAccount?.customer_id);
+  const step2Ok = Boolean(connectionOk);
+  const step3Ok = hasProtectedData;
+  const step4Ok = Boolean(serverAction || config?.conversion_action_id || config?.conversion_action_created_at);
+  const step5Ok = Boolean(registerResult?.registered?.length > 0 || registerResult?.existing?.length > 0);
+  const step6Ok = Boolean(config?.enabled);
+  const allStepsOk = step1Ok && step2Ok && step3Ok && step4Ok && step5Ok && step6Ok;
 
   return (
     <div className="page tracking-page" style={{ maxWidth: 900, margin: '0 auto', padding: '24px 16px' }}>
@@ -225,7 +317,7 @@ export function TrackingPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10, marginBottom: 24 }}>
           {[
             { label: 'Conversions', value: stats.total_conversions },
-            { label: 'With click ID', value: `${stats.with_click_id} (${stats.capture_rate_pct}%)` },
+            { label: 'With click ID', value: `${stats.with_click_id} (${stats.capture_rate_pct}%)`, hint: 'How many orders matched to an ad click. Higher is better.' },
             { label: 'Accepted', value: stats.accepted },
             { label: 'Queued', value: stats.queued },
             { label: 'Rejected', value: stats.rejected },
@@ -234,10 +326,193 @@ export function TrackingPage() {
             <div key={card.label} style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
               <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 4 }}>{card.label}</div>
               <div style={{ fontWeight: 600, fontSize: 15 }}>{card.value}</div>
+              {card.hint && <div style={{ fontSize: 10, color: '#6e7681', marginTop: 3 }}>{card.hint}</div>}
             </div>
           ))}
         </div>
       )}
+
+      {/* Account banner */}
+      {(adsAccount?.customer_id || adsAccount?.composio_googleads_account) && (
+        <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '8px 14px', marginBottom: 16, fontSize: 12, color: '#8b949e', display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+          <span>Using Google Ads account:</span>
+          {adsAccount.customer_id && <span style={{ color: '#e6edf3' }}>ID: {adsAccount.customer_id}</span>}
+          {adsAccount.composio_googleads_account && <span style={{ color: '#e6edf3' }}>Composio: {adsAccount.composio_googleads_account}</span>}
+        </div>
+      )}
+
+      {/* Double-count warning */}
+      {otherPrimaryPurchase && (
+        <div style={{ background: '#272115', border: '1px solid #9e6a03', borderRadius: 6, padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#e3b341' }}>
+          Your main purchase goal is <b>{otherPrimaryPurchase.name}</b>. Purchase (Server) stays a secondary goal so sales are not counted twice.
+        </div>
+      )}
+
+      {/* Setup checklist */}
+      <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 8, padding: '16px', marginBottom: 24 }}>
+        <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 14 }}>Setup checklist</div>
+
+        {/* Step 1: Connect Google Ads */}
+        <SetupRow
+          done={step1Ok}
+          label="Connect Google Ads"
+          detail={adsAccount?.customer_id ? `ID ${adsAccount.customer_id}${adsAccount.composio_googleads_account ? ' · ' + adsAccount.composio_googleads_account : ''}` : 'No account set'}
+          action={
+            detectedIds !== null ? (
+              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                {detectedIds.length === 0 && <span style={{ fontSize: 12, color: '#8b949e' }}>No accounts found</span>}
+                {detectedIds.map(id => (
+                  <button key={id} className="btn btn-sm" onClick={() => selectAccount(id)} style={{ fontSize: 11 }}>{id} — Save</button>
+                ))}
+                <button className="btn btn-sm" onClick={() => setDetectedIds(null)} style={{ fontSize: 11 }}>Cancel</button>
+              </div>
+            ) : (
+              <button className="btn btn-sm" onClick={detectAccounts} disabled={detectingAccounts} style={{ marginLeft: 8, fontSize: 11 }}>
+                {detectingAccounts ? 'Detecting…' : 'Detect accounts'}
+              </button>
+            )
+          }
+        />
+
+        {/* Step 2: Check connection */}
+        <SetupRow
+          done={step2Ok}
+          warn={Boolean(discovery && !step2Ok)}
+          label="Check connection"
+          detail={discovery ? (step2Ok ? `${discovery.summary?.ok || 0} checks passed` : `${discovery.summary?.fail || 0} failed · ${discovery.summary?.warn || 0} warnings`) : 'Not run yet'}
+          action={
+            <button className="btn btn-sm" onClick={runDiscovery} disabled={running} style={{ marginLeft: 8, fontSize: 11 }}>
+              {running ? 'Running…' : 'Run check'}
+            </button>
+          }
+        />
+
+        {/* Step 3: Shopify customer data access */}
+        <SetupRow
+          done={step3Ok}
+          warn={Boolean(discovery && !step3Ok)}
+          label="Shopify customer data access"
+          detail={
+            !discovery ? 'Run check first' :
+            step3Ok ? 'protected_customer_data granted ✓' :
+            'Not granted — needed for accurate matching'
+          }
+          action={!step3Ok && discovery && (
+            <span style={{ fontSize: 11, color: '#8b949e', marginLeft: 8 }}>
+              In Shopify Partners → your app → API access → Protected customer data → request access, then reinstall.{' '}
+              <a href="https://shopify.dev/docs/apps/launch/protected-customer-data" target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>Docs ↗</a>
+            </span>
+          )}
+        />
+
+        {/* Step 4: Server purchase goal */}
+        <SetupRow
+          done={step4Ok}
+          label="Server purchase goal"
+          detail={
+            step4Ok
+              ? `Purchase (Server) · ID: ${serverAction?.id || config?.conversion_action_id || '(auto-filled)'}`
+              : 'Not created yet'
+          }
+          action={!step4Ok && (
+            <span style={{ marginLeft: 8, display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+              <input
+                className="input"
+                value={createConfirm}
+                onChange={(e) => setCreateConfirm(e.target.value)}
+                placeholder='Type "Purchase (Server)"'
+                style={{ fontSize: 11, padding: '2px 6px', width: 180 }}
+              />
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={createConversionAction}
+                disabled={!canCreate || creating}
+                style={{ fontSize: 11 }}
+              >
+                {creating ? 'Creating…' : 'Create'}
+              </button>
+            </span>
+          )}
+        />
+
+        {/* Step 5: Order webhooks */}
+        <SetupRow
+          done={step5Ok}
+          label="Order webhooks"
+          detail={
+            step5Ok
+              ? `Registered: ${(registerResult?.registered?.map(w => w.topic) || []).concat(registerResult?.existing?.map(w => w.topic) || []).join(', ')}`
+              : 'Not registered'
+          }
+          action={
+            <span style={{ marginLeft: 8, display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+              <input
+                className="input"
+                value={registerUrl}
+                onChange={(e) => setRegisterUrl(e.target.value)}
+                placeholder="https://your-app.up.railway.app"
+                style={{ fontSize: 11, padding: '2px 6px', width: 200 }}
+              />
+              <button className="btn btn-sm" onClick={registerWebhooks} style={{ fontSize: 11 }}>Register</button>
+            </span>
+          }
+        />
+
+        {/* Step 6: Test mode */}
+        <SetupRow
+          done={step6Ok}
+          label="Test mode"
+          detail={
+            step6Ok
+              ? (liveMode ? 'Live — conversions will be sent' : 'Validate-only — no conversions recorded')
+              : "Disabled — queue won't process"
+          }
+          action={
+            <span style={{ marginLeft: 8, display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+              <ToggleSwitch on={Boolean(config?.enabled)} onClick={() => toggleFlag('enabled')} />
+              {config?.enabled && (
+                <button className="btn btn-sm" onClick={runQueueNow} disabled={runningQueue} style={{ fontSize: 11 }}>
+                  {runningQueue ? 'Running…' : 'Run queue now'}
+                  {!liveMode && <span style={{ marginLeft: 4, color: '#8b949e' }}>(validate-only)</span>}
+                </button>
+              )}
+              {queueResult && !queueResult.reason && (
+                <span style={{ fontSize: 11, color: '#8b949e' }}>
+                  {queueResult.processed} processed{queueResult.validated > 0 ? ` · ${queueResult.validated} validated` : ''}{queueResult.accepted > 0 ? ` · ${queueResult.accepted} accepted` : ''}
+                </span>
+              )}
+            </span>
+          }
+        />
+
+        {/* Step 7: Go live */}
+        <SetupRow
+          done={liveMode}
+          label="Go live"
+          detail={liveMode ? 'Live uploads enabled' : 'Enable once steps 1–6 are complete'}
+          last
+          action={
+            <span style={{ marginLeft: 8, display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+              <ToggleSwitch
+                on={Boolean(config?.live)}
+                onClick={() => toggleFlag('live')}
+                disabled={!allStepsOk && !config?.live}
+                color={config?.live ? '#1f6feb' : undefined}
+              />
+              <button
+                onClick={() => toggleFlag('kill_switch')}
+                style={{
+                  background: '#da3633', color: '#fff', border: 'none', borderRadius: 4,
+                  padding: '2px 10px', fontSize: 11, cursor: 'pointer',
+                }}
+                title="Kill switch — stops all uploads immediately"
+              >
+                {config?.kill_switch ? 'Kill switch ON — click to deactivate' : 'Kill switch'}
+              </button>
+            </span>
+          }
+        />
+      </div>
 
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
@@ -275,44 +550,76 @@ export function TrackingPage() {
                 <span>transport: {discovery.transport || '—'}</span>
               </div>
 
-              {(discovery.checks || []).map((check) => (
-                <div key={check.id} style={{
-                  background: '#161b22', border: '1px solid #30363d', borderRadius: 6,
-                  padding: '12px 14px', marginBottom: 8,
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                    <StateTag state={check.state} />
-                    <div>
-                      <div style={{ fontWeight: 500, marginBottom: 4 }}>{check.label}</div>
-                      <div style={{ fontSize: 12, color: '#8b949e', lineHeight: 1.5 }}>{check.detail}</div>
-                      {check.id === 'conversion_actions' && check.actions?.length > 0 && (
-                        <table style={{ marginTop: 10, fontSize: 12, borderCollapse: 'collapse', width: '100%' }}>
-                          <thead>
-                            <tr style={{ color: '#8b949e' }}>
-                              <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Name</th>
-                              <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Category</th>
-                              <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Primary</th>
-                              <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Type</th>
-                              <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Counting</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {check.actions.map((a) => (
-                              <tr key={a.id} style={{ borderTop: '1px solid #21262d' }}>
-                                <td style={{ padding: '3px 8px 3px 0' }}>{a.name}</td>
-                                <td style={{ padding: '3px 8px 3px 0' }}>{a.category}</td>
-                                <td style={{ padding: '3px 8px 3px 0', color: a.primary ? '#3fb950' : '#8b949e' }}>{a.primary ? '✓ primary' : '—'}</td>
-                                <td style={{ padding: '3px 8px 3px 0' }}>{a.type}</td>
-                                <td style={{ padding: '3px 8px 3px 0' }}>{a.counting}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )}
+              {(discovery.checks || []).map((check) => {
+                const otherStorePrefix = store === 'adler-house' ? 'adler bay' : 'adler house';
+                const purchaseActions = (check.actions || []).filter(a => a.category === 'PURCHASE');
+                const otherActions = (check.actions || []).filter(a => a.category !== 'PURCHASE');
+                const visibleActions = showAllActions ? check.actions : purchaseActions;
+
+                return (
+                  <div key={check.id} style={{
+                    background: '#161b22', border: '1px solid #30363d', borderRadius: 6,
+                    padding: '12px 14px', marginBottom: 8,
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                      <StateTag state={check.state} />
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontWeight: 500, marginBottom: 4 }}>{check.label}</div>
+                        <div style={{ fontSize: 12, color: '#8b949e', lineHeight: 1.5 }}>{check.detail}</div>
+                        {check.id === 'conversion_actions' && check.actions?.length > 0 && (
+                          <div style={{ marginTop: 10 }}>
+                            <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 6 }}>
+                              Showing PURCHASE actions ({purchaseActions.length}).
+                              {otherActions.length > 0 && (
+                                <>
+                                  {' '}
+                                  <button
+                                    onClick={() => setShowAllActions(v => !v)}
+                                    style={{ background: 'none', border: 'none', color: '#58a6ff', cursor: 'pointer', fontSize: 11, padding: 0 }}
+                                  >
+                                    {showAllActions ? 'Show fewer' : `Show all ${check.actions.length}`}
+                                  </button>
+                                </>
+                              )}
+                              {' '}· One Google Ads account can hold goals for several stores.
+                            </div>
+                            <table style={{ fontSize: 12, borderCollapse: 'collapse', width: '100%' }}>
+                              <thead>
+                                <tr style={{ color: '#8b949e' }}>
+                                  <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Name</th>
+                                  <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Category</th>
+                                  <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Primary</th>
+                                  <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Type</th>
+                                  <th style={{ textAlign: 'left', padding: '2px 8px 2px 0' }}>Counting</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(visibleActions || []).map((a) => {
+                                  const isOtherStore = a.name.toLowerCase().includes(otherStorePrefix);
+                                  return (
+                                    <tr key={a.id} style={{ borderTop: '1px solid #21262d' }}>
+                                      <td style={{ padding: '3px 8px 3px 0' }}>
+                                        {a.name}
+                                        {isOtherStore && (
+                                          <span style={{ marginLeft: 6, fontSize: 10, color: '#6e7681', background: '#21262d', borderRadius: 3, padding: '1px 4px' }}>other store?</span>
+                                        )}
+                                      </td>
+                                      <td style={{ padding: '3px 8px 3px 0' }}>{a.category}</td>
+                                      <td style={{ padding: '3px 8px 3px 0', color: a.primary ? '#3fb950' : '#8b949e' }}>{a.primary ? '✓ primary' : '—'}</td>
+                                      <td style={{ padding: '3px 8px 3px 0' }}>{a.type}</td>
+                                      <td style={{ padding: '3px 8px 3px 0' }}>{a.counting}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div style={{ color: '#8b949e', fontSize: 13 }}>
@@ -325,6 +632,7 @@ export function TrackingPage() {
       {/* Config tab */}
       {tab === 'config' && config && (
         <div style={{ maxWidth: 480 }}>
+          <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 12 }}>These fields are mirrored in the Setup checklist above.</div>
           <div style={{ display: 'grid', gap: 14 }}>
             <label>
               <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 4 }}>Google Ads Customer ID</div>
@@ -373,43 +681,6 @@ export function TrackingPage() {
                 </div>
               </div>
             ))}
-          </div>
-
-          {/* Run queue now */}
-          <div style={{ marginTop: 24, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '16px' }}>
-            <div style={{ fontWeight: 500, fontSize: 13, marginBottom: 4 }}>Run queue now</div>
-            <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 10 }}>
-              Mode: <b style={{ color: liveMode ? '#1f6feb' : '#d29922' }}>{liveMode ? 'Live — conversions sent to Google Ads' : 'Validate-only — no conversions recorded'}</b>
-            </div>
-            {!config?.enabled ? (
-              <div style={{ fontSize: 12, color: '#8b949e' }}>Enabled must be on to process the queue.</div>
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <button
-                  className="btn btn-primary"
-                  onClick={runQueueNow}
-                  disabled={runningQueue}
-                >
-                  {runningQueue ? 'Running…' : 'Run queue now'}
-                </button>
-                {queueResult && (
-                  <span style={{ fontSize: 12, color: '#8b949e' }}>
-                    {queueResult.reason ? (
-                      <span>Skipped — {queueResult.reason}</span>
-                    ) : (
-                      <span>
-                        {queueResult.processed} processed ·{' '}
-                        {queueResult.accepted > 0 && <span style={{ color: '#3fb950' }}>{queueResult.accepted} accepted · </span>}
-                        {queueResult.validated > 0 && <span style={{ color: '#58a6ff' }}>{queueResult.validated} validated · </span>}
-                        {queueResult.retrying > 0 && <span style={{ color: '#d29922' }}>{queueResult.retrying} retrying · </span>}
-                        {queueResult.rejected > 0 && <span style={{ color: '#f85149' }}>{queueResult.rejected} rejected · </span>}
-                        {queueResult.expired > 0 && <span style={{ color: '#484f58' }}>{queueResult.expired} expired</span>}
-                      </span>
-                    )}
-                  </span>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Create conversion action panel */}
