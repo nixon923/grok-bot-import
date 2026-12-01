@@ -68,13 +68,19 @@ export function ensureTrackingSchema(db) {
     CREATE TABLE IF NOT EXISTS tracking_pixel_events (
       id INTEGER PRIMARY KEY,
       store_slug TEXT NOT NULL,
-      order_id TEXT NOT NULL,
+      order_id TEXT NOT NULL DEFAULT '',
       click_ids_json TEXT NOT NULL DEFAULT '{}',
       hashed_email TEXT NOT NULL DEFAULT '',
       hashed_phone TEXT NOT NULL DEFAULT '',
       received_at TEXT NOT NULL,
       joined_at TEXT NOT NULL DEFAULT '',
-      UNIQUE(store_slug, order_id)
+      checkout_token TEXT NOT NULL DEFAULT '',
+      click_id_type TEXT NOT NULL DEFAULT '',
+      click_id TEXT NOT NULL DEFAULT '',
+      utm_json TEXT NOT NULL DEFAULT '{}',
+      user_agent TEXT NOT NULL DEFAULT '',
+      consent_ad_user_data TEXT NOT NULL DEFAULT '',
+      consent_ad_personalization TEXT NOT NULL DEFAULT ''
     );
 
     -- Cached Phase 0 discovery results, one row per store.
@@ -98,6 +104,21 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_config', 'conversion_action_created_at', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_config', 'pixel_key', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_upload_queue', 'refund_id', "TEXT NOT NULL DEFAULT ''");
+
+  // Phase 2 pixel event columns (additive migration).
+  addColumnIfMissing('tracking_pixel_events', 'checkout_token', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'click_id_type', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'click_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'utm_json', "TEXT NOT NULL DEFAULT '{}'");
+  addColumnIfMissing('tracking_pixel_events', 'user_agent', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'consent_ad_user_data', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'consent_ad_personalization', "TEXT NOT NULL DEFAULT ''");
+
+  // Unique index on (store_slug, checkout_token) for idempotent upserts.
+  // Only when token is non-empty to avoid collisions on empty.
+  try { db.exec(`CREATE UNIQUE INDEX idx_pixel_events_checkout ON tracking_pixel_events(store_slug, checkout_token) WHERE checkout_token != ''`); } catch { /* already exists */ }
+  // Also keep the original order_id uniqueness for existing rows.
+  try { db.exec(`CREATE UNIQUE INDEX idx_pixel_events_order ON tracking_pixel_events(store_slug, order_id) WHERE order_id != ''`); } catch { /* already exists */ }
 
   // Migration: drop old UNIQUE(store_slug, order_id, event_type) and create new partial indexes.
   // SQLite doesn't support DROP CONSTRAINT, so we create the new indexes and let the old
