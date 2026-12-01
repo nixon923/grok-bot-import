@@ -1559,6 +1559,24 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
         .run(productId, errMsg, stamp(), jobId);
     }
 
+    // Index into lookup table so the new product is immediately searchable
+    try {
+      const { upsertFromPush } = await import('../lookup/sync.js');
+      upsertFromPush(db, {
+        store_slug: storeRow.slug,
+        shopify_product_id: productId,
+        handle: created.handle || '',
+        title: copy.title || '',
+        supplier_url: String(payload.url || payload.supplier_url || ''),
+        offer_id: String(payload.offer_id || payload.spuCode || ''),
+        vendor: storeRow.name || '',
+        image_url: (created.media?.nodes?.[0]?.image?.url) || '',
+        skus: (created.variants?.nodes || []).map((v) => v.sku || '').filter(Boolean).join(' '),
+      });
+    } catch (hookErr) {
+      console.warn('[lookup] push hook failed:', hookErr.message);
+    }
+
     const domain = normalizeDomain(storeRow);
     const adminUrl = `https://${domain}/admin/products/${productId.replace(/[^0-9]/g, '')}`;
     return {

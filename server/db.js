@@ -43,6 +43,7 @@ import { ensureCsSchema } from './cs/schema.js';
 import { ensureImportV2Schema, seedStoreRules } from './importv2/schema.js';
 import { ensureTrackingSchema } from './tracking/schema.js';
 import { ensureLabelizerSchema } from './labelizer/schema.js';
+import { ensureLookupSchema } from './lookup/schema.js';
 
 const SEED_STORES = [
   {
@@ -350,6 +351,7 @@ function migrate(db) {
   ensureImportV2Schema(db);
   ensureTrackingSchema(db);
   ensureLabelizerSchema(db);
+  ensureLookupSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {
