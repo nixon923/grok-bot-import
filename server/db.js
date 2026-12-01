@@ -823,6 +823,13 @@ export function getStore(db, slug) {
   return hydrateStore(get(db, 'SELECT * FROM stores WHERE slug = ?', slug));
 }
 
+export function getStoreByShopifyDomain(db, domain) {
+  const host = String(domain || '').trim();
+  if (!host) return null;
+  const row = get(db, 'SELECT slug FROM stores WHERE shopify_domain = ?', host);
+  return row ? getStore(db, row.slug) : null;
+}
+
 export function createStore(db, { slug, name, market }) {
   const economics = MARKETS[market];
   const stamp = now();

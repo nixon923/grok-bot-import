@@ -3,7 +3,7 @@
 // mountTrackingWebhooks(app, db) — raw app routes (no admin auth, webhooks + pixel).
 import express from 'express';
 import { createHash } from 'node:crypto';
-import { getStore } from '../db.js';
+import { getStore, getStoreByShopifyDomain } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore } from './webhooks.js';
 import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
@@ -74,13 +74,14 @@ function makeWebhookHandler(db, topic) {
     const webhookId = req.headers['x-shopify-webhook-id'] || '';
     const hmacHeader = req.headers['x-shopify-hmac-sha256'] || '';
 
-    // Find store by domain.
-    const store = shopDomain ? db.prepare('SELECT * FROM stores WHERE shopify_domain = ?').get(shopDomain) : null;
+    // Hydrate so client id/secret and access token are decrypted. A raw SELECT *
+    // only has *_enc columns, and processOrderPaid then fails with
+    // "Shopify credentials missing" even when Settings is already connected.
+    const store = getStoreByShopifyDomain(db, shopDomain);
     if (!store) return res.status(200).send('ok'); // 200 to stop Shopify retries for unknown shops
 
     // HMAC verification — always required. Reject if header missing or secret not set.
-    const { decryptAppSecret } = await import('../crypto.js');
-    const clientSecret = decryptAppSecret(store.shopify_client_secret_enc || '');
+    const clientSecret = store.shopify_client_secret || '';
 
     if (!hmacHeader) {
       return res.status(401).json({ error: 'Missing X-Shopify-Hmac-SHA256 header.' });
