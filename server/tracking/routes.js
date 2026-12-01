@@ -201,9 +201,16 @@ export function mountTracking(api, db) {
   // ── Config ────────────────────────────────────────────────────────────────
 
   api.get('/tracking/config/:slug', (req, res) => {
-    const cfg = getConfig(db, req.params.slug);
+    const slug = req.params.slug;
+    const cfg = getConfig(db, slug);
     if (!cfg) return res.status(404).json({ error: 'Store not found.' });
-    res.json({ config: publicConfig(cfg), allow_list: [...ALLOW_LIST] });
+    const adsAccount = db.prepare('SELECT customer_id, composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = ?')
+      .get(slug, 'google') || null;
+    res.json({
+      config: publicConfig(cfg),
+      allow_list: [...ALLOW_LIST],
+      ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '' } : null,
+    });
   });
 
   api.put('/tracking/config/:slug', (req, res) => {
@@ -218,6 +225,16 @@ export function mountTracking(api, db) {
       const id = String(body.ads_customer_id).replace(/\D/g, '');
       if (id && !/^\d+$/.test(id)) return res.status(400).json({ error: 'ads_customer_id must be digits only.' });
       patch.ads_customer_id = id;
+      // Sync to ads_accounts
+      if (id) {
+        const now2 = new Date().toISOString();
+        const exAcc = db.prepare('SELECT store_slug FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
+        if (exAcc) {
+          db.prepare('UPDATE ads_accounts SET customer_id = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(id, now2, slug, 'google');
+        } else {
+          db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', \'\', \'\', 1, ?, ?)').run(slug, 'google', id, now2, now2);
+        }
+      }
     }
     if (body.conversion_action_id != null) {
       patch.conversion_action_id = String(body.conversion_action_id).trim().slice(0, 200);
@@ -249,6 +266,17 @@ export function mountTracking(api, db) {
     const store = getStore(db, slug);
     if (!store) return res.status(404).json({ error: `Store "${slug}" not found.` });
     const report = await runDiscovery(db, slug);
+
+    // Auto-fill conversion_action_id when Purchase (Server) found and not already set
+    const cfg = getConfig(db, slug);
+    if (!cfg?.conversion_action_id) {
+      const actionsCheck = report.checks?.find(c => c.id === 'conversion_actions');
+      const serverAction = actionsCheck?.actions?.find(a => a.name === 'Purchase (Server)');
+      if (serverAction?.id) {
+        upsertConfig(db, slug, { conversion_action_id: String(serverAction.id) });
+      }
+    }
+
     res.json(report);
   }));
 

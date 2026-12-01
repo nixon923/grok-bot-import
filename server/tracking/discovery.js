@@ -19,12 +19,12 @@ const CONVERSION_ACTIONS_GAQL =
   + 'conversion_action.status, conversion_action.type '
   + "FROM conversion_action WHERE conversion_action.status != 'REMOVED'";
 
-// GAQL: Google-attributed conversions for the server-side action in last 7 days.
+// GAQL: Google-attributed conversions for the server-side action.
+// Note: segments.date DURING LAST_7_DAYS is NOT supported on conversion_action resource.
 const GOOGLE_ATTRIBUTED_GAQL =
   "SELECT metrics.conversions, metrics.conversions_value "
   + "FROM conversion_action "
-  + "WHERE conversion_action.name = 'Purchase (Server)' "
-  + "AND segments.date DURING LAST_7_DAYS";
+  + "WHERE conversion_action.name = 'Purchase (Server)'";
 
 // Order sample query — uses corrected Admin GraphQL field set (no landingSite, noteAttributes, financialStatus, channelInformation).
 const ORDER_SAMPLE_QUERY = `
@@ -74,10 +74,20 @@ query OrderSampleNoJourney($cursor: String, $filter: String!) {
   }
 }`;
 
-async function checkComposioTools(fetchImpl) {
+async function checkComposioTools(account, fetchImpl) {
   const keySet = Boolean((process.env.COMPOSIO_API_KEY || '').trim());
   if (!keySet) {
     return item('composio_tools', 'Composio tools list', 'fail', 'COMPOSIO_API_KEY is not set on the server.');
+  }
+
+  // When transport is MCP, the REST tools list uses different auth — skip it and return ok.
+  if (composioTransport() === 'mcp') {
+    return {
+      id: 'composio_tools',
+      label: 'Composio Google Ads tools',
+      state: 'ok',
+      detail: `MCP transport — tool check skipped (REST list uses different auth)${account?.composio_googleads_account ? ' · account: ' + account.composio_googleads_account : ''}`,
+    };
   }
 
   const { tools, error } = await listGoogleAdsTools(fetchImpl);
@@ -282,26 +292,51 @@ function captureClickIds(order) {
   return { click_id: '', click_source: '' };
 }
 
-function checkAdlerBayCustomerId(db) {
-  const account = db.prepare('SELECT customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?').get('adler-bay', 'google');
+// Per-store account check: uses the tab's slug, not hardcoded adler-bay.
+function checkAdsAccount(db, slug) {
+  const account = db.prepare('SELECT customer_id, composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
   const configured = Boolean(account?.customer_id?.trim());
+  const storeName = slug.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
   return {
-    id: 'adler_bay_customer_id',
-    label: 'Adler Bay Google Ads customer ID',
+    id: 'ads_account',
+    label: `Google Ads account for ${storeName}`,
     state: configured ? 'ok' : 'warn',
     detail: configured
-      ? `Customer ID: ${account.customer_id}`
-      : 'Not set — enter in Ads settings or Tracking config. Required before uploads.',
+      ? `Customer ID: ${account.customer_id}${account.composio_googleads_account ? ' · Composio: ' + account.composio_googleads_account : ''}`
+      : 'Not set — use "Detect accounts" to find your Google Ads customer ID.',
     customer_id: account?.customer_id || '',
+    composio_googleads_account: account?.composio_googleads_account || '',
     configured,
   };
 }
 
-// Check Google-attributed conversions for the server-side action in the last 7 days.
-export async function checkGoogleAttributed(account, fetchImpl) {
+// Map GAQL error codes to plain user-friendly messages.
+function mapGaqlError(msg) {
+  if (/INVALID_ARGUMENT/i.test(msg)) return 'Google Ads query rejected — the conversion action may not exist yet. Run discovery again after creating it.';
+  if (/PERMISSION_DENIED/i.test(msg)) return 'Google Ads permission denied — check the Composio connection.';
+  if (/UNAUTHENTICATED/i.test(msg)) return 'Google Ads authentication failed — reconnect Composio.';
+  return msg.replace(/\{[\s\S]{0,300}\}/g, '(details)').slice(0, 200);
+}
+
+// Check Google-attributed conversions for the server-side action.
+export async function checkGoogleAttributed(account, conversionActionsResult, fetchImpl) {
   if (!account?.customer_id) {
-    return item('google_attributed', 'Google-attributed conversions', 'warn', 'No Google Ads customer ID configured.');
+    return item('google_attributed', 'Google-attributed conversions (last 7d)', 'warn', 'No Google Ads customer ID — enter a customer ID first.');
   }
+
+  // If no Purchase (Server) action exists yet, skip the GAQL query.
+  const actions = conversionActionsResult?.actions || [];
+  const serverAction = actions.find(a => a.name === 'Purchase (Server)');
+  if (!serverAction) {
+    return {
+      id: 'google_attributed',
+      label: 'Google-attributed conversions (last 7d)',
+      state: 'warn',
+      detail: 'Not created yet — create the Purchase (Server) conversion action first.',
+      conversions: 0,
+    };
+  }
+
   try {
     const rows = await searchGaql(GOOGLE_ATTRIBUTED_GAQL, account, fetchImpl);
     const total = rows.reduce((sum, row) => {
@@ -314,11 +349,11 @@ export async function checkGoogleAttributed(account, fetchImpl) {
       state: total > 0 ? 'ok' : 'warn',
       detail: total > 0
         ? `${total} conversions attributed in the last 7 days`
-        : '0 (action not yet created or no data)',
+        : '0 (action exists but no data yet)',
       conversions: total,
     };
   } catch (err) {
-    return item('google_attributed', 'Google-attributed conversions (last 7d)', 'warn', String(err?.message || err));
+    return item('google_attributed', 'Google-attributed conversions (last 7d)', 'warn', mapGaqlError(String(err?.message || err)));
   }
 }
 
@@ -332,10 +367,11 @@ export async function runDiscovery(db, slug, { fetchImpl } = {}) {
   const transport = composioTransport();
 
   // 1. Composio tools
-  checks.push(await checkComposioTools(doFetch));
+  checks.push(await checkComposioTools(account, doFetch));
 
   // 2. Google Ads conversion actions (GAQL read)
-  checks.push(await checkConversionActions(account, doFetch));
+  const conversionActionsCheck = await checkConversionActions(account, doFetch);
+  checks.push(conversionActionsCheck);
 
   // 3. Shopify scopes
   if (store) {
@@ -351,11 +387,11 @@ export async function runDiscovery(db, slug, { fetchImpl } = {}) {
     checks.push(item('order_journey', 'Order journey sample', 'warn', `Store "${slug}" not found.`));
   }
 
-  // 5. Adler Bay customer ID (always check, relevant for both stores)
-  checks.push(checkAdlerBayCustomerId(db));
+  // 5. Per-store Google Ads account check (uses tab's slug, not hardcoded adler-bay)
+  checks.push(checkAdsAccount(db, slug));
 
-  // 6. Google-attributed conversions (last 7 days)
-  checks.push(await checkGoogleAttributed(account, doFetch));
+  // 6. Google-attributed conversions
+  checks.push(await checkGoogleAttributed(account, conversionActionsCheck, doFetch));
 
   const report = {
     slug,

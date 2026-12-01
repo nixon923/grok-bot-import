@@ -65,6 +65,12 @@ export function mountAds(api, db) {
         next.composio_googleads_account, now, now,
       );
     }
+    // Sync customer_id back to tracking_config
+    if (next.customer_id) {
+      const now3 = new Date().toISOString();
+      db.prepare('UPDATE tracking_config SET ads_customer_id = ?, updated_at = ? WHERE store_slug = ?')
+        .run(next.customer_id, now3, slug);
+    }
     res.json({ account: publicAccount(getAccount(db, slug)) });
   });
 
