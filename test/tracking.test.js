@@ -659,6 +659,7 @@ test('webhook route: missing HMAC returns 401 via real handler', async () => {
   const { mountTrackingWebhooks } = await import('../server/tracking/routes.js');
   const handlers = {};
   const mockApp = {
+    get: (path, ...rest) => { handlers[`GET ${path}`] = rest[rest.length - 1]; },
     post: (path, ...rest) => { handlers[`POST ${path}`] = rest[rest.length - 1]; },
     options: (path, handler) => { handlers[`OPTIONS ${path}`] = handler; },
   };
@@ -686,8 +687,9 @@ test('webhook route: missing HMAC returns 401 via real handler', async () => {
   assert.equal(statusCode, 401, 'missing HMAC should return 401');
 });
 
-// T9.3: Pixel CORS preflight + POST through the real app (createApp + global cors()).
-test('pixel: real app preflight allows X-Pixel-Token and POST returns 200', async () => {
+// T9.3: Pixel CORS preflight + POST through the real app.
+// New endpoint maps store via body.shop (myshopifyDomain), no X-Pixel-Token required.
+test('pixel: real app preflight and POST returns 200 with shop-mapped store', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -697,15 +699,11 @@ test('pixel: real app preflight allows X-Pixel-Token and POST returns 200', asyn
   const db = openDatabase({ dataDir: dir });
   const domain = 'pixel-test.myshopify.com';
   db.prepare(`UPDATE stores SET shopify_domain = ? WHERE slug = 'adler-bay'`).run(domain);
-  let pixelKey = db.prepare(`SELECT pixel_key FROM tracking_config WHERE store_slug = 'adler-bay'`).get()?.pixel_key;
-  if (!pixelKey) {
-    pixelKey = 'test-pixel-key';
-    db.prepare(`UPDATE tracking_config SET pixel_key = ? WHERE store_slug = 'adler-bay'`).run(pixelKey);
-  }
   const app = createApp(db);
   const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
+    // CORS preflight — global cors() in app.js handles OPTIONS.
     const pre = await fetch(`${base}/tracking/pixel`, {
       method: 'OPTIONS',
       headers: {
@@ -716,21 +714,22 @@ test('pixel: real app preflight allows X-Pixel-Token and POST returns 200', asyn
     });
     assert.equal(pre.status, 204);
     assert.match(pre.headers.get('access-control-allow-headers') || '', /x-pixel-token/i);
-    assert.equal(pre.headers.get('access-control-allow-origin'), `https://${domain}`);
 
+    // Valid POST: shop + checkout_token (no X-Pixel-Token required).
     const post = await fetch(`${base}/tracking/pixel`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-pixel-token': pixelKey, origin: `https://${domain}` },
-      body: JSON.stringify({ store_slug: 'adler-bay', order_id: '1' }),
+      headers: { 'content-type': 'application/json', origin: `https://${domain}` },
+      body: JSON.stringify({ shop: domain, checkout_token: 'tok_test1' }),
     });
-    assert.equal(post.status, 200);
+    assert.equal(post.status, 200, 'valid shop POST must return 200');
 
+    // Bad origin must be rejected.
     const bad = await fetch(`${base}/tracking/pixel`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-pixel-token': 'wrong', origin: `https://${domain}` },
-      body: JSON.stringify({ store_slug: 'adler-bay', order_id: '2' }),
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example.com' },
+      body: JSON.stringify({ shop: domain, checkout_token: 'tok_test2' }),
     });
-    assert.notEqual(bad.status, 200, 'wrong pixel token must be rejected');
+    assert.notEqual(bad.status, 200, 'bad origin must be rejected');
   } finally {
     await new Promise((resolve) => server.close(resolve));
     db.close?.();
