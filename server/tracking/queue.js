@@ -2,6 +2,7 @@
 // Runs validate_only first; goes live only when config.live = 1 and kill_switch = 0.
 // Exponential backoff; drops rows after 90 days since click.
 import { executeTracking, buildConversionPayload, buildAdjustmentPayload } from './composio.js';
+import { composioGoogleAdsAccount } from '../ads/composioMcp.js';
 
 // Backoff intervals in ms: 15m, 1h, 4h, 24h, 48h
 const BACKOFF_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 24 * 60 * 60_000, 48 * 60 * 60_000];
@@ -72,7 +73,8 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
     composio_user_id: adsAccount.composio_user_id || '',
     // Per-store Google Ads Composio account for the write path (mirrors the read path).
-    composio_googleads_account: adsAccount.composio_googleads_account || '',
+    composio_googleads_account: composioGoogleAdsAccount(adsAccount.composio_googleads_account || '', row.store_slug),
+    login_customer_id: adsAccount.login_customer_id || '',
   };
 
   if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {

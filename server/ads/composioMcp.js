@@ -10,6 +10,7 @@
 // pulls) the per-day sums must match an un-segmented GAQL total for the same days.
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { adsToolArgs, digits, explainGoogleAdsError } from './googleAdsArgs.js';
 
 export const MCP_URL_DEFAULT = 'https://connect.composio.dev/mcp';
 export const CHUNK = 30000; // chars per stdout read; the sandbox cuts stdout near 40,000
@@ -17,14 +18,26 @@ export const INLINE = 24000; // first part rides along with the summary (tool lo
 
 export const DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT = 'googleads_coft-refall';
 
+export const STORE_GOOGLEADS_COMPOSIO_DEFAULTS = {
+  'adler-house': 'googleads_coft-refall',
+  'adler-bay': 'googleads_chest-damped',
+};
+
+export function defaultComposioGoogleAdsAccount(storeSlug) {
+  return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[String(storeSlug || '')] || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
+}
+
 /**
  * Connected-account alias for Google Ads.
- * Pass a per-store override (from ads_accounts.composio_googleads_account) to use a
- * different linked account for a specific store. Falls back to the env default.
- * Read-only: this value is used only in GAQL fetch calls, never in write operations.
+ * Prefer a saved ads_accounts.composio_googleads_account override. If that is
+ * empty, use the known default for the store slug (Adler Bay → chest-damped,
+ * Adler House → coft-refall), then the env default.
  */
-export function composioGoogleAdsAccount(accountOverride = null) {
+export function composioGoogleAdsAccount(accountOverride = null, storeSlug = null) {
   if (accountOverride && String(accountOverride).trim()) return String(accountOverride).trim();
+  if (storeSlug && STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug]) {
+    return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug];
+  }
   const value = (process.env.GOOGLEADS_COMPOSIO_ACCOUNT || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT).trim();
   return value || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
 }
@@ -172,7 +185,10 @@ def gaql(q):
     CALLS[0] += 1
     # Tool logs print to stdout; keep them out so the 40k stdout budget is ours.
     with contextlib.redirect_stdout(io.StringIO()):
-        res, err = run_composio_tool("GOOGLEADS_SEARCH_STREAM_GAQL", {"query": q, "customer_id": P["customer_id"]}, account=P["account"])
+        args = {"query": q, "customer_id": P["customer_id"]}
+        if P.get("login_customer_id"):
+            args["login_customer_id"] = P["login_customer_id"]
+        res, err = run_composio_tool("GOOGLEADS_SEARCH_STREAM_GAQL", args, account=P["account"])
     if err:
         raise Exception(str(err))
     return rows_of(res)
@@ -299,12 +315,24 @@ async function pull(params, { fetchImpl, stats }) {
 }
 
 function mapGoogleError(text) {
-  return /PERMISSION_DENIED|USER_PERMISSION_DENIED/i.test(text) ? `PERMISSION_DENIED: ${text}` : text;
+  const explained = explainGoogleAdsError(text);
+  return explained.message;
 }
 
 // Generic GAQL read (small queries: customer, campaigns, setup checks). Full row objects.
+function pullAccountParams(account, extra = {}) {
+  const params = {
+    ...extra,
+    customer_id: String(account.customer_id || extra.customer_id || ''),
+    account: composioGoogleAdsAccount(account.composio_googleads_account || null, account.store_slug),
+  };
+  const login = digits(account.login_customer_id);
+  if (login) params.login_customer_id = login;
+  return params;
+}
+
 export async function mcpSearch(query, account, { fetchImpl = fetch, stats } = {}) {
-  const { payload } = await pull({ shape: 'rows', query, customer_id: String(account.customer_id || ''), account: composioGoogleAdsAccount(account.composio_googleads_account || null) }, { fetchImpl, stats });
+  const { payload } = await pull(pullAccountParams(account, { shape: 'rows', query }), { fetchImpl, stats });
   return payload;
 }
 
@@ -388,8 +416,7 @@ export async function mcpShoppingDays(account, dates, { fetchImpl = fetch, stats
     query: shoppingRangeQuery('__FROM__', '__TO__'),
     windows: windowsOf(dates, Number(process.env.ADS_MCP_WINDOW_DAYS) || 7),
     check_query: shoppingCheckQuery(from, to),
-    customer_id: String(account.customer_id || ''),
-    account: composioGoogleAdsAccount(account.composio_googleads_account || null),
+    ...pullAccountParams(account),
   }, { fetchImpl, stats });
   const byDate = new Map(dates.map((date) => [date, []]));
   for (const [date, item, impressions, clicks, cost, conversions, value] of payload) {

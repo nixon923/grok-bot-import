@@ -3,6 +3,7 @@
 // No uploads, no writes to Google Ads.
 import { getStore } from '../db.js';
 import { searchGaql, composioTransport } from '../ads/composio.js';
+import { explainGoogleAdsError } from '../ads/googleAdsArgs.js';
 import { makeGraphql } from '../ads/shopify.js';
 import { listGoogleAdsTools, ALLOW_LIST } from './composio.js';
 import { parseClickIds, isOnlineStoreOrder } from './capture.js';
@@ -166,7 +167,7 @@ async function checkConversionActions(account, fetchImpl) {
       primary_purchase: primary || null,
     };
   } catch (err) {
-    return item('conversion_actions', 'Conversion actions', 'fail', String(err?.message || err));
+    return failCheck('conversion_actions', 'Conversion actions', err, account?.customer_id);
   }
 }
 
@@ -294,28 +295,34 @@ function captureClickIds(order) {
 
 // Per-store account check: uses the tab's slug, not hardcoded adler-bay.
 function checkAdsAccount(db, slug) {
-  const account = db.prepare('SELECT customer_id, composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
+  const account = db.prepare('SELECT customer_id, composio_googleads_account, login_customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
   const configured = Boolean(account?.customer_id?.trim());
   const storeName = slug.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+  const loginBit = account?.login_customer_id ? ' · manager: ' + account.login_customer_id : '';
   return {
     id: 'ads_account',
     label: `Google Ads account for ${storeName}`,
     state: configured ? 'ok' : 'warn',
     detail: configured
-      ? `Customer ID: ${account.customer_id}${account.composio_googleads_account ? ' · Composio: ' + account.composio_googleads_account : ''}`
+      ? `Customer ID: ${account.customer_id}${account.composio_googleads_account ? ' · Composio: ' + account.composio_googleads_account : ''}${loginBit}`
       : 'Not set — use "Detect accounts" to find your Google Ads customer ID.',
     customer_id: account?.customer_id || '',
     composio_googleads_account: account?.composio_googleads_account || '',
+    login_customer_id: account?.login_customer_id || '',
     configured,
   };
 }
 
 // Map GAQL error codes to plain user-friendly messages.
-function mapGaqlError(msg) {
-  if (/INVALID_ARGUMENT/i.test(msg)) return 'Google Ads query rejected — the conversion action may not exist yet. Run discovery again after creating it.';
-  if (/PERMISSION_DENIED/i.test(msg)) return 'Google Ads permission denied — check the Composio connection.';
-  if (/UNAUTHENTICATED/i.test(msg)) return 'Google Ads authentication failed — reconnect Composio.';
-  return msg.replace(/\{[\s\S]{0,300}\}/g, '(details)').slice(0, 200);
+function mapGaqlError(msg, customerId) {
+  return explainGoogleAdsError(msg, { customerId }).message;
+}
+
+function failCheck(id, label, err, customerId, state = 'fail') {
+  const explained = explainGoogleAdsError(err, { customerId });
+  const row = item(id, label, state, explained.message);
+  if (explained.raw && explained.raw !== explained.message) row.raw_detail = explained.raw;
+  return row;
 }
 
 // Check Google-attributed conversions for the server-side action.
@@ -353,7 +360,7 @@ export async function checkGoogleAttributed(account, conversionActionsResult, fe
       conversions: total,
     };
   } catch (err) {
-    return item('google_attributed', 'Google-attributed conversions (last 7d)', 'warn', mapGaqlError(String(err?.message || err)));
+    return failCheck('google_attributed', 'Google-attributed conversions (last 7d)', err, account?.customer_id, 'warn');
   }
 }
 

@@ -197,7 +197,7 @@ test('Google errors inside the sandbox surface as errors', { skip: !hasPython },
     body.params.arguments.code_to_execute = body.params.arguments.code_to_execute.replace('rows = gaql(P["query"])', 'raise Exception("USER_PERMISSION_DENIED for 5957841942")');
     return fetchImpl(url, { ...init, body: JSON.stringify(body) });
   };
-  await assert.rejects(mcpSearch('SELECT customer.id FROM customer', { customer_id: '5957841942' }, { fetchImpl: broken }), /PERMISSION_DENIED/);
+  await assert.rejects(mcpSearch('SELECT customer.id FROM customer', { customer_id: '5957841942' }, { fetchImpl: broken }), /can't open Ads account/);
 });
 
 test('small generic queries come back whole in one call', { skip: !hasPython }, async () => {

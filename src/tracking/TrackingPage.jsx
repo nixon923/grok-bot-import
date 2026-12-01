@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 
 const STORES = ['adler-house', 'adler-bay'];
+const STORE_LABELS = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
+function storeLabel(slug) {
+  return STORE_LABELS[slug] || slug;
+}
+
 
 function StateTag({ state }) {
   const color = state === 'ok' ? '#3fb950' : state === 'warn' ? '#d29922' : '#f85149';
@@ -86,7 +91,8 @@ export function TrackingPage() {
   const [queueResult, setQueueResult] = useState(null);
   // Account detection state
   const [detectingAccounts, setDetectingAccounts] = useState(false);
-  const [detectedIds, setDetectedIds] = useState(null);
+  const [detectedAccounts, setDetectedAccounts] = useState(null);
+  const [managerId, setManagerId] = useState('');
   // Conversion actions table toggle
   const [showAllActions, setShowAllActions] = useState(false);
 
@@ -100,6 +106,7 @@ export function TrackingPage() {
       .then((body) => {
         setConfig(body.config);
         setAdsAccount(body.ads_account || null);
+        setManagerId(body.ads_account?.login_customer_id || '');
         setConfigEdit({
           ads_customer_id: body.config?.ads_customer_id || body.ads_account?.customer_id || '',
           conversion_action_id: body.config?.conversion_action_id || '',
@@ -129,7 +136,7 @@ export function TrackingPage() {
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
-    setDetectedIds(null); setAdsAccount(null);
+    setDetectedAccounts(null); setAdsAccount(null); setManagerId('');
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -166,10 +173,10 @@ export function TrackingPage() {
     const current = config?.[flag];
     const patch = { [flag]: !current };
     if (flag === 'live' && !current) {
-      if (!confirm(`Enable live uploads for ${store}? Conversions will be sent to Google Ads.`)) return;
+      if (!confirm(`Enable live uploads for ${storeLabel(store)}? Conversions will be sent to Google Ads.`)) return;
     }
     if (flag === 'kill_switch' && !current) {
-      if (!confirm(`Activate kill switch for ${store}? This stops all uploads immediately.`)) return;
+      if (!confirm(`Activate kill switch for ${storeLabel(store)}? This stops all uploads immediately.`)) return;
     }
     try {
       const body = await api(`/api/tracking/config/${store}`, { method: 'PUT', body: patch });
@@ -227,13 +234,18 @@ export function TrackingPage() {
 
   async function detectAccounts() {
     setDetectingAccounts(true);
-    setDetectedIds(null);
+    setDetectedAccounts(null);
     try {
       const body = await api(`/api/ads/detect-accounts/${store}`, {
         method: 'POST',
         body: { composio_googleads_account: adsAccount?.composio_googleads_account || '' },
       });
-      setDetectedIds(body.customer_ids || []);
+      const composio = body.composio_googleads_account || '';
+      const accounts = (Array.isArray(body.accounts) && body.accounts.length
+        ? body.accounts
+        : (body.customer_ids || []).map((id) => ({ customer_id: id, name: '', login_customer_id: '', is_manager: false }))
+      ).map((a) => ({ ...a, composio_googleads_account: a.composio_googleads_account || composio }));
+      setDetectedAccounts(accounts);
     } catch (err) {
       setError(err.message || 'Could not detect accounts.');
     } finally {
@@ -241,15 +253,33 @@ export function TrackingPage() {
     }
   }
 
-  async function selectAccount(id) {
+  async function selectAccount(account) {
+    const id = typeof account === 'string' ? account : account.customer_id;
+    const login = typeof account === 'string' ? '' : (account.login_customer_id || '');
     try {
-      await api(`/api/ads/accounts/${store}`, { method: 'PUT', body: { customer_id: id } });
-      await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { ads_customer_id: id } });
+      const composio = typeof account === 'string' ? '' : (account.composio_googleads_account || '');
+      await api(`/api/ads/accounts/${store}`, { method: 'PUT', body: { customer_id: id, login_customer_id: login, ...(composio ? { composio_googleads_account: composio } : {}) } });
+      await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { ads_customer_id: id, login_customer_id: login } });
       loadConfig();
-      setDetectedIds(null);
+      setDetectedAccounts(null);
       showToast('Account saved.');
     } catch (err) {
       setError(err.message || 'Could not save account.');
+    }
+  }
+
+  async function saveManagerId() {
+    const login = String(managerId || '').replace(/\D/g, '');
+    try {
+      await api(`/api/ads/accounts/${store}`, {
+        method: 'PUT',
+        body: { customer_id: adsAccount?.customer_id || '', login_customer_id: login },
+      });
+      await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { login_customer_id: login } });
+      loadConfig();
+      showToast('Manager ID saved.');
+    } catch (err) {
+      setError(err.message || 'Could not save manager ID.');
     }
   }
 
@@ -290,7 +320,7 @@ export function TrackingPage() {
               className={store === s ? 'btn btn-sm active' : 'btn btn-sm'}
               onClick={() => setStore(s)}
             >
-              {s}
+              {storeLabel(s)}
             </button>
           ))}
         </div>
@@ -312,35 +342,6 @@ export function TrackingPage() {
         </div>
       )}
 
-      {/* Stats cards */}
-      {stats && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10, marginBottom: 24 }}>
-          {[
-            { label: 'Conversions', value: stats.total_conversions },
-            { label: 'With click ID', value: `${stats.with_click_id} (${stats.capture_rate_pct}%)`, hint: 'How many orders matched to an ad click. Higher is better.' },
-            { label: 'Accepted', value: stats.accepted },
-            { label: 'Queued', value: stats.queued },
-            { label: 'Rejected', value: stats.rejected },
-            { label: 'No click ID', value: stats.no_click_id },
-          ].map((card) => (
-            <div key={card.label} style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
-              <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 4 }}>{card.label}</div>
-              <div style={{ fontWeight: 600, fontSize: 15 }}>{card.value}</div>
-              {card.hint && <div style={{ fontSize: 10, color: '#6e7681', marginTop: 3 }}>{card.hint}</div>}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Account banner */}
-      {(adsAccount?.customer_id || adsAccount?.composio_googleads_account) && (
-        <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '8px 14px', marginBottom: 16, fontSize: 12, color: '#8b949e', display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-          <span>Using Google Ads account:</span>
-          {adsAccount.customer_id && <span style={{ color: '#e6edf3' }}>ID: {adsAccount.customer_id}</span>}
-          {adsAccount.composio_googleads_account && <span style={{ color: '#e6edf3' }}>Composio: {adsAccount.composio_googleads_account}</span>}
-        </div>
-      )}
-
       {/* Double-count warning */}
       {otherPrimaryPurchase && (
         <div style={{ background: '#272115', border: '1px solid #9e6a03', borderRadius: 6, padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#e3b341' }}>
@@ -348,29 +349,55 @@ export function TrackingPage() {
         </div>
       )}
 
-      {/* Setup checklist */}
-      <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 8, padding: '16px', marginBottom: 24 }}>
-        <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 14 }}>Setup checklist</div>
+      {/* Setup checklist — always first so it cannot be missed */}
+      <div style={{ background: '#0d1117', border: '2px solid #1f6feb', borderRadius: 8, padding: '16px 18px', marginBottom: 24 }}>
+        <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 4 }}>Start here: set up {storeLabel(store)}</div>
+        <div style={{ fontSize: 12, color: '#8b949e', marginBottom: 14 }}>Follow these steps in order. The tabs below are only for extra detail.</div>
 
         {/* Step 1: Connect Google Ads */}
         <SetupRow
           done={step1Ok}
           label="Connect Google Ads"
-          detail={adsAccount?.customer_id ? `ID ${adsAccount.customer_id}${adsAccount.composio_googleads_account ? ' · ' + adsAccount.composio_googleads_account : ''}` : 'No account set'}
+          detail={
+            adsAccount?.customer_id
+              ? `ID ${adsAccount.customer_id}${adsAccount.login_customer_id ? ' · manager ' + adsAccount.login_customer_id : ''}${adsAccount.composio_googleads_account ? ' · ' + adsAccount.composio_googleads_account : ''}`
+              : 'No account set — click Detect accounts and pick the ID for this store'
+          }
           action={
-            detectedIds !== null ? (
-              <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
-                {detectedIds.length === 0 && <span style={{ fontSize: 12, color: '#8b949e' }}>No accounts found</span>}
-                {detectedIds.map(id => (
-                  <button key={id} className="btn btn-sm" onClick={() => selectAccount(id)} style={{ fontSize: 11 }}>{id} — Save</button>
-                ))}
-                <button className="btn btn-sm" onClick={() => setDetectedIds(null)} style={{ fontSize: 11 }}>Cancel</button>
+            <div>
+              {detectedAccounts !== null ? (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                  {detectedAccounts.length === 0 && <span style={{ fontSize: 12, color: '#8b949e' }}>No accounts found</span>}
+                  {detectedAccounts.map((a) => (
+                    <button
+                      key={a.customer_id + (a.login_customer_id || '')}
+                      className="btn btn-sm"
+                      onClick={() => selectAccount(a)}
+                      style={{ fontSize: 11 }}
+                    >
+                      {a.customer_id}{a.name ? ` — ${a.name}` : ''}{a.login_customer_id ? ` (via manager ${a.login_customer_id})` : ''} — Save
+                    </button>
+                  ))}
+                  <button className="btn btn-sm" onClick={() => setDetectedAccounts(null)} style={{ fontSize: 11 }}>Cancel</button>
+                </div>
+              ) : (
+                <button className="btn btn-sm" onClick={detectAccounts} disabled={detectingAccounts} style={{ fontSize: 11 }}>
+                  {detectingAccounts ? 'Detecting…' : 'Detect accounts'}
+                </button>
+              )}
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+                <label style={{ fontSize: 11, color: '#8b949e' }}>Manager ID (only if Google asks for one)</label>
+                <input
+                  className="input"
+                  value={managerId}
+                  onChange={(e) => setManagerId(e.target.value)}
+                  placeholder="optional"
+                  inputMode="numeric"
+                  style={{ fontSize: 11, padding: '2px 6px', width: 140 }}
+                />
+                <button className="btn btn-sm" onClick={saveManagerId} style={{ fontSize: 11 }}>Save manager ID</button>
               </div>
-            ) : (
-              <button className="btn btn-sm" onClick={detectAccounts} disabled={detectingAccounts} style={{ marginLeft: 8, fontSize: 11 }}>
-                {detectingAccounts ? 'Detecting…' : 'Detect accounts'}
-              </button>
-            )
+            </div>
           }
         />
 
@@ -514,6 +541,36 @@ export function TrackingPage() {
         />
       </div>
 
+      {/* Account banner */}
+      {(adsAccount?.customer_id || adsAccount?.composio_googleads_account) && (
+        <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '8px 14px', marginBottom: 16, fontSize: 12, color: '#8b949e', display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+          <span>Using Google Ads account:</span>
+          {adsAccount.customer_id && <span style={{ color: '#e6edf3' }}>ID: {adsAccount.customer_id}</span>}
+          {adsAccount.login_customer_id && <span style={{ color: '#e6edf3' }}>Manager: {adsAccount.login_customer_id}</span>}
+          {adsAccount.composio_googleads_account && <span style={{ color: '#e6edf3' }}>Composio: {adsAccount.composio_googleads_account}</span>}
+        </div>
+      )}
+
+      {/* Stats cards */}
+      {stats && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10, marginBottom: 24 }}>
+          {[
+            { label: 'Conversions', value: stats.total_conversions },
+            { label: 'With click ID', value: `${stats.with_click_id} (${stats.capture_rate_pct}%)`, hint: 'How many orders matched to an ad click. Higher is better.' },
+            { label: 'Accepted', value: stats.accepted },
+            { label: 'Queued', value: stats.queued },
+            { label: 'Rejected', value: stats.rejected },
+            { label: 'No click ID', value: stats.no_click_id },
+          ].map((card) => (
+            <div key={card.label} style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
+              <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 4 }}>{card.label}</div>
+              <div style={{ fontWeight: 600, fontSize: 15 }}>{card.value}</div>
+              {card.hint && <div style={{ fontSize: 10, color: '#6e7681', marginTop: 3 }}>{card.hint}</div>}
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
         {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log']].map(([id, label]) => (
@@ -566,6 +623,12 @@ export function TrackingPage() {
                       <div style={{ flex: 1 }}>
                         <div style={{ fontWeight: 500, marginBottom: 4 }}>{check.label}</div>
                         <div style={{ fontSize: 12, color: '#8b949e', lineHeight: 1.5 }}>{check.detail}</div>
+                        {check.raw_detail && (
+                          <details style={{ marginTop: 6, fontSize: 11, color: '#6e7681' }}>
+                            <summary style={{ cursor: 'pointer' }}>Technical details</summary>
+                            <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0', fontSize: 11 }}>{check.raw_detail}</pre>
+                          </details>
+                        )}
                         {check.id === 'conversion_actions' && check.actions?.length > 0 && (
                           <div style={{ marginTop: 10 }}>
                             <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 6 }}>

@@ -90,8 +90,23 @@ export function ensureAdsSchema(db) {
   if (!seeded.n) {
     const now = new Date().toISOString();
     db.prepare(
-      `INSERT INTO ads_accounts (store_slug, channel, customer_id, ads_currency, created_at, updated_at)
-       VALUES ('adler-house', 'google', '5957841942', 'CAD', ?, ?)`,
+      `INSERT INTO ads_accounts (store_slug, channel, customer_id, ads_currency, composio_googleads_account, created_at, updated_at)
+       VALUES ('adler-house', 'google', '5957841942', 'CAD', 'googleads_coft-refall', ?, ?)`,
     ).run(now, now);
+  }
+
+  // If a known store already has a row but no Composio login saved, fill the
+  // per-store default. Adler Bay must not fall back to the House login.
+  const defaults = {
+    'adler-house': 'googleads_coft-refall',
+    'adler-bay': 'googleads_chest-damped',
+  };
+  const nowFill = new Date().toISOString();
+  for (const [slug, account] of Object.entries(defaults)) {
+    const row = db.prepare(`SELECT composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`).get(slug);
+    if (row && !String(row.composio_googleads_account || '').trim()) {
+      db.prepare(`UPDATE ads_accounts SET composio_googleads_account = ?, updated_at = ? WHERE store_slug = ? AND channel = 'google'`)
+        .run(account, nowFill, slug);
+    }
   }
 }

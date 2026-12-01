@@ -4,6 +4,7 @@
 
 import { composioTransport } from '../ads/composio.js';
 import { composioGoogleAdsAccount, mcpExecuteTool } from '../ads/composioMcp.js';
+import { adsToolArgs } from '../ads/googleAdsArgs.js';
 
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
@@ -59,6 +60,8 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
   if (slug === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS') {
     guardMutateConversionActions(args);
   }
+
+  args = adsToolArgs(args, config);
 
   // Consumer ck_ keys only work over Composio Connect MCP, which runs app tools
   // through COMPOSIO_MULTI_EXECUTE_TOOL. Guards above always run first.

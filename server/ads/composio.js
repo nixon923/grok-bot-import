@@ -2,6 +2,7 @@
 // Two transports: the Connect MCP (consumer `ck_` key, the default) and the
 // Platform REST API (an `ak_` project key). COMPOSIO_TRANSPORT=mcp|rest overrides.
 import { composioGoogleAdsAccount, mcpSearch } from './composioMcp.js';
+import { adsToolArgs } from './googleAdsArgs.js';
 import { adsMockEnabled } from './mock.js';
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
 
@@ -13,8 +14,8 @@ export function adsError(message, code = '') {
 
 export async function execute(slug, args, account = {}, fetchImpl = fetch) {
   const base = process.env.COMPOSIO_BASE_URL || BASE_DEFAULT;
-  const body = { arguments: args };
-  if (String(slug || '').startsWith('GOOGLEADS_')) body.account = composioGoogleAdsAccount(account.composio_googleads_account || null);
+  const body = { arguments: adsToolArgs(args, account) };
+  if (String(slug || '').startsWith('GOOGLEADS_')) body.account = composioGoogleAdsAccount(account.composio_googleads_account || null, account.store_slug);
   if (account.composio_connected_account_id) body.connected_account_id = account.composio_connected_account_id;
   const userId = account.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;
@@ -57,7 +58,7 @@ export async function searchGaql(query, account, fetchImpl = fetch, { transport 
   if (stats) { stats.rest_calls = (stats.rest_calls || 0) + 1; stats.tool_calls = (stats.tool_calls || 0) + 1; }
   const data = await execute(
     'GOOGLEADS_SEARCH_STREAM_GAQL',
-    { query, customer_id: String(account.customer_id || '') },
+    adsToolArgs({ query, customer_id: String(account.customer_id || '') }, account),
     account,
     fetchImpl,
   );

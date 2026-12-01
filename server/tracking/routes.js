@@ -8,6 +8,7 @@ import { runDiscovery, getCachedDiscovery } from './discovery.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore } from './webhooks.js';
 import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
+import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 
 function asyncRoute(fn) {
   return (req, res, next) => {
@@ -204,12 +205,12 @@ export function mountTracking(api, db) {
     const slug = req.params.slug;
     const cfg = getConfig(db, slug);
     if (!cfg) return res.status(404).json({ error: 'Store not found.' });
-    const adsAccount = db.prepare('SELECT customer_id, composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = ?')
+    const adsAccount = db.prepare('SELECT customer_id, composio_googleads_account, login_customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?')
       .get(slug, 'google') || null;
     res.json({
       config: publicConfig(cfg),
       allow_list: [...ALLOW_LIST],
-      ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '' } : null,
+      ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '', login_customer_id: adsAccount.login_customer_id || '' } : null,
     });
   });
 
@@ -232,7 +233,7 @@ export function mountTracking(api, db) {
         if (exAcc) {
           db.prepare('UPDATE ads_accounts SET customer_id = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(id, now2, slug, 'google');
         } else {
-          db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', \'\', \'\', 1, ?, ?)').run(slug, 'google', id, now2, now2);
+          db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', ?, \'\', 1, ?, ?)').run(slug, 'google', id, defaultComposioGoogleAdsAccount(slug), now2, now2);
         }
       }
     }
@@ -247,9 +248,22 @@ export function mountTracking(api, db) {
     if (body.live != null) patch.live = body.live ? 1 : 0;
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
 
-    if (!Object.keys(patch).length) return res.status(400).json({ error: 'No valid fields to update.' });
+    let loginUpdated = false;
+    if (body.login_customer_id != null) {
+      const login = String(body.login_customer_id).replace(/\D/g, '');
+      const nowLogin = new Date().toISOString();
+      const exAccLogin = db.prepare('SELECT store_slug FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
+      if (exAccLogin) {
+        db.prepare('UPDATE ads_accounts SET login_customer_id = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(login, nowLogin, slug, 'google');
+      } else {
+        db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', \'\', ?, 1, ?, ?)').run(slug, 'google', '', login, nowLogin, nowLogin);
+      }
+      loginUpdated = true;
+    }
 
-    const updated = upsertConfig(db, slug, patch);
+    if (!Object.keys(patch).length && !loginUpdated) return res.status(400).json({ error: 'No valid fields to update.' });
+
+    const updated = Object.keys(patch).length ? upsertConfig(db, slug, patch) : getConfig(db, slug);
     res.json({ config: publicConfig(updated) });
   });
 
@@ -369,8 +383,11 @@ export function mountTracking(api, db) {
     }
 
     const composioConfig = {
+      ads_customer_id: customerId,
       composio_connected_account_id: adsAccount.composio_connected_account_id || '',
       composio_user_id: adsAccount.composio_user_id || '',
+      composio_googleads_account: composioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug),
+      login_customer_id: adsAccount.login_customer_id || '',
     };
 
     let result;

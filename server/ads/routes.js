@@ -1,7 +1,9 @@
 import { setDraft, setExcluded } from './actions.js';
 import { toCsv } from './csv.js';
 import { adsMockEnabled } from './mock.js';
-import { mcpExecuteTool } from './composioMcp.js';
+import { listAccessibleAccounts } from './detectAccounts.js';
+import { defaultComposioGoogleAdsAccount } from './composioMcp.js';
+import { explainGoogleAdsError } from './googleAdsArgs.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
 import { runSetupCheck } from './setup.js';
@@ -88,26 +90,15 @@ export function mountAds(api, db) {
   api.post('/ads/detect-accounts/:store', async (req, res) => {
     const slug = req.params.store;
     const existing = getAccount(db, slug);
-    const composioAccount = String(req.body?.composio_googleads_account || existing?.composio_googleads_account || '').trim();
+    const composioAccount = String(req.body?.composio_googleads_account || existing?.composio_googleads_account || defaultComposioGoogleAdsAccount(slug)).trim();
     const key = (process.env.COMPOSIO_API_KEY || '').trim();
     if (!key) return res.status(400).json({ error: 'COMPOSIO_API_KEY is not set on the server.' });
     try {
-      const result = await mcpExecuteTool(
-        'GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS',
-        {},
-        { googleadsAccount: composioAccount || null, thought: 'MOAR read-only: list accessible Google Ads customers' },
-      );
-      // Composio returns { resource_names: ["customers/1234567890", ...] } or similar.
-      const resourceNames = Array.isArray(result?.resource_names) ? result.resource_names
-        : Array.isArray(result?.resourceNames) ? result.resourceNames
-        : Array.isArray(result) ? result
-        : [];
-      const customerIds = resourceNames
-        .map((name) => String(name).replace(/^customers\//, '').replace(/\D/g, ''))
-        .filter((id) => id.length >= 6);
-      res.json({ customer_ids: customerIds, composio_googleads_account: composioAccount });
+      const listed = await listAccessibleAccounts({ composioAccount });
+      res.json(listed);
     } catch (err) {
-      res.status(502).json({ error: err?.message || 'Could not list accessible accounts.' });
+      const explained = explainGoogleAdsError(err);
+      res.status(502).json({ error: explained.message, raw: explained.raw });
     }
   });
 
