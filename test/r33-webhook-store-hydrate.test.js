@@ -170,6 +170,7 @@ describe('webhook route hydrates the store before processing', () => {
     try {
       const handlers = {};
       const mockApp = {
+        get: (path, ...rest) => { handlers[`GET ${path}`] = rest[rest.length - 1]; },
         post: (path, ...rest) => { handlers[`POST ${path}`] = rest[rest.length - 1]; },
         options: (path, handler) => { handlers[`OPTIONS ${path}`] = handler; },
       };
