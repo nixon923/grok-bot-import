@@ -110,6 +110,7 @@ import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { mountLabelizer } from './labelizer/routes.js';
+import { mountLookup } from './lookup/routes.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -1227,6 +1228,7 @@ export function createApp(db) {
   mountCs(api, db);
   mountTracking(api, db);
   mountLabelizer(api, db);
+  mountLookup(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));

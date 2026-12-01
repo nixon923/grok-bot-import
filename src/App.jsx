@@ -15,8 +15,9 @@ import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 import { OverviewPage } from './OverviewPage.jsx';
+import { LookupPage } from './lookup/LookupPage.jsx';
 
-const SECTIONS = ['overview', 'imports', 'picks', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['overview', 'imports', 'picks', 'mine', 'spy', 'finds', 'ads', 'tracking', 'labels', 'lookup', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -51,6 +52,7 @@ export function App() {
       ads: 'Performance',
       tracking: 'Tracking',
       labels: 'Labels',
+      lookup: 'Lookup',
       support: 'Support',
       'support-settings': 'Support Settings',
       prompts: 'Prompts',
@@ -124,6 +126,7 @@ export function App() {
       {section === 'finds' && <FindsPage />}
       {section === 'ads' && <AdsPage route={route.parts} />}
       {section === 'tracking' && <TrackingPage />}
+      {section === 'lookup' && <LookupPage />}
       {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
       {section === 'support-settings' && <SupportSettings />}

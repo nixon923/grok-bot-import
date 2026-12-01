@@ -10,7 +10,7 @@ const PRODUCTS = [
   ['spy', 'Spy', 'mark'],
 ];
 
-const ADS = [['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag']];
+const ADS = [['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search']];
 
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
@@ -188,7 +188,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={['imports', 'picks', 'spy', 'finds', 'ads', 'tracking', 'labels', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'spy', 'finds', 'ads', 'tracking', 'labels', 'lookup', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
@@ -253,6 +253,7 @@ export function Icon({ name }) {
     pin: 'M8 2a4 4 0 0 1 4 4c0 3-4 8-4 8S4 9 4 6a4 4 0 0 1 4-4zm0 3a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
     gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
     tag: 'M2.5 2.5h5l6 6-5 5-6-6zM5.5 5.5h.01',
+    search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM13.5 13.5l-3-3',
   };
   return (
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
