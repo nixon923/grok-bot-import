@@ -6,6 +6,7 @@ import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
 import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from './capture.js';
+import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
@@ -41,6 +42,7 @@ query OrderDetail($id: ID!) {
     app { name }
     currentSubtotalPriceSet { shopMoney { amount currencyCode } }
     currentTotalTaxSet       { shopMoney { amount } }
+    checkoutToken
     customAttributes { key value }
     customerJourneySummary {
       firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
@@ -135,9 +137,14 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
 
   const capture = captureFromOrder(order);
   const market = getStoreMarket(store);
-  const consent = resolveConsent(order, market);
+  // Merge pixel click (mutates capture if no journey click found).
+  const pixelMerge = mergePixelClick(db, store, order, capture);
+  const pixelConsent = pixelMerge?.pixelConsent || null;
+  const consent = resolveConsent(order, market, pixelConsent);
   const storeCountry = market === 'UK' ? 'GB' : market;
-  const userDataHash = buildUserDataHashes(order, consent, storeCountry);
+  let userDataHash = buildUserDataHashes(order, consent, storeCountry);
+  // Fill in any missing hashes from the pixel row.
+  if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
   const status = capture.click_id ? 'queued' : 'no_click_id';
   const now = new Date().toISOString();

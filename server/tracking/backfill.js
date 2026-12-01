@@ -3,6 +3,7 @@
 import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
 import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, isOnlineStoreOrder, parseClickIds } from './capture.js';
+import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 export const BACKFILL_MAX_DAYS = 90;
 export const BACKFILL_DEFAULT_DAYS = 7;
@@ -26,6 +27,7 @@ query TrackingBackfill($cursor: String, $filter: String!) {
       app { name }
       currentSubtotalPriceSet { shopMoney { amount currencyCode } }
       currentTotalTaxSet       { shopMoney { amount } }
+      checkoutToken
       customAttributes { key value }
       customerJourneySummary {
         firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
@@ -122,10 +124,15 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
   const capture = captureFromOrder(order);
   if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
 
+  // Merge pixel click (mutates capture if no journey click found).
+  const pixelMerge = mergePixelClick(db, store, order, capture);
+  const pixelConsent = pixelMerge?.pixelConsent || null;
+
   const market = String(store?.market || '').toUpperCase();
-  const consent = resolveConsent(order, market);
+  const consent = resolveConsent(order, market, pixelConsent);
   const storeCountry = market === 'UK' ? 'GB' : market;
-  const userDataHash = buildUserDataHashes(order, consent, storeCountry);
+  let userDataHash = buildUserDataHashes(order, consent, storeCountry);
+  if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
   const status = capture.click_id ? 'queued' : 'no_click_id';
   const iso = new Date(now).toISOString();
