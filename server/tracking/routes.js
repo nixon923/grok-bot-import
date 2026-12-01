@@ -10,6 +10,7 @@ import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.
 import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
+import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 
 function asyncRoute(fn) {
   return (req, res, next) => {
@@ -137,65 +138,38 @@ export function mountTrackingWebhooks(app, db) {
   app.post('/webhooks/tracking/refunds_create', makeWebhookHandler(db, 'refunds/create'));
   app.post('/webhooks/tracking/orders_cancelled', makeWebhookHandler(db, 'orders/cancelled'));
 
-  // Pixel CORS preflight is answered by the global cors() in app.js, which allows X-Pixel-Token.
+  // Serve the browser-side pixel JS (shop-specific, baked store_slug).
+  // GET /pixel/moar-pixel.js?shop=<myshopifyDomain>
+  app.get('/pixel/moar-pixel.js', (req, res) => {
+    const shopParam = String(req.query.shop || '').trim().toLowerCase().replace(/^https?:\/\//, '');
+    const store = shopParam ? getStoreByShopifyDomain(db, shopParam) : null;
+    if (!store) return res.status(404).type('application/javascript').send('// Unknown shop');
+    const js = buildPixelJs(store.slug);
+    res.set('Content-Type', 'application/javascript');
+    res.set('Cache-Control', 'public, max-age=300'); // 5-min cache — shop-specific
+    res.send(js);
+  });
 
-  // Pixel event intake (Phase 2).
-  // Requires X-Pixel-Token header matching the per-store pixel_key.
-  // CORS locked to store's Shopify domain + checkout.shopify.com.
-  // Rate limited: 20 req / 60s per (store_slug, ip).
-  app.post('/tracking/pixel', express.json({ limit: '64kb' }), asyncRoute(async (req, res) => {
-    const body = req.body || {};
-    const slug = body.store_slug;
-    const orderId = String(body.order_id || '').replace(/\D/g, '');
-    if (!slug || !orderId) return res.status(400).json({ error: 'store_slug and order_id are required.' });
+  // Pixel event intake — no X-Pixel-Token required (Customer Events cannot set custom headers).
+  // Store is mapped via body.shop (myshopifyDomain). Rate limited 20/60s.
+  // Also reachable as POST /api/tracking/pixel/:slug (registered below on the same raw app).
+  const pixelMiddleware = express.json({ limit: '64kb' });
+  const pixelHandler = (req, res) => handlePixelPost(db, req, res, {
+    pixelRateLimit,
+    getStoreByDomain: getStoreByShopifyDomain,
+  });
 
-    // Rate limit
-    const clientIp = req.ip || req.socket?.remoteAddress || '';
-    if (!pixelRateLimit(`${slug}:${clientIp}`)) {
-      return res.status(429).json({ error: 'Rate limit exceeded. Max 20 requests per 60 seconds.' });
+  app.post('/tracking/pixel', pixelMiddleware, pixelHandler);
+
+  // Secondary URL with slug for internal tests (registered on raw app, before admin middleware).
+  app.post('/api/tracking/pixel/:slug', pixelMiddleware, (req, res) => {
+    // Inject a synthetic shop field when missing, using the slug.
+    if (!req.body?.shop && req.params.slug) {
+      const storeRow = db.prepare('SELECT shopify_domain FROM stores WHERE slug = ?').get(req.params.slug);
+      if (storeRow?.shopify_domain && req.body) req.body.shop = storeRow.shopify_domain;
     }
-
-    // Per-store pixel key from tracking_config; shopify_domain from stores table.
-    const cfg = db.prepare('SELECT pixel_key FROM tracking_config WHERE store_slug = ?').get(slug);
-    const storeRow = db.prepare('SELECT shopify_domain FROM stores WHERE slug = ?').get(slug);
-    const pixelToken = req.headers['x-pixel-token'] || '';
-    const storedKey = cfg?.pixel_key || '';
-
-    if (!pixelToken || !storedKey || pixelToken !== storedKey) {
-      return res.status(401).json({ error: 'Missing or invalid X-Pixel-Token.' });
-    }
-
-    // CORS check: allow only https://<shopify_domain> and https://checkout.shopify.com
-    const origin = req.headers.origin || '';
-    const storeDomain = storeRow?.shopify_domain || '';
-    const allowedOrigins = new Set([
-      storeDomain ? `https://${storeDomain}` : null,
-      'https://checkout.shopify.com',
-    ].filter(Boolean));
-    if (origin && !allowedOrigins.has(origin)) {
-      res.set('Access-Control-Allow-Origin', [...allowedOrigins][0] || '');
-      return res.status(403).json({ error: 'CORS: origin not allowed.' });
-    }
-    if (origin) res.set('Access-Control-Allow-Origin', origin);
-
-    const now = new Date().toISOString();
-    try {
-      db.prepare(
-        `INSERT OR REPLACE INTO tracking_pixel_events
-           (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, joined_at)
-         VALUES (?, ?, ?, ?, ?, ?, '')`,
-      ).run(
-        slug, orderId,
-        JSON.stringify(body.click_ids || {}),
-        body.hashed_email || '',
-        body.hashed_phone || '',
-        now,
-      );
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: String(err?.message || err) });
-    }
-  }));
+    return pixelHandler(req, res);
+  });
 }
 
 // ── mountTracking: admin routes (under /api) ──────────────────────────────────
@@ -209,9 +183,14 @@ export function mountTracking(api, db) {
     if (!cfg) return res.status(404).json({ error: 'Store not found.' });
     const adsAccount = db.prepare('SELECT customer_id, composio_googleads_account, login_customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?')
       .get(slug, 'google') || null;
+    // pixel_last_event_at: max received_at for this store (never return pixel_key).
+    const pixelEvt = db.prepare(
+      `SELECT MAX(received_at) AS last_at FROM tracking_pixel_events WHERE store_slug = ?`,
+    ).get(slug);
     res.json({
-      config: publicConfig(cfg),
+      config: { ...publicConfig(cfg), pixel_last_event_at: pixelEvt?.last_at || null },
       allow_list: [...ALLOW_LIST],
+      pixel_loader: PIXEL_LOADER_ONELINER,
       ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '', login_customer_id: adsAccount.login_customer_id || '' } : null,
     });
   });
