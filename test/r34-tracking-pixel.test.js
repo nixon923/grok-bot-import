@@ -6,6 +6,7 @@ import { hashEmail, hashPhone, captureFromOrder, resolveConsent } from '../serve
 import { buildPixelJs, handlePixelPost, mergePixelClick, mergePixelHashes, PIXEL_LOADER_ONELINER } from '../server/tracking/pixel.js';
 import { buildConversionPayload } from '../server/tracking/composio.js';
 import { ingestBackfillOrder } from '../server/tracking/backfill.js';
+import { listTrackingWebhooks } from '../server/tracking/webhooks.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -136,6 +137,18 @@ describe('POST /tracking/pixel — missing identifiers', () => {
     assert.equal(res._status, 400);
     assert.match(res._body?.error, /checkout_token or order_id/);
   });
+
+  it('accepts page_viewed without a checkout token so Pixel seen can update', () => {
+    const db = makeDb();
+    const req = makeFakeReq({ shop: 'adlerbay.myshopify.com', event: 'page_viewed', click_id: 'CLICK1', click_id_type: 'gclid' });
+    const res = makeFakeRes();
+    handlePixelPost(db, req, res, pixelOpts(db));
+    assert.equal(res._status, 200);
+    assert.equal(res._body?.ok, true);
+    const row = db.prepare(`SELECT checkout_token, click_id FROM tracking_pixel_events WHERE store_slug = 'adler-bay'`).get();
+    assert.equal(row.checkout_token, '__page_viewed__');
+    assert.equal(row.click_id, 'CLICK1');
+  });
 });
 
 // ── 3. Endpoint: raw email/phone rejected ─────────────────────────────────────
@@ -253,6 +266,18 @@ describe('POST /tracking/pixel — CORS', () => {
     const res = makeFakeRes();
     handlePixelPost(db, req, res, pixelOpts(db));
     assert.equal(res._status, 403);
+  });
+
+  it('allows the literal Origin null from a sandboxed iframe', () => {
+    const db = makeDb();
+    const req = makeFakeReq(
+      { shop: 'adlerbay.myshopify.com', checkout_token: 'cors_null' },
+      { headers: { origin: 'null' }, ip: '10.0.0.5', socket: { remoteAddress: '10.0.0.5' } },
+    );
+    const res = makeFakeRes();
+    handlePixelPost(db, req, res, pixelOpts(db));
+    assert.equal(res._status, 200);
+    assert.equal(res._headers['Access-Control-Allow-Origin'], 'null');
   });
 });
 
@@ -550,24 +575,29 @@ describe('buildPixelJs — served JS content', () => {
     assert.ok(js.includes('hashed_phone'), 'must include hashed_phone');
   });
 
-  it('uses browser.localStorage and browser.cookie, not window.localStorage', () => {
+  it('uses async browser.localStorage, not window.localStorage or document.cookie', () => {
     const js = buildPixelJs('adler-bay');
     assert.ok(js.includes('browser.localStorage'), 'must use browser.localStorage');
-    assert.ok(js.includes('browser.cookie'), 'must use browser.cookie');
     assert.ok(!js.includes('window.localStorage'), 'must not use window.localStorage');
     assert.ok(!js.includes('document.cookie'), 'must not use document.cookie');
   });
 
-  it('bakes the store_slug in', () => {
+  it('reads the shop from init.data.shop.myshopifyDomain (no baked slug, no loader)', () => {
     const js = buildPixelJs('adler-bay');
-    assert.ok(js.includes("'adler-bay'"), 'store slug must be baked in');
-    assert.ok(!js.includes('STORE_SLUG_PLACEHOLDER'), 'placeholder must be replaced');
+    assert.ok(js.includes('init.data.shop.myshopifyDomain'));
+    assert.ok(!js.includes('STORE_SLUG_PLACEHOLDER'));
+    assert.ok(!js.includes('document.createElement'), 'must be self-contained, no script loader');
+    assert.ok(!js.includes('moar-pixel.js?shop='));
   });
 
-  it('PIXEL_LOADER_ONELINER contains the subscribe shape', () => {
-    assert.ok(PIXEL_LOADER_ONELINER.includes('moar-pixel.js'));
+  it('PIXEL_LOADER_ONELINER is the pasted script and includes analytics.subscribe in-source', () => {
+    assert.equal(PIXEL_LOADER_ONELINER, buildPixelJs('adler-bay'));
+    assert.ok(PIXEL_LOADER_ONELINER.includes("analytics.subscribe('page_viewed'"));
+    assert.ok(PIXEL_LOADER_ONELINER.includes("analytics.subscribe('checkout_started'"));
+    assert.ok(PIXEL_LOADER_ONELINER.includes("analytics.subscribe('checkout_completed'"));
     assert.ok(PIXEL_LOADER_ONELINER.includes('myshopifyDomain'));
-    assert.ok(PIXEL_LOADER_ONELINER.includes('i.ctx=t'));
+    assert.ok(!PIXEL_LOADER_ONELINER.includes('i.ctx=t'));
+    assert.ok(!PIXEL_LOADER_ONELINER.includes('createElement("script")'));
   });
 });
 
@@ -612,5 +642,47 @@ describe('resolveConsent — pixel consent', () => {
     const order = {};
     const consent = resolveConsent(order, 'US', null);
     assert.equal(consent.ad_user_data, 'UNSPECIFIED');
+  });
+});
+
+// ── listTrackingWebhooks is read-only ─────────────────────────────────────────
+
+
+describe('listTrackingWebhooks', () => {
+  it('lists matching webhooks with GET only and never POSTs', async () => {
+    const methods = [];
+    const fetchImpl = async (url, opts = {}) => {
+      methods.push(opts.method || 'GET');
+      assert.ok(String(url).includes('/admin/api/'));
+      assert.ok(!String(url).includes('no-such'));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          webhooks: [
+            { id: 1, topic: 'orders/paid', address: 'https://moarbrands.com/webhooks/tracking/orders_paid' },
+            { id: 2, topic: 'refunds/create', address: 'https://moarbrands.com/webhooks/tracking/refunds_create' },
+            { id: 3, topic: 'orders/cancelled', address: 'https://moarbrands.com/webhooks/tracking/orders_cancelled' },
+          ],
+        }),
+      };
+    };
+    const store = { slug: 'adler-bay', name: 'Adler Bay', shopify_domain: 'dbsn1p-tm.myshopify.com', access_token: 'shpua_test' };
+    const result = await listTrackingWebhooks(null, store, 'https://moarbrands.com', { fetchImpl });
+    assert.deepEqual(methods, ['GET']);
+    assert.equal(result.ok, true);
+    assert.equal(result.webhooks.length, 3);
+    assert.equal(result.missing.length, 0);
+  });
+
+  it('reports missing topics without creating them', async () => {
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ webhooks: [] }),
+    });
+    const result = await listTrackingWebhooks(null, { slug: 'adler-bay', name: 'Adler Bay', shopify_domain: 'dbsn1p-tm.myshopify.com', access_token: 'shpua_test' }, 'https://moarbrands.com', { fetchImpl });
+    assert.equal(result.ok, false);
+    assert.equal(result.missing.length, 3);
   });
 });

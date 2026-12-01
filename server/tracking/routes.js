@@ -5,7 +5,7 @@ import express from 'express';
 import { createHash } from 'node:crypto';
 import { getStore, getStoreByShopifyDomain } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
-import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore } from './webhooks.js';
+import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore, listTrackingWebhooks } from './webhooks.js';
 import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
 import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
@@ -336,7 +336,20 @@ export function mountTracking(api, db) {
     }
   }));
 
-  // ── Webhook registration ───────────────────────────────────────────────────
+  // ── Webhook status (read-only) + registration ─────────────────────────────
+
+  api.get('/tracking/webhooks/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const baseUrl = String(req.query.base_url || process.env.TRACKING_BASE_URL || 'https://moarbrands.com').replace(/\/$/, '');
+    try {
+      const result = await listTrackingWebhooks(db, store, baseUrl);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err), ok: false, webhooks: [], missing: [] });
+    }
+  }));
 
   api.post('/tracking/webhooks/register/:slug', asyncRoute(async (req, res) => {
     const slug = req.params.slug;

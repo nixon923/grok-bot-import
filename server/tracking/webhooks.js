@@ -388,3 +388,31 @@ export async function registerWebhooksForStore(db, store, callbackBaseUrl, { fet
 
   return { registered, existing: alreadyExisting, errors };
 }
+
+// Read-only: list tracking webhooks already registered for this store. Never creates.
+export async function listTrackingWebhooks(db, store, callbackBaseUrl, { fetchImpl = fetch } = {}) {
+  const domain = String(store?.shopify_domain || '').trim();
+  if (!domain) throw new Error('Store Shopify domain is not configured.');
+  const base = String(callbackBaseUrl || '').replace(/\/$/, '');
+  if (!base) throw new Error('TRACKING_BASE_URL is required to check webhook registration.');
+
+  const listUrl = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/webhooks.json?limit=250`;
+  const listRes = await shopifyAdminFetch(db, store, listUrl, { method: 'GET' }, { fetchImpl });
+  const listJson = await listRes.json().catch(() => ({}));
+  if (!listRes.ok) {
+    const err = new Error(listJson?.errors?.join?.(', ') || `HTTP ${listRes.status}`);
+    err.code = 'SHOPIFY_LIST_FAILED';
+    throw err;
+  }
+  const existing = (listJson.webhooks || []).map((wh) => ({ topic: wh.topic, address: wh.address, id: wh.id }));
+  const webhooks = [];
+  const missing = [];
+  for (const topic of WEBHOOK_TOPICS) {
+    const topicSlug = topic.replace('/', '_');
+    const address = `${base}/webhooks/tracking/${topicSlug}`;
+    const found = existing.find((wh) => wh.topic === topic && wh.address === address);
+    if (found) webhooks.push({ topic, address, id: found.id });
+    else missing.push({ topic, address });
+  }
+  return { webhooks, missing, ok: missing.length === 0, expected: [...WEBHOOK_TOPICS] };
+}

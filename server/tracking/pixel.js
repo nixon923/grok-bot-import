@@ -12,197 +12,149 @@ const NINETY_DAYS_MS = 90 * 86_400_000;
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
-(function () {
-  var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
-  var STORAGE_KEY = 'moar_click';
-  var COOKIE_KEY = 'moar_click';
-  var TTL = 90 * 86400 * 1000;
-  var STORE_SLUG = 'STORE_SLUG_PLACEHOLDER';
-  var POST_URL = 'https://moarbrands.com/tracking/pixel';
+// MOAR Tracking — paste this entire script into a Shopify Customer events custom pixel.
+// Shopify only detects subscriptions that appear in the pasted code (no external loader).
+const POST_URL = 'https://moarbrands.com/tracking/pixel';
+const STORAGE_KEY = 'moar_click';
+const TTL = 90 * 86400 * 1000;
+const CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
 
-  var ctx = window.ctx;
-  if (!ctx || !ctx.analytics) return;
-
-  var analytics = ctx.analytics;
-  var browser = ctx.browser;
-
-  function parseParams(url) {
-    if (!url) return {};
-    var qs = (url.split('?').slice(1)).join('?');
-    var result = {};
-    try {
-      new URLSearchParams(qs).forEach(function(v, k) { result[k] = v; });
-    } catch (e) {}
-    return result;
-  }
-
-  function readClick() {
-    try {
-      var raw = browser.localStorage.getItem(STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch (e) {}
-    try {
-      var val = browser.cookie.get(COOKIE_KEY);
-      if (val) return JSON.parse(decodeURIComponent(val));
-    } catch (e) {}
-    return null;
-  }
-
-  function writeClick(data) {
-    var str = JSON.stringify(data);
-    try { browser.localStorage.setItem(STORAGE_KEY, str); } catch (e) {}
-    try {
-      var exp = new Date(Date.now() + TTL).toUTCString();
-      browser.cookie.set({ name: COOKIE_KEY, value: encodeURIComponent(str), expires: exp, path: '/' });
-    } catch (e) {}
-  }
-
-  function sha256hex(str) {
-    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(str))
-      .then(function (buf) {
-        return Array.from(new Uint8Array(buf))
-          .map(function (b) { return b.toString(16).padStart(2, '0'); })
-          .join('');
-      });
-  }
-
-  function normalizePhone(phone) {
-    if (!phone) return '';
-    var n = phone.replace(/[\\s\\-().]/g, '');
-    if (!n.startsWith('+')) {
-      if (n.startsWith('07') || n.startsWith('01') || n.startsWith('02') || n.startsWith('03')) {
-        n = '+44' + n.slice(1);
-      } else if (n.startsWith('00')) {
-        n = '+' + n.slice(2);
-      } else {
-        n = '+' + n;
-      }
-    }
-    return n;
-  }
-
-  analytics.subscribe('page_viewed', function (event) {
-    var url = event && event.context && event.context.document
-      && event.context.document.location && event.context.document.location.href;
-    if (!url) return;
-    var params = parseParams(url);
-    var clickType = '', clickId = '';
-    for (var i = 0; i < CLICK_PARAMS.length; i++) {
-      if (params[CLICK_PARAMS[i]]) {
-        clickType = CLICK_PARAMS[i];
-        clickId = params[CLICK_PARAMS[i]];
-        break;
-      }
-    }
-    if (!clickId) return;
-    var now = Date.now();
-    var existing = readClick();
-    // Don't overwrite a valid, non-expired click with another click
-    if (existing && existing.ts && (now - existing.ts) < TTL && existing.click_id) return;
-    writeClick({
-      click_type: clickType,
-      click_id: clickId,
-      utm_source: params.utm_source || '',
-      utm_medium: params.utm_medium || '',
-      utm_campaign: params.utm_campaign || '',
-      utm_content: params.utm_content || '',
-      utm_term: params.utm_term || '',
-      ts: now,
-    });
-  });
-
-  function postPixelEvent(eventName, event) {
-    var stored = readClick();
-    var data = event && event.data;
-    var checkout = data && data.checkout;
-    var order = data && data.order;
-
-    var checkoutToken = (checkout && checkout.token) || (order && order.token) || '';
-    var orderId = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
-    if (!checkoutToken && !orderId) return;
-
-    var email = (checkout && checkout.email) || (order && order.email) || '';
-    var phone = (checkout && checkout.phone)
-      || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
-      || (order && order.shippingAddress && order.shippingAddress.phone)
-      || '';
-
-    var ua = '';
-    try { ua = navigator.userAgent || ''; } catch (e) {}
-
-    var consentAdUserData = 'UNSPECIFIED';
-    var consentAdPersonalization = 'UNSPECIFIED';
-    try {
-      var cp = ctx.customerPrivacy;
-      if (cp && typeof cp.getTrackingConsent === 'function') {
-        var granted = cp.getTrackingConsent() === true;
-        consentAdUserData = granted ? 'GRANTED' : 'DENIED';
-        consentAdPersonalization = consentAdUserData;
-      } else if (cp && cp.marketingAllowed !== undefined) {
-        var ok = Boolean(cp.marketingAllowed);
-        consentAdUserData = ok ? 'GRANTED' : 'DENIED';
-        consentAdPersonalization = consentAdUserData;
-      }
-    } catch (e) {}
-
-    var utms = stored ? {
-      source: stored.utm_source || '',
-      medium: stored.utm_medium || '',
-      campaign: stored.utm_campaign || '',
-      content: stored.utm_content || '',
-      term: stored.utm_term || '',
-    } : {};
-
-    var shopDomain = '';
-    try { shopDomain = ctx.init.data.shop.myshopifyDomain; } catch (e) {}
-
-    Promise.all([
-      email ? sha256hex(email.toLowerCase().trim()) : Promise.resolve(''),
-      phone ? sha256hex(normalizePhone(phone)) : Promise.resolve(''),
-    ]).then(function (hashes) {
-      var body = {
-        shop: shopDomain,
-        store_slug: STORE_SLUG,
-        event: eventName,
-        checkout_token: checkoutToken,
-        order_id: orderId,
-        click_id_type: stored ? (stored.click_type || '') : '',
-        click_id: stored ? (stored.click_id || '') : '',
-        utm_json: JSON.stringify(utms),
-        user_agent: ua,
-        hashed_email: hashes[0],
-        hashed_phone: hashes[1],
-        consent_ad_user_data: consentAdUserData,
-        consent_ad_personalization: consentAdPersonalization,
-      };
-      fetch(POST_URL, {
-        method: 'POST',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }).catch(function () {});
-    }).catch(function () {});
-  }
-
-  analytics.subscribe('checkout_completed', function (event) {
-    postPixelEvent('checkout_completed', event);
-  });
-
-  analytics.subscribe('checkout_started', function (event) {
-    postPixelEvent('checkout_started', event);
-  });
-})();
-`.trim();
-
-// Build the JS body for a specific store, with store_slug baked in.
-export function buildPixelJs(storeSlug) {
-  return PIXEL_JS_TEMPLATE
-    .replace('STORE_SLUG_PLACEHOLDER', String(storeSlug || '').replace(/'/g, ''));
+function hrefOf(event) {
+  try { return event.context.document.location.href || ''; } catch (e) { return ''; }
 }
 
-// ── Loader one-liner (paste this into Shopify Customer Events) ───────────────
-export const PIXEL_LOADER_ONELINER =
-  '!function(t,i,p){var o=p.createElement("script");o.async=!0;o.src="https://moarbrands.com/pixel/moar-pixel.js?shop="+t.init.data.shop.myshopifyDomain;p.head.append(o);i.ctx=t}(this,window,document);';
+function parseParams(url) {
+  var qs = String(url || '').split('?').slice(1).join('?');
+  var out = {};
+  try { new URLSearchParams(qs).forEach(function (v, k) { out[k] = v; }); } catch (e) {}
+  return out;
+}
+
+async function readClick() {
+  try {
+    var raw = await browser.localStorage.getItem(STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {}
+  return null;
+}
+
+async function writeClick(data) {
+  try { await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+}
+
+async function sha256hex(str) {
+  var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+}
+
+function normalizePhone(phone) {
+  if (!phone) return '';
+  var n = String(phone).replace(/[\\s\\-().]/g, '');
+  if (!n.startsWith('+')) {
+    if (n.startsWith('07') || n.startsWith('01') || n.startsWith('02') || n.startsWith('03')) n = '+44' + n.slice(1);
+    else if (n.startsWith('00')) n = '+' + n.slice(2);
+    else n = '+' + n;
+  }
+  return n;
+}
+
+async function captureFromPage(event) {
+  var params = parseParams(hrefOf(event));
+  var click_type = '', click_id = '';
+  for (var i = 0; i < CLICK_PARAMS.length; i++) {
+    if (params[CLICK_PARAMS[i]]) { click_type = CLICK_PARAMS[i]; click_id = params[CLICK_PARAMS[i]]; break; }
+  }
+  var now = Date.now();
+  var existing = await readClick();
+  if (existing && existing.ts && (now - existing.ts) < TTL && existing.click_id && !click_id) return existing;
+  if (!click_id) return existing;
+  var data = {
+    click_type: click_type,
+    click_id: click_id,
+    utm_source: params.utm_source || '',
+    utm_medium: params.utm_medium || '',
+    utm_campaign: params.utm_campaign || '',
+    utm_content: params.utm_content || '',
+    utm_term: params.utm_term || '',
+    ts: now,
+  };
+  await writeClick(data);
+  return data;
+}
+
+async function postEvent(eventName, event, stored) {
+  var shop = '';
+  try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
+  var data = event && event.data;
+  var checkout = data && data.checkout;
+  var order = data && data.order;
+  var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
+  var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
+  var email = (checkout && checkout.email) || (order && order.email) || '';
+  var phone = (checkout && checkout.phone)
+    || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
+    || (order && order.shippingAddress && order.shippingAddress.phone)
+    || '';
+  var consent_ad_user_data = 'UNSPECIFIED';
+  var consent_ad_personalization = 'UNSPECIFIED';
+  try {
+    if (typeof customerPrivacy !== 'undefined' && customerPrivacy && typeof customerPrivacy.getTrackingConsent === 'function') {
+      var granted = customerPrivacy.getTrackingConsent() === true;
+      consent_ad_user_data = granted ? 'GRANTED' : 'DENIED';
+      consent_ad_personalization = consent_ad_user_data;
+    }
+  } catch (e) {}
+  var hashed_email = email ? await sha256hex(email.toLowerCase().trim()) : '';
+  var hashed_phone = phone ? await sha256hex(normalizePhone(phone)) : '';
+  fetch(POST_URL, {
+    method: 'POST',
+    keepalive: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      shop: shop,
+      event: eventName,
+      checkout_token: checkout_token,
+      order_id: order_id,
+      click_id_type: stored ? (stored.click_type || '') : '',
+      click_id: stored ? (stored.click_id || '') : '',
+      utm_json: JSON.stringify(stored ? {
+        source: stored.utm_source || '',
+        medium: stored.utm_medium || '',
+        campaign: stored.utm_campaign || '',
+        content: stored.utm_content || '',
+        term: stored.utm_term || '',
+      } : {}),
+      hashed_email: hashed_email,
+      hashed_phone: hashed_phone,
+      consent_ad_user_data: consent_ad_user_data,
+      consent_ad_personalization: consent_ad_personalization,
+    }),
+  }).catch(function () {});
+}
+
+analytics.subscribe('page_viewed', async function (event) {
+  var stored = await captureFromPage(event);
+  await postEvent('page_viewed', event, stored);
+});
+
+analytics.subscribe('checkout_started', async function (event) {
+  var stored = await captureFromPage(event);
+  await postEvent('checkout_started', event, stored);
+});
+
+analytics.subscribe('checkout_completed', async function (event) {
+  var stored = await captureFromPage(event);
+  await postEvent('checkout_completed', event, stored);
+});
+`.trim();
+
+// The paste script is the pixel itself — no external loader.
+// Shopify statically requires analytics.subscribe(...) in the pasted source.
+export function buildPixelJs(_storeSlug) {
+  return PIXEL_JS_TEMPLATE;
+}
+
+export const PIXEL_LOADER_ONELINER = PIXEL_JS_TEMPLATE;
 
 // ── CORS helpers ─────────────────────────────────────────────────────────────
 
@@ -219,7 +171,8 @@ function pixelAllowedOrigins(store) {
 export function pixelCorsHeaders(store, requestOrigin) {
   const allowed = pixelAllowedOrigins(store);
   const origin = requestOrigin || '';
-  if (!origin || allowed.has(origin)) {
+  // Sandboxed iframes often send the literal Origin "null".
+  if (!origin || origin === 'null' || allowed.has(origin)) {
     return { 'Access-Control-Allow-Origin': origin || '*' };
   }
   return null; // not allowed
@@ -241,8 +194,13 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const store = shopDomain ? getStoreByDomain(db, shopDomain) : null;
   if (!store) return res.status(404).json({ error: 'Unknown shop.' });
 
-  const checkoutToken = String(body.checkout_token || '').trim();
+  const eventName = String(body.event || '').trim();
+  let checkoutToken = String(body.checkout_token || '').trim();
   const orderId = String(body.order_id || '').replace(/\D/g, '');
+  // page_viewed is a heartbeat so "Pixel seen" updates after a storefront visit.
+  if (!checkoutToken && !orderId && eventName === 'page_viewed') {
+    checkoutToken = '__page_viewed__';
+  }
   if (!checkoutToken && !orderId) {
     return res.status(400).json({ error: 'checkout_token or order_id is required.' });
   }

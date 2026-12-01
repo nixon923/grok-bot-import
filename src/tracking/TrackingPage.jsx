@@ -81,6 +81,7 @@ export function TrackingPage() {
     try { return window.location.origin; } catch { return ''; }
   });
   const [registerResult, setRegisterResult] = useState(null);
+  const [webhookStatus, setWebhookStatus] = useState(null);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   // Create conversion action state
@@ -132,6 +133,13 @@ export function TrackingPage() {
       .catch(() => {});
   }, [store]);
 
+  const loadWebhooks = useCallback(() => {
+    const base = encodeURIComponent(registerUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://moarbrands.com'));
+    api(`/api/tracking/webhooks/${store}?base_url=${base}`)
+      .then((body) => setWebhookStatus(body))
+      .catch(() => setWebhookStatus(null));
+  }, [store, registerUrl]);
+
   const loadDiscovery = useCallback(() => {
     api(`/api/tracking/discovery/${store}`)
       .then((body) => setDiscovery(body))
@@ -142,8 +150,9 @@ export function TrackingPage() {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
     setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7); setPixelLoader('');
-    loadConfig(); loadDiscovery(); loadStats(); loadLog();
-  }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
+    setRegisterResult(null); setWebhookStatus(null);
+    loadConfig(); loadDiscovery(); loadStats(); loadLog(); loadWebhooks();
+  }, [store, loadConfig, loadDiscovery, loadStats, loadLog, loadWebhooks]);
 
   async function runDiscovery() {
     setRunning(true);
@@ -199,6 +208,7 @@ export function TrackingPage() {
         method: 'POST', body: { base_url: registerUrl.trim() },
       });
       setRegisterResult(body);
+      loadWebhooks();
     } catch (err) {
       setError(err.message || 'Webhook registration failed.');
     }
@@ -322,7 +332,7 @@ export function TrackingPage() {
   const step2Ok = Boolean(connectionOk);
   const step3Ok = hasProtectedData;
   const step4Ok = Boolean(serverAction || config?.conversion_action_id || config?.conversion_action_created_at);
-  const step5Ok = Boolean(registerResult?.registered?.length > 0 || registerResult?.existing?.length > 0);
+  const step5Ok = Boolean(webhookStatus?.ok || registerResult?.registered?.length > 0 || registerResult?.existing?.length > 0);
   // Step 6: Install pixel — ticks when pixel_last_event_at is set. NOT part of allStepsOk.
   const step6Ok = Boolean(config?.pixel_last_event_at);
   // Step 7: Test mode (was 6)
@@ -487,7 +497,8 @@ export function TrackingPage() {
           label="Order webhooks"
           detail={
             step5Ok
-              ? `Registered: ${(registerResult?.registered?.map(w => w.topic) || []).concat(registerResult?.existing?.map(w => w.topic) || []).join(', ')}`
+              ? `Registered: ${(webhookStatus?.webhooks || []).map((w) => w.topic).join(', ')
+                || (registerResult?.registered?.map((w) => w.topic) || []).concat(registerResult?.existing?.map((w) => w.topic) || []).join(', ')}`
               : 'Not registered'
           }
           action={
@@ -517,18 +528,18 @@ export function TrackingPage() {
           action={
             <div style={{ marginTop: 6 }}>
               <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 6 }}>
-                Shopify Admin → Settings → Customer events → Add custom pixel → name it <b>MOAR Tracking</b> → paste this script → Save → Connect.
-                Leave the WeTracked pixel in place.
+                Shopify Admin → Settings → Customer events → open <b>MOAR Tracking</b> (or Add custom pixel and name it that) → delete any old script → paste this whole script → Save → Connect.
+                Leave the WeTracked pixel in place. Then open the storefront once and refresh this page.
               </div>
               <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start' }}>
                 <textarea
                   readOnly
                   value={pixelLoader}
-                  rows={2}
+                  rows={14}
                   style={{
                     flex: 1, fontSize: 10, fontFamily: 'monospace', background: '#161b22',
                     border: '1px solid #30363d', borderRadius: 4, color: '#e6edf3',
-                    padding: '6px 8px', resize: 'none', wordBreak: 'break-all',
+                    padding: '6px 8px', resize: 'vertical', wordBreak: 'break-word', whiteSpace: 'pre',
                   }}
                   onClick={(e) => e.target.select()}
                 />
