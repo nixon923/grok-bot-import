@@ -7,6 +7,7 @@ import { getStore } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore } from './webhooks.js';
 import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
+import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 
@@ -338,6 +339,21 @@ export function mountTracking(api, db) {
     if (!store) return res.status(404).json({ error: 'Store not found.' });
     const result = await runQueue(db, slug);
     res.json(result);
+  }));
+
+  // Read-only Shopify: queue past paid orders. Does not upload to Google Ads.
+  api.post('/tracking/backfill/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = clampBackfillDays(req.body?.days);
+    try {
+      const result = await runBackfill(db, slug, { days });
+      res.json(result);
+    } catch (err) {
+      const status = err?.code === 'NO_SHOP' ? 400 : 500;
+      res.status(status).json({ error: String(err?.message || err) });
+    }
   }));
 
   // ── Webhook registration ───────────────────────────────────────────────────

@@ -91,6 +91,9 @@ export function TrackingPage() {
   const [queueResult, setQueueResult] = useState(null);
   // Account detection state
   const [detectingAccounts, setDetectingAccounts] = useState(false);
+  const [backfillDays, setBackfillDays] = useState(7);
+  const [backfilling, setBackfilling] = useState(false);
+  const [backfillResult, setBackfillResult] = useState(null);
   const [detectedAccounts, setDetectedAccounts] = useState(null);
   const [managerId, setManagerId] = useState('');
   // Conversion actions table toggle
@@ -136,7 +139,7 @@ export function TrackingPage() {
   useEffect(() => {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
-    setDetectedAccounts(null); setAdsAccount(null); setManagerId('');
+    setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7);
     loadConfig(); loadDiscovery(); loadStats(); loadLog();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog]);
 
@@ -231,6 +234,24 @@ export function TrackingPage() {
       setRunningQueue(false);
     }
   }
+
+  async function runBackfill() {
+    const days = Math.min(90, Math.max(1, Math.floor(Number(backfillDays) || 7)));
+    setBackfilling(true);
+    setBackfillResult(null);
+    setError('');
+    try {
+      const body = await api(`/api/tracking/backfill/${store}`, { method: 'POST', body: { days } });
+      setBackfillResult(body);
+      loadStats();
+      loadLog();
+    } catch (err) {
+      setError(err.message || 'Backfill failed.');
+    } finally {
+      setBackfilling(false);
+    }
+  }
+
 
   async function detectAccounts() {
     setDetectingAccounts(true);
@@ -504,6 +525,31 @@ export function TrackingPage() {
             </span>
           }
         />
+
+        <div style={{ padding: '10px 0 2px 26px', fontSize: 12, color: '#8b949e' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 500, color: '#e6edf3' }}>Backfill past orders</span>
+            <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+              Last
+              <input
+                className="input"
+                type="number"
+                min={1}
+                max={90}
+                value={backfillDays}
+                onChange={(e) => setBackfillDays(e.target.value)}
+                style={{ fontSize: 11, padding: '2px 6px', width: 56 }}
+              />
+              days
+            </label>
+            <button className="btn btn-sm" onClick={runBackfill} disabled={backfilling} style={{ fontSize: 11 }}>
+              {backfilling ? 'Backfilling…' : 'Backfill past orders'}
+            </button>
+          </div>
+          {backfillResult?.message && (
+            <div style={{ marginTop: 6, color: '#8b949e' }}>{backfillResult.message}</div>
+          )}
+        </div>
 
         {/* Step 7: Go live */}
         <SetupRow
