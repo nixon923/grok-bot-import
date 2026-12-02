@@ -15,9 +15,11 @@
     "golden:images": "node scripts/image-contact-sheet.mjs --mode ai --out tmp/contact-733419122555-ai.png && node scripts/image-contact-sheet.mjs --mode fallback --out tmp/contact-733419122555-fallback.png"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "cors": "^2.8.5",
     "express": "^4.21.2",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.7.0",
