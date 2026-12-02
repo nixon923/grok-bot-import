@@ -196,6 +196,14 @@ export function ensureImportV2Schema(db) {
       updated_by_job_id TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS source_size_charts (
+      listing_source_key TEXT PRIMARY KEY,
+      chart_html TEXT NOT NULL DEFAULT '',
+      image_url TEXT NOT NULL DEFAULT '',
+      updated_by_job_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
   `);
 
   // --- Additive columns on intake_jobs (guarded by PRAGMA table_info) ---

@@ -96,7 +96,6 @@ OUTPUT JSON:
   "features": [{"name": "string", "evidence": "image|text|inferred", "confidence": 0.0}],
   "keyword_phrase": "Title Case keyword phrase, e.g. Women's Quilted Puffer Jacket",
   "variants": [{"color": "English color name", "size": "size in target system"}],
-  "size_chart": {"headers": ["Size","Bust"], "rows": [["S","96"]]},
   "size_chart_missing": false,
   "confidence": 0.0,
   "doubts": []
@@ -313,7 +312,7 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     features,
     keyword_phrase: String(raw.keyword_phrase || product.title_en || product.title || ''),
     variants: raw.variants || [],
-    size_chart: raw.size_chart || product.size_chart || null,
+    size_chart: product.size_chart || null,
     size_chart_missing: Boolean(raw.size_chart_missing),
     confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0.7)),
     doubts,

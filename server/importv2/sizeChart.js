@@ -250,8 +250,8 @@ export function normalizeSizeChartHtml(html) {
   return renderSizeChartHtml(parsed) || clean;
 }
 
-/** The size chart for a listing: the AI/pasted chart, else the Stage 1 chart, in store markup. */
-export function sizeChartHtmlForListing(payload, stage1) {
+/** The size chart for a listing: the AI/pasted chart, else a real supplier-supplied chart. */
+export function sizeChartHtmlForListing(payload, _stage1) {
   const sizes = listingSizeLabels(payload || {});
   const ai = payload?.ai_size_chart_html;
   if (ai) {
@@ -260,7 +260,11 @@ export function sizeChartHtmlForListing(payload, stage1) {
     const parsed = parseChartTable(normalized);
     return parsed ? (renderSizeChartHtml(parsed, sizes) || normalized) : normalized;
   }
-  return renderSizeChartHtml(stage1?.size_chart || payload?.stage1?.size_chart, sizes);
+  // Only use a real supplier-supplied structured chart.
+  // payload.size_chart = original scraped chart; payload.stage1.size_chart = real chart after copyV2 fix.
+  // Never use AI-invented rows (guarded by copyV2.js setting size_chart: product.size_chart || null).
+  const supplierChart = payload?.size_chart || payload?.stage1?.size_chart;
+  return renderSizeChartHtml(supplierChart, sizes) || '';
 }
 
 // Western clothing size order (small → large)

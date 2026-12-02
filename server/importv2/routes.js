@@ -16,6 +16,7 @@ import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelin
 import { unreferencedTokens } from './sharedFiles.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { findSiblingReviewJobs, applyGalleryToJob, syncGalleryFromJob } from './sharedGallery.js';
+import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
 import { cloneFeedToStore } from './feedClone.js';
 import { generateBrandName } from './brandName.js';
 import { listPromptVersions } from '../promptLibrary.js';
@@ -1021,8 +1022,34 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         mockHtml: isMock ? (req.body?.html || '<table><tr><td>S</td></tr></table>') : undefined,
       });
       if (result.error) return res.status(result.status || 400).json({ error: result.error });
+      const stamp = new Date().toISOString();
       db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
-        .run(JSON.stringify(payload), new Date().toISOString(), job.id);
+        .run(JSON.stringify(payload), stamp, job.id);
+
+      // Persist to shared chart and sync ai_size_chart_html to unpushed siblings.
+      if (payload.ai_size_chart_html) {
+        saveSharedSizeChart(db, job, {
+          html: payload.ai_size_chart_html,
+          imageUrl: payload.size_chart_image_url || payload.sizeChartImageUrl || '',
+        });
+        try {
+          const siblings = findSiblingReviewJobs(db, job.id, job.group_id, job.url_key);
+          for (const sib of siblings) {
+            const sibRow = db.prepare(
+              'SELECT payload_json, shopify_product_id, lane FROM intake_jobs WHERE id = ?',
+            ).get(sib.id);
+            if (!sibRow || sibRow.shopify_product_id) continue;
+            if (sibRow.lane === 'done' || sibRow.lane === 'pushing') continue;
+            let sibPayload;
+            try { sibPayload = JSON.parse(sibRow.payload_json || '{}'); } catch { continue; }
+            sibPayload.ai_size_chart_html = payload.ai_size_chart_html;
+            if (payload.size_chart_image_url) sibPayload.size_chart_image_url = payload.size_chart_image_url;
+            db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+              .run(JSON.stringify(sibPayload), new Date().toISOString(), sib.id);
+          }
+        } catch { /* non-critical */ }
+      }
+
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });

@@ -100,7 +100,8 @@ describe('listing size chart source', () => {
 
   it('the AI chart wins, and both come out in store format', () => {
     assert.equal(squash(sizeChartHtmlForListing({ ai_size_chart_html: GOLDEN }, {})), squash(GOLDEN));
-    assert.equal(squash(sizeChartHtmlForListing({}, stage1)), squash(GOLDEN));
+    // Real supplier chart lives in payload.size_chart or payload.stage1.size_chart (not second arg).
+    assert.equal(squash(sizeChartHtmlForListing({ size_chart: stage1.size_chart }, {})), squash(GOLDEN));
     assert.equal(sizeChartHtmlForListing({}, {}), '');
   });
 
