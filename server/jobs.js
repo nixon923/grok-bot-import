@@ -189,6 +189,11 @@ export async function runJob(db, jobId) {
         },
       });
     }
+    // If the candidate carries pick tags (NEW / BEST SELLER), they replace the
+    // AI-generated product tags so the Shopify draft has only shelf tags.
+    if (Array.isArray(candidate.pick_tags) && candidate.pick_tags.length > 0) {
+      copy = { ...copy, tags: candidate.pick_tags };
+    }
     const payload = buildProductPayload({ candidate, store, brand, copy, pricing });
     if (prepared.files?.length) {
       delete payload.product.images;

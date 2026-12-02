@@ -318,6 +318,7 @@ function migrate(db) {
   ensureColumn(db, 'candidates', 'variant_stock_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'candidates', 'example', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'candidates', 'supplier_images_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'candidates', 'pick_tags_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'candidates', 'image_status', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'candidates', 'curation_json', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'candidates', 'generation_json', "TEXT NOT NULL DEFAULT ''");
@@ -1266,6 +1267,7 @@ function hydrateCandidate(row) {
     generation: parseJson(row.generation_json, null),
     copy_options: parseJson(row.copy_options_json, null),
     size_table: parseJson(row.size_table_json, null),
+    pick_tags: parseJson(row.pick_tags_json, []),
     status: row.status,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -1392,8 +1394,8 @@ export function createCandidate(db, input) {
       keyword_title, variant_map_json, size_chart_url, aspect_ratio, margin_pct,
       keyword_volume, trend_score, notes, category, competitor_url, competitor_price,
       category_path, week_tag, generate_images, background_key, variant_stock_json,
-      example, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?)`,
+      example, pick_tags_json, status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?)`,
     id,
     input.store,
     input.supplier_url,
@@ -1417,6 +1419,7 @@ export function createCandidate(db, input) {
     input.background_key || '',
     JSON.stringify(input.variant_stock || []),
     input.example ? 1 : 0,
+    JSON.stringify(Array.isArray(input.pick_tags) ? input.pick_tags : []),
     stamp,
     stamp,
   );

@@ -30,6 +30,7 @@ import {
   addOverflow,
   listOwnFeed,
   listPicks,
+  listShelf,
   reassignPick,
   requestMore,
   skipPick,
@@ -393,6 +394,26 @@ export function createApp(db) {
   });
   bot.post('/picks/request-more', (req, res) => {
     try { res.json(requestMore(db, req.body || {})); } catch (error) { knownError(res, error); }
+  });
+  // Rolling shelf aliases
+  bot.get('/shelf', (req, res) => {
+    res.json(listShelf(db, { store: String(req.query.store || '') }));
+  });
+  bot.post('/shelf/import', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      res.json(acceptPicks(db, ids));
+    } catch (error) { knownError(res, error); }
+  });
+  bot.post('/shelf/dismiss', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      const dismissed = [];
+      for (const id of ids) { skipPick(db, id); dismissed.push(id); }
+      res.json({ dismissed });
+    } catch (error) { knownError(res, error); }
   });
   bot.get('/candidates', (req, res) => listHandler(db, req, res));
   bot.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
