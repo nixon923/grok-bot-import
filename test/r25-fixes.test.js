@@ -160,38 +160,50 @@ describe('size 8XL support', () => {
   });
 });
 
-// ── 4. Women's clothing not Pants ────────────────────────────────────────────
+// ── 4. Women's clothing GIDs are correct ─────────────────────────────────────
 
-describe('women-bottoms taxonomy GID is not Pants', () => {
-  it('women-bottoms GID is generic Clothing (aa-1), not Pants (aa-1-11)', () => {
+describe('taxonomy GIDs are correct (not Pants for tops/skirts)', () => {
+  it('women-bottoms GID is null — no confident single leaf', () => {
     const gid = categoryGid('women-bottoms');
-    assert.ok(gid, 'women-bottoms must have a GID');
-    assert.ok(!gid.includes('aa-1-11'), 'women-bottoms must not use the Pants GID');
-    assert.ok(gid.includes('aa-1'), 'women-bottoms should be in Clothing family');
+    assert.equal(gid, null, 'women-bottoms must have null GID (no confident leaf)');
   });
 
-  it('women-skirts GID is Skirts (aa-1-13)', () => {
+  it('women-skirts GID is Skirts (aa-1-15)', () => {
     const gid = categoryGid('women-skirts');
-    assert.ok(gid?.includes('aa-1-13'), 'women-skirts should use Skirts GID');
+    assert.ok(gid?.includes('aa-1-15'), 'women-skirts should use Skirts GID aa-1-15');
   });
 
-  it('pickDeepestTaxonomySuggestion does not pick pants from a clothing fallback', () => {
-    const pantsSuggestion = [{
+  it('women-tops GID is Clothing Tops (aa-1-13), not Pants (aa-1-12)', () => {
+    const gid = categoryGid('women-tops');
+    assert.ok(gid?.includes('aa-1-13'), 'women-tops should use Tops GID aa-1-13');
+    assert.ok(!gid?.includes('aa-1-12'), 'women-tops must not use Pants GID aa-1-12');
+  });
+
+  it('outfit-sets (aa-1-11) is NOT Pants — pickDeepestTaxonomySuggestion allows it', () => {
+    // aa-1-11 is Outfit Sets, not Pants. Should not be blocked by the Pants filter.
+    const outfitSetsSuggestion = [{
       productCategory: { productTaxonomyNode: { id: 'gid://shopify/TaxonomyCategory/aa-1-11' } },
     }];
-    // Fallback is generic clothing (aa-1), not pants.
-    const result = pickDeepestTaxonomySuggestion(pantsSuggestion, 'gid://shopify/TaxonomyCategory/aa-1');
-    // Should NOT return the pants leaf when fallback is not pants.
-    assert.ok(!String(result || '').includes('aa-1-11'), 'must not promote to Pants from Clothing fallback');
+    const result = pickDeepestTaxonomySuggestion(outfitSetsSuggestion, 'gid://shopify/TaxonomyCategory/aa-1-11');
+    assert.ok(String(result || '').includes('aa-1-11'), 'aa-1-11 (Outfit Sets) should be accepted when fallback is aa-1-11');
   });
 
-  it('pickDeepestTaxonomySuggestion DOES pick pants leaf when fallback is already pants', () => {
-    const pantsLeafSuggestion = [{
-      productCategory: { productTaxonomyNode: { id: 'gid://shopify/TaxonomyCategory/aa-1-11-3' } },
+  it('pickDeepestTaxonomySuggestion does not pick Pants (aa-1-12) from a Tops fallback', () => {
+    const pantsSuggestion = [{
+      productCategory: { productTaxonomyNode: { id: 'gid://shopify/TaxonomyCategory/aa-1-12' } },
     }];
-    // Fallback is Pants (aa-1-11), so a deeper pants suggestion is fine.
-    const result = pickDeepestTaxonomySuggestion(pantsLeafSuggestion, 'gid://shopify/TaxonomyCategory/aa-1-11');
-    assert.ok(String(result || '').includes('aa-1-11'), 'should accept deeper pants leaf when fallback is pants');
+    // Fallback is Tops (aa-1-13), not Pants.
+    const result = pickDeepestTaxonomySuggestion(pantsSuggestion, 'gid://shopify/TaxonomyCategory/aa-1-13');
+    assert.ok(!String(result || '').includes('aa-1-12'), 'must not promote to Pants from Tops fallback');
+  });
+
+  it('pickDeepestTaxonomySuggestion DOES pick Pants leaf when fallback is already Pants', () => {
+    const pantsLeafSuggestion = [{
+      productCategory: { productTaxonomyNode: { id: 'gid://shopify/TaxonomyCategory/aa-1-12-4' } },
+    }];
+    // Fallback is Pants (aa-1-12), so a deeper pants leaf is fine.
+    const result = pickDeepestTaxonomySuggestion(pantsLeafSuggestion, 'gid://shopify/TaxonomyCategory/aa-1-12');
+    assert.ok(String(result || '').includes('aa-1-12'), 'should accept deeper Pants leaf when fallback is Pants');
   });
 });
 

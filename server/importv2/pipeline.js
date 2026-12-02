@@ -22,7 +22,7 @@ import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
 import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
-import { deriveProductType, suggestedTaxonomyGid } from './categories.js';
+import { deriveProductType, resolveTaxonomyGid } from './categories.js';
 import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, normalizeSizeChartHtml } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
@@ -33,7 +33,8 @@ import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour } from './colourMatch.js';
 import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
-import { loadSourceGallerySnapshot, applySnapshotToPayload } from './sharedGallery.js';
+import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey } from './sharedGallery.js';
+import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
 
 /** Map a supplier option label to generated image URL via renames + case-insensitive match. */
 export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
@@ -196,6 +197,7 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'pl
 }
 
 const groupMediaInflight = new Map();
+const sizeChartInflight = new Map();
 
 /** One supplier scan / crop / image generation per import group. Copy stays per store. */
 export function oncePerGroup(groupId, run) {
@@ -432,47 +434,76 @@ export async function processV2Job(db, jobId, options = {}) {
     };
   }
 
-  // §14.1 — Clothing size chart from image (one cheap Gemini call)
-  // If clothing + has a size chart image URL but no parsed chart yet, call AI to extract it.
+  // §14.1 — Clothing size chart from image (one call per source, shared across stores)
   const clothingTags = payload.tags || stage1?.tags || [];
   const sizeChartImageUrl = payload.size_chart_image_url || payload.sizeChartImageUrl || null;
-  if (hasRealKeys && isClothingProduct(clothingTags) && sizeChartImageUrl && !stage1?.size_chart?.rows?.length) {
-    try {
-      const chartPrompt = applySizeChartAdditionalInstructions(
-        GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-        { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2, sizeShiftDown3: payload.sizeShiftDown3 },
-      );
-      const imgParts = [];
-      // Fetch the size chart image for inline data
-      try {
-        const imgResp = await fetch(sizeChartImageUrl, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-        if (imgResp.ok) {
-          const buf = Buffer.from(await imgResp.arrayBuffer());
-          const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-          imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
-        }
-      } catch { /* image fetch failed — skip chart extraction */ }
-      if (imgParts.length) {
-        const chartData = await callV2Model({
-          vertex: options.vertex, geminiPool: options.geminiPool,
-          model: 'gemini-2.5-flash', systemText: chartPrompt,
-          parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
-          temperature: 0,
-        });
-        const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-        const cleanHtml = normalizeSizeChartHtml(rawHtml);
-        if (cleanHtml && cleanHtml.includes('<t')) {
-          payload.ai_size_chart_html = cleanHtml;
-        }
+  const isClothing = isClothingProduct(clothingTags) && !detectShoeListing(clothingTags);
+  if (isClothing && sizeChartImageUrl && !payload.ai_size_chart_html) {
+    // Check shared chart first (may have been extracted by sibling store).
+    const shared = loadSharedSizeChart(db, job);
+    if (shared?.chart_html) {
+      payload.ai_size_chart_html = shared.chart_html;
+      if (!payload.size_chart_image_url && shared.image_url) {
+        payload.size_chart_image_url = shared.image_url;
       }
-    } catch (err) {
-      console.warn(`[pipeline] size chart AI extraction failed: ${err.message}`);
+    } else if (hasRealKeys) {
+      // One AI call per source — use in-flight lock so two siblings don't both call.
+      const srcKey = listingSourceKey(job);
+      if (!sizeChartInflight.has(srcKey)) {
+        const inflightPromise = (async () => {
+          try {
+            const chartPrompt = applySizeChartAdditionalInstructions(
+              GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
+              { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2, sizeShiftDown3: payload.sizeShiftDown3 },
+            );
+            const imgParts = [];
+            // Fetch the size chart image — retry once on failure.
+            for (let attempt = 0; attempt < 2; attempt++) {
+              try {
+                const imgResp = await fetch(sizeChartImageUrl, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+                if (imgResp.ok) {
+                  const buf = Buffer.from(await imgResp.arrayBuffer());
+                  const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+                  imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
+                  break;
+                }
+              } catch { /* retry */ }
+            }
+            if (imgParts.length) {
+              const chartData = await callV2Model({
+                vertex: options.vertex, geminiPool: options.geminiPool,
+                model: 'gemini-2.5-flash', systemText: chartPrompt,
+                parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
+                temperature: 0,
+              });
+              const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+              const cleanHtml = normalizeSizeChartHtml(rawHtml);
+              if (cleanHtml && cleanHtml.includes('<t')) {
+                saveSharedSizeChart(db, job, { html: cleanHtml, imageUrl: sizeChartImageUrl });
+                return cleanHtml;
+              }
+            }
+          } catch (err) {
+            console.warn(`[pipeline] size chart AI extraction failed: ${err.message}`);
+          }
+          return null;
+        })();
+        inflightPromise.finally(() => sizeChartInflight.delete(srcKey));
+        sizeChartInflight.set(srcKey, inflightPromise);
+      }
+      const extractedHtml = await sizeChartInflight.get(srcKey);
+      if (extractedHtml) {
+        payload.ai_size_chart_html = extractedHtml;
+      }
     }
   }
 
   // Derive product type and suggested taxonomy GID
   const productType = deriveProductType(payload.tags, stage1?.category);
-  const taxonomyGid = suggestedTaxonomyGid(stage1?.category);
+  const taxonomyGid = resolveTaxonomyGid(stage1?.category, {
+    title: payload.title_en || payload.title || '',
+    keyword: stage1?.keyword_phrase || '',
+  });
 
   // WOMEN>* and MEN>* on the tags or category, including shoes and bags.
   const brandGender = listingAudience({

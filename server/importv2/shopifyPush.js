@@ -27,6 +27,7 @@ import { buildPanelImages, isSizeChartEntry } from './panelImages.js';
 import { stampColourPicks, variantImageAllowed, planVariantMedia, resolveVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
 import { capCompareAt, compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
+import { loadSharedSizeChart } from './sharedSizeChart.js';
 
 function gidSuffix(gid) {
   return String(gid || '').replace(/^gid:\/\/shopify\/TaxonomyCategory\//, '');
@@ -754,6 +755,8 @@ export async function resolvePushTaxonomyGid(db, store, {
 }, fetchImpl) {
   const refined = resolveTaxonomyGid(categoryId, { title, keyword });
   const fallback = refined || storedGid || '';
+  // No base GID → no confident category; skip Shopify suggestions to avoid wrong leaf.
+  if (!fallback) return '';
   if (!title) return fallback;
 
   try {
@@ -1406,6 +1409,14 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const storeRules = db.prepare('SELECT color_option_label, size_option_label, default_stock, default_channels FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
     const colorLabel = storeRules.color_option_label || 'Color';
     const sizeLabel = storeRules.size_option_label || 'Size';
+
+    // Load shared clothing size chart if the payload doesn't already have one.
+    if (!payload.ai_size_chart_html && isClothingProduct(payload.tags || stage1?.tags || [])) {
+      const sharedChart = loadSharedSizeChart(db, job);
+      if (sharedChart?.chart_html) {
+        payload.ai_size_chart_html = sharedChart.chart_html;
+      }
+    }
 
     const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
     const reviewMediaQueue = buildReviewMediaQueue(payload, job.id);

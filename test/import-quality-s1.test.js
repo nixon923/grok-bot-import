@@ -80,8 +80,10 @@ describe('§7 Fixed categories', () => {
   });
 
   it('every GID matches the Shopify pattern and no shoe uses aa-4', () => {
-    const gidPattern = /^gid:\/\/shopify\/TaxonomyCategory\/[a-z]{2}(-\d+)*$/;
+    const gidPattern = /^gid:\/\/shopify\/TaxonomyCategory\/[a-z]+-?[a-z]*(-\d+)+$/;
     for (const cat of CATEGORIES) {
+      // null GID is intentional for categories with no confident single leaf
+      if (cat.shopify_taxonomy_gid === null) continue;
       assert.match(cat.shopify_taxonomy_gid, gidPattern, `${cat.id} has invalid GID: ${cat.shopify_taxonomy_gid}`);
       if (cat.department === 'shoes') {
         assert.ok(!cat.shopify_taxonomy_gid.includes('/aa-4'), `${cat.id} still uses aa-4: ${cat.shopify_taxonomy_gid}`);
