@@ -42,7 +42,6 @@ query OrderDetail($id: ID!) {
     app { name }
     currentSubtotalPriceSet { shopMoney { amount currencyCode } }
     currentTotalTaxSet       { shopMoney { amount } }
-    checkoutToken
     customAttributes { key value }
     customerJourneySummary {
       firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
@@ -85,7 +84,10 @@ async function fetchOrderDetail(db, store, shopifyOrderId, fetchImpl = fetch) {
   }, { fetchImpl });
 
   const json = await res.json().catch(() => ({}));
-  if (!res.ok || json.errors?.length) return null;
+  if (!res.ok || json.errors?.length) {
+    console.warn(`[tracking] order detail fetch failed ${store?.slug}/${shopifyOrderId}: ${res.status} ${(json.errors || []).map((e) => e.message).join('; ').slice(0, 300)}`);
+    return null;
+  }
   return json.data?.order || null;
 }
 
@@ -142,6 +144,8 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
     logTrackingSkip(store.slug, orderId, 'order_detail_fetch_failed');
     return 'skipped';
   }
+  // Order GraphQL has no checkoutToken field; the webhook payload carries it.
+  if (!order.checkoutToken && webhookOrder.checkout_token) order.checkoutToken = String(webhookOrder.checkout_token);
   const channelReason = onlineStoreSkipReason(order);
   if (channelReason) {
     logTrackingSkip(store.slug, orderId, channelReason);

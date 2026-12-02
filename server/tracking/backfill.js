@@ -27,7 +27,6 @@ query TrackingBackfill($cursor: String, $filter: String!) {
       app { name }
       currentSubtotalPriceSet { shopMoney { amount currencyCode } }
       currentTotalTaxSet       { shopMoney { amount } }
-      checkoutToken
       customAttributes { key value }
       customerJourneySummary {
         firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
