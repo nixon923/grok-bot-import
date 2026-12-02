@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
-import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from './capture.js';
+import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
@@ -114,26 +114,49 @@ function getStoreMarket(store) {
   return String(store?.market || '').toUpperCase();
 }
 
+function logTrackingSkip(slug, orderId, reason) {
+  console.warn(`[tracking] skipped ${slug || 'unknown'}/${orderId || 'unknown'}: ${reason}`);
+}
+
 // Enqueue a conversion for an orders/paid event.
 // Returns 'queued', 'no_click_id', 'skipped' (dup/filtered), or throws.
 export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { fetchImpl } = {}) {
   const orderId = String(webhookOrder.id || '').replace(/\D/g, '') || String(webhookOrder.id || '');
-  if (!orderId) return 'skipped';
+  if (!orderId) {
+    logTrackingSkip(store?.slug, '', 'missing_order_id');
+    return 'skipped';
+  }
 
   // Check idempotency: already queued this conversion?
   const existing = db.prepare(
     `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
-  if (existing && existing.status !== 'rejected') return 'skipped';
+  if (existing && existing.status !== 'rejected') {
+    logTrackingSkip(store.slug, orderId, `already_queued:${existing.status}`);
+    return 'skipped';
+  }
 
   // Fetch full order detail (need customerJourneySummary etc.)
   const order = await fetchOrderDetail(db, store, orderId, fetchImpl);
-  if (!order) return 'skipped';
-  if (!isOnlineStoreOrder(order)) return 'skipped';
-  if (order.test) return 'skipped';
+  if (!order) {
+    logTrackingSkip(store.slug, orderId, 'order_detail_fetch_failed');
+    return 'skipped';
+  }
+  const channelReason = onlineStoreSkipReason(order);
+  if (channelReason) {
+    logTrackingSkip(store.slug, orderId, channelReason);
+    return 'skipped';
+  }
+  if (order.test) {
+    logTrackingSkip(store.slug, orderId, 'test_order');
+    return 'skipped';
+  }
 
   const { value, currency } = orderNetValue(order);
-  if (value <= 0) return 'skipped'; // $0 orders excluded per spec
+  if (value <= 0) {
+    logTrackingSkip(store.slug, orderId, 'zero_value');
+    return 'skipped';
+  }
 
   const capture = captureFromOrder(order);
   const market = getStoreMarket(store);

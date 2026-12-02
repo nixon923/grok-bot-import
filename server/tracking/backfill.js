@@ -2,7 +2,7 @@
 // Does not upload to Google Ads. runQueue later decides validate-only vs live.
 import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
-import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, isOnlineStoreOrder, parseClickIds } from './capture.js';
+import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 export const BACKFILL_MAX_DAYS = 90;
@@ -115,11 +115,21 @@ export function existingConversion(db, slug, orderId) {
 
 export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {}) {
   const orderId = orderNumericId(order);
-  if (!orderId) return 'skipped';
+  if (!orderId) {
+    console.warn(`[tracking] skipped ${store?.slug || 'unknown'}/unknown: missing_order_id`);
+    return 'skipped';
+  }
   if (existingConversion(db, store.slug, orderId)) return 'already_in_queue';
-  if (!isOnlineStoreOrder(order)) return 'skipped';
+  const channelReason = onlineStoreSkipReason(order);
+  if (channelReason) {
+    console.warn(`[tracking] skipped ${store.slug}/${orderId}: ${channelReason}`);
+    return 'skipped';
+  }
   const { value, currency } = orderNetValue(order);
-  if (value <= 0) return 'skipped';
+  if (value <= 0) {
+    console.warn(`[tracking] skipped ${store.slug}/${orderId}: zero_value`);
+    return 'skipped';
+  }
 
   const capture = captureFromOrder(order);
   if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createHmac } from 'node:crypto';
 
 import { verifyHmac, recordWebhook, processRefund } from '../server/tracking/webhooks.js';
-import { parseClickIds, captureFromOrder, hashEmail, hashPhone, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder } from '../server/tracking/capture.js';
+import { parseClickIds, captureFromOrder, hashEmail, hashPhone, resolveConsent, orderNetValue, orderRestatementValue, isOnlineStoreOrder, onlineStoreSkipReason } from '../server/tracking/capture.js';
 import { buildConversionPayload, buildAdjustmentPayload, ALLOW_LIST, executeTracking } from '../server/tracking/composio.js';
 import { processQueueRow, queueStats, nextRetryAt } from '../server/tracking/queue.js';
 import { ensureTrackingSchema } from '../server/tracking/schema.js';
@@ -115,6 +115,66 @@ test('isOnlineStoreOrder: test order is excluded', () => {
 test('isOnlineStoreOrder: Shop app channel is excluded', () => {
   const order = makeOrder({ channelInformation: { channelDefinition: { channelName: 'Shop' } } });
   assert.ok(!isOnlineStoreOrder(order));
+});
+
+test('isOnlineStoreOrder: GraphQL Online Store app with no channelInformation passes', () => {
+  // Production fetchOrderDetail shape: Shopify sets app.name to "Online Store".
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: { name: 'Online Store' },
+    sourceName: 'web',
+  });
+  assert.equal(order.channelInformation, undefined);
+  assert.ok(isOnlineStoreOrder(order));
+  assert.equal(onlineStoreSkipReason(order), null);
+});
+
+test('isOnlineStoreOrder: app.name Online Store is case-insensitive', () => {
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: { name: 'ONLINE STORE' },
+    sourceName: 'web',
+  });
+  assert.ok(isOnlineStoreOrder(order));
+});
+
+test('isOnlineStoreOrder: sourceName web with no app still passes', () => {
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: null,
+    sourceName: 'web',
+  });
+  assert.ok(isOnlineStoreOrder(order));
+});
+
+test('isOnlineStoreOrder: Shop app.name without channelInformation is excluded', () => {
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: { name: 'Shop' },
+    sourceName: 'web',
+  });
+  assert.ok(!isOnlineStoreOrder(order));
+  assert.equal(onlineStoreSkipReason(order), 'excluded_app:shop');
+});
+
+test('isOnlineStoreOrder: POS / Point of Sale app is excluded', () => {
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: { name: 'Point of Sale' },
+    sourceName: 'pos',
+  });
+  assert.ok(!isOnlineStoreOrder(order));
+  assert.equal(onlineStoreSkipReason(order), 'excluded_app:point of sale');
+});
+
+test('isOnlineStoreOrder: Draft Orders app is excluded', () => {
+  const order = makeOrder({
+    channelInformation: undefined,
+    app: { name: 'Draft Orders' },
+    sourceName: 'shopify_draft_order',
+  });
+  assert.ok(!isOnlineStoreOrder(order));
+  assert.equal(onlineStoreSkipReason(order), 'excluded_app:draft orders');
 });
 
 // ── Click ID parsing ──────────────────────────────────────────────────────────

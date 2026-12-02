@@ -311,6 +311,56 @@ describe('Idempotent upsert — checkout_token', () => {
     assert.equal(rows[0].click_id, 'ORIG'); // not wiped
     assert.equal(rows[0].hashed_email, 'aaa'); // first value kept
   });
+
+  it('returns 200 and upserts when a UNIQUE checkout_token race is hit', () => {
+    const db = makeDb();
+    const opts = pixelOpts(db);
+
+    // Seed a row the way a first concurrent request would.
+    db.prepare(
+      `INSERT INTO tracking_pixel_events
+         (store_slug, order_id, checkout_token, click_ids_json, click_id_type, click_id,
+          hashed_email, hashed_phone, utm_json, user_agent,
+          consent_ad_user_data, consent_ad_personalization, received_at, joined_at)
+       VALUES ('adler-bay', '', 'tok_race', '{}', 'gclid', 'FIRST', '', '', '{}', '', '', '', '2026-12-02T14:05:00Z', '')`,
+    ).run();
+
+    // First SELECT misses (the race), retry SELECT after UNIQUE must see the row.
+    const realPrepare = db.prepare.bind(db);
+    let missedOnce = false;
+    db.prepare = (sql) => {
+      const stmt = realPrepare(sql);
+      if (/SELECT \* FROM tracking_pixel_events WHERE store_slug = \? AND checkout_token = \?/.test(sql)) {
+        return {
+          get: (...a) => {
+            if (!missedOnce) { missedOnce = true; return null; }
+            return stmt.get(...a);
+          },
+          all: (...a) => stmt.all(...a),
+          run: (...a) => stmt.run(...a),
+        };
+      }
+      return stmt;
+    };
+
+    const res = makeFakeRes();
+    handlePixelPost(db, makeFakeReq({
+      shop: 'adlerbay.myshopify.com',
+      checkout_token: 'tok_race',
+      click_id_type: 'gclid',
+      click_id: 'SECOND',
+      hashed_email: 'abc',
+    }), res, opts);
+
+    assert.equal(res._status, 200, res._body?.error || 'expected 200');
+    assert.equal(res._body?.ok, true);
+
+    db.prepare = realPrepare;
+    const rows = db.prepare(`SELECT * FROM tracking_pixel_events WHERE checkout_token = 'tok_race'`).all();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].click_id, 'FIRST'); // never wipe the stored click id
+    assert.equal(rows[0].hashed_email, 'abc'); // fill in missing hash
+  });
 });
 
 // ── 8. Idempotent upsert by order_id ─────────────────────────────────────────

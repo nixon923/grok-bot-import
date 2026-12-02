@@ -231,75 +231,108 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const consentAdPersonalization = String(body.consent_ad_personalization || '').trim();
 
   const now = new Date().toISOString();
+  const incoming = {
+    orderId, checkoutToken, clickId, clickIdType,
+    hashedEmail, hashedPhone, utmJson, userAgent,
+    consentAdUserData, consentAdPersonalization, now,
+  };
 
   // Try to find existing row (by checkout_token first, then order_id)
-  let existingRow = null;
-  if (checkoutToken) {
-    existingRow = db.prepare(
-      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND checkout_token = ?`,
-    ).get(store.slug, checkoutToken);
-  }
-  if (!existingRow && orderId) {
-    existingRow = db.prepare(
-      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?`,
-    ).get(store.slug, orderId);
-  }
+  let existingRow = findPixelEvent(db, store.slug, checkoutToken, orderId);
 
   try {
     if (existingRow) {
-      // Update: never wipe a stored click_id; fill in missing fields.
-      const newClickId = existingRow.click_id || clickId;
-      const newClickIdType = existingRow.click_id || clickId ? (existingRow.click_id ? existingRow.click_id_type : clickIdType) : '';
-      const newOrderId = existingRow.order_id || orderId;
-      const newCheckoutToken = existingRow.checkout_token || checkoutToken;
-      const newEmail = existingRow.hashed_email || hashedEmail;
-      const newPhone = existingRow.hashed_phone || hashedPhone;
-      const newUtm = existingRow.utm_json && existingRow.utm_json !== '{}' ? existingRow.utm_json : utmJson;
-      const newConsent = existingRow.consent_ad_user_data || consentAdUserData;
-      const newConsentP = existingRow.consent_ad_personalization || consentAdPersonalization;
-
-      db.prepare(
-        `UPDATE tracking_pixel_events SET
-           order_id = ?, checkout_token = ?,
-           click_id_type = ?, click_id = ?,
-           hashed_email = ?, hashed_phone = ?,
-           utm_json = ?, user_agent = CASE WHEN user_agent = '' THEN ? ELSE user_agent END,
-           consent_ad_user_data = ?, consent_ad_personalization = ?,
-           received_at = ?
-         WHERE id = ?`,
-      ).run(
-        newOrderId, newCheckoutToken,
-        newClickIdType, newClickId,
-        newEmail, newPhone,
-        newUtm, userAgent,
-        newConsent, newConsentP,
-        now, existingRow.id,
-      );
+      updatePixelEvent(db, existingRow, incoming);
     } else {
-      // Insert new row. If neither checkout_token nor order_id uniqueness applies,
-      // just insert; the partial unique indexes handle duplicates.
-      db.prepare(
-        `INSERT INTO tracking_pixel_events
-           (store_slug, order_id, checkout_token,
-            click_ids_json, click_id_type, click_id,
-            hashed_email, hashed_phone,
-            utm_json, user_agent,
-            consent_ad_user_data, consent_ad_personalization,
-            received_at, joined_at)
-         VALUES (?,?,?, '{}',?,?, ?,?, ?,?, ?,?, ?,?)`,
-      ).run(
-        store.slug, orderId, checkoutToken,
-        clickIdType, clickId,
-        hashedEmail, hashedPhone,
-        utmJson, userAgent,
-        consentAdUserData, consentAdPersonalization,
-        now, '',
-      );
+      try {
+        insertPixelEvent(db, store.slug, incoming);
+      } catch (err) {
+        // Concurrent checkout_started + checkout_completed can both miss the
+        // SELECT and hit UNIQUE(store_slug, checkout_token) or order_id.
+        if (!isUniqueConstraint(err)) throw err;
+        existingRow = findPixelEvent(db, store.slug, checkoutToken, orderId);
+        if (!existingRow) throw err;
+        updatePixelEvent(db, existingRow, incoming);
+      }
     }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: String(err?.message || err) });
   }
+}
+
+function isUniqueConstraint(err) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || err || '');
+  return code.includes('SQLITE_CONSTRAINT') || /UNIQUE constraint failed/i.test(msg);
+}
+
+function findPixelEvent(db, slug, checkoutToken, orderId) {
+  let existingRow = null;
+  if (checkoutToken) {
+    existingRow = db.prepare(
+      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND checkout_token = ?`,
+    ).get(slug, checkoutToken);
+  }
+  if (!existingRow && orderId) {
+    existingRow = db.prepare(
+      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?`,
+    ).get(slug, orderId);
+  }
+  return existingRow;
+}
+
+function updatePixelEvent(db, existingRow, incoming) {
+  // Never wipe a stored click_id; fill in missing fields.
+  const newClickId = existingRow.click_id || incoming.clickId;
+  const newClickIdType = existingRow.click_id || incoming.clickId
+    ? (existingRow.click_id ? existingRow.click_id_type : incoming.clickIdType)
+    : '';
+  const newOrderId = existingRow.order_id || incoming.orderId;
+  const newCheckoutToken = existingRow.checkout_token || incoming.checkoutToken;
+  const newEmail = existingRow.hashed_email || incoming.hashedEmail;
+  const newPhone = existingRow.hashed_phone || incoming.hashedPhone;
+  const newUtm = existingRow.utm_json && existingRow.utm_json !== '{}' ? existingRow.utm_json : incoming.utmJson;
+  const newConsent = existingRow.consent_ad_user_data || incoming.consentAdUserData;
+  const newConsentP = existingRow.consent_ad_personalization || incoming.consentAdPersonalization;
+
+  db.prepare(
+    `UPDATE tracking_pixel_events SET
+       order_id = ?, checkout_token = ?,
+       click_id_type = ?, click_id = ?,
+       hashed_email = ?, hashed_phone = ?,
+       utm_json = ?, user_agent = CASE WHEN user_agent = '' THEN ? ELSE user_agent END,
+       consent_ad_user_data = ?, consent_ad_personalization = ?,
+       received_at = ?
+     WHERE id = ?`,
+  ).run(
+    newOrderId, newCheckoutToken,
+    newClickIdType, newClickId,
+    newEmail, newPhone,
+    newUtm, incoming.userAgent,
+    newConsent, newConsentP,
+    incoming.now, existingRow.id,
+  );
+}
+
+function insertPixelEvent(db, slug, incoming) {
+  db.prepare(
+    `INSERT INTO tracking_pixel_events
+       (store_slug, order_id, checkout_token,
+        click_ids_json, click_id_type, click_id,
+        hashed_email, hashed_phone,
+        utm_json, user_agent,
+        consent_ad_user_data, consent_ad_personalization,
+        received_at, joined_at)
+     VALUES (?,?,?, '{}',?,?, ?,?, ?,?, ?,?, ?,?)`,
+  ).run(
+    slug, incoming.orderId, incoming.checkoutToken,
+    incoming.clickIdType, incoming.clickId,
+    incoming.hashedEmail, incoming.hashedPhone,
+    incoming.utmJson, incoming.userAgent,
+    incoming.consentAdUserData, incoming.consentAdPersonalization,
+    incoming.now, '',
+  );
 }
 
 // ── mergePixelClick ──────────────────────────────────────────────────────────

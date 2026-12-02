@@ -206,25 +206,46 @@ export function orderRestatementValue(order, originalValue) {
   return Math.max(0, originalValue - totalRefunded);
 }
 
-// Is this order from the Online Store channel?
-// Online Store: sourceName === 'web' or null/'' AND app is null (not "Shop", "POS", etc.)
-export function isOnlineStoreOrder(order) {
-  if (!order) return false;
-  if (order.test) return false;
-  if (order.cancelledAt && order.displayFinancialStatus !== 'PAID') return false;
+// Shopify GraphQL sets app.name to "Online Store" on genuine web checkout orders.
+// channelInformation exists on some REST payloads but is not on Admin GraphQL Order (2026-10).
+const ONLINE_STORE_NAMES = new Set(['online store', 'online store 2.0']);
+const EXCLUDED_CHANNEL_OR_APP_NAMES = new Set([
+  'shop',
+  'pos',
+  'point of sale',
+  'draft orders',
+  'draft order',
+]);
 
-  // Check channelInformation if present (legacy / REST webhook payload)
+// Why an order is not an Online Store sale, or null if it should be tracked.
+// Reasons are log-safe (no PII): test_order, cancelled, excluded_channel:, excluded_app:, excluded_source:.
+export function onlineStoreSkipReason(order) {
+  if (!order) return 'no_order';
+  if (order.test) return 'test_order';
+  if (order.cancelledAt && order.displayFinancialStatus !== 'PAID') return 'cancelled';
+
+  // Legacy / REST webhook payload — keep the short-circuit when present.
   const channelName = String(
     order?.channelInformation?.channelDefinition?.channelName || '',
   ).toLowerCase();
-  if (channelName === 'online store') return true;
-  if (channelName && channelName !== 'online store') return false;
+  if (channelName && EXCLUDED_CHANNEL_OR_APP_NAMES.has(channelName)) {
+    return `excluded_channel:${channelName}`;
+  }
+  if (channelName && ONLINE_STORE_NAMES.has(channelName)) return null;
+  if (channelName) return `excluded_channel:${channelName}`;
 
-  // GraphQL Admin API fields
   const sourceName = String(order?.sourceName || '').toLowerCase();
-  const appName = order?.app?.name ? String(order.app.name).toLowerCase() : null;
+  const appName = order?.app?.name ? String(order.app.name).toLowerCase() : '';
 
-  // Online Store: sourceName 'web' or '' AND no app (or app is null)
-  if (appName && appName !== '') return false; // Shop, POS app, etc.
-  return sourceName === 'web' || sourceName === '';
+  if (appName && EXCLUDED_CHANNEL_OR_APP_NAMES.has(appName)) {
+    return `excluded_app:${appName}`;
+  }
+  if (appName && ONLINE_STORE_NAMES.has(appName)) return null;
+  if (sourceName === 'web' || sourceName === '') return null;
+  if (appName) return `excluded_app:${appName}`;
+  return `excluded_source:${sourceName || 'unknown'}`;
+}
+
+export function isOnlineStoreOrder(order) {
+  return onlineStoreSkipReason(order) === null;
 }
