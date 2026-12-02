@@ -1,9 +1,10 @@
 /**
- * Fixed FX for competitor → target store currency (spy imports).
- * CNY cost uses charmPricing.FX_DEFAULT (6.858) elsewhere.
+ * Fixed FX rates. CNY → USD uses charmPricing.FX_DEFAULT (6.858).
+ * USD → store currency uses TO_USD: divide USD by TO_USD[currency].
+ * TO_USD[GBP]=1.27 means 1 USD = 1/1.27 GBP (i.e. 1 GBP costs 1.27 USD).
  */
 
-const TO_USD = {
+export const TO_USD = {
   USD: 1,
   GBP: 1.27,
   EUR: 1.08,

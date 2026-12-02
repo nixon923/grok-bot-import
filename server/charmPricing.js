@@ -1,6 +1,8 @@
 // Sale prices end in 4.99 or 9.99 and only move up. The chosen charm is the one
 // whose COGS% of (sale + $7.99) is nearest 33.5% without falling under about 32%.
 
+import { TO_USD } from './spy/fx.js';
+
 export const SUGGESTION_SHIPPING = 7.99;
 export const FX_DEFAULT = 6.858;
 export const PLATFORM_RMB = 5.5;
@@ -194,10 +196,25 @@ export function landedFromSupplier(costCny, store = {}, extras = {}) {
         heightCm: extras.heightCm,
       });
   const totalRmb = product + domestic + freight + PLATFORM_RMB + VALUE_ADDED_RMB;
-  // Always use FX_DEFAULT (6.858) — not store.cny_per_currency
-  const converted = totalRmb / FX_DEFAULT;
-  const market = String(store.market || 'US').toUpperCase();
-  const duty = market === 'DE' ? 3 : 0;
-  const raw = market === 'UK' || market === 'DE' ? converted + duty : converted * 1.03 + 0.3 + duty;
+  // CNY → USD uses FX_DEFAULT (6.858). USD → store currency uses TO_USD from fx.js.
+  // Always use FX_DEFAULT — not store.cny_per_currency (every store row has a non-null
+  // default there, e.g. US=7.2, UK=9.2, DE=7.8; honouring it would silently shift US prices).
+  const converted = totalRmb / FX_DEFAULT; // USD
+  // Infer currency from store.currency; fall back to market (UK→GBP, DE→EUR, else USD).
+  const currencyRaw = String(store.currency || '').toUpperCase();
+  const marketUp = String(store.market || 'US').toUpperCase();
+  const currency = currencyRaw || (marketUp === 'UK' ? 'GBP' : marketUp === 'DE' ? 'EUR' : 'USD');
+  // Convert USD → store currency. Only GBP and EUR convert in this release;
+  // CA stores with currency:'CAD' are intentionally not converted until a future batch.
+  const fxRate = TO_USD[currency] ?? 1; // unknown currency → no conversion
+  const local = converted / fxRate; // store-currency landed cost (USD if rate=1)
+  let raw;
+  if (currency === 'GBP') {
+    raw = local; // UK: no processing fee
+  } else if (currency === 'EUR') {
+    raw = local + 3; // DE: flat 3 EUR duty
+  } else {
+    raw = converted * 1.03 + 0.3; // US/CA/others: processing fee in USD
+  }
   return Math.round(raw * 100) / 100;
 }
