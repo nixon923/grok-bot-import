@@ -47,4 +47,10 @@ export function ensurePicksSchema(db) {
   const cols = db.prepare('PRAGMA table_info(pick_items)').all().map((col) => col.name);
   if (!cols.includes('list_price')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_price TEXT NOT NULL DEFAULT ''`);
   if (!cols.includes('list_currency')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_currency TEXT NOT NULL DEFAULT ''`);
+  if (!cols.includes('tags_json')) db.exec(`ALTER TABLE pick_items ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'`);
+  // Partial unique index: an open shelf slot is unique per store+family.
+  // Wrap in try/catch because existing duplicate data would prevent creation.
+  try {
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_pick_shelf_open ON pick_items(store_slug, family_key) WHERE status = 'open'`);
+  } catch { /* existing data may have duplicates; INSERT OR IGNORE handles runtime conflicts */ }
 }

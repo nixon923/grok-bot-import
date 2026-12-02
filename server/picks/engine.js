@@ -1,6 +1,6 @@
 import { imageFilename, titleSignature } from '../spy/signals.js';
 
-export const SCORER_VERSION = 1;
+export const SCORER_VERSION = 2;
 
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
 
@@ -43,7 +43,7 @@ function daysBetween(iso, now) {
 // Higher score first. Reasons are explainable labels. Glyphs are the first two
 // a person should see: New, Ahead, replication, rank, Gap. Rank and replication
 // are proxies, not sales.
-export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, leadWeeks = 12 } = {}) {
+export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, leadWeeks = 12, own_best = false } = {}) {
   const window = seasonWindow(now, leadWeeks);
   let score = 0;
   const reasons = [];
@@ -71,6 +71,10 @@ export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, le
     score += 22;
     reasons.push({ key: 'ahead', label: 'Ahead' });
   } else score -= 8;
+  if (own_best) {
+    score += 10;
+    reasons.push({ key: 'own', label: 'Our best seller' });
+  }
   if (gap) {
     score += 8;
     reasons.push({ key: 'gap', label: 'Gap' });
@@ -78,7 +82,7 @@ export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, le
   if (item.available === false || item.available === 0) score -= 40;
   else if (item.available === true || item.available === 1) score += 4;
   if (Number(item.cost_cny) > 0) score += 6;
-  const order = { new: 0, ahead: 1, rep: 2, rank: 3, gap: 4 };
+  const order = { new: 0, ahead: 1, own: 2, rep: 3, rank: 4, gap: 5 };
   const glyphs = reasons
     .filter((reason) => reason.key !== 'gap' || reasons.length < 3)
     .sort((a, b) => (order[a.key] ?? 9) - (order[b.key] ?? 9))
@@ -103,15 +107,19 @@ export function rankCandidates(items, context = {}) {
   }).sort((a, b) => b.score - a.score || String(a.family_key).localeCompare(String(b.family_key)) || String(a.source).localeCompare(String(b.source)) || a.source_id - b.source_id);
 }
 
-// One store per market for a product family. A second store in another market
-// may receive the same family. Quota includes overflow. Skips and catalog gaps
-// are per store.
-export function allocate(ranked, stores, { skips = new Set(), ownKeys = new Map(), counts = {}, overflow = {}, usedFamilies = [] } = {}) {
-  const used = new Set(usedFamilies);
+// Winners win on every store: a family may appear on all eligible stores.
+// The best-scoring instance of each family is used on every store that gets it
+// (same source+source_id), so a later import shares one supplier URL.
+// Quota includes overflow. Skips and catalog gaps are per store.
+// A family is never assigned twice to the same store in one call.
+export function allocate(ranked, stores, { skips = new Set(), ownKeys = new Map(), counts = {}, overflow = {} } = {}) {
   const taken = { ...counts };
   const assigned = [];
+  const seenFamily = new Set(); // best-scoring instance already processed
+
   for (const item of ranked) {
-    const byMarket = new Map();
+    if (seenFamily.has(item.family_key)) continue; // only use the best-scoring instance
+    let assignedAny = false;
     for (const store of stores) {
       const departments = store.departments?.length ? store.departments : DEPARTMENTS;
       if (!departments.includes(item.department || 'misc')) continue;
@@ -119,18 +127,11 @@ export function allocate(ranked, stores, { skips = new Set(), ownKeys = new Map(
       if (ownKeys.get(store.slug)?.has(item.family_key)) continue;
       const cap = (Number(store.quota) || 100) + (Number(overflow[store.slug]) || 0);
       if ((taken[store.slug] || 0) >= cap) continue;
-      if (used.has(`${store.market}|${item.family_key}`)) continue;
-      const list = byMarket.get(store.market) || [];
-      list.push(store);
-      byMarket.set(store.market, list);
+      taken[store.slug] = (taken[store.slug] || 0) + 1;
+      assigned.push({ store_slug: store.slug, item, rank: taken[store.slug] });
+      assignedAny = true;
     }
-    for (const [market, list] of byMarket) {
-      list.sort((a, b) => (taken[a.slug] || 0) - (taken[b.slug] || 0) || a.slug.localeCompare(b.slug));
-      const chosen = list[0];
-      used.add(`${market}|${item.family_key}`);
-      taken[chosen.slug] = (taken[chosen.slug] || 0) + 1;
-      assigned.push({ store_slug: chosen.slug, item, rank: taken[chosen.slug] });
-    }
+    if (assignedAny) seenFamily.add(item.family_key);
   }
   return assigned;
 }
