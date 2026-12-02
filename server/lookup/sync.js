@@ -1,8 +1,10 @@
 /**
  * Lookup sync: populates product_link_index from Shopify.
  *
- * Full sync  → Shopify Bulk Operations API (JSONL download)
- * Incremental → GraphQL cursor paging with updated_at filter
+ * Full sync  → Shopify Bulk Operations API (JSONL download).
+ *             If bulk queries are denied (Dev Dashboard toggle), fall back
+ *             to the same paged GraphQL path used for incremental sync.
+ * Incremental → GraphQL cursor paging with updated_at filter (250/page, cost-aware)
  * Push hook  → upsertFromPush() called after importv2 Shopify push
  */
 
@@ -230,6 +232,24 @@ export function upsertProduct(db, storeSlug, product) {
 
 // ── Shopify GraphQL helpers ───────────────────────────────────────────────────
 
+export function isBulkAccessDenied(err) {
+  const msg = String(err?.message || err || '');
+  return /access denied/i.test(msg) && /bulkOperationRunQuery|bulk.?quer/i.test(msg)
+    || /enabling-access-to-bulk-operations/i.test(msg);
+}
+
+/** Milliseconds to wait before the next GraphQL call given Shopify cost throttle status. */
+export function throttleWaitMs(throttle, requestedQueryCost = 0, reserve = 50) {
+  if (!throttle) return 0;
+  const available = Number(throttle.currentlyAvailable);
+  const restore = Number(throttle.restoreRate);
+  if (!Number.isFinite(available) || !Number.isFinite(restore) || restore <= 0) return 0;
+  const needed = Math.max(Number(requestedQueryCost) || 0, reserve);
+  if (available >= needed) return 0;
+  const waitMs = Math.ceil(((needed - available) / restore) * 1000) + 50;
+  return Math.min(Math.max(waitMs, 0), 30000);
+}
+
 async function gql(db, store, query, variables = {}, fetchImpl = fetch) {
   const domain = String(store.shopify_domain || '').replace(/^https?:\/\//, '');
   const response = await shopifyAdminFetch(
@@ -247,8 +267,21 @@ async function gql(db, store, query, variables = {}, fetchImpl = fetch) {
   if (!response.ok) throw new Error(`Shopify GraphQL HTTP ${response.status}: ${text.slice(0, 200)}`);
   let body;
   try { body = JSON.parse(text); } catch { throw new Error('Shopify GraphQL returned non-JSON'); }
-  if (body.errors?.length) throw new Error(`GraphQL error: ${body.errors[0].message}`);
-  return body.data || {};
+  const throttle = body.extensions?.cost?.throttleStatus || null;
+  const requestedQueryCost = body.extensions?.cost?.requestedQueryCost;
+  if (body.errors?.length) {
+    const first = body.errors[0];
+    const code = first?.extensions?.code || '';
+    if (/THROTTLED/i.test(code) || /throttl/i.test(first?.message || '')) {
+      const wait = throttleWaitMs(throttle, requestedQueryCost) || 1000;
+      const err = new Error(`GraphQL error: ${first.message}`);
+      err.code = 'THROTTLED';
+      err.retryAfterMs = wait;
+      throw err;
+    }
+    throw new Error(`GraphQL error: ${first.message}`);
+  }
+  return { data: body.data || {}, throttle, requestedQueryCost };
 }
 
 // ── Full sync via Bulk Operations ─────────────────────────────────────────────
@@ -272,7 +305,7 @@ const BULK_QUERY = `{
 }`;
 
 async function startBulkOp(db, store, fetchImpl) {
-  const data = await gql(db, store, `
+  const { data } = await gql(db, store, `
     mutation {
       bulkOperationRunQuery(query: ${JSON.stringify(BULK_QUERY)}) {
         bulkOperation { id status }
@@ -281,14 +314,17 @@ async function startBulkOp(db, store, fetchImpl) {
     }
   `, {}, fetchImpl);
   const errors = data.bulkOperationRunQuery?.userErrors || [];
-  if (errors.length) throw new Error(`Bulk op start failed: ${errors[0].message}`);
+  if (errors.length) {
+    const err = new Error(`Bulk op start failed: ${errors[0].message}`);
+    throw err;
+  }
   return data.bulkOperationRunQuery?.bulkOperation?.id;
 }
 
 async function pollBulkOp(db, store, fetchImpl) {
   for (let attempt = 0; attempt < 120; attempt++) {
     await sleep(3000);
-    const data = await gql(db, store, `
+    const { data } = await gql(db, store, `
       { currentBulkOperation { id status errorCode url objectCount } }
     `, {}, fetchImpl);
     const op = data.currentBulkOperation;
@@ -337,14 +373,22 @@ export function parseBulkJsonl(text) {
   return [...products.values()];
 }
 
-async function runFullSync(db, storeSlug, store, fetchImpl) {
-  await startBulkOp(db, store, fetchImpl);
+export async function runFullSync(db, storeSlug, store, fetchImpl) {
+  try {
+    await startBulkOp(db, store, fetchImpl);
+  } catch (err) {
+    if (!isBulkAccessDenied(err)) throw err;
+    console.warn(`[lookup] bulk query denied for ${storeSlug}; falling back to paged GraphQL`);
+    await runIncrementalSync(db, storeSlug, store, '', fetchImpl);
+    return { method: 'paged' };
+  }
+
   const url = await pollBulkOp(db, store, fetchImpl);
   if (!url) {
     // Empty store — nothing to do
     upsertSyncState(db, storeSlug, { last_sync_at: now() });
     refreshCounts(db, storeSlug);
-    return;
+    return { method: 'bulk', empty: true };
   }
 
   const resp = await fetchImpl(url, { signal: AbortSignal.timeout(120000) });
@@ -358,6 +402,7 @@ async function runFullSync(db, storeSlug, store, fetchImpl) {
 
   upsertSyncState(db, storeSlug, { last_sync_at: now() });
   refreshCounts(db, storeSlug);
+  return { method: 'bulk' };
 }
 
 // ── Incremental sync via cursor paging ────────────────────────────────────────
@@ -393,8 +438,19 @@ export async function runIncrementalSync(db, storeSlug, store, since, fetchImpl)
   let count = 0;
 
   while (true) {
-    const data = await gql(db, store, INC_QUERY, { cursor, filter }, fetchImpl);
-    const products = data.products;
+    let result;
+    let retries = 0;
+    while (true) {
+      try {
+        result = await gql(db, store, INC_QUERY, { cursor, filter }, fetchImpl);
+        break;
+      } catch (err) {
+        if (err?.code !== 'THROTTLED' || retries >= 5) throw err;
+        retries++;
+        await sleep(err.retryAfterMs || 1000);
+      }
+    }
+    const products = result.data.products;
     if (!products) break;
 
     for (const edge of products.edges || []) {
@@ -404,6 +460,8 @@ export async function runIncrementalSync(db, storeSlug, store, since, fetchImpl)
 
     if (!products.pageInfo?.hasNextPage) break;
     cursor = products.pageInfo.endCursor;
+    const wait = throttleWaitMs(result.throttle, result.requestedQueryCost);
+    if (wait) await sleep(wait);
   }
 
   upsertSyncState(db, storeSlug, { last_sync_at: now() });
