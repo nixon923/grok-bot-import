@@ -1653,9 +1653,7 @@ input.agent-import-tag-slot {
 .agent-import-dock-resize {
   position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; z-index: 5;
 }
-.agent-import-dock.bx-dock.is-sidebar-edge {
-  right: 0 !important; left: auto !important; top: 0 !important; height: 100vh; border-radius: 0;
-}
+
 .agent-import-shoe-eu-range { display: flex; align-items: center; gap: 4px; font-size: 11px; }
 .agent-import-shoe-eu-range input { width: 42px; font-size: 11px; padding: 2px 4px; }
 
@@ -1673,13 +1671,13 @@ input.agent-import-tag-slot {
   --bx-on: #30d158;
   --bx-violet: #bf5af2;
   position: fixed;
-  top: 0;
-  right: 0;
+  top: 16px;
+  right: 12px;
   left: auto;
   width: 340px;
   max-width: calc(100vw - 24px);
-  height: 100vh;
-  max-height: 100vh;
+  height: auto;
+  max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -1687,9 +1685,8 @@ input.agent-import-tag-slot {
   background: var(--bx-bg);
   -webkit-backdrop-filter: saturate(160%) blur(20px);
   backdrop-filter: saturate(160%) blur(20px);
-  border: 0;
-  border-left: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
   filter: none;
   color: var(--bx-text);

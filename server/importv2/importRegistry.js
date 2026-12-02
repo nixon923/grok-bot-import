@@ -102,4 +102,120 @@ export function lookupOfferStores(db, offerId) {
   return [...byStore.values()];
 }
 
-export const _test = { upsertImportRegistry, getImportRegistry, lookupImportedProduct, lookupOfferStores };
+/**
+ * Returns one entry per configured store (from the stores table).
+ * Checks three sources for hits:
+ *  - intake_jobs / import_registry (via url_key = 'offer:'+offerId)
+ *  - product_link_index (offer_id = offerId)
+ *  - candidates (supplier_url LIKE '%/offer/'+offerId+'%') — only for 8+ digit numeric ids
+ */
+export function lookupAllOfferStores(db, offerId) {
+  const code = String(offerId || '').trim();
+  // Get all configured stores
+  const allStores = db.prepare(`SELECT slug, name FROM stores ORDER BY slug`).all();
+  if (!allStores.length) return [];
+  if (!code) {
+    return allStores.map((s) => ({
+      storeId: s.slug, storeName: s.name, imported: false, pushed: false,
+      status: '', shopifyProductId: null, source: '',
+    }));
+  }
+
+  const key = `offer:${code}`;
+  // Source 1: intake_jobs
+  const jobs = db.prepare(`
+    SELECT store_slug, lane, shopify_product_id FROM intake_jobs WHERE url_key = ?
+  `).all(key);
+  // Source 2: import_registry
+  const regs = db.prepare(`
+    SELECT store_slug, shopify_product_id FROM import_registry WHERE url_key = ? OR offer_id = ?
+  `).all(key, code);
+  // Source 3: product_link_index
+  const links = db.prepare(`
+    SELECT store_slug, shopify_product_id, status FROM product_link_index WHERE offer_id = ?
+  `).all(code);
+  // Source 4: candidates (only for numeric 8+ digit offer IDs)
+  let candRows = [];
+  if (String(code).match(/^\d{8,}$/)) {
+    candRows = db.prepare(`
+      SELECT store_slug FROM candidates WHERE supplier_url LIKE '%/offer/' || ? || '%'
+    `).all(code);
+  }
+
+  // Build a map of store hits
+  const hitMap = new Map(); // storeSlug -> { lane, shopify_product_id, source, status }
+
+  for (const row of jobs) {
+    if (!row.store_slug) continue;
+    const prev = hitMap.get(row.store_slug);
+    const spid = row.shopify_product_id || prev?.shopify_product_id || '';
+    hitMap.set(row.store_slug, {
+      lane: row.lane || prev?.lane || (spid ? 'done' : ''),
+      shopify_product_id: spid,
+      source: 'job',
+      status: row.lane === 'done' || spid ? 'pushed' : (row.lane || 'imported'),
+    });
+  }
+  for (const row of regs) {
+    if (!row.store_slug) continue;
+    if (!hitMap.has(row.store_slug)) {
+      const spid = row.shopify_product_id || '';
+      hitMap.set(row.store_slug, {
+        lane: spid ? 'done' : '',
+        shopify_product_id: spid,
+        source: 'registry',
+        status: spid ? 'pushed' : 'imported',
+      });
+    } else {
+      const prev = hitMap.get(row.store_slug);
+      if (!prev.shopify_product_id && row.shopify_product_id) {
+        prev.shopify_product_id = row.shopify_product_id;
+        prev.status = 'pushed';
+      }
+    }
+  }
+  for (const row of links) {
+    if (!row.store_slug) continue;
+    if (!hitMap.has(row.store_slug)) {
+      const spid = row.shopify_product_id || '';
+      const st = row.status || '';
+      hitMap.set(row.store_slug, {
+        lane: st,
+        shopify_product_id: spid,
+        source: 'lookup',
+        status: spid || st === 'ACTIVE' || st === 'DRAFT' ? 'pushed' : 'imported',
+      });
+    }
+  }
+  for (const row of candRows) {
+    if (!row.store_slug) continue;
+    if (!hitMap.has(row.store_slug)) {
+      hitMap.set(row.store_slug, {
+        lane: '',
+        shopify_product_id: '',
+        source: 'candidate',
+        status: 'imported',
+      });
+    }
+  }
+
+  return allStores.map((s) => {
+    const hit = hitMap.get(s.slug);
+    if (!hit) {
+      return { storeId: s.slug, storeName: s.name, imported: false, pushed: false, status: '', shopifyProductId: null, source: '' };
+    }
+    const pushed = Boolean(hit.shopify_product_id) || hit.lane === 'done' || hit.status === 'pushed' ||
+      (hit.source === 'lookup' && (hit.lane === 'ACTIVE' || hit.lane === 'DRAFT'));
+    return {
+      storeId: s.slug,
+      storeName: s.name,
+      imported: true,
+      pushed,
+      status: pushed ? 'pushed' : (hit.lane || hit.status || 'imported'),
+      shopifyProductId: hit.shopify_product_id || null,
+      source: hit.source,
+    };
+  });
+}
+
+export const _test = { upsertImportRegistry, getImportRegistry, lookupImportedProduct, lookupOfferStores, lookupAllOfferStores };

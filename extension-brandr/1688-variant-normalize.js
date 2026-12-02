@@ -28,6 +28,8 @@
     xl: 'XL', 'x-large': 'XL', 'extra large': 'XL',
     xxl: 'XXL', '2xl': 'XXL', 'xx-large': 'XXL',
     xxxl: 'XXXL', '3xl': 'XXXL', xxxxl: '4XL', '4xl': '4XL', '5xl': '5XL', '6xl': '6XL',
+    '7xl': '7XL', '7x': '7XL', 'xxxxxxl': '7XL',
+    '8xl': '8XL', '8x': '8XL', 'xxxxxxxxl': '8XL',
     '35': '35', '36': '36', '37': '37', '38': '38', '39': '39',
     '40': '40', '41': '41', '42': '42', '43': '43', '44': '44'
   };

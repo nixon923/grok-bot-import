@@ -8,11 +8,12 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 const variantsJs = fs.readFileSync(path.join(root, 'extension-brandr/import-dock-variants.js'), 'utf8');
 
-describe('plugin 1.7.15 8XL size support', () => {
-  it('manifest is 1.7.15 and loads shoe-eu-parse.js', () => {
-    assert.equal(manifest.version, '1.7.15');
+describe('plugin 1.8.0 layout + size support', () => {
+  it('manifest is 1.8.0, no side_panel, loads shoe-eu-parse.js', () => {
+    assert.equal(manifest.version, '1.8.0');
     assert.equal(manifest.action.default_popup, 'popup.html');
-    assert.ok(manifest.side_panel);
+    assert.ok(!manifest.side_panel, 'side_panel key must be absent');
+    assert.ok(!manifest.permissions?.includes('sidePanel'), 'sidePanel permission must be absent');
     assert.ok(manifest.content_scripts[1].js.includes('shoe-eu-parse.js'));
   });
 

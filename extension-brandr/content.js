@@ -276,7 +276,7 @@
         if (spuCode) params.set('spuCode', spuCode);
         const res = await globalThis.BrandrApi.hubFetch(`/plugin/v1/import-check?${params.toString()}`);
         if (!res.ok) return { imported: false };
-        data = res.data || res;
+        data = await res.json();
         if (Array.isArray(data.stores)) importDock?.setOfferStatus?.(data.stores);
       } else {
         const params = new URLSearchParams({ storeId: resolvedStoreId, spuCode: spuCode || offerId });
@@ -446,14 +446,6 @@
     lastPreviewProductData = productData;
     importDock.notifyProductReady(productData);
     importDock.setExtractReady?.(true);
-    // Push state to side panel if it's open
-    try {
-      chrome.runtime.sendMessage({
-        type: 'SIDEPANEL_STATE',
-        productData,
-        context: null,
-      });
-    } catch (_) {}
   }
 
   async function ensureDockPreview(productData, platform, importSettings) {
@@ -1369,26 +1361,6 @@
   
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (message.type === 'SIDEPANEL_INIT') {
-        sendResponse({ ok: !!importDock });
-        return false;
-      }
-      if (message.type === 'SIDEPANEL_IMPORT') {
-        const wrap = dockWrap();
-        const pill = dockPill();
-        if (wrap && pill) handleAgentImportClick(wrap, pill);
-        sendResponse({ ok: true });
-        return false;
-      }
-      if (message.type === 'SIDEPANEL_GET_STATE') {
-        sendResponse({
-          productData: lastPreviewProductData || null,
-          platform: lastPreviewProductData?.platform || null,
-          url: window.location.href,
-          extractReady: !!importDock,
-        });
-        return false;
-      }
       if (message.type !== 'EXTRACT_FOR_AGENT' && message.type !== 'EXTRACT_FOR_IMPORT') return false;
       extractProductData()
         .then((productData) => {

@@ -347,7 +347,8 @@
       previewCtx: {},
       descImagesPending: false,
       extractReady: false,
-      knownImported: false
+      knownImported: false,
+      allStoreStatuses: []
     };
 
     let tagEditor = null;
@@ -735,25 +736,28 @@
     }
 
     function paintStorePushBadges() {
-      const pushed = new Set((dockState.pushedStores || []).map((row) => String(row.storeId || row.slug || '')));
+      const statusMap = new Map((dockState.allStoreStatuses || []).map((row) => [String(row.storeId || row.slug || ''), row]));
       storeChipsHost.querySelectorAll('.agent-import-store-chip').forEach((chip) => {
-        const on = pushed.has(chip.dataset.storeId);
-        chip.classList.toggle('is-pushed', on);
-        const badge = chip.querySelector('.agent-import-pushed-badge');
-        if (on && !badge) {
+        const id = chip.dataset.storeId;
+        const row = statusMap.get(id);
+        const isImported = row ? (row.imported || row.pushed) : false;
+        chip.classList.toggle('is-pushed', !!(row?.pushed));
+        chip.classList.toggle('is-imported-status', isImported);
+        // Remove old badge first
+        chip.querySelector('.agent-import-pushed-badge')?.remove();
+        chip.querySelector('.agent-import-status-badge')?.remove();
+        if (isImported) {
           const mark = document.createElement('span');
           mark.className = 'agent-import-pushed-badge';
-          const name = chip.childNodes[0]?.textContent || chip.dataset.storeId;
-          mark.textContent = 'Pushed';
-          mark.title = `Pushed: ${name}`;
+          mark.textContent = row?.pushed ? '✓' : '·';
+          mark.title = row?.source ? `source: ${row.source}` : (row?.status || 'imported');
           chip.appendChild(mark);
-        } else if (!on && badge) {
-          badge.remove();
         }
       });
     }
 
     function setOfferStatus(stores) {
+      dockState.allStoreStatuses = stores || [];
       dockState.pushedStores = (stores || []).filter((row) => row.pushed || row.shopifyProductId);
       paintStorePushBadges();
       const names = dockState.pushedStores.map((row) => row.storeName || row.name).filter(Boolean);
@@ -1020,7 +1024,6 @@
     optionsHost.appendChild(optionsPanel);
     dockRoot.classList.add('bx-dock');
     const SECTIONS_KEY = 'dockSectionsCollapsed';
-    const POS_KEY = 'dockPosition';
     let collapsedSections = {};
 
     function makeSection(key, title, children, defaultCollapsed) {
@@ -1155,13 +1158,12 @@
 
     const sectionsByKey = { store: storeSec, tags: tagsSec, keywords: keywordsSec };
     try {
-      chrome.storage.local.get([SECTIONS_KEY, POS_KEY], (r) => {
+      chrome.storage.local.get([SECTIONS_KEY], (r) => {
         collapsedSections = { ...(r?.[SECTIONS_KEY] || {}) };
         Object.entries(sectionsByKey).forEach(([k, sec]) => {
           if (k in collapsedSections) sec.setOpen(!collapsedSections[k], false);
         });
         if (collapsedSections.sizechart) sizeChartSection.classList.remove('is-open');
-        if (r?.[POS_KEY]) applyPosition(r[POS_KEY]);
       });
     } catch (_) {}
 
@@ -1174,85 +1176,23 @@
     footer.appendChild(wrap);
     dockRoot.replaceChildren(header, bodyEl, footer);
 
-    // Minimise: collapse to header + Send button.
-    function setMini(on) {
-      dockRoot.classList.toggle('is-mini', on);
-      miniBtn.title = on ? 'Expand' : 'Minimise';
-      miniBtn.setAttribute('aria-label', on ? 'Expand panel' : 'Minimise panel');
-      miniBtn.innerHTML = on
-        ? '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7M6 2.5v7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
-        : '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-      try { chrome.storage.local.set({ dockMini: on }); } catch (_) {}
-    }
+    // miniBtn now minimizes the whole dock (hides to edge tab)
     miniBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      setMini(!dockRoot.classList.contains('is-mini'));
+      applyLayout('minimized');
     });
-    try {
-      chrome.storage.local.get(['dockMini'], (r) => { if (r?.dockMini) setMini(true); });
-    } catch (_) {}
 
-    // Drag by the header; double-click the header to dock back to the right.
-    function clampPosition(pos) {
-      const w = dockRoot.offsetWidth || 340;
-      const maxX = Math.max(0, window.innerWidth - w - 8);
-      const maxY = Math.max(0, window.innerHeight - 60);
-      return { x: Math.min(Math.max(8, pos.x), maxX), y: Math.min(Math.max(8, pos.y), maxY) };
-    }
-    function applyPosition(pos) {
-      if (!pos || typeof pos.x !== 'number') {
-        dockRoot.classList.remove('is-floating');
-        dockRoot.style.left = '';
-        dockRoot.style.top = '';
-        return;
-      }
-      const p = clampPosition(pos);
-      dockRoot.classList.add('is-floating');
-      dockRoot.style.left = `${p.x}px`;
-      dockRoot.style.top = `${p.y}px`;
-    }
-    let drag = null;
-    header.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || e.target.closest('button')) return;
-      const rect = dockRoot.getBoundingClientRect();
-      drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false };
-      header.setPointerCapture?.(e.pointerId);
-      e.preventDefault();
-    });
-    header.addEventListener('pointermove', (e) => {
-      if (!drag) return;
-      drag.moved = true;
-      applyPosition({ x: e.clientX - drag.dx, y: e.clientY - drag.dy });
-    });
-    const endDrag = () => {
-      if (!drag) return;
-      if (drag.moved) {
-        const rect = dockRoot.getBoundingClientRect();
-        try { chrome.storage.local.set({ [POS_KEY]: { x: Math.round(rect.left), y: Math.round(rect.top) } }); } catch (_) {}
-      }
-      drag = null;
-    };
-    header.addEventListener('pointerup', endDrag);
-    header.addEventListener('pointercancel', endDrag);
-    header.addEventListener('dblclick', (e) => {
-      if (e.target.closest('button')) return;
-      applyPosition(null);
-      try { chrome.storage.local.remove?.(POS_KEY); } catch (_) {}
-    });
-    window.addEventListener('resize', () => {
-      if (dockRoot.classList.contains('is-floating')) {
-        applyPosition({ x: parseFloat(dockRoot.style.left) || 0, y: parseFloat(dockRoot.style.top) || 0 });
-      }
-    });
     syncModeUi();
 
     const DOCK_WIDTH_KEY = 'brandrDockWidth';
-    const LAYOUT_KEY = 'brandrDockLayout'; // 'sticky-sidebar' | 'minimized' | 'side-panel'
+    const LAYOUT_KEY = 'brandrDockLayout'; // 'sticky-sidebar' | 'minimized'
     let currentLayout = 'sticky-sidebar'; // default
 
     function applyLayout(layout) {
+      // Treat side-panel (or any unknown leftover) as sticky-sidebar
+      if (layout !== 'minimized') layout = 'sticky-sidebar';
       currentLayout = layout;
-      dockRoot.classList.remove('is-floating', 'is-sidebar-edge', 'is-full-height', 'is-layout-hidden');
+      dockRoot.classList.remove('is-layout-hidden');
       dockRoot.style.left = '';
       dockRoot.style.top = '';
       dockRoot.style.height = '';
@@ -1261,13 +1201,8 @@
         dockRoot.classList.add('is-layout-hidden');
         setMinimized(true);
         moveFooterInline(true);
-      } else if (layout === 'side-panel') {
-        dockRoot.classList.add('is-layout-hidden');
-        setMinimized(false);
-        moveFooterInline(true);
-        try { chrome.runtime.sendMessage({ type: 'OPEN_SIDE_PANEL' }); } catch (_) {}
       } else {
-        // 'sticky-sidebar' — default right side, footer inline
+        // 'sticky-sidebar' — default right card
         setMinimized(false);
         moveFooterInline(true);
       }
@@ -1294,31 +1229,21 @@
       }
     }
 
-    const LAYOUTS = ['sticky-sidebar', 'minimized', 'side-panel'];
-    const LAYOUT_ICONS = {
-      'sticky-sidebar': '⫢',  // right-docked
-      'minimized': '▭',        // minimized pill
-      'side-panel': '▥',       // Chrome sidebar
-    };
-    const LAYOUT_TIPS = {
-      'sticky-sidebar': 'Sticky sidebar (default)',
-      'minimized': 'Minimized',
-      'side-panel': 'Open in Chrome sidebar',
-    };
-
     const layoutBtn = document.createElement('button');
     layoutBtn.type = 'button';
     layoutBtn.className = 'bx-pin';
     function updateLayoutBtn() {
-      const nextIdx = (LAYOUTS.indexOf(currentLayout) + 1) % LAYOUTS.length;
-      const next = LAYOUTS[nextIdx];
-      layoutBtn.textContent = LAYOUT_ICONS[currentLayout] || '⫢';
-      layoutBtn.title = `${LAYOUT_TIPS[currentLayout]} → switch to ${next}`;
+      if (currentLayout === 'minimized') {
+        layoutBtn.textContent = '▭';
+        layoutBtn.title = 'Minimized — click to restore';
+      } else {
+        layoutBtn.textContent = '⫢';
+        layoutBtn.title = 'Sticky card — click to minimize';
+      }
     }
     layoutBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const nextIdx = (LAYOUTS.indexOf(currentLayout) + 1) % LAYOUTS.length;
-      applyLayout(LAYOUTS[nextIdx]);
+      applyLayout(currentLayout === 'minimized' ? 'sticky-sidebar' : 'minimized');
     });
     header.insertBefore(layoutBtn, header.firstChild?.nextSibling || null);
 
@@ -1328,11 +1253,8 @@
         const w = Number(r?.[DOCK_WIDTH_KEY]);
         if (Number.isFinite(w) && w >= 260) dockRoot.style.width = `${Math.min(520, w)}px`;
         const saved = r?.[LAYOUT_KEY];
-        if (saved && LAYOUTS.includes(saved)) {
-          applyLayout(saved);
-        } else {
-          updateLayoutBtn();
-        }
+        // side-panel or any unknown value → treat as sticky-sidebar
+        applyLayout(saved === 'minimized' ? 'minimized' : 'sticky-sidebar');
       });
     } catch (_) { updateLayoutBtn(); }
     const resizeHandle = document.createElement('div');

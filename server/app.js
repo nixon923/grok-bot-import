@@ -1290,27 +1290,32 @@ export function createApp(db) {
   });
   // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
   app.get('/plugin/v1/import-check', intakeAuth, async (req, res) => {
-    const { storeId, offerId, spuCode } = req.query;
+    const { storeId, offerId, spuCode, offerIds } = req.query;
+
+    // Batch mode
+    if (offerIds) {
+      const ids = String(offerIds).split(',').map(s => s.trim()).filter(Boolean).slice(0, 50);
+      if (!ids.length) return res.json({ results: {} });
+      const { lookupAllOfferStores } = await import('./importv2/importRegistry.js');
+      const results = {};
+      for (const id of ids) {
+        const stores = lookupAllOfferStores(db, id);
+        results[id] = { imported: stores.some(s => s.imported), stores };
+      }
+      return res.json({ results });
+    }
+
+    // Single mode (existing shape, extended)
     const code = String(spuCode || offerId || '');
     if (!code) return res.json({ imported: false, stores: [] });
-    const { lookupOfferStores } = await import('./importv2/importRegistry.js');
-    const found = lookupOfferStores(db, code).map((row) => {
-      const storeRow = getStore(db, row.store_slug);
-      const pushed = Boolean(row.shopify_product_id) || row.lane === 'done';
-      return {
-        storeId: row.store_slug,
-        storeName: storeRow?.name || row.store_slug,
-        status: pushed ? 'pushed' : (row.lane || 'imported'),
-        pushed,
-        shopifyProductId: row.shopify_product_id || null,
-      };
-    });
+    const { lookupAllOfferStores } = await import('./importv2/importRegistry.js');
+    const found = lookupAllOfferStores(db, code);
     const slug = String(storeId || '');
-    const one = slug ? found.find((row) => row.storeId === slug) : null;
-    const pushedNames = found.filter((row) => row.pushed).map((row) => row.storeName);
+    const one = slug ? found.find(row => row.storeId === slug) : null;
+    const pushedNames = found.filter(row => row.pushed).map(row => row.storeName);
     return res.json({
-      imported: one ? Boolean(one.pushed || one.status) : found.length > 0,
-      status: one?.status || (one?.pushed ? 'pushed' : ''),
+      imported: one ? one.imported : found.some(s => s.imported),
+      status: one?.status || '',
       shopifyProductId: one?.shopifyProductId || null,
       storeId: slug || null,
       storeName: one?.storeName || '',
