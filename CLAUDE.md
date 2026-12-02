@@ -33,6 +33,7 @@ Do not modify the separate legacy v2 import app (its own repo).
   - `server/shopify.js` — always creates `status: "draft"`
   - `server/intake/` — plugin / bot intake
   - `server/spy/` — competitor store watches (image URLs only)
+  - `server/meta/` — Meta Launch: schema, plan builder, API routes (R35)
 - `src/` — desk UI
   - `src/Shell.jsx` — sidebar. On mobile it is the same sidebar, behind a menu button. No bottom tab bar.
 - `test/` — `node --test`
