@@ -16,6 +16,27 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+// Vancouver uses fixed UTC-8 (same as the overview route in app.js).
+function todayVancouver(now) {
+  const vanNow = new Date(now.getTime() + (-8 * 60) * 60000);
+  return vanNow.toISOString().slice(0, 10);
+}
+
+// Returns daily import cap info for one store on the Vancouver day of `now`.
+export function dailyCapInfo(db, storeSlug, now = new Date()) {
+  const store = listStores(db).find((s) => s.slug === storeSlug);
+  const daily_cap = store?.daily_import_cap ?? 30;
+  const todayVan = todayVancouver(now);
+  // accepted_at is UTC ISO; Vancouver day starts at 08:00 UTC (UTC-8 fixed offset).
+  const dayStartUtc = `${todayVan}T08:00:00.000Z`;
+  const nextVan = new Date(new Date(`${todayVan}T08:00:00.000Z`).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
+  const daily_used = one(db,
+    `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'accepted' AND accepted_at >= ? AND accepted_at < ?`,
+    storeSlug, dayStartUtc, nextVan,
+  ).n;
+  return { daily_cap, daily_used, daily_remaining: Math.max(0, daily_cap - daily_used) };
+}
+
 function departmentsOf(store) {
   const list = Array.isArray(store.pick_departments) ? store.pick_departments : [];
   return list.length ? list : ['women', 'men', 'home', 'misc'];
@@ -290,6 +311,7 @@ export function listShelf(db, { store, now = new Date() } = {}) {
   ).map((row) => presentItem(db, row));
   const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
   const profile = profiles.find((p) => p.slug === chosen) || null;
+  const cap = dailyCapInfo(db, chosen, now);
   return {
     week: SHELF_WEEK,
     scorer_version: SCORER_VERSION,
@@ -299,6 +321,9 @@ export function listShelf(db, { store, now = new Date() } = {}) {
     overflow: weekRow?.overflow || 0,
     open: items.length,
     accepted: 0,
+    daily_cap: cap.daily_cap,
+    daily_used: cap.daily_used,
+    daily_remaining: cap.daily_remaining,
     items,
   };
 }
@@ -339,6 +364,7 @@ function presentItem(db, row) {
     suggested_price: quote?.price ?? null,
     currency: store?.currency || '',
     currency_symbol: store?.currency_symbol || '',
+    needs_1688: row.source !== 'find' || !row.product_url || row.product_url.includes('pending.sourcing.invalid'),
   };
 }
 
@@ -388,22 +414,54 @@ function loadItem(db, id) {
 }
 
 export function acceptPicks(db, ids, now = new Date()) {
+  const stamp = now.toISOString();
+  const todayVan = todayVancouver(now);
+  const dayStartUtc = `${todayVan}T08:00:00.000Z`;
+  const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
+
+  // Per-store cap tracking; loaded lazily.
+  const storeCapUsed = new Map(); // storeSlug -> { shop, cap, used }
+  function capFor(storeSlug) {
+    if (!storeCapUsed.has(storeSlug)) {
+      const shop = listStores(db).find((s) => s.slug === storeSlug);
+      if (!shop) throw new Error('Unknown shop.');
+      const cap = shop.daily_import_cap ?? 30;
+      const used = one(db,
+        `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'accepted' AND accepted_at >= ? AND accepted_at < ?`,
+        storeSlug, dayStartUtc, dayEndUtc,
+      ).n;
+      storeCapUsed.set(storeSlug, { shop, cap, used });
+    }
+    return storeCapUsed.get(storeSlug);
+  }
+
   const accepted = [];
+  const heldBack = [];
+  let firstCapHit = null;
+
   for (const id of ids) {
     const row = loadItem(db, id);
     if (row.status === 'accepted' && row.candidate_id) {
+      // Backfill accepted_at if missing.
+      if (!row.accepted_at) {
+        db.prepare(`UPDATE pick_items SET accepted_at = ? WHERE id = ? AND (accepted_at IS NULL OR accepted_at = '')`).run(stamp, row.id);
+      }
       accepted.push({ id: row.id, candidate_id: row.candidate_id, idempotent: true });
       continue;
     }
-    const shop = listStores(db).find((item) => item.slug === row.store_slug);
-    if (!shop) throw new Error('Unknown shop.');
+    const info = capFor(row.store_slug);
+    if (info.used >= info.cap) {
+      heldBack.push(id);
+      if (!firstCapHit) firstCapHit = info;
+      continue;
+    }
     const supplier = row.source === 'find'
       ? row.product_url
       : `https://pending.sourcing.invalid/spy/${row.source_id}`;
     let pickTags = [];
     try { pickTags = JSON.parse(row.tags_json || '[]'); } catch { pickTags = []; }
     const { candidate } = putCandidate(db, {
-      store: shop.slug,
+      store: info.shop.slug,
       supplier_url: supplier,
       supplier_image_url: row.image_url,
       supplier_images: row.image_url ? [row.image_url] : [],
@@ -431,11 +489,28 @@ export function acceptPicks(db, ids, now = new Date()) {
     db.prepare(
       `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`,
-    ).run(row.store_slug, row.family_key, row.source, row.source_id, now.toISOString());
-    db.prepare(`UPDATE pick_items SET status = 'accepted', candidate_id = ? WHERE id = ?`).run(candidate.id, row.id);
+    ).run(row.store_slug, row.family_key, row.source, row.source_id, stamp);
+    db.prepare(`UPDATE pick_items SET status = 'accepted', candidate_id = ?, accepted_at = ? WHERE id = ?`).run(candidate.id, stamp, row.id);
+    info.used++;
     accepted.push({ id: row.id, candidate_id: candidate.id, idempotent: false });
   }
-  return { accepted, at: now.toISOString() };
+
+  // All items blocked by cap → 409.
+  if (accepted.length === 0 && heldBack.length > 0) {
+    const { shop, cap } = firstCapHit;
+    const err = new Error(`Daily cap reached for ${shop.name} (${cap}/${cap}). Try again tomorrow.`);
+    err.code = 'CAP_REACHED';
+    err.status = 409;
+    throw err;
+  }
+
+  const result = { accepted, at: stamp };
+  if (heldBack.length > 0) {
+    const { shop, cap, used } = firstCapHit;
+    result.heldBack = heldBack;
+    result.capMessage = `${heldBack.length} item(s) held back — daily cap reached for ${shop.name} (${used}/${cap}). Try again tomorrow.`;
+  }
+  return result;
 }
 
 export function undoAccept(db, ids) {

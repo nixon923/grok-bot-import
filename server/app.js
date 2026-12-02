@@ -28,6 +28,7 @@ import { applyKeepOverride } from './curate.js';
 import {
   acceptPicks,
   addOverflow,
+  dailyCapInfo,
   listOwnFeed,
   listPicks,
   listShelf,
@@ -151,6 +152,9 @@ function knownError(res, error) {
   const message = String(error.message || 'Request failed.');
   if (/UNIQUE constraint failed: stores\.slug/.test(message)) {
     return res.status(409).json({ error: 'A shop with that slug already exists.' });
+  }
+  if (error.status === 409 || error.code === 'CAP_REACHED') {
+    return res.status(409).json({ error: message });
   }
   return res.status(400).json({ error: message });
 }
@@ -539,6 +543,33 @@ export function createApp(db) {
   api.post('/picks/overflow', (req, res) => {
     try { res.json(addOverflow(db, String(req.body?.store || ''), Number(req.body?.add) || 50)); } catch (error) { knownError(res, error); }
   });
+
+  // Admin shelf routes (phone shelf UI)
+  api.get('/shelf', (req, res) => {
+    try {
+      const store = String(req.query.store || '');
+      const data = listShelf(db, { store });
+      res.json(data);
+    } catch (error) { knownError(res, error); }
+  });
+  api.post('/shelf/import', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      const result = acceptPicks(db, ids);
+      res.json(result);
+    } catch (error) { knownError(res, error); }
+  });
+  api.post('/shelf/dismiss', (req, res) => {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      const dismissed = [];
+      for (const id of ids) { skipPick(db, id); dismissed.push(id); }
+      res.json({ dismissed });
+    } catch (error) { knownError(res, error); }
+  });
+
   api.get('/stores/:slug/settings', (req, res) => {
     const settings = readStoreSettings(db, req.params.slug);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });

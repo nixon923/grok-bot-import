@@ -5,6 +5,7 @@ const PRODUCTS = [
   ['overview', 'Overview', 'chart'],
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
+  ['catalog', '1688 Catalog', 'spark'],
   ['mine', 'My Feeds', 'home'],
   ['finds', '1688 Finds', 'spark'],
   ['spy', 'Spy', 'mark'],
@@ -189,7 +190,7 @@ export function Shell({ section, children }) {
             <kbd>{mod}K</kbd>
           </button>
         </header>
-        <main className={['imports', 'picks', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">

@@ -355,6 +355,8 @@ function migrate(db) {
   ensureLabelizerSchema(db);
   ensureLookupSchema(db);
   ensureMetaSchema(db);
+  ensureColumn(db, 'stores', 'daily_import_cap', 'INTEGER NOT NULL DEFAULT 30');
+  ensureColumn(db, 'pick_items', 'accepted_at', "TEXT NOT NULL DEFAULT ''");
 }
 
 function ensureColumn(db, table, column, definition) {
@@ -761,6 +763,7 @@ function hydrateStore(row) {
     intake_copy_n: row.intake_copy_n ?? 1,
     generated_image_count: row.generated_image_count ?? 2,
     photo_qa: Boolean(row.photo_qa),
+    daily_import_cap: row.daily_import_cap ?? 30,
     last_brand_name: row.last_brand_name || '',
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -906,6 +909,7 @@ export function updateStore(db, slug, patch) {
     pick_quota: patch.pick_quota ?? current.pick_quota,
     pick_lead_weeks: patch.pick_lead_weeks ?? current.pick_lead_weeks,
     pick_departments: patch.pick_departments ?? current.pick_departments,
+    daily_import_cap: patch.daily_import_cap != null ? Math.round(Number(patch.daily_import_cap)) : (current.daily_import_cap ?? 30),
     auto_approve: patch.auto_approve == null ? current.auto_approve : Boolean(patch.auto_approve),
     generate_images: patch.generate_images == null ? current.generate_images : Boolean(patch.generate_images),
     background_key: patch.background_key == null ? current.background_key : String(patch.background_key || '').slice(0, 80),
@@ -996,6 +1000,7 @@ export function updateStore(db, slug, patch) {
     `UPDATE stores SET
       cogs_target_pct = ?, launch_cogs_pct = ?, launch_until = ?, price_ending = ?, price_floor = ?,
       compare_at_multiplier = ?, pick_quota = ?, pick_lead_weeks = ?, pick_departments = ?,
+      daily_import_cap = ?,
       fx_updated_at = CASE WHEN ? = 1 THEN ? ELSE fx_updated_at END
      WHERE slug = ?`,
     Number(next.cogs_target_pct) || 0,
@@ -1007,6 +1012,7 @@ export function updateStore(db, slug, patch) {
     Math.round(Number(next.pick_quota) || 100),
     Math.round(Number(next.pick_lead_weeks ?? 12)),
     JSON.stringify(next.pick_departments || ['women', 'men', 'home', 'misc']),
+    Math.max(1, Math.min(200, next.daily_import_cap || 30)),
     fxChanged ? 1 : 0,
     new Date().toISOString().slice(0, 10),
     slug,

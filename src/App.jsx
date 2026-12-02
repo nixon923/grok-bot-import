@@ -14,11 +14,12 @@ import { SupportPage } from './cs/SupportPage.jsx';
 import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
+import { ShelfPage } from './ShelfPage.jsx';
 import { OverviewPage } from './OverviewPage.jsx';
 import { LookupPage } from './lookup/LookupPage.jsx';
 import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
 
-const SECTIONS = ['overview', 'imports', 'picks', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -47,6 +48,7 @@ export function App() {
       overview: 'Overview',
       imports: 'Imports',
       picks: 'AI Picks',
+      catalog: '1688 Catalog',
       spy: 'Spy',
       finds: 'Finds',
       mine: 'My Feeds',
@@ -122,7 +124,8 @@ export function App() {
     <Shell section={section}>
       {section === 'overview' && <OverviewPage />}
       {section === 'imports' && <ImportsPage />}
-      {section === 'picks' && <AiPicksPage />}
+      {section === 'picks' && <ShelfPage />}
+      {section === 'catalog' && <AiPicksPage />}
       {section === 'mine' && <MyFeeds />}
       {section === 'spy' && <SpyPage route={route.parts} />}
       {section === 'finds' && <FindsPage />}

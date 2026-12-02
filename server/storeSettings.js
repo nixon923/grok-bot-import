@@ -37,6 +37,7 @@ export function publicSettings(store) {
     intake_copy_n: store.intake_copy_n ?? 1,
     generated_image_count: store.generated_image_count ?? 2,
     photo_qa: Boolean(store.photo_qa),
+    daily_import_cap: store.daily_import_cap ?? 30,
   };
 }
 
@@ -89,6 +90,7 @@ export function validateStoreSettings(body = {}) {
   }
   if (body.pick_quota != null) patch.pick_quota = Math.round(num(body.pick_quota, 1, 2000, 'Weekly quota'));
   if (body.pick_lead_weeks != null) patch.pick_lead_weeks = Math.round(num(body.pick_lead_weeks, 0, 52, 'Lead weeks'));
+  if (body.daily_import_cap != null) patch.daily_import_cap = Math.round(num(body.daily_import_cap, 1, 200, 'Daily import cap'));
   if (body.payment_fee_pct != null) patch.payment_fee_pct = num(body.payment_fee_pct, 0, 40, 'Card fee');
   if (body.payment_fee_fixed != null) patch.payment_fee_fixed = num(body.payment_fee_fixed, 0, 100, 'Card fee fixed');
   if (body.platform_fee_pct != null) patch.platform_fee_pct = num(body.platform_fee_pct, 0, 40, 'Platform fee');
