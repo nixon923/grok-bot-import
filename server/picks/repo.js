@@ -84,6 +84,8 @@ function gather(db) {
 
 function ownKeys(db) {
   const map = new Map();
+
+  // 1. Own-store spy products
   const owned = rows(
     db,
     `SELECT s.own_slug, p.title, p.image_url
@@ -96,6 +98,24 @@ function ownKeys(db) {
     set.add(key);
     map.set(row.own_slug, set);
   }
+
+  // 2. Shopify catalog from product_link_index
+  const indexed = rows(db, `SELECT store_slug, title, image_url FROM product_link_index WHERE status != 'skipped'`);
+  for (const row of indexed) {
+    const key = familyKey({ title: row.title, image_url: row.image_url, source: 'lookup', source_id: 0 });
+    const set = map.get(row.store_slug) || new Set();
+    set.add(key);
+    map.set(row.store_slug, set);
+  }
+
+  // 3. Already open or accepted pick items (open = already on shelf; accepted = never-return belt-and-suspenders)
+  const inShelf = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('open', 'accepted')`);
+  for (const row of inShelf) {
+    const set = map.get(row.store_slug) || new Set();
+    set.add(row.family_key);
+    map.set(row.store_slug, set);
+  }
+
   return map;
 }
 
@@ -107,18 +127,31 @@ function skipSet(db) {
   return set;
 }
 
+function computeTags(item, now) {
+  const tags = [];
+  const hasBestRank = Number.isFinite(Number(item.best_rank)) && Number(item.best_rank) > 0;
+  if (hasBestRank || item.own_best) tags.push('BEST SELLER');
+  const then = Date.parse(item.first_seen_at || '');
+  if (Number.isFinite(then)) {
+    const days = (now.getTime() - then) / 86400000;
+    if (days >= 0 && days <= 21) tags.push('NEW');
+  }
+  return tags;
+}
+
 function persistAssigned(db, week, assigned, stamp) {
+  const now = new Date(stamp);
   const insert = db.prepare(
     `INSERT OR IGNORE INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      list_price, list_currency, score, reasons_json, season, department, rank, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
   );
-  const ensureWeek = db.prepare(
+  const ensureWeekRow = db.prepare(
     `INSERT OR IGNORE INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, 0, ?, ?)`,
   );
   for (const row of assigned) {
-    ensureWeek.run(week, row.store_slug, SCORER_VERSION, stamp);
+    ensureWeekRow.run(week, row.store_slug, SCORER_VERSION, stamp);
     insert.run(
       week,
       row.store_slug,
@@ -136,32 +169,88 @@ function persistAssigned(db, week, assigned, stamp) {
       row.item.season || '',
       row.item.department || '',
       row.rank,
+      JSON.stringify(computeTags(row.item, now)),
       stamp,
     );
   }
 }
 
-export function ensureWeek(db, now = new Date()) {
-  const week = isoWeek(now);
+const SHELF_WEEK = 'shelf';
+
+// Rolling shelf: refills each store up to its quota (not overflow—overflow slots
+// are reserved for requestMore with custom filters). Called daily by the scheduler
+// and lazily on first list per store.
+export function ensureShelf(db, now = new Date()) {
+  const stamp = now.toISOString();
   const stores = storeProfiles(db);
-  const existing = one(db, 'SELECT COUNT(*) AS n FROM pick_items WHERE week = ?', week).n;
-  if (existing > 0) return week;
+
+  // Count open items per store
+  const openRows = rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE status = 'open' GROUP BY store_slug`);
+  const openCounts = Object.fromEntries(openRows.map((r) => [r.store_slug, r.n]));
+
+  // Auto-fill only up to quota (not overflow); overflow is for requestMore.
+  const needsRefill = stores.some((store) => (openCounts[store.slug] || 0) < (store.quota || 100));
+  if (!needsRefill) {
+    // Even if full, check for over-cap (quota reduced or overflow removed) and expire oldest.
+    const overflowRows = rows(db, `SELECT store_slug, overflow FROM pick_weeks WHERE week = ?`, SHELF_WEEK);
+    const overflow = Object.fromEntries(overflowRows.map((r) => [r.store_slug, r.overflow]));
+    for (const store of stores) {
+      const cap = (store.quota || 100) + (overflow[store.slug] || 0);
+      if ((openCounts[store.slug] || 0) > cap) expireOverCap(db, store.slug, cap);
+    }
+    return SHELF_WEEK;
+  }
+
+  const skips = skipSet(db);
+  const own = ownKeys(db); // includes open/accepted pick items + catalog
+  const counts = Object.fromEntries(stores.map((s) => [s.slug, openCounts[s.slug] || 0]));
+
   const ranked = rankCandidates(gather(db), { now, leadWeeks: 12 });
-  const overflow = {};
-  for (const row of rows(db, 'SELECT store_slug, overflow FROM pick_weeks WHERE week = ?', week)) overflow[row.store_slug] = row.overflow;
-  const assigned = allocate(ranked, stores, { skips: skipSet(db), ownKeys: ownKeys(db), overflow });
-  persistAssigned(db, week, assigned, now.toISOString());
-  return week;
+  // Pass overflow:{} so allocate caps at quota only (not quota+overflow).
+  const assigned = allocate(ranked, stores, { skips, ownKeys: own, counts, overflow: {} });
+
+  if (assigned.length) persistAssigned(db, SHELF_WEEK, assigned, stamp);
+
+  // Expire oldest if any store is now over its actual cap (quota + overflow).
+  const overflowRows = rows(db, `SELECT store_slug, overflow FROM pick_weeks WHERE week = ?`, SHELF_WEEK);
+  const overflow = Object.fromEntries(overflowRows.map((r) => [r.store_slug, r.overflow]));
+  for (const store of stores) {
+    const cap = (store.quota || 100) + (overflow[store.slug] || 0);
+    expireOverCap(db, store.slug, cap);
+  }
+
+  return SHELF_WEEK;
 }
 
-export function listPicks(db, { store, week, now = new Date() } = {}) {
-  const stamp = week || ensureWeek(db, now);
+function expireOverCap(db, storeSlug, cap) {
+  const count = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE status = 'open' AND store_slug = ?`, storeSlug).n;
+  if (count <= cap) return;
+  const excess = count - cap;
+  const oldest = rows(
+    db,
+    `SELECT id FROM pick_items WHERE status = 'open' AND store_slug = ? ORDER BY created_at ASC, id ASC LIMIT ?`,
+    storeSlug,
+    excess,
+  );
+  const expire = db.prepare(`UPDATE pick_items SET status = 'expired' WHERE id = ?`);
+  for (const row of oldest) expire.run(row.id);
+}
+
+// Thin wrapper — existing callers (addOverflow, requestMore, tests) keep working.
+export function ensureWeek(db, now = new Date()) {
+  return ensureShelf(db, now);
+}
+
+export function listPicks(db, { store, now = new Date() } = {}) {
   const profiles = storeProfiles(db);
   const chosen = store || profiles[0]?.slug || '';
+  // Lazy first-fill: if shelf has no open items for this store, seed it now.
+  const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
+  if (!hasOpen) ensureShelf(db, now);
+
   const items = rows(
     db,
-    `SELECT * FROM pick_items WHERE week = ? AND store_slug = ? AND status != 'skipped' ORDER BY rank ASC, id ASC`,
-    stamp,
+    `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired') ORDER BY rank ASC, id ASC`,
     chosen,
   ).map((row) => presentItem(db, row));
   const counts = one(
@@ -169,14 +258,13 @@ export function listPicks(db, { store, week, now = new Date() } = {}) {
     `SELECT
       SUM(CASE WHEN status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
       SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open
-     FROM pick_items WHERE week = ? AND store_slug = ?`,
-    stamp,
+     FROM pick_items WHERE week = 'shelf' AND store_slug = ?`,
     chosen,
   );
-  const weekRow = one(db, 'SELECT overflow FROM pick_weeks WHERE week = ? AND store_slug = ?', stamp, chosen);
+  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
   const profile = profiles.find((item) => item.slug === chosen) || null;
   return {
-    week: stamp,
+    week: SHELF_WEEK,
     scorer_version: SCORER_VERSION,
     store: chosen,
     stores: profiles,
@@ -188,11 +276,46 @@ export function listPicks(db, { store, week, now = new Date() } = {}) {
   };
 }
 
+// Shelf-facing list: open items only, newest first. Triggers lazy fill.
+export function listShelf(db, { store, now = new Date() } = {}) {
+  const profiles = storeProfiles(db);
+  const chosen = store || profiles[0]?.slug || '';
+  const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
+  if (!hasOpen) ensureShelf(db, now);
+
+  const items = rows(
+    db,
+    `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' ORDER BY created_at DESC, score DESC, id DESC`,
+    chosen,
+  ).map((row) => presentItem(db, row));
+  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
+  const profile = profiles.find((p) => p.slug === chosen) || null;
+  return {
+    week: SHELF_WEEK,
+    scorer_version: SCORER_VERSION,
+    store: chosen,
+    stores: profiles,
+    quota: profile?.quota || 100,
+    overflow: weekRow?.overflow || 0,
+    open: items.length,
+    accepted: 0,
+    items,
+  };
+}
+
+// R41 placeholder: returns own best-sellers to seed the scorer's own_best flag.
+export function gatherOwnBest(db) {
+  void db; // R41 will fill this with sales-based best-sellers
+  return [];
+}
+
 function presentItem(db, row) {
   const store = listStores(db).find((item) => item.slug === row.store_slug);
   const quote = row.cost_cny > 0 && store ? quoteOffer(row.cost_cny, store) : null;
   let glyphs = [];
   try { glyphs = JSON.parse(row.reasons_json || '[]'); } catch { glyphs = []; }
+  let tags = [];
+  try { tags = JSON.parse(row.tags_json || '[]'); } catch { tags = []; }
   return {
     id: row.id,
     week: row.week,
@@ -204,6 +327,7 @@ function presentItem(db, row) {
     product_url: row.product_url,
     score: row.score,
     glyphs,
+    tags,
     season: row.season,
     department: row.department,
     rank: row.rank,
@@ -219,51 +343,42 @@ function presentItem(db, row) {
 }
 
 export function addOverflow(db, slug, add = 50, now = new Date()) {
-  const week = ensureWeek(db, now);
   const profile = storeProfiles(db).find((item) => item.slug === slug);
   if (!profile) throw new Error('Unknown shop.');
   db.prepare(
     `INSERT INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(week, store_slug) DO UPDATE SET overflow = overflow + excluded.overflow`,
-  ).run(week, slug, Math.round(Number(add) || 50), SCORER_VERSION, now.toISOString());
-  return listPicks(db, { store: slug, week, now });
+  ).run(SHELF_WEEK, slug, Math.round(Number(add) || 50), SCORER_VERSION, now.toISOString());
+  return listPicks(db, { store: slug, now });
 }
 
 export function requestMore(db, { store, season, department, query, limit = 24, now = new Date() } = {}) {
-  const week = ensureWeek(db, now);
+  ensureShelf(db, now); // idempotent; fills up to quota; overflow slots remain for us to fill
   const profile = storeProfiles(db).find((item) => item.slug === store);
   if (!profile) throw new Error('Unknown shop.');
-  const weekRow = one(db, 'SELECT overflow FROM pick_weeks WHERE week = ? AND store_slug = ?', week, store);
+  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, store);
   const cap = profile.quota + (weekRow?.overflow || 0);
-  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = ? AND store_slug = ? AND status != 'skipped'`, week, store).n;
+  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired')`, store).n;
   const room = Math.max(0, cap - have);
   const take = Math.min(room, Math.max(1, Math.min(80, Number(limit) || 24)));
-  if (!room) return { ...listPicks(db, { store, week, now }), added: 0 };
-  const held = new Set(rows(db, 'SELECT source, source_id FROM pick_items WHERE week = ?', week).map((row) => `${row.source}:${row.source_id}`));
+  if (!room) return { ...listPicks(db, { store, now }), added: 0 };
   const needle = String(query || '').trim().toLowerCase();
-  let ranked = rankCandidates(gather(db), { now, leadWeeks: profile.lead_weeks }).filter((item) => !held.has(`${item.source}:${item.source_id}`));
+  let ranked = rankCandidates(gather(db), { now, leadWeeks: profile.lead_weeks });
   if (season) ranked = ranked.filter((item) => item.season === season);
   if (department) ranked = ranked.filter((item) => item.department === department);
   if (needle) ranked = ranked.filter((item) => String(item.title || '').toLowerCase().includes(needle));
   const counts = {};
-  for (const row of rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE week = ? AND status != 'skipped' GROUP BY store_slug`, week)) {
+  for (const row of rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND status NOT IN ('skipped', 'expired') GROUP BY store_slug`)) {
     counts[row.store_slug] = row.n;
   }
-  const usedFamilies = rows(
-    db,
-    `SELECT i.family_key, s.market FROM pick_items i JOIN stores s ON s.slug = i.store_slug
-     WHERE i.week = ? AND i.status != 'skipped'`,
-    week,
-  ).map((row) => `${row.market}|${row.family_key}`);
   const assigned = allocate(ranked, [profile], {
     skips: skipSet(db),
     ownKeys: ownKeys(db),
     counts,
     overflow: { [store]: weekRow?.overflow || 0 },
-    usedFamilies,
   }).slice(0, take);
-  persistAssigned(db, week, assigned, now.toISOString());
-  return { ...listPicks(db, { store, week, now }), added: assigned.length };
+  persistAssigned(db, SHELF_WEEK, assigned, now.toISOString());
+  return { ...listPicks(db, { store, now }), added: assigned.length };
 }
 
 function loadItem(db, id) {
@@ -285,6 +400,8 @@ export function acceptPicks(db, ids, now = new Date()) {
     const supplier = row.source === 'find'
       ? row.product_url
       : `https://pending.sourcing.invalid/spy/${row.source_id}`;
+    let pickTags = [];
+    try { pickTags = JSON.parse(row.tags_json || '[]'); } catch { pickTags = []; }
     const { candidate } = putCandidate(db, {
       store: shop.slug,
       supplier_url: supplier,
@@ -308,7 +425,13 @@ export function acceptPicks(db, ids, now = new Date()) {
       generate_images: false,
       background_key: '',
       variant_stock: [],
+      pick_tags: pickTags,
     });
+    // Record never-return for this store (other stores may still see it).
+    db.prepare(
+      `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`,
+    ).run(row.store_slug, row.family_key, row.source, row.source_id, now.toISOString());
     db.prepare(`UPDATE pick_items SET status = 'accepted', candidate_id = ? WHERE id = ?`).run(candidate.id, row.id);
     accepted.push({ id: row.id, candidate_id: candidate.id, idempotent: false });
   }
