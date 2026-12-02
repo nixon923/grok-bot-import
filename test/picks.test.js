@@ -72,7 +72,7 @@ test('Shopify publish price follows the store COGS percent', () => {
   assert.ok(launched.retail <= published.retail);
 });
 
-test('scorer is deterministic and allocation keeps one store per market', () => {
+test('scorer is deterministic and allocation lets same family span multiple stores', () => {
   const now = new Date('2026-01-15T00:00:00Z');
   const item = {
     source: 'spy',
@@ -104,13 +104,26 @@ test('scorer is deterministic and allocation keeps one store per market', () => 
     { slug: 'adler-bay', market: 'UK', quota: 1, departments: ['women'] },
   ];
   const assigned = allocate(ranked, stores);
+  // Winners win on every store: coat now appears on all three (R39 rule change).
   const coat = assigned.filter((row) => row.item.family_key === 't:coat wool').map((row) => row.store_slug).sort();
-  assert.deepEqual(coat, ['adler-bay', 'adler-house']);
+  assert.deepEqual(coat, ['adler-bay', 'adler-house', 'adler-west']);
+
+  // With adler-house having overflow=1 (cap=2), coat fills all three; dress fits adler-house's second slot.
   const overflow = allocate(ranked, stores.map((store) => ({ ...store, quota: 1 })), { overflow: { 'adler-house': 1 } });
   const us = overflow.filter((row) => row.store_slug !== 'adler-bay');
-  const families = us.map((row) => row.item.family_key);
-  assert.equal(new Set(families).size, families.length);
-  assert.equal(families.length, 2);
+  // No store gets the same family twice.
+  const perStore = new Map();
+  for (const row of us) {
+    const fams = perStore.get(row.store_slug) || [];
+    fams.push(row.item.family_key);
+    perStore.set(row.store_slug, fams);
+  }
+  for (const fams of perStore.values()) {
+    assert.equal(new Set(fams).size, fams.length, 'No store gets the same family twice');
+  }
+  // Coat appears on both US stores; dress fits adler-house's second slot.
+  const usCoat = us.filter((row) => row.item.family_key === 't:coat wool').map((row) => row.store_slug).sort();
+  assert.ok(usCoat.includes('adler-house') && usCoat.includes('adler-west'));
 });
 
 test('skip is remembered and request-more pages the same ranking', () => {
