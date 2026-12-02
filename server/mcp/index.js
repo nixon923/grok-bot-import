@@ -1,0 +1,262 @@
+/**
+ * R43 MCP server — stateless Streamable HTTP endpoint.
+ *
+ * Auth: token in URL path  POST /mcp/<token>
+ * Feature off when MCP_TOKEN is unset or shorter than 32 chars.
+ * Wrong token → 404 (path never confirms itself).
+ *
+ * No console.* calls reference req.url, req.path, params.token or MCP_TOKEN.
+ */
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { z } from 'zod';
+import {
+  getShelf,
+  importFromShelf,
+  dismissPicks,
+  setSeason,
+  listDrafts,
+  getDraft,
+  editDraft,
+  flagDraft,
+  competitorGap,
+} from './tools.js';
+
+/** SHA-256 digest of a string as a Buffer. */
+function sha256(s) {
+  return createHash('sha256').update(String(s)).digest();
+}
+
+/** Constant-time token comparison — both sides hashed to equal length. */
+function tokenMatches(provided, expected) {
+  if (!provided || !expected) return false;
+  try {
+    return timingSafeEqual(sha256(provided), sha256(expected));
+  } catch {
+    return false;
+  }
+}
+
+/** Simple in-memory rate limiter: 120 req/min per IP. */
+const rateBuckets = new Map(); // ip → { count, windowStart }
+const RATE_LIMIT = 120;
+const RATE_WINDOW_MS = 60_000;
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || now - bucket.windowStart > RATE_WINDOW_MS) {
+    bucket = { count: 1, windowStart: now };
+    rateBuckets.set(ip, bucket);
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= RATE_LIMIT;
+}
+
+// Prune stale buckets every few minutes to avoid unbounded memory.
+setInterval(() => {
+  const cutoff = Date.now() - RATE_WINDOW_MS * 2;
+  for (const [ip, bucket] of rateBuckets) {
+    if (bucket.windowStart < cutoff) rateBuckets.delete(ip);
+  }
+}, 5 * 60_000).unref();
+
+/** Format a tool result. */
+function ok(result) {
+  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+}
+
+/** Format a tool error. */
+function err(message) {
+  return { isError: true, content: [{ type: 'text', text: String(message) }] };
+}
+
+/** Register all 9 tools on a fresh McpServer instance. */
+function registerTools(server, db) {
+  // ── get_shelf ──────────────────────────────────────────────────────────────
+  server.tool(
+    'get_shelf',
+    'List the rolling shelf for a store (open pick candidates waiting for review). Max 50 newest.',
+    { store: z.string().describe('Store slug, e.g. adler-house or adler-bay') },
+    async ({ store }) => {
+      try { return ok(getShelf(db, { store })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── import_from_shelf ──────────────────────────────────────────────────────
+  server.tool(
+    'import_from_shelf',
+    'Import shelf picks into the import pipeline as draft candidates. Imports are draft only — never published. Max 50 ids.',
+    {
+      store: z.string().describe('Store slug'),
+      ids: z.array(z.number().int().positive()).max(50).describe('Pick item ids to import'),
+    },
+    async ({ store, ids }) => {
+      try { return ok(importFromShelf(db, { store, ids })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── dismiss ────────────────────────────────────────────────────────────────
+  server.tool(
+    'dismiss',
+    'Dismiss shelf picks — they will never return to that store. Max 50 ids.',
+    {
+      store: z.string().describe('Store slug'),
+      ids: z.array(z.number().int().positive()).max(50).describe('Pick item ids to dismiss'),
+    },
+    async ({ store, ids }) => {
+      try { return ok(dismissPicks(db, { store, ids })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── set_season ─────────────────────────────────────────────────────────────
+  server.tool(
+    'set_season',
+    'Set the season on pick items (and their spy_products source). season: Winter | Summer | Evergreen.',
+    {
+      ids: z.array(z.number().int().positive()).describe('Pick item ids'),
+      season: z.enum(['Winter', 'Summer', 'Evergreen']).describe('Season to assign'),
+    },
+    async ({ ids, season }) => {
+      try { return ok(setSeason(db, { ids, season })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── list_drafts ────────────────────────────────────────────────────────────
+  server.tool(
+    'list_drafts',
+    'List import jobs (drafts) for a store. status: review (default) | ready | in_progress | failed | all.',
+    {
+      store: z.string().describe('Store slug'),
+      status: z.enum(['review', 'ready', 'in_progress', 'failed', 'all']).optional().describe('Lane filter (default: review)'),
+    },
+    async ({ store, status }) => {
+      try { return ok(listDrafts(db, { store, status })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── get_draft ──────────────────────────────────────────────────────────────
+  server.tool(
+    'get_draft',
+    'Get one import job: title, SEO, description, price/compare_at (read-only), variant option values, images, flags, open doubts.',
+    { id: z.string().describe('Job id (ij_…)') },
+    async ({ id }) => {
+      try { return ok(getDraft(db, { id })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── edit_draft ─────────────────────────────────────────────────────────────
+  server.tool(
+    'edit_draft',
+    'Edit a draft import job. Allowed: title, seo_title, description, keywords, variant_renames, variant_remove, image_order, image_remove. Forbidden: price, compare_at, status, tags.',
+    {
+      id: z.string().describe('Job id'),
+      patch: z.object({
+        title: z.string().optional(),
+        seo_title: z.string().optional(),
+        description: z.string().optional(),
+        keywords: z.string().optional(),
+        variant_renames: z.array(z.object({
+          option: z.string(),
+          from: z.string(),
+          to: z.string(),
+        })).optional().describe('Rename option values'),
+        variant_remove: z.array(z.object({
+          option: z.string(),
+          value: z.string(),
+        })).optional().describe('Remove option values'),
+        image_order: z.array(z.string()).optional().describe('Image keys in desired order'),
+        image_remove: z.string().optional().describe('Image key to move to supplier tray'),
+      }).describe('Fields to update'),
+    },
+    async ({ id, patch }) => {
+      try { return ok(editDraft(db, { id, patch })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── flag ───────────────────────────────────────────────────────────────────
+  server.tool(
+    'flag',
+    'Add a question/doubt to a draft (kind: claude_flag). Appears in the desk doubts panel. Deduplicates on exact question text.',
+    {
+      id: z.string().describe('Job id'),
+      question: z.string().max(280).describe('Question to flag (max 280 chars)'),
+      options: z.array(z.string()).optional().describe('Answer options (default: ["Yes","No","Not sure"])'),
+    },
+    async ({ id, question, options }) => {
+      try { return ok(flagDraft(db, { id, question, options })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── competitor_gap ─────────────────────────────────────────────────────────
+  server.tool(
+    'competitor_gap',
+    'Top competitor best-sellers whose family is not in a store\'s catalog and not already dismissed/imported.',
+    {
+      store: z.string().describe('Store slug'),
+      limit: z.number().int().min(1).max(50).optional().describe('Max results (default 20, max 50)'),
+    },
+    async ({ store, limit }) => {
+      try { return ok(competitorGap(db, { store, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+}
+
+/**
+ * Mount POST /mcp/:token (and GET/DELETE → 405).
+ * Call before the static/SPA fallback and /api 404 handler.
+ */
+export function mountMcp(app, db) {
+  const tokenEnv = (process.env.MCP_TOKEN || '').trim();
+  // Feature off when token not set or too short
+  if (!tokenEnv || tokenEnv.length < 32) {
+    app.use('/mcp', (_req, res) => res.status(404).json({ error: 'Not found.' }));
+    return;
+  }
+
+  // GET/DELETE on any /mcp/* → 405
+  app.get('/mcp/:token', (_req, res) => res.status(405).json({ error: 'Method not allowed' }));
+  app.delete('/mcp/:token', (_req, res) => res.status(405).json({ error: 'Method not allowed' }));
+
+  app.post('/mcp/:token', async (req, res) => {
+    // Rate limit by IP — no token or URL in the response
+    if (!checkRateLimit(req.ip || '')) {
+      return res.status(429).json({ error: 'Too many requests.' });
+    }
+
+    // Constant-time token check — wrong token → 404 (never 401/403)
+    if (!tokenMatches(req.params.token, tokenEnv)) {
+      return res.status(404).json({ error: 'Not found.' });
+    }
+
+    // Build a fresh stateless McpServer per request
+    const server = new McpServer({ name: 'moar-desk', version: '1.0.0' });
+    registerTools(server, db);
+
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on('close', () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (e) {
+      // Log only a generic message — never the token or URL
+      console.error('[mcp] request error:', e.message || 'unknown');
+      if (!res.headersSent) res.status(500).json({ error: 'Internal error.' });
+    }
+  });
+}

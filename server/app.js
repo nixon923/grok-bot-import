@@ -113,6 +113,7 @@ import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
+import { mountMcp } from './mcp/index.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
 import { testGeminiConnection, testVertexConnection } from './connections.js';
@@ -1329,6 +1330,9 @@ export function createApp(db) {
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);
+
+  // R43 MCP server — mount before SPA fallback and /api 404 handler
+  mountMcp(app, db);
 
   if (process.env.NODE_ENV === 'production') {
     const dist = path.resolve('dist');
