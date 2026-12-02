@@ -43,6 +43,8 @@ In a new claude.ai chat, try:
 
 > "List the Adler House review drafts."
 
+> "Finish the draft for job ij_abc123."
+
 The connector responds with live data from the desk.
 
 ## Security note
@@ -81,3 +83,4 @@ Confirm it returns sensible data before attaching it to an automated task.
 | `edit_draft` | Edit title, SEO, description, variant names, image order |
 | `flag` | Add a question/doubt to a draft |
 | `competitor_gap` | Top competitor best-sellers not yet in this store's catalog |
+| `finish_draft` | Auto-finish a draft: clean variant labels, reorder photos, polish title |

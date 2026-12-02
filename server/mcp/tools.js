@@ -12,6 +12,7 @@ import { renameOptionValue, removeOptionValue } from '../importv2/variantEdit.js
 import { commitImageOrder } from '../importv2/galleryReorder.js';
 import { syncGalleryFromJob } from '../importv2/sharedGallery.js';
 import { dataDirectory } from '../media.js';
+import { finishJob } from '../importv2/finish.js';
 
 function dbRows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((r) => ({ ...r }));
@@ -484,4 +485,18 @@ export function competitorGap(db, { store, limit }) {
   }
 
   return { store, items: results };
+}
+
+// ─── finish_draft ───────────────────────────────────────────────────────────────
+export function finishDraft(db, { id }) {
+  const job = dbOne(db, 'SELECT id, shopify_product_id, lane FROM intake_jobs WHERE id = ?', id);
+  if (!job) throw new Error('Job not found.');
+  if (job.shopify_product_id) throw new Error('This product has already been pushed to Shopify.');
+
+  const result = finishJob(db, id, { dataDir: dataDirectory() });
+  return {
+    changes: (result.changes || []).map((c) => `${c.kind}: ${c.detail || ''}`),
+    flags: (result.flags || []).map((f) => ({ kind: f.kind, question: f.question })),
+    skipped: result.skipped || null,
+  };
 }
