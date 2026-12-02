@@ -236,18 +236,38 @@ export function patchVariantGroup(payload, store, copy, { id, price, weight_g, c
 }
 
 /**
- * Apply a price or compare_at to all groups (apply-to-all from the desk).
- * Always runs capCompareAt so the 50% rule is respected.
+ * Normalize a price value: whole-dollar input (e.g. 39) → 39.99.
+ * Already-X.99 prices are kept as-is. Other decimal values are kept as-is.
  */
-export function applyToAllVariantGroups(payload, store, copy, { price, compare_at } = {}) {
+function normalizePriceValue(raw) {
+  const n = Number(raw);
+  if (!(n > 0)) return n;
+  // Whole dollar (no cents) → add .99
+  if (n % 1 === 0) return n + 0.99;
+  return n;
+}
+
+/**
+ * Apply a price (and optionally compare_at) to all variant groups.
+ * - price is normalized: whole number → X.99.
+ * - derive_compare: true → derive compare_at from copy.compare_tier (default 'deep').
+ * - compare_at explicitly provided → apply via capCompareAt.
+ * - Always refreshes metrics. Never rebuilds groups from COGS.
+ */
+export function applyToAllVariantGroups(payload, store, copy, { price, compare_at, derive_compare } = {}) {
   const vp = payload.variant_pricing;
   if (!vp?.groups?.length || !store) return { error: 'No variant pricing', status: 400 };
 
   for (const g of vp.groups) {
-    if (price !== undefined) g.price = Number(price);
+    if (price !== undefined) {
+      g.price = normalizePriceValue(price);
+    }
     if (compare_at !== undefined) {
       const rawCa = compare_at === '' ? null : Number(compare_at);
       g.compare_at = rawCa != null && g.price > 0 ? capCompareAt(g.price, rawCa) : rawCa;
+    } else if (derive_compare) {
+      const tier = copy.compare_tier || 'deep';
+      g.compare_at = (!tier || tier === 'none') ? null : compareForTier(g.price, tier);
     }
   }
 
@@ -268,12 +288,12 @@ export function applyToAllVariantGroups(payload, store, copy, { price, compare_a
 
   payload.variant_pricing = vp;
 
-  // Also update copy fields to match the first group (or single price)
+  // Also update copy fields to match the first group
   if (price !== undefined && vp.groups[0]) {
     copy.price = vp.groups[0].price;
     copy.sale_price = vp.groups[0].price;
   }
-  if (compare_at !== undefined && vp.groups[0]) {
+  if ((compare_at !== undefined || derive_compare) && vp.groups[0]) {
     copy.compare_at = vp.groups[0].compare_at;
   }
 

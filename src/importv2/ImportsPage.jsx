@@ -1054,7 +1054,14 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             priceFocusedRef={priceFocusedRef}
             weightFocusedRef={weightFocusedRef}
           />
-          <VariantPricingTable variantPricing={payload.variant_pricing} jobId={job.id} onRefresh={onRefresh} />
+          <VariantPricingTable
+            variantPricing={payload.variant_pricing}
+            jobId={job.id}
+            onRefresh={onRefresh}
+            masterPrice={draftPrice}
+            masterCompare={draftCompare}
+            savedCompareAt={String(copy.compare_at || '')}
+          />
 
           <VariantChips job={job} payload={payload} onRefresh={onRefresh} />
 
@@ -1385,7 +1392,7 @@ function ApplyGalleryToAllStores({ jobId, groupId, payload }) {
 }
 
 /* B2 — Variant pricing table (grouped mode only) */
-function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
+function VariantPricingTable({ variantPricing, jobId, onRefresh, masterPrice, masterCompare, savedCompareAt }) {
   const [saving, setSaving] = useState(null);
   const [drafts, setDrafts] = useState({});
 
@@ -1481,28 +1488,26 @@ function VariantPricingTable({ variantPricing, jobId, onRefresh }) {
       {groups.length > 1 && (
         <div className="iv2-vp-apply-all">
           <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
-            // Use first group with a typed draft, or the first group with any price.
-            const typedPrice = groups.map((g) => drafts[`${g.id}.price`]).find((v) => v !== undefined && v !== '');
-            const anyPrice = typedPrice ?? groups.find((g) => g.price)?.price;
-            if (!anyPrice) return;
+            // Read master Price box; fall back to copy.price. Never use a group's computed price.
+            const rawMaster = Number(masterPrice);
+            const rawCopy = groups.length ? undefined : undefined; // unused
+            const price = rawMaster > 0 ? rawMaster : undefined;
+            if (!price) return;
+            // Determine compare: if master compare box differs from saved, send it; else derive.
+            const body = { price };
+            const masterCaNum = Number(masterCompare);
+            if (masterCompare !== '' && masterCompare !== savedCompareAt && masterCaNum > 0) {
+              body.compare_at = masterCaNum;
+            } else {
+              body.derive_compare = true;
+            }
             setSaving('__all__');
             try {
-              await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group_all: { price: Number(anyPrice) } } });
+              await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group_all: body } });
               onRefresh?.();
             } catch { /* ignore */ }
             setSaving(null);
-          }}>Apply price to all</button>
-          <button type="button" className="iv2-vp-apply-btn" disabled={saving !== null} onClick={async () => {
-            const typedCa = groups.map((g) => drafts[`${g.id}.compare_at`]).find((v) => v !== undefined && v !== '');
-            const anyCompare = typedCa ?? (groups.find((g) => g.compare_at != null)?.compare_at ?? null);
-            if (anyCompare == null) return;
-            setSaving('__all__');
-            try {
-              await api(`/api/v2/items/${jobId}`, { method: 'PATCH', body: { variant_group_all: { compare_at: Number(anyCompare) } } });
-              onRefresh?.();
-            } catch { /* ignore */ }
-            setSaving(null);
-          }}>Apply compare-at to all</button>
+          }}>Apply to all</button>
         </div>
       )}
     </div>
