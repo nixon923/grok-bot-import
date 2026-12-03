@@ -105,6 +105,44 @@ export function buildMultiExecuteArgs(slug, args, { account, thought, googleadsA
   };
 }
 
+// Walk a failed result to find the deepest meaningful error message.
+// Composio's wrapper often says "N out of N tool failed"; the real Google
+// error is nested one or two levels deeper in result.response.
+function extractDeepError(result, slug) {
+  const wrap = typeof result.error === 'string' ? result.error
+    : (result.error?.message ? String(result.error.message) : '');
+
+  const response = result.response ?? {};
+
+  // response.error
+  let respErr = '';
+  if (response.error != null) {
+    respErr = typeof response.error === 'string' ? response.error
+      : (response.error?.message ? String(response.error.message) : JSON.stringify(response.error).slice(0, 400));
+  }
+
+  // response.data — object or stringified JSON
+  let dataErr = '';
+  let dataObj = response.data;
+  if (typeof dataObj === 'string') {
+    try { dataObj = JSON.parse(dataObj); } catch { dataErr = dataObj.slice(0, 400); dataObj = null; }
+  }
+  if (dataObj && typeof dataObj === 'object') {
+    const d = dataObj;
+    dataErr = (d.message ? String(d.message) : '')
+      || (d.error ? (typeof d.error === 'string' ? d.error : JSON.stringify(d.error).slice(0, 400)) : '')
+      || (d.failure ? JSON.stringify(d.failure).slice(0, 400) : '');
+    if (!dataErr) dataErr = JSON.stringify(d).slice(0, 400);
+  }
+
+  // Pick the deepest non-"N out of N tool failed" non-empty message
+  const WRAPPER = /^\d+ out of \d+ tool/i;
+  const best = [dataErr, respErr].find(s => s && !WRAPPER.test(s))
+    || (wrap && !WRAPPER.test(wrap) ? wrap : '')
+    || `Composio tool ${slug} failed.`;
+  return String(best).trim();
+}
+
 export async function mcpExecuteTool(slug, args, { fetchImpl = fetch, stats, account, thought, googleadsAccount } = {}) {
   const parsed = await mcpCall('COMPOSIO_MULTI_EXECUTE_TOOL', buildMultiExecuteArgs(slug, args, { account, thought, googleadsAccount }), { fetchImpl, stats });
   const data = parsed.data || {};
@@ -115,16 +153,23 @@ export async function mcpExecuteTool(slug, args, { fetchImpl = fetch, stats, acc
     throw mcpError(`Composio result slug mismatch: expected ${slug}, got ${result.tool_slug}.`, 'TOOL_ERROR');
   }
   if (result.error || Number(data.error_count) > 0) {
-    const detail = typeof result.error === 'string' ? result.error : result.error?.message;
-    throw mcpError(detail || `Composio tool ${slug} failed.`, 'TOOL_ERROR');
+    const rawDetail = extractDeepError(result, slug);
+    const operation = slug === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS' ? 'mutate_conversion_action' : undefined;
+    const { message } = explainGoogleAdsError(rawDetail, { operation });
+    console.error(`[composio] ${slug} failed:`, rawDetail);
+    throw mcpError(message, 'TOOL_ERROR');
   }
   if (data.remote_file_info) {
     throw mcpError(`Composio response for ${slug} was too large to return inline.`, 'TOO_LARGE');
   }
   const response = result.response ?? {};
   if (response && response.successful === false) {
-    const detail = typeof response.error === 'string' ? response.error : response.error?.message;
-    throw mcpError(detail || `Composio tool ${slug} failed.`, 'TOOL_ERROR');
+    const rawDetail = typeof response.error === 'string' ? response.error
+      : (response.error?.message ? String(response.error.message) : `Composio tool ${slug} failed.`);
+    const operation = slug === 'GOOGLEADS_MUTATE_CONVERSION_ACTIONS' ? 'mutate_conversion_action' : undefined;
+    const { message } = explainGoogleAdsError(rawDetail, { operation });
+    console.error(`[composio] ${slug} response failed:`, rawDetail);
+    throw mcpError(message, 'TOOL_ERROR');
   }
   return response && Object.prototype.hasOwnProperty.call(response, 'data') ? response.data : response;
 }

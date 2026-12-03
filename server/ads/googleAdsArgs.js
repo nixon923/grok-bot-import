@@ -24,7 +24,7 @@ export function adsToolArgs(args = {}, account = {}) {
   return out;
 }
 
-export function explainGoogleAdsError(error, { customerId } = {}) {
+export function explainGoogleAdsError(error, { customerId, operation } = {}) {
   const raw = String(error?.message || error || '');
   const id = digits(customerId);
   const acct = id ? ` ${id}` : '';
@@ -35,7 +35,11 @@ export function explainGoogleAdsError(error, { customerId } = {}) {
   ) {
     message = `This Ads account${acct} can't be opened with the current Google login. Click Detect accounts on this store's tab so we use the right login (and save a manager ID if Google needs one). Then click Run check again.`;
   } else if (/USER_PERMISSION_DENIED|PERMISSION_DENIED/i.test(raw)) {
-    message = `The Google login connected to this store can't open Ads account${acct}. In Google Ads, give that Google user access to the account, or pick the right Ads ID with Detect accounts.`;
+    if (operation === 'mutate_conversion_action') {
+      message = `The Google login for this store can read the account but cannot create a conversion action — give that user Standard or Admin access in Google Ads, or reconnect Composio with an admin login.`;
+    } else {
+      message = `The Google login connected to this store can't open Ads account${acct}. In Google Ads, give that Google user access to the account, or pick the right Ads ID with Detect accounts.`;
+    }
   } else if (/UNAUTHENTICATED/i.test(raw)) {
     message = 'Google Ads login failed. Reconnect the Google Ads account in Composio.';
   } else if (/INVALID_ARGUMENT/i.test(raw)) {
