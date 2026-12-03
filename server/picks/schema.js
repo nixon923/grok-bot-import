@@ -1,3 +1,12 @@
+export function ensureJobRunsSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS job_runs (
+      job  TEXT PRIMARY KEY,
+      last_run_at TEXT NOT NULL
+    )
+  `);
+}
+
 export function ensurePicksSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS pick_weeks (
