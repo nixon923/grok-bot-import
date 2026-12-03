@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { useDensity } from './Pop.jsx';
 import { Seg, Sheet } from './Sheet.jsx';
+import { spyCardImageSrc } from './spyImage.js';
 
 const SEASONS = [['', 'Any'], ['winter', 'Winter'], ['summer', 'Summer'], ['evergreen', 'Evergreen']];
 const DEPARTMENTS = [['', 'All'], ['women', 'Women'], ['men', 'Men'], ['home', 'Home'], ['misc', 'Misc']];
@@ -355,11 +356,11 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
             const cd = getCardData(product.id);
             const group = cd.tags?.[0] || '';
             const dept = cd.tags?.[1] || '';
-            const bulkImgSrc = (product.remote_image_url || product.image_url || '').replace(/width=\d+/, 'width=900');
+            const bulkImgSrc = spyCardImageSrc(product);
             return (
               <article key={product.id} className={`spy2-card ${on ? 'bulk-picked' : ''}`}>
                 <div className="spy2-frame spy2-frame-bulk">
-                  {bulkImgSrc ? <img src={bulkImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable="false" /> : <span className="ph" />}
+                  {bulkImgSrc ? <img src={bulkImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}
                   <button
                     type="button"
                     className={`spy2-bulk-check${on ? ' on' : ''}`}
@@ -438,28 +439,21 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
           // View mode
           const on = picked.includes(product.id);
           const done = isSent(product);
-          const viewImgSrc = (product.remote_image_url || product.image_url || '').replace(/width=\d+/, 'width=900');
+          const viewImgSrc = spyCardImageSrc(product);
           return (
             <article
               key={product.id}
               className={`spy2-card ${on ? 'picked' : ''}`}
-              onClick={() => tap(product)}
             >
-              <div
-                className="spy2-frame"
-                onPointerDown={() => press(product)}
-                onPointerUp={release}
-                onPointerLeave={release}
-                onPointerCancel={release}
-              >
-                {viewImgSrc ? <img src={viewImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable="false" /> : <span className="ph" />}
+              <div className="spy2-frame">
+                {viewImgSrc ? <img src={viewImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}
                 {selecting ? <span className={`spy2-check ${on ? 'on' : ''}`} aria-hidden="true">{on ? '✓' : ''}</span> : null}
               </div>
-              <p className="spy2-price">
+              <p className="spy2-price" onClick={() => tap(product)} style={{ cursor: 'pointer' }}>
                 <span>{money(product.price, product.currency)}</span>
                 {Number(product.compare_at_price) > Number(product.price) ? <s>{money(product.compare_at_price, product.currency)}</s> : null}
               </p>
-              <p className="spy2-name">{product.title}</p>
+              <p className="spy2-name" onClick={() => tap(product)} style={{ cursor: 'pointer' }}>{product.title}</p>
             </article>
           );
         })}
@@ -578,7 +572,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       <Sheet open={Boolean(quick)} onClose={() => setQuick(null)} className="quick">
         {quick ? (
           <div className="spy2-quick">
-            <div className="spy2-quick-img">{quick.image_url ? <img src={quick.image_url.replace(/width=\d+/, 'width=900')} alt="" referrerPolicy="no-referrer" /> : <span className="ph" />}</div>
+            <div className="spy2-quick-img">{spyCardImageSrc(quick) ? <img src={spyCardImageSrc(quick)} alt="" referrerPolicy="no-referrer" /> : <span className="ph" />}</div>
             <div className="spy2-quick-body">
               <p className="spy2-quick-store">{quick.store_name}</p>
               <h2>{quick.title}</h2>
