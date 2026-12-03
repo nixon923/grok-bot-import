@@ -226,6 +226,9 @@ export function ensureImportV2Schema(db) {
   // --- Push history: list of previous Shopify product IDs on re-push ---
   ensureColumn(db, 'intake_jobs', 'push_history_json', "TEXT NOT NULL DEFAULT '[]'");
 
+  // --- R53: separate generated images from gallery in import_groups ---
+  ensureColumn(db, 'import_groups', 'generated_images_json', "TEXT NOT NULL DEFAULT '[]'");
+
   // --- BOTTOM → BOTTOMS migration (real tables; merges when both exist) ---
   migrateBottomPaths(db);
 

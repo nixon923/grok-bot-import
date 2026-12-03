@@ -33,7 +33,7 @@ import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour } from './colourMatch.js';
 import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
-import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey } from './sharedGallery.js';
+import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey, syncGalleryFromJob } from './sharedGallery.js';
 import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
 import { finishJob } from './finish.js';
 
@@ -757,9 +757,20 @@ export async function processV2Job(db, jobId, options = {}) {
   let imageResult = options.imageResult || null;
   if (!imageResult && group) {
     try {
-      const groupImages = JSON.parse(group.images_json || '[]');
-      if (groupImages.length) {
-        imageResult = { gallery: groupImages, flags: [], reused: true };
+      // R53: read gallery and generated_images separately from the group row.
+      // Legacy rows have a mixed array in images_json; new rows keep them separate.
+      let groupGenerated = [];
+      try { groupGenerated = JSON.parse(group.generated_images_json || '[]'); } catch {}
+      const rawGroupImages = JSON.parse(group.images_json || '[]');
+      if (rawGroupImages.length || groupGenerated.length) {
+        // Legacy path: images_json may contain a mixed array where generated items have type='generated'.
+        // Split it so gallery items don't include generated images.
+        let gallery = rawGroupImages;
+        if (!groupGenerated.length && rawGroupImages.some((img) => img.type === 'generated')) {
+          gallery = rawGroupImages.filter((img) => img.type !== 'generated');
+          groupGenerated = rawGroupImages.filter((img) => img.type === 'generated');
+        }
+        imageResult = { gallery, generated: groupGenerated, flags: [], reused: true };
         payload.image_pipeline = imageResult;
       }
     } catch { /* ignore parse errors */ }
@@ -855,6 +866,11 @@ export async function processV2Job(db, jobId, options = {}) {
   if (gallerySnapshot) {
     applySnapshotToPayload(payload, gallerySnapshot, jobId, dataDirectory());
   }
+  // R53: for reused-group jobs (second store, same process or restart), apply the inherited
+  // generated images + colour thumbs when Kie did not run for this job.
+  const inheritedGenerated = (!kieImages?.images?.length && !kieImages?.urls?.length)
+    ? (Array.isArray(imageResult?.generated) ? imageResult.generated : [])
+    : [];
   const pipelineImageFlags = imageResult?.flags || [];
 
   const spyRetailOnly = (job.source === 'spy' || payload.source === 'spy') && copyResult?.needs_cost && copyResult?.provisional;
@@ -937,9 +953,11 @@ export async function processV2Job(db, jobId, options = {}) {
     `).run(`id_${randomId()}`, jobId, storeSlug, doubt.kind, doubt.question, JSON.stringify(doubt.options), stamp);
   }
 
-  const generatedImages = kieImages?.images?.length
+  // R53: for reused-group jobs, fall back to inherited generated images when Kie did not run.
+  const freshGeneratedImages = kieImages?.images?.length
     ? kieImages.images
     : (kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || []);
+  const generatedImages = freshGeneratedImages.length ? freshGeneratedImages : inheritedGenerated;
   applyGeneratedVariantThumbs(payload, generatedImages);
 
   // Update the intake job
@@ -970,11 +988,13 @@ export async function processV2Job(db, jobId, options = {}) {
   const finalBrand = copyResult?.brand_name || brandName;
   if (finalBrand) recordBrandUsage(db, storeSlug, finalBrand);
 
-  // Update the group with shared images if available
-  const groupImages = [...generatedImages, ...(imageResult?.gallery || [])];
-  if (group && groupImages.length) {
-    db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(groupImages), stamp, group.id);
+  // R53: Store gallery and generated images separately in the group row so the second store's
+  // job can inherit both without re-running Kie or mixing them into a bad gallery array.
+  const groupGallery = imageResult?.gallery || [];
+  const groupGeneratedToStore = generatedImages.length ? generatedImages : (imageResult?.generated || []);
+  if (group && (groupGallery.length || groupGeneratedToStore.length)) {
+    db.prepare('UPDATE import_groups SET images_json = ?, generated_images_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(groupGallery), JSON.stringify(groupGeneratedToStore), stamp, group.id);
   }
 
   // Auto-finish step (R44) — deterministic tidy-up after processing.
@@ -985,6 +1005,14 @@ export async function processV2Job(db, jobId, options = {}) {
     } catch (finishErr) {
       console.error('[finish] auto-finish error (non-fatal):', finishErr?.message || 'unknown');
     }
+  }
+
+  // R53: Always write a source_galleries snapshot after processing so a later import of the
+  // same offer (new group) can inherit the gallery + colour thumbs without a manual edit.
+  if (!options.mock) {
+    try {
+      syncGalleryFromJob(db, jobId, dataDirectory());
+    } catch { /* non-critical */ }
   }
 
   return {
