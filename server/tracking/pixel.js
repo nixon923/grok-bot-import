@@ -433,6 +433,9 @@ export function pixelCorsHeaders(store, requestOrigin) {
 // Idempotent upsert: keyed by (store_slug, checkout_token) or (store_slug, order_id).
 // Never overwrites a stored click_id with an empty one.
 
+// Never 429 checkout_completed or order-carrying posts
+const CHECKOUT_EVENTS = new Set(['checkout_completed', 'checkout_started', 'checkout_contact_info_submitted', 'payment_info_submitted']);
+
 export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain }) {
   const body = req.body || {};
 
@@ -446,20 +449,27 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   if (!store) return res.status(404).json({ error: 'Unknown shop.' });
 
   const eventName = String(body.event || '').trim();
+  const clientId = String(body.client_id || '').trim().slice(0, 200);
   let checkoutToken = String(body.checkout_token || '').trim();
   const orderId = String(body.order_id || '').replace(/\D/g, '');
-  // page_viewed is a heartbeat so "Pixel seen" updates after a storefront visit.
+
+  // page_viewed keying: use page_viewed:<client_id> when available, else fallback
   if (!checkoutToken && !orderId && eventName === 'page_viewed') {
-    checkoutToken = '__page_viewed__';
+    checkoutToken = clientId ? `page_viewed:${clientId}` : '__page_viewed__';
   }
   if (!checkoutToken && !orderId) {
     return res.status(400).json({ error: 'checkout_token or order_id is required.' });
   }
 
-  // Rate limit per (store_slug, ip)
-  const clientIp = req.ip || req.socket?.remoteAddress || '';
-  if (!pixelRateLimit(`${store.slug}:${clientIp}`)) {
-    return res.status(429).json({ error: 'Rate limit exceeded. Max 20 requests per 60 seconds.' });
+  // Rate limit: key by store:client_id when present, else store:ip
+  // Never 429 checkout/order events
+  const isCheckoutEvent = CHECKOUT_EVENTS.has(eventName) || orderId;
+  if (!isCheckoutEvent) {
+    const clientIp = req.ip || req.socket?.remoteAddress || '';
+    const rateLimitKey = clientId ? `${store.slug}:${clientId}` : `${store.slug}:${clientIp}`;
+    if (!pixelRateLimit(rateLimitKey)) {
+      return res.status(429).json({ error: 'Rate limit exceeded.' });
+    }
   }
 
   // CORS
@@ -474,18 +484,33 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
 
   const clickId = String(body.click_id || '').trim();
   const clickIdType = String(body.click_id_type || '').trim();
+  const clickTs = String(body.click_ts || '').trim().slice(0, 30);
+  const firstClickId = String(body.first_click_id || '').trim();
+  const firstClickType = String(body.first_click_type || '').trim();
+  const firstClickTs = String(body.first_click_ts || '').trim().slice(0, 30);
   const hashedEmail = String(body.hashed_email || '').trim();
   const hashedPhone = String(body.hashed_phone || '').trim();
   const utmJson = String(body.utm_json || '{}').slice(0, 2000);
   const userAgent = String(body.user_agent || '').slice(0, 500);
   const consentAdUserData = String(body.consent_ad_user_data || '').trim();
   const consentAdPersonalization = String(body.consent_ad_personalization || '').trim();
+  const consentMarketing = String(body.consent_marketing || '').trim().slice(0, 5);
+  const consentAnalytics = String(body.consent_analytics || '').trim().slice(0, 5);
+  const landingParams = String(body.landing_params || '').slice(0, 500);
+  const referrerHost = String(body.referrer_host || '').slice(0, 200);
+  const cartId = String(body.cart_id || '').slice(0, 200);
+  const cookieSeen = String(body.cookie_seen || '').slice(0, 200);
+  const pageUrlHasClick = body.page_url_has_click ? 1 : 0;
 
   const now = new Date().toISOString();
   const incoming = {
-    orderId, checkoutToken, clickId, clickIdType,
+    orderId, checkoutToken, clientId, clickId, clickIdType, clickTs,
+    firstClickId, firstClickType, firstClickTs,
     hashedEmail, hashedPhone, utmJson, userAgent,
-    consentAdUserData, consentAdPersonalization, now,
+    consentAdUserData, consentAdPersonalization,
+    consentMarketing, consentAnalytics,
+    landingParams, referrerHost, cartId, cookieSeen, pageUrlHasClick,
+    now, eventName,
   };
 
   // Try to find existing row (by checkout_token first, then order_id)
@@ -498,8 +523,6 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
       try {
         insertPixelEvent(db, store.slug, incoming);
       } catch (err) {
-        // Concurrent checkout_started + checkout_completed can both miss the
-        // SELECT and hit UNIQUE(store_slug, checkout_token) or order_id.
         if (!isUniqueConstraint(err)) throw err;
         existingRow = findPixelEvent(db, store.slug, checkoutToken, orderId);
         if (!existingRow) throw err;
@@ -518,7 +541,7 @@ function isUniqueConstraint(err) {
   return code.includes('SQLITE_CONSTRAINT') || /UNIQUE constraint failed/i.test(msg);
 }
 
-function findPixelEvent(db, slug, checkoutToken, orderId) {
+export function findPixelEvent(db, slug, checkoutToken, orderId) {
   let existingRow = null;
   if (checkoutToken) {
     existingRow = db.prepare(
@@ -534,34 +557,59 @@ function findPixelEvent(db, slug, checkoutToken, orderId) {
 }
 
 function updatePixelEvent(db, existingRow, incoming) {
-  // Never wipe a stored click_id; fill in missing fields.
-  const newClickId = existingRow.click_id || incoming.clickId;
-  const newClickIdType = existingRow.click_id || incoming.clickId
-    ? (existingRow.click_id ? existingRow.click_id_type : incoming.clickIdType)
-    : '';
+  // Newer click replaces older (compare click_ts); empty click never wipes.
+  let newClickId = existingRow.click_id;
+  let newClickIdType = existingRow.click_id_type;
+  let newClickTs = existingRow.click_ts || '';
+  if (incoming.clickId) {
+    const incomingTs = Number(incoming.clickTs) || 0;
+    const existingTs = Number(existingRow.click_ts) || 0;
+    if (!existingRow.click_id || incomingTs >= existingTs) {
+      newClickId = incoming.clickId;
+      newClickIdType = incoming.clickIdType;
+      newClickTs = incoming.clickTs;
+    }
+  }
   const newOrderId = existingRow.order_id || incoming.orderId;
   const newCheckoutToken = existingRow.checkout_token || incoming.checkoutToken;
   const newEmail = existingRow.hashed_email || incoming.hashedEmail;
   const newPhone = existingRow.hashed_phone || incoming.hashedPhone;
   const newUtm = existingRow.utm_json && existingRow.utm_json !== '{}' ? existingRow.utm_json : incoming.utmJson;
-  const newConsent = existingRow.consent_ad_user_data || incoming.consentAdUserData;
-  const newConsentP = existingRow.consent_ad_personalization || incoming.consentAdPersonalization;
+  const newConsent = incoming.consentAdUserData || existingRow.consent_ad_user_data;
+  const newConsentP = incoming.consentAdPersonalization || existingRow.consent_ad_personalization;
+  const newClientId = existingRow.client_id || incoming.clientId;
 
   db.prepare(
     `UPDATE tracking_pixel_events SET
-       order_id = ?, checkout_token = ?,
-       click_id_type = ?, click_id = ?,
+       order_id = ?, checkout_token = ?, client_id = ?,
+       click_id_type = ?, click_id = ?, click_ts = ?,
+       first_click_id = CASE WHEN first_click_id = '' THEN ? ELSE first_click_id END,
+       first_click_type = CASE WHEN first_click_type = '' THEN ? ELSE first_click_type END,
+       first_click_ts = CASE WHEN first_click_ts = '' THEN ? ELSE first_click_ts END,
        hashed_email = ?, hashed_phone = ?,
        utm_json = ?, user_agent = CASE WHEN user_agent = '' THEN ? ELSE user_agent END,
        consent_ad_user_data = ?, consent_ad_personalization = ?,
+       consent_marketing = CASE WHEN ? != '' THEN ? ELSE consent_marketing END,
+       consent_analytics = CASE WHEN ? != '' THEN ? ELSE consent_analytics END,
+       landing_params = CASE WHEN landing_params = '' THEN ? ELSE landing_params END,
+       referrer_host = CASE WHEN referrer_host = '' THEN ? ELSE referrer_host END,
+       cart_id = CASE WHEN cart_id = '' THEN ? ELSE cart_id END,
+       cookie_seen = CASE WHEN ? != '' THEN ? ELSE cookie_seen END,
+       page_url_has_click = CASE WHEN ? = 1 THEN 1 ELSE page_url_has_click END,
        received_at = ?
      WHERE id = ?`,
   ).run(
-    newOrderId, newCheckoutToken,
-    newClickIdType, newClickId,
+    newOrderId, newCheckoutToken, newClientId,
+    newClickIdType, newClickId, newClickTs,
+    incoming.firstClickId, incoming.firstClickType, incoming.firstClickTs,
     newEmail, newPhone,
     newUtm, incoming.userAgent,
     newConsent, newConsentP,
+    incoming.consentMarketing, incoming.consentMarketing,
+    incoming.consentAnalytics, incoming.consentAnalytics,
+    incoming.landingParams, incoming.referrerHost, incoming.cartId,
+    incoming.cookieSeen, incoming.cookieSeen,
+    incoming.pageUrlHasClick,
     incoming.now, existingRow.id,
   );
 }
@@ -569,79 +617,139 @@ function updatePixelEvent(db, existingRow, incoming) {
 function insertPixelEvent(db, slug, incoming) {
   db.prepare(
     `INSERT INTO tracking_pixel_events
-       (store_slug, order_id, checkout_token,
-        click_ids_json, click_id_type, click_id,
+       (store_slug, order_id, checkout_token, client_id,
+        click_ids_json, click_id_type, click_id, click_ts,
+        first_click_id, first_click_type, first_click_ts,
         hashed_email, hashed_phone,
         utm_json, user_agent,
         consent_ad_user_data, consent_ad_personalization,
+        consent_marketing, consent_analytics,
+        landing_params, referrer_host, cart_id,
+        cookie_seen, page_url_has_click,
         received_at, joined_at)
-     VALUES (?,?,?, '{}',?,?, ?,?, ?,?, ?,?, ?,?)`,
+     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?)`,
   ).run(
-    slug, incoming.orderId, incoming.checkoutToken,
-    incoming.clickIdType, incoming.clickId,
+    slug, incoming.orderId, incoming.checkoutToken, incoming.clientId,
+    incoming.clickIdType, incoming.clickId, incoming.clickTs,
+    incoming.firstClickId, incoming.firstClickType, incoming.firstClickTs,
     incoming.hashedEmail, incoming.hashedPhone,
     incoming.utmJson, incoming.userAgent,
     incoming.consentAdUserData, incoming.consentAdPersonalization,
+    incoming.consentMarketing, incoming.consentAnalytics,
+    incoming.landingParams, incoming.referrerHost, incoming.cartId,
+    incoming.cookieSeen, incoming.pageUrlHasClick,
     incoming.now, '',
   );
 }
 
+// ── Helpers for cross-row lookups ───────────────────────────────────────────
+// Find the latest click for a given client_id (within sinceMs).
+export function latestClickForClient(db, slug, clientId, sinceMs) {
+  if (!clientId) return null;
+  const since = new Date(sinceMs).toISOString();
+  return db.prepare(
+    `SELECT * FROM tracking_pixel_events
+     WHERE store_slug = ? AND client_id = ? AND click_id != '' AND received_at >= ?
+     ORDER BY click_ts DESC, received_at DESC LIMIT 1`,
+  ).get(slug, clientId, since) || null;
+}
+
+// Find the latest click for a given hashed email (within sinceMs, last resort).
+export function latestClickForEmail(db, slug, hashedEmail, sinceMs) {
+  if (!hashedEmail) return null;
+  const since = new Date(sinceMs).toISOString();
+  return db.prepare(
+    `SELECT * FROM tracking_pixel_events
+     WHERE store_slug = ? AND hashed_email = ? AND click_id != '' AND received_at >= ?
+     ORDER BY click_ts DESC, received_at DESC LIMIT 1`,
+  ).get(slug, hashedEmail, since) || null;
+}
+
 // ── mergePixelClick ──────────────────────────────────────────────────────────
-// Called from processOrderPaid / ingestBackfillOrder after captureFromOrder.
-// Mutates capture in-place (sets click_id/type/source if pixel has one and journey doesn't).
-// Returns { pixelRow, pixelConsent } or null if no pixel row found.
-export function mergePixelClick(db, store, order, capture) {
+// Extended join: order_id → checkout_token → client_id → cart_token/cart_id → hashed email.
+// Mutates capture in-place. Returns { pixelRow, pixelConsent, candidates } or null.
+export function mergePixelClick(db, store, order, capture, { hashedEmail = '' } = {}) {
   const orderId = String(order?.id || '').replace(/\D/g, '');
   const checkoutToken = String(order?.checkoutToken || '');
+  const cartToken = String(order?.cartToken || '');
+  const thirtyDaysMs = Date.now() - 30 * 86_400_000;
 
-  // Find the pixel event row
+  // Find the pixel event row via multiple join paths
   let pixelRow = null;
+  // 1. By order_id
   if (orderId) {
     pixelRow = db.prepare(
       `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?`,
     ).get(store.slug, orderId);
   }
+  // 2. By checkout_token
   if (!pixelRow && checkoutToken) {
     pixelRow = db.prepare(
       `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND checkout_token = ?`,
     ).get(store.slug, checkoutToken);
   }
+  // 3. By client_id (from an already found pixel row, or via cart_token/cart_id match)
+  if (!pixelRow && cartToken) {
+    pixelRow = db.prepare(
+      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND cart_id = ? AND cart_id != ''`,
+    ).get(store.slug, cartToken);
+  }
+  // 4. By hashed email (last resort, within 30 days)
+  if (!pixelRow && hashedEmail) {
+    pixelRow = latestClickForEmail(db, store.slug, hashedEmail, thirtyDaysMs);
+  }
+
   if (!pixelRow) return null;
 
   // Record the join
   const now = new Date().toISOString();
   db.prepare(`UPDATE tracking_pixel_events SET joined_at = ? WHERE id = ?`).run(now, pixelRow.id);
-  // Also fill in order_id on the pixel row if it was keyed by checkout_token only
   if (orderId && !pixelRow.order_id) {
     try {
       db.prepare(`UPDATE tracking_pixel_events SET order_id = ? WHERE id = ?`).run(orderId, pixelRow.id);
-    } catch { /* unique conflict if another row already has this order_id — ok */ }
+    } catch { /* unique conflict */ }
+  }
+
+  // Build pixel candidates for the caller
+  const pixelCandidates = [];
+  if (pixelRow.click_id && pixelRow.click_id_type) {
+    const clickTs = Number(pixelRow.click_ts) || 0;
+    pixelCandidates.push({ type: pixelRow.click_id_type, id: pixelRow.click_id, ts: clickTs, source: 'pixel_order' });
+  }
+  // Also look up latest click for same client_id
+  if (pixelRow.client_id) {
+    const clientRow = latestClickForClient(db, store.slug, pixelRow.client_id, thirtyDaysMs);
+    if (clientRow && clientRow.id !== pixelRow.id && clientRow.click_id) {
+      pixelCandidates.push({
+        type: clientRow.click_id_type, id: clientRow.click_id,
+        ts: Number(clientRow.click_ts) || 0, source: 'pixel_client',
+      });
+    }
   }
 
   const pixelConsent = pixelRow.consent_ad_user_data
     ? { ad_user_data: pixelRow.consent_ad_user_data, ad_personalization: pixelRow.consent_ad_personalization || pixelRow.consent_ad_user_data }
     : null;
 
-  // If capture already has a click ID (from journey/cart_attr/landing_site) keep it.
-  // Still return pixelRow so the caller can merge hashes + consent.
+  // If capture already has a click ID, still return for consent/hashes
   if (capture.click_id) {
-    return { pixelRow, pixelConsent };
+    return { pixelRow, pixelConsent, candidates: pixelCandidates };
   }
 
-  // Try to use the pixel click ID.
+  // Try pixel click ID
   const pixelClickId = pixelRow.click_id || '';
   const pixelClickType = pixelRow.click_id_type || '';
   if (pixelClickId && pixelClickType) {
-    // Respect 90-day expiry from when the pixel event was received.
     const receivedMs = new Date(pixelRow.received_at).getTime();
     if (!Number.isNaN(receivedMs) && (Date.now() - receivedMs) < NINETY_DAYS_MS) {
       capture.click_id = pixelClickId;
       capture.click_id_type = pixelClickType;
-      capture.click_source = 'pixel';
+      capture.click_source = 'pixel_order';
+      capture.click_ts = Number(pixelRow.click_ts) || 0;
     }
   }
 
-  return { pixelRow, pixelConsent };
+  return { pixelRow, pixelConsent, candidates: pixelCandidates };
 }
 
 // Merge pixel hashes into an existing user_data_hash_json string.

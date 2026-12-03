@@ -64,7 +64,7 @@ function pixelRateLimit(key) {
     pixelRateMap.set(key, entry);
   }
   entry.count += 1;
-  return entry.count <= 20;
+  return entry.count <= 60;
 }
 
 // ── Webhook handlers (shared by mountTrackingWebhooks) ────────────────────────
