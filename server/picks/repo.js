@@ -32,10 +32,19 @@ export function dailyCapInfo(db, storeSlug, now = new Date()) {
   // accepted_at is UTC ISO; Vancouver day starts at 08:00 UTC (UTC-8 fixed offset).
   const dayStartUtc = `${todayVan}T08:00:00.000Z`;
   const nextVan = new Date(new Date(`${todayVan}T08:00:00.000Z`).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
-  const daily_used = one(db,
+  const pick_used = one(db,
     `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'accepted' AND accepted_at >= ? AND accepted_at < ?`,
     storeSlug, dayStartUtc, nextVan,
   ).n;
+  // Also count clone log rows (queued/pending) created today so shelf + clones share one cap.
+  let clone_used = 0;
+  try {
+    clone_used = one(db,
+      `SELECT COUNT(*) AS n FROM feed_clone_log WHERE dest_store = ? AND status IN ('queued','pending') AND created_at >= ? AND created_at < ?`,
+      storeSlug, dayStartUtc, nextVan,
+    ).n;
+  } catch { /* feed_clone_log may not exist yet on old DBs */ }
+  const daily_used = pick_used + clone_used;
   return { daily_cap, daily_used, daily_remaining: Math.max(0, daily_cap - daily_used) };
 }
 
@@ -667,7 +676,7 @@ export function listOwnFeed(db, slug) {
     where.push('s.own_slug = ?');
     params.push(slug);
   }
-  const products = rows(
+  const rawProducts = rows(
     db,
     `SELECT p.*, s.domain, s.name AS store_name, s.own_slug, s.currency, s.market AS store_market
      FROM spy_products p JOIN spy_stores s ON s.id = p.store_id
@@ -675,7 +684,58 @@ export function listOwnFeed(db, slug) {
      ORDER BY p.first_seen_at DESC, p.id DESC
      LIMIT 2000`,
     ...params,
-  ).map((row) => ({
+  );
+
+  // Batch-enrich: best_rank, has_1688, cloned_to (avoid per-row queries on 2000 rows)
+  const productIds = rawProducts.map((r) => r.id);
+  const handlesByStore = new Map(); // "store_slug|handle" -> true
+
+  // best_rank: latest run per product
+  const rankMap = new Map();
+  if (productIds.length) {
+    const ph = productIds.map(() => '?').join(',');
+    const rankRows = db.prepare(
+      `SELECT r.product_id, r.rank FROM spy_ranks r
+       WHERE r.product_id IN (${ph}) AND r.list = 'best'
+       ORDER BY r.id DESC`
+    ).all(...productIds);
+    for (const r of rankRows) {
+      if (!rankMap.has(r.product_id)) rankMap.set(r.product_id, r.rank);
+    }
+  }
+
+  // has_1688: product_link_index with a supplier link, keyed by "own_slug|handle"
+  const pliMap = new Map(); // "own_slug|handle" -> bool
+  const ownSlugsSet = new Set(rawProducts.map((r) => r.own_slug).filter(Boolean));
+  for (const os of ownSlugsSet) {
+    try {
+      const pliRows = db.prepare(
+        `SELECT handle, supplier_url, offer_id FROM product_link_index
+         WHERE store_slug = ? AND (supplier_url != '' OR offer_id != '')`
+      ).all(os);
+      for (const r of pliRows) {
+        pliMap.set(`${os}|${r.handle}`, Boolean(r.supplier_url || r.offer_id));
+      }
+    } catch { /* table may not exist on fresh DB */ }
+  }
+
+  // cloned_to: feed_clone_log queued rows, keyed by source_spy_product_id -> [dest_store]
+  const clonedToMap = new Map();
+  if (productIds.length) {
+    try {
+      const ph = productIds.map(() => '?').join(',');
+      const cloneRows = db.prepare(
+        `SELECT source_spy_product_id, dest_store FROM feed_clone_log
+         WHERE source_spy_product_id IN (${ph}) AND status = 'queued'`
+      ).all(...productIds);
+      for (const r of cloneRows) {
+        if (!clonedToMap.has(r.source_spy_product_id)) clonedToMap.set(r.source_spy_product_id, []);
+        clonedToMap.get(r.source_spy_product_id).push(r.dest_store);
+      }
+    } catch { /* feed_clone_log may not exist */ }
+  }
+
+  const products = rawProducts.map((row) => ({
     id: row.id,
     title: row.title,
     product_url: row.product_url,
@@ -685,7 +745,11 @@ export function listOwnFeed(db, slug) {
     currency: row.currency || '',
     store: row.own_slug,
     store_name: row.store_name,
+    best_rank: rankMap.has(row.id) ? rankMap.get(row.id) : null,
+    has_1688: pliMap.has(`${row.own_slug}|${row.handle}`) ? pliMap.get(`${row.own_slug}|${row.handle}`) : false,
+    cloned_to: clonedToMap.get(row.id) || [],
   }));
+
   return {
     products,
     shops,

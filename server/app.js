@@ -500,11 +500,13 @@ export function createApp(db) {
 
   const api = express.Router();
   api.use((req, res, next) => requireAdmin(req, res, next));
-  api.get('/feeds', (req, res) => {
+  api.get('/feeds', asyncRoute(async (req, res) => {
     const linked = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
     if (linked.length < listStores(db).filter((store) => store.feed_domain || store.shopify_domain).length) setOwnStores(db, true);
+    // Ensure clone schema exists so feed enrichment queries don't fail
+    try { const { ensureFeedCloneSchema } = await import('./importv2/feedCloneBatch.js'); ensureFeedCloneSchema(db); } catch {}
     res.json(listOwnFeed(db, String(req.query.store || '')));
-  });
+  }));
   api.post('/feeds/refresh', asyncRoute(async (req, res) => {
     setOwnStores(db, true);
     const own = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
@@ -519,6 +521,56 @@ export function createApp(db) {
     }
     res.json({ results, ...listOwnFeed(db, '') });
   }));
+
+  // R48: bulk clone
+  api.post('/feeds/clone-batch', asyncRoute(async (req, res) => {
+    const { planCloneBatch, runCloneBatch, ensureFeedCloneSchema } = await import('./importv2/feedCloneBatch.js');
+    ensureFeedCloneSchema(db);
+    const sourceIds = Array.isArray(req.body?.source_ids) ? req.body.source_ids : [];
+    const destStores = Array.isArray(req.body?.dest_stores) ? req.body.dest_stores : [];
+    if (!sourceIds.length || sourceIds.length > 40) return res.status(400).json({ error: 'source_ids must be 1–40 items.' });
+    if (!destStores.length || destStores.length > 5) return res.status(400).json({ error: 'dest_stores must be 1–5 items.' });
+
+    // Validate all source_ids belong to own spy stores
+    for (const id of sourceIds) {
+      const row = db.prepare(`
+        SELECT p.id FROM spy_products p
+        JOIN spy_stores s ON s.id = p.store_id
+        WHERE p.id = ? AND s.cohort = 'own'
+      `).get(Number(id));
+      if (!row) return res.status(400).json({ error: `spy product ${id} not found or not own-store.` });
+    }
+    // Validate dest stores exist
+    const allStoreSlugs = new Set(listStores(db).map((s) => s.slug));
+    for (const slug of destStores) {
+      if (!allStoreSlugs.has(slug)) return res.status(400).json({ error: `Unknown store: ${slug}` });
+    }
+
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const plan = planCloneBatch(db, { source_ids: sourceIds.map(Number), dest_stores: destStores });
+
+    // Start runCloneBatch in background, don't await
+    runCloneBatch(db, plan.batch_id, { isMock }).catch((err) => {
+      console.error('[clone-batch] run error:', err.message);
+    });
+
+    res.json({
+      batch_id: plan.batch_id,
+      queued: plan.queued,
+      skipped: plan.skipped,
+      capped: plan.capped,
+      needs_1688: plan.needs_1688,
+      rows: plan.rows,
+    });
+  }));
+
+  api.get('/feeds/clone-batch/:id', asyncRoute(async (req, res) => {
+    const { getBatchStatus, ensureFeedCloneSchema } = await import('./importv2/feedCloneBatch.js');
+    ensureFeedCloneSchema(db);
+    const status = getBatchStatus(db, req.params.id);
+    res.json(status);
+  }));
+
   api.get('/picks', (req, res) => {
     res.json(listPicks(db, { store: String(req.query.store || ''), week: String(req.query.week || '') }));
   });
