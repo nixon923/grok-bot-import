@@ -1217,7 +1217,11 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
   }
   function commitPrice() {
     const n = Number(draftPrice);
-    if (Number.isFinite(n) && n > 0) persistFields({ price: n });
+    if (!(Number.isFinite(n) && n > 0)) return;
+    // Only a price the user actually changed becomes a manual override (blur with no edit must not lock it).
+    const saved = Number(payload?.copy?.price ?? payload?.copy?.sale_price ?? 0);
+    if (Math.abs(n - saved) < 0.005) return;
+    persistFields({ price: n });
   }
   function commitLanded() {
     if (!landedEditable) return;

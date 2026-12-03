@@ -15,7 +15,8 @@ function comboCostCny(combo, fallback) {
   return p > 0 ? p : fallback;
 }
 
-function comboWeightG(combo, fallback) {
+function comboWeightG(combo, fallback, { forceFallback = false } = {}) {
+  if (forceFallback && fallback > 0) return fallback;
   const w = Number(combo?.weight);
   return w > 0 ? Math.round(w) : fallback;
 }
@@ -39,7 +40,8 @@ function clusterGroups(payload) {
 
   for (const combo of combos) {
     const cost = comboCostCny(combo, fallbackCost);
-    const weight = comboWeightG(combo, fallbackWeight);
+    // A weight typed in Review (weight_manual) applies to every combo; otherwise supplier per-combo weights win.
+    const weight = comboWeightG(combo, fallbackWeight, { forceFallback: Boolean(payload?.weight_manual) });
     const key = `${cost}|${weight || 0}`;
     if (!map.has(key)) {
       map.set(key, {
@@ -195,15 +197,21 @@ export function patchVariantGroup(payload, store, copy, { id, price, weight_g, c
   const idx = vp.groups.findIndex((g) => g.id === groupId);
   if (idx < 0) return { error: 'Unknown variant group', status: 404 };
   const g = { ...vp.groups[idx] };
-  if (price !== undefined) g.price = Number(price);
+  if (price !== undefined) {
+    g.price = Number(price);
+    if (g.price > 0) g.price_manual = true;
+  }
   if (weight_g !== undefined) g.weight_g = Math.round(Number(weight_g));
   if (cost_cny !== undefined) g.cost_cny = Number(cost_cny);
   if (compare_at !== undefined) g.compare_at = compare_at === '' ? null : Number(compare_at);
 
   if (cost_cny !== undefined || weight_g !== undefined) {
     const rq = quoteGroup(store, payload, g, copy);
-    g.price = rq.price;
-    if (compare_at === undefined) g.compare_at = rq.compare_at;
+    // A price the user typed (price_manual) is never replaced by a recalculation.
+    if (!g.price_manual) {
+      g.price = rq.price;
+      if (compare_at === undefined) g.compare_at = rq.compare_at;
+    }
     g.cogsPct = rq.cogsPct;
     g.margin = rq.margin;
     g.beroas = rq.beroas;
@@ -226,6 +234,7 @@ export function patchVariantGroup(payload, store, copy, { id, price, weight_g, c
     if (price !== undefined) {
       copy.price = g.price;
       copy.sale_price = g.price;
+      if (g.price > 0) payload.price_manual = true;
     }
     if (weight_g !== undefined) payload.weight_g = g.weight_g;
     if (cost_cny !== undefined) payload.cost_cny = g.cost_cny;
@@ -261,6 +270,7 @@ export function applyToAllVariantGroups(payload, store, copy, { price, compare_a
   for (const g of vp.groups) {
     if (price !== undefined) {
       g.price = normalizePriceValue(price);
+      if (g.price > 0) g.price_manual = true;
     }
     if (compare_at !== undefined) {
       const rawCa = compare_at === '' ? null : Number(compare_at);
@@ -287,6 +297,7 @@ export function applyToAllVariantGroups(payload, store, copy, { price, compare_a
   }
 
   payload.variant_pricing = vp;
+  if (price !== undefined && Number(vp.groups[0]?.price) > 0) payload.price_manual = true;
 
   // Also update copy fields to match the first group
   if (price !== undefined && vp.groups[0]) {
@@ -298,6 +309,46 @@ export function applyToAllVariantGroups(payload, store, copy, { price, compare_a
   }
 
   return { ok: true, groups: vp.groups.length };
+}
+
+/**
+ * After buildVariantPricing() rebuilt the groups from COGS, put back every price the user typed.
+ * - listing-level payload.price_manual: every group keeps the typed price (matched by id, else copy.price)
+ * - group-level price_manual: only that group keeps its price
+ * Compare-at travels with the price. Metrics are refreshed.
+ */
+export function preserveManualPrices(oldVp, newVp, payload, copy, store) {
+  if (!newVp?.groups?.length) return newVp;
+  const old = new Map((oldVp?.groups || []).map((g) => [g.id, g]));
+  const listingManual = Boolean(payload?.price_manual);
+  const typed = Number(copy?.price || copy?.sale_price) || 0;
+  for (const g of newVp.groups) {
+    const prev = old.get(g.id);
+    const keep = (prev?.price_manual && Number(prev.price) > 0) ? prev : null;
+    if (keep) {
+      g.price = Number(keep.price);
+      if (keep.compare_at !== undefined) g.compare_at = keep.compare_at;
+      g.price_manual = true;
+    } else if (listingManual && typed > 0) {
+      g.price = typed;
+      if (copy?.compare_at) g.compare_at = Number(copy.compare_at) || g.compare_at;
+      g.price_manual = true;
+    } else {
+      continue;
+    }
+    if (store) {
+      const econ = computeReviewEconomics(
+        { ...payload, cost_cny: g.cost_cny, weight_g: g.weight_g },
+        { price: g.price },
+        g.price,
+        store,
+      );
+      g.cogsPct = econ.cogsPct;
+      g.margin = econ.margin;
+      g.beroas = econ.beroas;
+    }
+  }
+  return newVp;
 }
 
 export const _test = {
