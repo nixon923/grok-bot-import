@@ -1,9 +1,11 @@
 /**
  * Clone an own-store feed/spy job into another store (S8).
  */
-import { createImportGroup } from './pipeline.js';
+import { createImportGroup, applyGeneratedVariantThumbs } from './pipeline.js';
 import { convertToStoreCurrency } from '../spy/fx.js';
 import { applySpyShoeSizeOption } from '../spy/shoeNormalize.js';
+import { applyGalleryToJob, loadSourceGallerySnapshot, applySnapshotToPayload } from './sharedGallery.js';
+import { dataDirectory } from '../media.js';
 
 function findSourceJob(db, sourceStore, sourceProductId) {
   const id = String(sourceProductId || '').trim();
@@ -20,7 +22,7 @@ function findSourceJob(db, sourceStore, sourceProductId) {
 /**
  * @returns {{ group_id, jobs, source_job_id }}
  */
-export function cloneFeedToStore(db, { source_store, source_product_id, dest_store }) {
+export function cloneFeedToStore(db, { source_store, source_product_id, dest_store, dataDir: dataDirOpt }) {
   const sourceJob = findSourceJob(db, source_store, source_product_id);
   if (!sourceJob) throw new Error('Source product not found');
 
@@ -83,6 +85,33 @@ export function cloneFeedToStore(db, { source_store, source_product_id, dest_sto
     tags: payload.tags,
     note: payload.note || `Cloned from ${source_store} job ${sourceJob.id}`,
   });
+
+  // R53: carry gallery + colour thumbs from source job into the dest job so Review shows
+  // the same photos immediately (no manual "Apply gallery" step needed).
+  const destJobRef = result.jobs.find((j) => j.store_slug === dest_store && !j.deduped);
+  if (destJobRef) {
+    const resolvedDataDir = dataDirOpt || dataDirectory();
+    // Prefer a source_galleries snapshot (may include edited gallery/generated thumbs).
+    const srcJobMeta = { url: sourceJob.url, url_key: sourceJob.url_key, payload_json: sourceJob.payload_json };
+    const snapshot = loadSourceGallerySnapshot(db, srcJobMeta);
+    if (snapshot && (snapshot.gallery?.length || snapshot.generated_images?.length)) {
+      const destRow = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(destJobRef.id);
+      if (destRow) {
+        let dstPayload = {};
+        try { dstPayload = JSON.parse(destRow.payload_json || '{}'); } catch {}
+        applySnapshotToPayload(dstPayload, snapshot, destJobRef.id, resolvedDataDir);
+        if (Array.isArray(snapshot.generated_images) && snapshot.generated_images.length) {
+          applyGeneratedVariantThumbs(dstPayload, snapshot.generated_images);
+          dstPayload.generated_images = snapshot.generated_images;
+        }
+        db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(dstPayload), new Date().toISOString(), destJobRef.id);
+      }
+    } else {
+      // No snapshot: apply image_pipeline directly from source job (images may still be fresh).
+      try { applyGalleryToJob(db, sourceJob.id, destJobRef.id, resolvedDataDir); } catch { /* non-critical */ }
+    }
+  }
 
   return { ...result, source_job_id: sourceJob.id, spy_prompt: 'spy_listing' };
 }

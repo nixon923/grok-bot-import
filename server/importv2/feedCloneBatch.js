@@ -9,13 +9,15 @@
 
 import { randomBytes } from 'node:crypto';
 import { buildSpyV2Import } from '../spy/v2Import.js';
-import { createImportGroup } from './pipeline.js';
+import { createImportGroup, applyGeneratedVariantThumbs } from './pipeline.js';
 import { enqueueImportJob } from './jobQueue.js';
 import { normalize1688Url, extractOfferId, is1688Value } from '../lookup/sync.js';
 import { convertToStoreCurrency } from '../spy/fx.js';
 import { charmPrice, effectiveEnding } from '../pricing.js';
 import { applySpyShoeSizeOption } from '../spy/shoeNormalize.js';
 import { listStores } from '../db.js';
+import { applyGalleryToJob, loadSourceGallerySnapshot, applySnapshotToPayload } from './sharedGallery.js';
+import { dataDirectory } from '../media.js';
 
 function stamp() { return new Date().toISOString(); }
 function newId() { return `fcl_${randomBytes(6).toString('hex')}`; }
@@ -525,6 +527,31 @@ export async function runCloneBatch(db, batch_id, {
           updateLog(logRow.id, { status: 'skipped', reason: 'deduped' });
           continue;
         }
+
+        // R53: apply existing snapshot / source gallery so the new job inherits gallery + colour thumbs.
+        try {
+          const resolvedDataDir = dataDirectory();
+          // Try source_galleries snapshot for this offer (may have been written by a previous store's job).
+          const fakeRef = { url: source.supplier_url || '', url_key: source.offer_id ? `offer:${source.offer_id}` : '', payload_json: '{}' };
+          const snapshot = loadSourceGallerySnapshot(db, fakeRef);
+          if (snapshot && (snapshot.gallery?.length || snapshot.generated_images?.length)) {
+            const destRow = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(job.id);
+            if (destRow) {
+              let dstPayload = {};
+              try { dstPayload = JSON.parse(destRow.payload_json || '{}'); } catch {}
+              applySnapshotToPayload(dstPayload, snapshot, job.id, resolvedDataDir);
+              if (Array.isArray(snapshot.generated_images) && snapshot.generated_images.length) {
+                applyGeneratedVariantThumbs(dstPayload, snapshot.generated_images);
+                dstPayload.generated_images = snapshot.generated_images;
+              }
+              db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+                .run(JSON.stringify(dstPayload), new Date().toISOString(), job.id);
+            }
+          } else if (source.source_job_id) {
+            // No snapshot: apply directly from the source intake job if available.
+            applyGalleryToJob(db, source.source_job_id, job.id, resolvedDataDir);
+          }
+        } catch { /* non-critical — gallery missing is better than a failed enqueue */ }
 
         updateLog(logRow.id, { status: 'queued', job_id: job.id, group_id: result.group_id });
         enqueue(db, job.id, { mock: isMock });
