@@ -243,17 +243,23 @@ export function ImportsPage() {
     });
   }
 
+  function applyJobPayload(jobId, payload) {
+    if (!jobId || !payload) return;
+    const nextJson = JSON.stringify(payload);
+    setOpenJob((j) => (j && j.id === jobId ? { ...j, payload_json: nextJson } : j));
+    setJobs((list) => list.map((j) => (j.id === jobId ? { ...j, payload_json: nextJson } : j)));
+  }
+
   async function refreshOpenJob() {
     if (!openJob) return;
     try {
-      const params = new URLSearchParams();
-      if (store) params.set('store', store);
-      params.set('limit', '50');
-      const fresh = await api(`/api/v2/imports?${params}`);
-      const freshJobs = fresh.jobs || [];
-      setJobs(freshJobs);
-      const refreshed = freshJobs.find((j) => j.id === openJob.id);
-      if (refreshed) setOpenJob(refreshed);
+      // Fetch THIS job, not the newest 50. Older Review rows are often outside that window,
+      // and a list refetch would leave the open panel showing stale images.
+      const one = await api(`/api/v2/imports/${encodeURIComponent(openJob.id)}`);
+      if (one?.job) {
+        setOpenJob(one.job);
+        setJobs((list) => list.map((j) => (j.id === one.job.id ? one.job : j)));
+      }
       refreshCounts.current?.();
     } catch {}
   }
@@ -441,6 +447,7 @@ export function ImportsPage() {
           onNext={() => stepPanel(1)}
           onJump={setOpenJob}
           onRefresh={refreshOpenJob}
+          onApplyPayload={(payload) => applyJobPayload(openJob.id, payload)}
           onDelete={() => deleteJobs([openJob.id])}
           onApprove={() => approveSelected([openJob.id])}
           busy={busy}
@@ -604,7 +611,7 @@ function AgentSteps({ job, compact }) {
   );
 }
 
-function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApprove, onDelete, busy, index, total, queueItems }) {
+function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefresh, onApplyPayload, onApprove, onDelete, busy, index, total, queueItems }) {
   const { title, copy, payload, image, panelImages: initialImages, compareAt: displayCompare } = display;
   const flags = (() => { try { return JSON.parse(job.flags_json || '[]'); } catch { return []; } })();
   const [panelImages, setPanelImages] = useState(initialImages || []);
@@ -947,9 +954,25 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             jobId={job.id}
             pipeline={payload.image_pipeline}
             onRefresh={onRefresh}
+            onApplyPayload={onApplyPayload}
             panelImages={panelImages}
             shot={shot}
             setShot={setShot}
+            onDropImage={(imageId) => {
+              setPanelImages((imgs) => imgs.filter((im) => {
+                if (!imageId) return true;
+                if (im.id && im.id === imageId) return false;
+                if (im.filename && im.filename === imageId) return false;
+                const url = String(im.url || '');
+                if (url && (url === imageId || url.includes(imageId))) return false;
+                return true;
+              }));
+              setShot((i) => {
+                const img = panelImages[i];
+                if (img && (img.id === imageId || img.url === imageId || String(img.url || '').includes(imageId))) return 0;
+                return i;
+              });
+            }}
             onReorder={(keys) => {
               const current = panelImages[shot];
               const next = applyImageOrder(panelImages, keys);
@@ -2445,7 +2468,7 @@ function CropIcon() {
   return <span className="iv2-crop-icon" aria-hidden="true" />;
 }
 
-function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, setShot, onCropped, onReorder }) {
+function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDropImage, panelImages, shot, setShot, onCropped, onReorder }) {
   const [showDropped, setShowDropped] = useState(false);
   const [showTray, setShowTray] = useState(false);
   const [cropTarget, setCropTarget] = useState(null); // { img, src, cropBox }
@@ -2479,11 +2502,17 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   const aspectRatio = aspectParts.length === 2 ? aspectParts[0] / aspectParts[1] : 1;
   const tileAspect = `${aspectParts[0] || 1}/${aspectParts[1] || 1}`;
 
+  async function applyImageResult(res, { revert } = {}) {
+    if (res?.payload) onApplyPayload?.(res.payload);
+    onRefresh?.();
+    if (!res && revert) onRefresh?.();
+  }
+
   async function setShape(shape) {
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'shape', shape } });
-      onRefresh?.();
+      const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'shape', shape } });
+      await applyImageResult(res);
     } catch {}
     setBusy(false);
   }
@@ -2517,7 +2546,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       onCropped?.(croppedPairs(res, imageIds));
       setPicked(new Set());
       setCropMode(false);
-      onRefresh?.();
+      await applyImageResult(res);
     } catch {}
     setCropMode(false);
     setPicked(new Set());
@@ -2525,11 +2554,15 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
   }
 
   async function imageAction(action, imageId) {
+    // Optimistic: drop/keep should move in the grid immediately, then the server payload confirms.
+    if (action === 'drop' && imageId) onDropImage?.(imageId);
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action, imageId } });
+      const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action, imageId } });
+      await applyImageResult(res);
+    } catch {
       onRefresh?.();
-    } catch {}
+    }
     setBusy(false);
   }
 
@@ -2539,8 +2572,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
     if (!imageId && !sourceUrl) return;
     setBusy(true);
     try {
-      await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId, sourceUrl } });
-      onRefresh?.();
+      const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId, sourceUrl } });
+      await applyImageResult(res);
     } catch {}
     setBusy(false);
   }
@@ -2559,7 +2592,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
       });
       onCropped?.(croppedPairs(res, [imageId]));
       setCropTarget(null);
-      onRefresh?.();
+      await applyImageResult(res);
     } catch {}
     setBusy(false);
   }
@@ -2580,7 +2613,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, panelImages, shot, s
         const order = pendingOrderRef.current;
         pendingOrderRef.current = null;
         try {
-          await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'reorder', order } });
+          const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'reorder', order } });
+          if (res?.payload) onApplyPayload?.(res.payload);
         } catch { /* refresh below restores the saved order */ }
       }
     } finally {

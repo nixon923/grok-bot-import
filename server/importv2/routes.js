@@ -210,6 +210,15 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     res.json({ counts });
   });
 
+  // Single job — used by the Review panel so a save/refresh is not limited to the first 50 of the list.
+  router.get('/v2/imports/:id', (req, res) => {
+    const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'Job not found' });
+    const q = getQueueInfoBatch(db, [job.id]).get(job.id);
+    const base = withReviewSwatches(job);
+    res.json({ job: q ? { ...base, queue_status: q.status, queue_position: q.position } : base });
+  });
+
   router.delete('/v2/imports/:id', (req, res) => {
     const ok = deleteImportJob(db, req.params.id, { dataDir: resolvedDataDir });
     if (!ok) return res.status(404).json({ error: 'Job not found' });
@@ -980,30 +989,31 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         'reorder', 'crop', 'crop_many', 'drop', 'keep', 'add_from_tray',
         'set_variant_image', 'hero', 'recrop_all', 'regen_colour_images',
       ]);
+      // Return this job's payload immediately so the desk can update without a list refetch.
+      // Sibling file-copy sync is deferred so a slow adopt on older rows doesn't freeze the editor.
+      res.json({ ok: true, gallery, dropped, cropped, errors: regenErrors, payload });
       if (GALLERY_SYNC_ACTIONS.has(action)) {
-        try {
-          const { dataDirectory: dataDirFn } = await import('../media.js');
-          syncGalleryFromJob(db, job.id, dataDirFn());
-        } catch (syncErr) {
-          console.warn('[routes] syncGalleryFromJob failed:', syncErr.message);
-        }
-        // Also update the group's images_json for intra-group reuse (regen already did this via sync)
-        if (job.group_id) {
+        const syncJobId = job.id;
+        const syncGroupId = job.group_id;
+        setImmediate(() => {
           try {
-            const refreshed = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(job.id);
-            const rp = JSON.parse(refreshed?.payload_json || '{}');
-            const genImages = Array.isArray(rp.generated_images) ? rp.generated_images : [];
-            const sibGallery = rp.image_pipeline?.gallery || gallery;
-            const groupImages = [...genImages, ...sibGallery];
-            if (groupImages.length) {
-              db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
-                .run(JSON.stringify(groupImages), new Date().toISOString(), job.group_id);
+            syncGalleryFromJob(db, syncJobId, resolvedDataDir);
+            if (syncGroupId) {
+              const refreshed = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(syncJobId);
+              const rp = JSON.parse(refreshed?.payload_json || '{}');
+              const genImages = Array.isArray(rp.generated_images) ? rp.generated_images : [];
+              const sibGallery = rp.image_pipeline?.gallery || gallery;
+              const groupImages = [...genImages, ...sibGallery];
+              if (groupImages.length) {
+                db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
+                  .run(JSON.stringify(groupImages), new Date().toISOString(), syncGroupId);
+              }
             }
-          } catch { /* non-critical */ }
-        }
+          } catch (syncErr) {
+            console.warn('[routes] syncGalleryFromJob failed:', syncErr.message);
+          }
+        });
       }
-
-      res.json({ ok: true, gallery, dropped, cropped, errors: regenErrors });
     } catch (err) {
       res.status(500).json({ error: err.message });
     }
