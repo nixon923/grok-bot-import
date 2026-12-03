@@ -122,7 +122,8 @@ Sidebar:
 
 ## Hard rules
 
-- Never publish to Shopify. Drafts only.
+- Never publish to Shopify via the desk or legacy intake. Drafts only.
+  - **Exception (R50):** The MCP `push_to_shopify` tool may push Active when `MCP_ALLOW_ACTIVE=1` is set in the environment, all `ready_check` errors pass, and the per-store `daily_active_cap` is not reached. This requires explicit opt-in from Tony.
 - Never commit secrets: `.env`, API keys, Shopify tokens, `ENCRYPTION_KEY`, Vertex JSON, plugin Bearer tokens, Railway tokens.
 - Never force-push `main`.
 - Do not change pricing to an AI step.

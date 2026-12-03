@@ -1,7 +1,8 @@
 # MOAR Desk MCP Connector — Setup Guide
 
 This connects claude.ai chat to your shelf, drafts, and competitor gap data.
-Nothing is ever published — products stay draft only. The connector cannot change prices, compare-at, or Shopify status.
+By default products stay draft only. The connector cannot change prices or compare-at.
+Active pushes are opt-in — see [Active push](#active-push-opt-in-r50) below.
 
 ## 1. Generate a token and add it to Railway
 
@@ -55,7 +56,7 @@ The connector URL is a password. Anyone with it can:
 - Edit draft copy, variant names, and image order
 - Flag doubts on drafts
 
-They **cannot** publish products, change prices, or access secrets.
+They **cannot** change prices or access secrets. Active product pushes require `MCP_ALLOW_ACTIVE=1` on the server (off by default).
 
 **To rotate the token**: change `MCP_TOKEN` in Railway and re-add the connector in claude.ai with the new URL.
 
@@ -84,3 +85,29 @@ Confirm it returns sensible data before attaching it to an automated task.
 | `flag` | Add a question/doubt to a draft |
 | `competitor_gap` | Top competitor best-sellers not yet in this store's catalog |
 | `finish_draft` | Auto-finish a draft: clean variant labels, reorder photos, polish title |
+| `ready_check` | Audit a draft for push readiness (errors + warnings, non-destructive) |
+| `push_to_shopify` | Push a draft to Shopify (Active only when `MCP_ALLOW_ACTIVE=1` is set, all checks pass, and daily cap not reached) |
+| `find_similar` | Find shelf picks that are similar to an existing draft or pick |
+| `import_items` | Import a list of shelf picks as draft candidates |
+| `get_rules` | Return the current operating rules for this desk |
+
+## Active push opt-in (R50)
+
+By default `push_to_shopify` creates Shopify **draft** products only. To allow the tool to push **Active** products, Tony must:
+
+1. Add `MCP_ALLOW_ACTIVE=1` to Railway → Variables → Deploy.
+2. Set a **MCP active cap** per store in Desk → Settings → Pricing (default 20 per day, 0 disables entirely).
+
+The tool will refuse to push Active if any `ready_check` error is present, or if the daily cap is reached.
+
+**Ready-check errors that block Active push** (run `ready_check` first to see the full list):
+- Missing price, margin too low, compare-at implausible
+- Missing variant images or sizes
+- Chinese text in copy
+- Title or SEO out of range
+- Fewer than 2 gallery images
+- Open doubts or hard flags
+
+Warnings (e.g. `no_size_chart`, `no_1688_link`) are reported but do not block the push.
+
+**To disable Active push**: remove `MCP_ALLOW_ACTIVE` from Railway, or set `daily_active_cap = 0` in store settings.
