@@ -12,41 +12,43 @@ const NINETY_DAYS_MS = 90 * 86_400_000;
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
-// MOAR Tracking — paste this entire script into a Shopify Customer events custom pixel.
-// Shopify only detects subscriptions that appear in the pasted code (no external loader).
-const POST_URL = 'https://moarbrands.com/tracking/pixel';
-const STORAGE_KEY = 'moar_click';
-const TTL = 90 * 86400 * 1000;
-const CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+// MOAR Tracking pixel — paste into Shopify > Settings > Customer events > custom pixel.
+// Shopify requires literal analytics.subscribe('…') calls in the pasted source.
+try {
+var POST_URL = 'https://moarbrands.com/tracking/pixel';
+var STORAGE_KEY = 'moar_click';
+var COOKIE_KEY = 'moar_click';
+var TTL = 90 * 86400 * 1000;
+var SESSION_MS = 30 * 60 * 1000;
+var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+var GCL_COOKIES = ['_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ag', '_gcl_wb'];
 
-function hrefOf(event) {
-  try { return event.context.document.location.href || ''; } catch (e) { return ''; }
+// ── Helpers ──
+function hrefOf(ev) {
+  try { return ev.context.document.location.href || ''; } catch (e) { return ''; }
 }
-
+function uaOf(ev) {
+  try { return ev.context.navigator.userAgent || ''; } catch (e) { return ''; }
+}
 function parseParams(url) {
   var qs = String(url || '').split('?').slice(1).join('?');
   var out = {};
   try { new URLSearchParams(qs).forEach(function (v, k) { out[k] = v; }); } catch (e) {}
   return out;
 }
-
-async function readClick() {
-  try {
-    var raw = await browser.localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return null;
+function paramNames(url) {
+  var qs = String(url || '').split('?').slice(1).join('?');
+  var names = [];
+  try { new URLSearchParams(qs).forEach(function (v, k) { if (names.indexOf(k) < 0) names.push(k); }); } catch (e) {}
+  return names.join(',');
 }
-
-async function writeClick(data) {
-  try { await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+function referrerHost(ev) {
+  try { var r = ev.context.document.referrer || ''; return r ? new URL(r).hostname : ''; } catch (e) { return ''; }
 }
-
 async function sha256hex(str) {
   var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
   return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
 }
-
 function normalizePhone(phone) {
   if (!phone) return '';
   var n = String(phone).replace(/[\\s\\-().]/g, '');
@@ -57,95 +59,340 @@ function normalizePhone(phone) {
   }
   return n;
 }
-
-async function captureFromPage(event) {
-  var params = parseParams(hrefOf(event));
-  var click_type = '', click_id = '';
-  for (var i = 0; i < CLICK_PARAMS.length; i++) {
-    if (params[CLICK_PARAMS[i]]) { click_type = CLICK_PARAMS[i]; click_id = params[CLICK_PARAMS[i]]; break; }
+function normalizeEmail(email) {
+  if (!email) return '';
+  var e = String(email).toLowerCase().trim();
+  var at = e.indexOf('@');
+  if (at > 0) {
+    var local = e.slice(0, at), domain = e.slice(at + 1);
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      var plus = local.indexOf('+');
+      if (plus >= 0) local = local.slice(0, plus);
+      local = local.replace(/\\./g, '');
+      e = local + '@gmail.com';
+    }
   }
-  var now = Date.now();
-  var existing = await readClick();
-  if (existing && existing.ts && (now - existing.ts) < TTL && existing.click_id && !click_id) return existing;
-  if (!click_id) return existing;
-  var data = {
-    click_type: click_type,
-    click_id: click_id,
-    utm_source: params.utm_source || '',
-    utm_medium: params.utm_medium || '',
-    utm_campaign: params.utm_campaign || '',
-    utm_content: params.utm_content || '',
-    utm_term: params.utm_term || '',
-    ts: now,
-  };
-  await writeClick(data);
-  return data;
+  return e;
 }
 
-async function postEvent(eventName, event, stored) {
-  var shop = '';
-  try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
-  var data = event && event.data;
-  var checkout = data && data.checkout;
-  var order = data && data.order;
-  var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
-  var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
-  var email = (checkout && checkout.email) || (order && order.email) || '';
-  var phone = (checkout && checkout.phone)
-    || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
-    || (order && order.shippingAddress && order.shippingAddress.phone)
-    || '';
-  var consent_ad_user_data = 'UNSPECIFIED';
-  var consent_ad_personalization = 'UNSPECIFIED';
+// ── GCL cookie parsing (same logic as server parseGclCookie) ──
+function parseGclCookie(value) {
+  if (!value) return null;
+  var entries = String(value).split(';');
+  var best = null;
+  for (var i = 0; i < entries.length; i++) {
+    var parts = entries[i].trim().split('.');
+    if (parts.length < 3) continue;
+    var ts = Number(parts[1]);
+    var id = parts.slice(2).join('.');
+    if (!isFinite(ts) || ts <= 0 || !id) continue;
+    var tsMs = ts * 1000;
+    if (!best || tsMs > best.ts) best = { id: id, ts: tsMs };
+  }
+  return best;
+}
+function gclCookieType(name) {
+  var n = String(name).toLowerCase();
+  if (n === '_gcl_aw' || n === '_gcl_dc' || n.indexOf('_gcl_aw') === 0) return 'gclid';
+  if (n === '_gcl_gb') return 'gbraid';
+  if (n === '_gcl_ag' || n === '_gcl_wb') return 'wbraid';
+  return null;
+}
+
+// ── Storage ──
+var _lastClick = null, _firstClick = null, _lastPostedClick = null, _lastPostTime = 0;
+
+async function loadState() {
   try {
-    if (typeof customerPrivacy !== 'undefined' && customerPrivacy && typeof customerPrivacy.getTrackingConsent === 'function') {
-      var granted = customerPrivacy.getTrackingConsent() === true;
-      consent_ad_user_data = granted ? 'GRANTED' : 'DENIED';
-      consent_ad_personalization = consent_ad_user_data;
+    var raw = await browser.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      var s = JSON.parse(raw);
+      _lastClick = s.last || null;
+      _firstClick = s.first || null;
+      _lastPostedClick = s.lastPosted || null;
+      _lastPostTime = s.lastPostTime || 0;
     }
   } catch (e) {}
-  var hashed_email = email ? await sha256hex(email.toLowerCase().trim()) : '';
-  var hashed_phone = phone ? await sha256hex(normalizePhone(phone)) : '';
-  fetch(POST_URL, {
-    method: 'POST',
-    keepalive: true,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  // Also try moar_click cookie
+  try {
+    var ck = await browser.cookie.get(COOKIE_KEY);
+    if (ck) {
+      var p = String(ck).split(':');
+      if (p.length >= 3 && p[1]) {
+        var fromCk = { type: p[0], id: p[1], ts: Number(p[2]) || 0 };
+        if (fromCk.id && (!_lastClick || fromCk.ts > (_lastClick.ts || 0))) {
+          _lastClick = fromCk;
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+async function saveState(consentOk) {
+  if (!consentOk) return; // don't persist if consent not granted
+  try {
+    await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      last: _lastClick, first: _firstClick,
+      lastPosted: _lastPostedClick, lastPostTime: _lastPostTime,
+    }));
+  } catch (e) {}
+  if (_lastClick && _lastClick.id) {
+    try {
+      await browser.cookie.set(COOKIE_KEY + '=' + _lastClick.type + ':' + _lastClick.id + ':' + _lastClick.ts + '; Max-Age=7776000; Path=/; SameSite=Lax; Secure');
+    } catch (e) {}
+  }
+}
+
+// ── Consent ──
+var _consentState = { marketing: '', analytics: '' };
+
+function readConsent() {
+  try {
+    var priv = init.customerPrivacy || {};
+    if (priv.marketingAllowed === true) _consentState.marketing = '1';
+    else if (priv.marketingAllowed === false) _consentState.marketing = '0';
+    if (priv.analyticsProcessingAllowed === true) _consentState.analytics = '1';
+    else if (priv.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+  } catch (e) {}
+}
+function consentAdValues() {
+  if (_consentState.marketing === '1' && _consentState.analytics === '1') return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' };
+  if (_consentState.marketing === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
+  return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED' };
+}
+function isConsentGranted() { return _consentState.marketing === '1'; }
+// Subscribe to consent updates
+try {
+  if (typeof customerPrivacy !== 'undefined' && customerPrivacy && customerPrivacy.subscribe) {
+    customerPrivacy.subscribe('visitorConsentCollected', function (ev) {
+      try {
+        var p = ev.customerPrivacy || ev;
+        if (p.marketingAllowed === true) _consentState.marketing = '1';
+        else if (p.marketingAllowed === false) _consentState.marketing = '0';
+        if (p.analyticsProcessingAllowed === true) _consentState.analytics = '1';
+        else if (p.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+      } catch (e2) {}
+    });
+  }
+} catch (e) {}
+readConsent();
+
+// ── Click capture ──
+async function captureClicks(event) {
+  var now = Date.now();
+  var candidates = [];
+
+  // 1. URL params
+  var href = hrefOf(event);
+  var params = parseParams(href);
+  for (var i = 0; i < CLICK_PARAMS.length; i++) {
+    if (params[CLICK_PARAMS[i]]) {
+      candidates.push({ type: CLICK_PARAMS[i], id: params[CLICK_PARAMS[i]], ts: now, source: 'url' });
+      break;
+    }
+  }
+
+  // 2. Cookies (_gcl_*)
+  var cookiesSeen = [];
+  try {
+    var allCookies = await browser.cookie.get();
+    if (allCookies) {
+      var cookieStr = typeof allCookies === 'string' ? allCookies : '';
+      for (var ci = 0; ci < GCL_COOKIES.length; ci++) {
+        var cName = GCL_COOKIES[ci];
+        var cVal = '';
+        // Parse from cookie string
+        var regex = new RegExp('(?:^|;)\\\\s*' + cName.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '=([^;]*)');
+        var m = cookieStr.match(regex);
+        if (m) cVal = decodeURIComponent(m[1]);
+        if (cVal) {
+          cookiesSeen.push(cName);
+          var cType = gclCookieType(cName);
+          if (cType) {
+            var parsed = parseGclCookie(cVal);
+            if (parsed) candidates.push({ type: cType, id: parsed.id, ts: parsed.ts, source: 'cookie' });
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  // 3. Existing stored click
+  if (_lastClick && _lastClick.id && (now - (_lastClick.ts || 0)) < TTL) {
+    candidates.push({ type: _lastClick.type, id: _lastClick.id, ts: _lastClick.ts || 0, source: 'stored' });
+  }
+
+  // Pick newest
+  var best = null;
+  for (var j = 0; j < candidates.length; j++) {
+    var c = candidates[j];
+    if (!best || (c.ts > best.ts)) best = c;
+  }
+
+  if (best && best.id) {
+    if (!_lastClick || best.ts > (_lastClick.ts || 0) || best.id !== _lastClick.id) {
+      _lastClick = { type: best.type, id: best.id, ts: best.ts };
+    }
+    if (!_firstClick || (best.ts > 0 && best.ts < (_firstClick.ts || Infinity))) {
+      _firstClick = { type: best.type, id: best.id, ts: best.ts };
+    }
+  }
+
+  var consentOk = isConsentGranted();
+  await saveState(consentOk);
+
+  return { last: _lastClick, first: _firstClick, cookiesSeen: cookiesSeen, urlHasClick: candidates.some(function(c){ return c.source === 'url'; }) };
+}
+
+// ── Checkout attributes (from theme snippet cart attrs) ──
+function readCheckoutAttrs(event) {
+  try {
+    var attrs = event.data && event.data.checkout && event.data.checkout.attributes;
+    if (!attrs || !Array.isArray(attrs)) return null;
+    for (var i = 0; i < CLICK_PARAMS.length; i++) {
+      var key = '_' + CLICK_PARAMS[i];
+      var found = attrs.find(function(a) { return a.key === key; });
+      if (found && found.value) {
+        var tsAttr = attrs.find(function(a) { return a.key === '_moar_click_ts'; });
+        var ts = tsAttr ? Number(tsAttr.value) : 0;
+        if (ts > 0 && ts < 1e12) ts = ts * 1000;
+        return { type: CLICK_PARAMS[i], id: found.value, ts: ts || 0, source: 'checkout_attr' };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+// ── Post event ──
+async function postEvent(eventName, event, capture) {
+  try {
+    var shop = '';
+    try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
+    var cartId = '';
+    try { cartId = init.data.cart.id || ''; } catch (e) {}
+    var data = event && event.data;
+    var checkout = data && data.checkout;
+    var order = data && data.order;
+    var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
+    var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
+    var email = (checkout && checkout.email) || (order && order.email) || '';
+    var phone = (checkout && checkout.phone)
+      || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
+      || (order && order.shippingAddress && order.shippingAddress.phone)
+      || '';
+    var consent = consentAdValues();
+    var consentOk = isConsentGranted();
+    var hashed_email = '', hashed_phone = '';
+    // Only hash PII when consent is not explicitly denied
+    if (consent.ad_user_data !== 'DENIED' && email) hashed_email = await sha256hex(normalizeEmail(email));
+    if (consent.ad_user_data !== 'DENIED' && phone) hashed_phone = await sha256hex(normalizePhone(phone));
+    var last = capture.last || {};
+    var first = capture.first || {};
+    var href = hrefOf(event);
+    var body = {
       shop: shop,
       event: eventName,
       checkout_token: checkout_token,
       order_id: order_id,
-      click_id_type: stored ? (stored.click_type || '') : '',
-      click_id: stored ? (stored.click_id || '') : '',
-      utm_json: JSON.stringify(stored ? {
-        source: stored.utm_source || '',
-        medium: stored.utm_medium || '',
-        campaign: stored.utm_campaign || '',
-        content: stored.utm_content || '',
-        term: stored.utm_term || '',
-      } : {}),
+      client_id: event.clientId || '',
+      click_id_type: last.type || '',
+      click_id: last.id || '',
+      click_ts: String(last.ts || ''),
+      first_click_id: first.id || '',
+      first_click_type: first.type || '',
+      first_click_ts: String(first.ts || ''),
+      utm_json: JSON.stringify({
+        source: parseParams(href).utm_source || '',
+        medium: parseParams(href).utm_medium || '',
+        campaign: parseParams(href).utm_campaign || '',
+        content: parseParams(href).utm_content || '',
+        term: parseParams(href).utm_term || '',
+      }),
       hashed_email: hashed_email,
       hashed_phone: hashed_phone,
-      consent_ad_user_data: consent_ad_user_data,
-      consent_ad_personalization: consent_ad_personalization,
-    }),
-  }).catch(function () {});
+      consent_ad_user_data: consent.ad_user_data,
+      consent_ad_personalization: consent.ad_personalization,
+      consent_marketing: _consentState.marketing,
+      consent_analytics: _consentState.analytics,
+      user_agent: uaOf(event),
+      landing_params: paramNames(href),
+      referrer_host: referrerHost(event),
+      cart_id: cartId,
+      cookie_seen: (capture.cookiesSeen || []).join(','),
+      page_url_has_click: capture.urlHasClick ? 1 : 0,
+    };
+    fetch(POST_URL, {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(function () {
+      // Retry once after 2s
+      setTimeout(function () {
+        try { fetch(POST_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(function () {}); } catch (e) {}
+      }, 2000);
+    });
+    _lastPostTime = Date.now();
+  } catch (e) {}
 }
 
+// ── Init ──
+loadState();
+
+// ── Event subscriptions (literal calls required by Shopify) ──
 analytics.subscribe('page_viewed', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('page_viewed', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    // Throttle: only post when click differs from last posted or first event of 30-min session
+    var now = Date.now();
+    var clickChanged = capture.last && capture.last.id && (!_lastPostedClick || _lastPostedClick !== capture.last.id);
+    var sessionFirst = (now - _lastPostTime) > SESSION_MS;
+    if (clickChanged || sessionFirst) {
+      _lastPostedClick = capture.last ? capture.last.id : null;
+      await postEvent('page_viewed', event, capture);
+    }
+  } catch (e) {}
 });
 
 analytics.subscribe('checkout_started', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('checkout_started', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_started', event, capture);
+  } catch (e) {}
+});
+
+analytics.subscribe('checkout_contact_info_submitted', async function (event) {
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_contact_info_submitted', event, capture);
+  } catch (e) {}
+});
+
+analytics.subscribe('payment_info_submitted', async function (event) {
+  try {
+    var capture = await captureClicks(event);
+    await postEvent('payment_info_submitted', event, capture);
+  } catch (e) {}
 });
 
 analytics.subscribe('checkout_completed', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('checkout_completed', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_completed', event, capture);
+  } catch (e) {}
 });
+} catch (_fatalErr) { /* pixel must never throw */ }
 `.trim();
 
 // The paste script is the pixel itself — no external loader.
@@ -155,6 +402,10 @@ export function buildPixelJs(_storeSlug) {
 }
 
 export const PIXEL_LOADER_ONELINER = PIXEL_JS_TEMPLATE;
+
+// Exported for unit tests: the pixel template text (string) so tests can check
+// that specific strings appear without needing a browser.
+export const PIXEL_TEMPLATE_TEXT = PIXEL_JS_TEMPLATE;
 
 // ── CORS helpers ─────────────────────────────────────────────────────────────
 
