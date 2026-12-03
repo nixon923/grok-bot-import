@@ -18,8 +18,9 @@ import { ShelfPage } from './ShelfPage.jsx';
 import { OverviewPage } from './OverviewPage.jsx';
 import { LookupPage } from './lookup/LookupPage.jsx';
 import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
+import { PnlPanel } from './PnlPanel.jsx';
 
-const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -133,6 +134,7 @@ export function App() {
       {section === 'tracking' && <TrackingPage />}
       {section === 'meta' && <MetaLaunchPage />}
       {section === 'lookup' && <LookupPage />}
+      {section === 'pnl' && <PnlPanel />}
       {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
       {section === 'support-settings' && <SupportSettings />}

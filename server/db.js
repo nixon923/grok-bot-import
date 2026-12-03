@@ -45,6 +45,7 @@ import { ensureTrackingSchema } from './tracking/schema.js';
 import { ensureLabelizerSchema } from './labelizer/schema.js';
 import { ensureLookupSchema } from './lookup/schema.js';
 import { ensureMetaSchema } from './meta/schema.js';
+import { ensurePnlSchema } from './pnl/schema.js';
 
 const SEED_STORES = [
   {
@@ -356,6 +357,7 @@ function migrate(db) {
   ensureLabelizerSchema(db);
   ensureLookupSchema(db);
   ensureMetaSchema(db);
+  ensurePnlSchema(db);
   ensureColumn(db, 'stores', 'daily_import_cap', 'INTEGER NOT NULL DEFAULT 30');
   ensureColumn(db, 'pick_items', 'accepted_at', "TEXT NOT NULL DEFAULT ''");
   // R50 — ready check / active cap settings

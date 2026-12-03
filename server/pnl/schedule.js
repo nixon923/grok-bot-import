@@ -1,0 +1,96 @@
+// P&L daily run scheduler. Runs every 10 minutes; processes yesterday for each store.
+import { dayInZone } from '../ads/shopify.js';
+import { getStores } from './config.js';
+
+/** Returns 'YYYY-MM-DD' for N days ago in the given timezone. */
+function daysAgoIn(n, timezone) {
+  const d = new Date(Date.now() - n * 86400 * 1000);
+  return dayInZone(d.toISOString(), timezone || 'UTC');
+}
+
+/** True if current local time in timezone is past 00:30 (the day has safely ended). */
+function isPastMidnight30(timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false,
+    }).formatToParts(new Date());
+    const h = parseInt(parts.find((p) => p.type === 'hour')?.value ?? 0, 10);
+    const m = parseInt(parts.find((p) => p.type === 'minute')?.value ?? 0, 10);
+    return h > 0 || (h === 0 && m >= 30);
+  } catch {
+    return true;
+  }
+}
+
+/** Check if a live-ok run already exists for (store, date). */
+function hasLiveOkRun(db, store, date) {
+  const row = db
+    .prepare(
+      `SELECT id FROM pnl_runs WHERE store = ? AND date = ? AND mode = 'live' AND status = 'ok' LIMIT 1`,
+    )
+    .get(store, date);
+  return Boolean(row);
+}
+
+async function tick(db) {
+  if (!process.env.PNL_ENABLED || process.env.PNL_ENABLED.trim() !== '1') return;
+
+  const { runDay } = await import('./run.js');
+  const stores = getStores();
+
+  for (const cfg of stores) {
+    const timezone = cfg.timezone || 'UTC';
+    // Try yesterday + 2 days back (to catch any missed runs)
+    for (let n = 1; n <= 3; n++) {
+      const date = daysAgoIn(n, timezone);
+      if (hasLiveOkRun(db, cfg.slug, date)) continue;
+      if (n === 1 && !isPastMidnight30(timezone)) continue;
+
+      try {
+        await runDay(db, cfg.slug, date, { dryRun: false });
+        console.log(`[pnl/schedule] completed ${cfg.slug} ${date}`);
+      } catch (err) {
+        console.error(`[pnl/schedule] ${cfg.slug} ${date} failed:`, err?.message || err);
+      }
+    }
+  }
+}
+
+/**
+ * Start the P&L scheduler. Runs every 10 minutes.
+ * Returns { stop() }.
+ */
+export function startPnlScheduler(db) {
+  if (process.env.NODE_ENV === 'test') return { stop() {} };
+  if (process.env.PNL_CRON === '0') return { stop() {} };
+
+  let running = false;
+  async function safeTick() {
+    if (running) return;
+    running = true;
+    try {
+      await tick(db);
+    } catch (err) {
+      console.error('[pnl/schedule] tick error:', err?.message || err);
+    } finally {
+      running = false;
+    }
+  }
+
+  const timer = setInterval(safeTick, 10 * 60 * 1000);
+  timer.unref?.();
+
+  // Boot delay: 90 seconds so other systems init first
+  const boot = setTimeout(safeTick, 90_000);
+  boot.unref?.();
+
+  return {
+    stop() {
+      clearInterval(timer);
+      clearTimeout(boot);
+    },
+  };
+}

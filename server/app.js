@@ -116,6 +116,7 @@ import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
+import { mountPnl } from './pnl/routes.js';
 import { mountMcp } from './mcp/index.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
@@ -1434,6 +1435,7 @@ export function createApp(db) {
   mountLabelizer(api, db);
   mountLookup(api, db);
   mountMetaLaunch(api, db);
+  mountPnl(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
