@@ -202,7 +202,7 @@ test('parseClickIds: returns null when no click IDs', () => {
 
 // ── captureFromOrder: priority order ─────────────────────────────────────────
 
-test('captureFromOrder: journey takes priority over noteAttributes', () => {
+test('captureFromOrder: cart_attr has highest source priority when ts ties', () => {
   const order = makeOrder({
     customerJourneySummary: {
       firstVisit: { landingPage: '/?gclid=journey-id', occurredAt: '', utmParameters: {} },
@@ -212,8 +212,9 @@ test('captureFromOrder: journey takes priority over noteAttributes', () => {
     landingSite: '/?gclid=landing-id',
   });
   const result = captureFromOrder(order);
-  assert.equal(result.click_id, 'journey-id');
-  assert.equal(result.click_source, 'journey');
+  // R52: cart_attr has highest source priority when timestamps are unknown
+  assert.equal(result.click_id, 'note-id');
+  assert.equal(result.click_source, 'cart_attr');
 });
 
 test('captureFromOrder: noteAttributes when no journey', () => {
