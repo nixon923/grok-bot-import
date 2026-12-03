@@ -19,7 +19,7 @@ test('classifier is deterministic and marks unknowns low confidence', () => {
   assert.equal(coat.department, 'women');
   assert.equal(coat.confidence, 'high');
   assert.equal(coat.legacy_season, 'fw');
-  assert.equal(coat.version, 1);
+  assert.equal(coat.version, 2);
 
   const sandal = classifyListing({ title: 'Linen summer sandal', tags: ['Men'] });
   assert.equal(sandal.season, 'summer');
