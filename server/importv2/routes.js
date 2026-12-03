@@ -25,7 +25,8 @@ import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { loadImageBuffer, mediaTokenFromUrl, planMaxCrop, writeReviewCrop } from './manualCrop.js';
 import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant, setColourVariantImage } from './variantEdit.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
-import { enqueueShopifyPush } from './shopifyPush.js';
+import { enqueueShopifyPush, writePushLog, updatePushLog } from './shopifyPush.js';
+import { readyCheck } from './readyCheck.js';
 import { getStore } from '../db.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
 import { dataDirectory, mediaDir } from '../media.js';
@@ -302,6 +303,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       approved++;
       pushing.push(id);
 
+      // Log the push attempt
+      writePushLog(db, { jobId: id, storeSlug: storeRow.slug, mode: 'draft', actor: 'user', status: 'started' });
+
       // Enqueue Shopify push (runs in background, per-store sequential)
       enqueueShopifyPush(db, id, storeRow, {
         mock: isMock,
@@ -309,9 +313,12 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         vertex: isMock ? null : vertex,
         geminiPool: isMock ? null : geminiPool,
         kiePool: isMock ? null : kiePool,
+      }).then((r) => {
+        updatePushLog(db, { jobId: id, status: 'done', shopifyProductId: r?.shopify_product_id || '' });
       }).catch((err) => {
         // Error already written to DB inside pushV2Job; log here for visibility
         console.error(`[routes] enqueueShopifyPush error for ${id}:`, err.message);
+        updatePushLog(db, { jobId: id, status: 'failed', note: (err.message || '').slice(0, 200) });
       });
     }
 
@@ -330,20 +337,35 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
     db.prepare("UPDATE intake_jobs SET lane = 'pushing', shopify_push_error = '', updated_at = ? WHERE id = ?").run(stamp, job.id);
 
+    writePushLog(db, { jobId: job.id, storeSlug: storeRow.slug, mode: 'draft', actor: 'user', status: 'started' });
+
     enqueueShopifyPush(db, job.id, storeRow, {
       mock: isMock,
       dataDir: resolvedDataDir,
       vertex: isMock ? null : vertex,
       geminiPool: isMock ? null : geminiPool,
       kiePool: isMock ? null : kiePool,
+    }).then((r) => {
+      updatePushLog(db, { jobId: job.id, status: 'done', shopifyProductId: r?.shopify_product_id || '' });
     }).catch((err) => {
       console.error(`[routes] retry error for ${job.id}:`, err.message);
+      updatePushLog(db, { jobId: job.id, status: 'failed', note: (err.message || '').slice(0, 200) });
     });
 
     res.json({ retrying: true, id: job.id });
   }
 
   router.post('/v2/retry/:id', retryShopifyPush);
+
+  // ---- Ready check route ----
+  router.get('/v2/ready-check/:id', (req, res) => {
+    try {
+      const result = readyCheck(db, req.params.id);
+      res.json(result);
+    } catch (e) {
+      res.status(500).json({ error: String(e.message || e) });
+    }
+  });
 
   // ---- Regen routes ----
 

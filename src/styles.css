@@ -2664,6 +2664,15 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 /* panel is always full-width now */
 .iv2-panel-approve { margin-left: auto; padding: 4px 14px; }
 
+/* R50 — ready badge */
+.ready-badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; border: none; cursor: pointer; font-weight: 600; white-space: nowrap; }
+.ready-badge--ok { background: #166534; color: #bbf7d0; }
+.ready-badge--issues { background: #7f1d1d; color: #fecaca; }
+.ready-panel { padding: 6px 12px; background: #1a1a1a; border-bottom: 1px solid #333; font-size: 12px; }
+.ready-row { display: flex; gap: 8px; padding: 2px 0; }
+.ready-row--error .ready-code { color: #f87171; font-weight: 600; min-width: 160px; }
+.ready-row--warn .ready-code { color: #fbbf24; font-weight: 600; min-width: 160px; }
+.ready-msg { color: #d1d5db; }
 
 @media (max-width: 759px) {
   .iv2-panel-body.iv2-panel-shopify { display: flex; flex-direction: column; }

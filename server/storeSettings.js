@@ -38,6 +38,8 @@ export function publicSettings(store) {
     generated_image_count: store.generated_image_count ?? 2,
     photo_qa: Boolean(store.photo_qa),
     daily_import_cap: store.daily_import_cap ?? 30,
+    ready_max_cogs_pct: store.ready_max_cogs_pct ?? 45,
+    daily_active_cap: store.daily_active_cap ?? 20,
   };
 }
 
@@ -105,6 +107,8 @@ export function validateStoreSettings(body = {}) {
   if (body.generated_image_count != null) patch.generated_image_count = Math.round(num(body.generated_image_count, 1, 4, 'Generated images'));
   if (body.photo_qa != null) patch.photo_qa = Boolean(body.photo_qa);
   if (body.inventory_qty != null) patch.inventory_qty = Math.round(num(body.inventory_qty, 0, 100000, 'Inventory'));
+  if (body.ready_max_cogs_pct != null) patch.ready_max_cogs_pct = num(body.ready_max_cogs_pct, 5, 90, 'Ready max COGS %');
+  if (body.daily_active_cap != null) patch.daily_active_cap = Math.round(num(body.daily_active_cap, 0, 200, 'Daily active cap'));
   if (body.shopify_domain != null || body.shop_domain != null) {
     const raw = String(body.shop_domain ?? body.shopify_domain ?? '').trim();
     patch.shopify_domain = raw ? normalizeShopDomain(raw) : '';
