@@ -123,7 +123,7 @@ export function variantFacets(payload = {}) {
 
 // One size chart shape for the panel: an array of row objects.
 export function sizeChartRows(payload = {}) {
-  const sources = [payload.size_chart, payload.copy?.size_chart_cm, payload.scraped?.size_table];
+  const sources = [payload.size_chart, payload.scraped?.size_table];
   for (const source of sources) {
     const rowsIn = Array.isArray(source) ? source : (Array.isArray(source?.rows) ? source.rows : null);
     if (!rowsIn?.length) continue;

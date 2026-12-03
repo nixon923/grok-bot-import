@@ -126,6 +126,8 @@ function StoreSheet({ store, draft, patch, onSaved, onError, busy }) {
         <label title="0 is off. Above 1 sets compare-at">Compare-at ×<input type="number" step="0.1" min="0" max="5" value={draft.compare_at_multiplier} onChange={(event) => set('compare_at_multiplier', event.target.value)} /></label>
         <label title="AI Picks per week before +50">Weekly quota<input type="number" step="1" min="1" value={draft.pick_quota} onChange={(event) => set('pick_quota', event.target.value)} /></label>
         <label title="Weeks ahead. Next season can be labeled Ahead">Lead weeks<input type="number" step="1" min="0" max="52" value={draft.pick_lead_weeks} onChange={(event) => set('pick_lead_weeks', event.target.value)} /></label>
+        <label title="COGS % above this blocks an Active push (5–90). Default 45">Ready max COGS %<input type="number" step="0.1" min="5" max="90" value={draft.ready_max_cogs_pct} onChange={(event) => set('ready_max_cogs_pct', event.target.value)} /></label>
+        <label title="Max Active pushes via MCP per day. 0 disables MCP active pushes (0–200). Default 20">MCP active cap<input type="number" step="1" min="0" max="200" value={draft.daily_active_cap} onChange={(event) => set('daily_active_cap', event.target.value)} /></label>
       </div>
       <p className="sheet-group">Fees</p>
       <div className="sheet-grid">
@@ -223,6 +225,8 @@ function sheetDraft(store) {
     compare_at_multiplier: store.compare_at_multiplier || 0,
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
+    ready_max_cogs_pct: store.ready_max_cogs_pct ?? 45,
+    daily_active_cap: store.daily_active_cap ?? 20,
     pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
     payment_fee_pct: store.payment_fee_pct,
     payment_fee_fixed: store.payment_fee_fixed,

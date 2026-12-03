@@ -2,10 +2,15 @@
  * R43 MCP tool implementations — pure (db, args) → result functions.
  * No HTTP, no AI, no Shopify publish. All tools are read-only or
  * draft-only: nothing ever publishes or sets a product Active.
+ * R50: ready_check, push_to_shopify (guarded), find_similar, import_items, get_rules.
  */
 import { randomBytes } from 'node:crypto';
-import { listShelf, skipPick, acceptPicks } from '../picks/repo.js';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { listShelf, skipPick, acceptPicks, dailyCapInfo } from '../picks/repo.js';
 import { familyKey } from '../picks/engine.js';
+import { titleTokens } from '../spy/signals.js';
 import { listV2Jobs } from '../importv2/pipeline.js';
 import { patchImportItem } from '../importv2/editItem.js';
 import { renameOptionValue, removeOptionValue } from '../importv2/variantEdit.js';
@@ -13,6 +18,15 @@ import { commitImageOrder } from '../importv2/galleryReorder.js';
 import { syncGalleryFromJob } from '../importv2/sharedGallery.js';
 import { dataDirectory } from '../media.js';
 import { finishJob } from '../importv2/finish.js';
+import { readyCheck } from '../importv2/readyCheck.js';
+import { getStore, listStores } from '../db.js';
+import { enqueueShopifyPush, activateShopifyProduct, writePushLog, updatePushLog } from '../importv2/shopifyPush.js';
+import { convertToStoreCurrency } from '../spy/fx.js';
+import { enqueueImportJob } from '../importv2/jobQueue.js';
+import { createImportGroup } from '../importv2/pipeline.js';
+import { enqueueIntake } from '../intake/run.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function dbRows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((r) => ({ ...r }));
@@ -41,6 +55,7 @@ export function getShelf(db, { store, include_off_season = false }) {
   const shelf = listShelf(db, { store: store || undefined, season: include_off_season ? 'all' : 'auto' });
   const items = (shelf.items || []).slice(0, 50).map((item) => ({
     id: item.id,
+    ref: item.source === 'spy' ? `spy:${item.source_id}` : item.source === 'find' ? `find:${item.source_id}` : null,
     title: (item.title || '').slice(0, 120),
     tags: item.tags || [],
     badges: item.tags || [],
@@ -427,6 +442,7 @@ export function competitorGap(db, { store, limit }) {
     if (!prev || item.best_rank < prev.best_rank) {
       familyMap.set(fk, {
         fk,
+        spy_id: item.id,
         title: item.title,
         product_url: item.product_url,
         price: item.price,
@@ -479,6 +495,7 @@ export function competitorGap(db, { store, limit }) {
     if (skippedFkSet.has(entry.fk)) continue; // Dismissed or accepted
 
     results.push({
+      ref: `spy:${entry.spy_id || ''}`,
       title: (entry.title || '').slice(0, 120),
       best_rank: entry.best_rank,
       competitor_stores: entry.store_count,
@@ -534,5 +551,492 @@ export function finishDraft(db, { id }) {
     changes: (result.changes || []).map((c) => `${c.kind}: ${c.detail || ''}`),
     flags: (result.flags || []).map((f) => ({ kind: f.kind, question: f.question })),
     skipped: result.skipped || null,
+  };
+}
+
+// ─── ready_check ───────────────────────────────────────────────────────────────
+export function mcpReadyCheck(db, { job_id }) {
+  if (!job_id) throw new Error('job_id is required.');
+  return readyCheck(db, job_id);
+}
+
+// ─── push_to_shopify ──────────────────────────────────────────────────────────
+/**
+ * Push a job to Shopify. active:false (default) = draft, no ready check required.
+ * active:true requires MCP_ALLOW_ACTIVE env, readyCheck.ok, and daily_active_cap not reached.
+ */
+export async function pushToShopify(db, { job_id, active = false }, opts = {}) {
+  if (!job_id) throw new Error('job_id is required.');
+
+  // ── Gate 1: job exists, store configured, lane is processable ────────────
+  const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(job_id);
+  if (!job) throw new Error('Job not found.');
+
+  const store = getStore(db, job.store_slug);
+  if (!store) throw new Error('Store not found for this job.');
+  const shopifyConfigured = Boolean(store.shopify_domain && (store.access_token || (store.shopify_client_id && store.shopify_client_secret)));
+  if (!shopifyConfigured) throw new Error('Store does not have Shopify configured.');
+
+  const allowedLanes = new Set(['review', 'check', 'doubt', 'ready', '']);
+  if (!allowedLanes.has(job.lane || '')) {
+    throw new Error(`Job lane is "${job.lane || 'unknown'}" — must be review/check/doubt/ready to push.`);
+  }
+
+  // ── Gate 2: not already pushed / pushing ─────────────────────────────────
+  if (job.shopify_product_id) throw new Error('Job has already been pushed to Shopify.');
+  if (job.lane === 'pushing') throw new Error('Job is already being pushed.');
+
+  // ── Draft push (no ready check) ───────────────────────────────────────────
+  if (!active) {
+    const isMock = process.env.IMPORT_V2_MOCK === '1';
+    const stamp = new Date().toISOString();
+    db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, job_id);
+    writePushLog(db, { jobId: job_id, storeSlug: store.slug, mode: 'draft', actor: 'mcp', status: 'started' });
+
+    const pushPromise = enqueueShopifyPush(db, job_id, store, {
+      mock: isMock,
+      dataDir: dataDirectory(),
+      vertex: opts.vertex || null,
+      geminiPool: opts.geminiPool || null,
+      kiePool: opts.kiePool || null,
+    });
+
+    // Wait up to 45s
+    let result;
+    try {
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 45_000));
+      result = await Promise.race([pushPromise, timeout]);
+    } catch (err) {
+      if (err.message === 'timeout') {
+        return { job_id, status: 'pushing', actor: 'mcp', note: 'Push is taking longer than 45s — check list_drafts later.' };
+      }
+      updatePushLog(db, { jobId: job_id, status: 'failed', note: (err.message || '').slice(0, 200) });
+      return { job_id, status: 'failed', error: (err.message || '').slice(0, 300), actor: 'mcp' };
+    }
+
+    updatePushLog(db, { jobId: job_id, status: 'done', shopifyProductId: result?.shopify_product_id || '' });
+    const updatedJob = db.prepare('SELECT shopify_product_id, collections_added_json FROM intake_jobs WHERE id = ?').get(job_id);
+    let collections = [];
+    try { collections = JSON.parse(updatedJob?.collections_added_json || '[]'); } catch {}
+    return {
+      job_id,
+      status: 'DRAFT',
+      shopify_product_id: updatedJob?.shopify_product_id || result?.shopify_product_id || '',
+      admin_url: result?.admin_url || '',
+      collections: collections.map((c) => c.title || c.id),
+      actor: 'mcp',
+    };
+  }
+
+  // ── Active push gates ──────────────────────────────────────────────────────
+  const allowActive = String(process.env.MCP_ALLOW_ACTIVE || '').toLowerCase();
+  if (allowActive !== '1' && allowActive !== 'true') {
+    throw new Error('Active pushes are disabled; push as a draft or ask Tony to enable them (MCP_ALLOW_ACTIVE=1).');
+  }
+
+  // Ready check must pass
+  const check = readyCheck(db, job_id);
+  if (!check.ok) {
+    const msg = check.errors.slice(0, 3).map((e) => `${e.code}: ${e.message}`).join('; ');
+    throw new Error(`Ready check failed — ${msg}`);
+  }
+
+  // Daily active cap
+  const dailyCap = Number(store.daily_active_cap ?? 20);
+  const todayVan = (() => {
+    const d = new Date(Date.now() + (-8 * 60) * 60000);
+    return d.toISOString().slice(0, 10);
+  })();
+  const dayStartUtc = `${todayVan}T08:00:00.000Z`;
+  const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
+  let activeToday = 0;
+  try {
+    activeToday = db.prepare(
+      "SELECT COUNT(*) AS n FROM push_log WHERE store_slug = ? AND mode = 'active' AND status IN ('started','done') AND created_at >= ? AND created_at < ?"
+    ).get(store.slug, dayStartUtc, dayEndUtc)?.n || 0;
+  } catch { /* push_log may be empty */ }
+
+  if (dailyCap === 0) throw new Error(`Active pushes are off for ${store.name} (daily_active_cap = 0).`);
+  if (activeToday >= dailyCap) throw new Error(`Daily active cap reached for ${store.name} (${activeToday}/${dailyCap}).`);
+
+  // ── Perform active push ───────────────────────────────────────────────────
+  const isMock = process.env.IMPORT_V2_MOCK === '1';
+  const stamp = new Date().toISOString();
+  db.prepare("UPDATE intake_jobs SET lane = 'pushing', updated_at = ? WHERE id = ?").run(stamp, job_id);
+  writePushLog(db, { jobId: job_id, storeSlug: store.slug, mode: 'active', actor: 'mcp', status: 'started' });
+
+  let pushResult;
+  try {
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 45_000));
+    pushResult = await Promise.race([
+      enqueueShopifyPush(db, job_id, store, {
+        mock: isMock,
+        dataDir: dataDirectory(),
+        vertex: opts.vertex || null,
+        geminiPool: opts.geminiPool || null,
+        kiePool: opts.kiePool || null,
+      }),
+      timeout,
+    ]);
+  } catch (err) {
+    if (err.message === 'timeout') {
+      return { job_id, status: 'pushing', actor: 'mcp', note: 'Push is taking longer than 45s.' };
+    }
+    updatePushLog(db, { jobId: job_id, status: 'failed', note: (err.message || '').slice(0, 200) });
+    return { job_id, status: 'failed', error: (err.message || '').slice(0, 300), actor: 'mcp' };
+  }
+
+  const productId = pushResult?.shopify_product_id;
+  if (!productId) {
+    updatePushLog(db, { jobId: job_id, status: 'failed', note: 'No product_id returned' });
+    return { job_id, status: 'failed', error: 'Push succeeded but no product ID returned.', actor: 'mcp' };
+  }
+
+  // Activate
+  const activateResult = await activateShopifyProduct(db, store, productId, opts.fetchImpl || undefined);
+  if (!activateResult.ok) {
+    // Record soft warning, leave as DRAFT, don't count toward active cap
+    updatePushLog(db, { jobId: job_id, status: 'done', shopifyProductId: productId, note: `activation_failed: ${activateResult.error}` });
+    return {
+      job_id,
+      status: 'DRAFT',
+      activation_error: activateResult.error,
+      shopify_product_id: productId,
+      admin_url: pushResult.admin_url || '',
+      actor: 'mcp',
+    };
+  }
+
+  updatePushLog(db, { jobId: job_id, status: 'done', shopifyProductId: productId });
+  const updatedJob = db.prepare('SELECT collections_added_json FROM intake_jobs WHERE id = ?').get(job_id);
+  let collections = [];
+  try { collections = JSON.parse(updatedJob?.collections_added_json || '[]'); } catch {}
+
+  return {
+    job_id,
+    status: activateResult.status || 'ACTIVE',
+    shopify_product_id: productId,
+    admin_url: pushResult.admin_url || '',
+    collections: collections.map((c) => c.title || c.id),
+    actor: 'mcp',
+  };
+}
+
+// ─── Shared: check if a family is already on a store ─────────────────────────
+function checkAlreadyThere(db, storeSlug, fk) {
+  // 1. own-store spy products
+  const ownSpyRows = dbRows(db, `
+    SELECT p.title, p.image_url FROM spy_products p
+    JOIN spy_stores s ON s.id = p.store_id
+    WHERE s.cohort = 'own' AND s.own_slug = ?
+  `, storeSlug);
+  for (const r of ownSpyRows) {
+    if (familyKey({ title: r.title, image_url: r.image_url, source: 'own', source_id: 0 }) === fk) return true;
+  }
+  // 2. product_link_index
+  const indexRows = dbRows(db, `SELECT title, image_url FROM product_link_index WHERE store_slug = ? AND status != 'skipped'`, storeSlug);
+  for (const r of indexRows) {
+    if (familyKey({ title: r.title, image_url: r.image_url, source: 'lookup', source_id: 0 }) === fk) return true;
+  }
+  // 3. pick_items open/accepted
+  const pi = dbOne(db, `SELECT id FROM pick_items WHERE store_slug = ? AND family_key = ? AND status IN ('open','accepted') LIMIT 1`, storeSlug, fk);
+  return Boolean(pi);
+}
+
+// ─── find_similar ──────────────────────────────────────────────────────────────
+export function findSimilar(db, { store, product_ref, limit = 12 }) {
+  if (!store) throw new Error('store is required.');
+  if (!product_ref) throw new Error('product_ref is required (spy:<id> or find:<id>).');
+  const maxLimit = Math.min(30, Math.max(1, Number(limit) || 12));
+
+  // ── Resolve seed ──────────────────────────────────────────────────────────
+  let seed = null;
+  const spyMatch = String(product_ref).match(/^spy:(\d+)$/);
+  const findMatch = String(product_ref).match(/^find:(\d+)$/);
+  if (spyMatch) {
+    const row = dbOne(db, `
+      SELECT p.id, p.title, p.image_url, p.price, p.class_department AS department, p.class_season AS season,
+             s.currency AS list_currency
+      FROM spy_products p JOIN spy_stores s ON s.id = p.store_id
+      WHERE p.id = ?`, Number(spyMatch[1]));
+    if (!row) throw new Error(`spy_products row ${spyMatch[1]} not found.`);
+    seed = { ...row, source: 'spy', source_id: row.id };
+  } else if (findMatch) {
+    const row = dbOne(db, 'SELECT * FROM spy_finds WHERE id = ?', Number(findMatch[1]));
+    if (!row) throw new Error(`spy_finds row ${findMatch[1]} not found.`);
+    seed = { ...row, source: 'find', source_id: row.id, price: row.price_cny, list_currency: 'CNY' };
+  } else {
+    throw new Error('product_ref must be spy:<id> or find:<id>.');
+  }
+
+  const seedFk = familyKey({ title: seed.title, image_url: seed.image_url || '', source: seed.source, source_id: seed.source_id });
+  const seedTokens = new Set(titleTokens(seed.title || ''));
+  const storeRow = getStore(db, store);
+  const storeCurrency = storeRow?.currency || 'USD';
+  const seedPriceInStore = seed.price > 0 ? convertToStoreCurrency(seed.price, seed.list_currency || storeCurrency, storeRow || { currency: storeCurrency }) || Number(seed.price) : 0;
+
+  // ── Gather skips and already-there ────────────────────────────────────────
+  const skippedFks = new Set();
+  dbRows(db, 'SELECT family_key FROM pick_skips WHERE store_slug = ?', store).forEach((r) => skippedFks.add(r.family_key));
+  dbRows(db, "SELECT family_key FROM pick_items WHERE store_slug = ? AND status = 'accepted'", store).forEach((r) => skippedFks.add(r.family_key));
+
+  // ── Gather candidates: spy_products from non-own + spy_finds ─────────────
+  const spyCandidates = dbRows(db, `
+    SELECT p.id, p.title, p.image_url, p.price, p.class_department AS department, p.class_season AS season,
+           p.status, p.available, s.currency AS list_currency,
+           MIN(r.rank) AS best_rank
+    FROM spy_products p
+    JOIN spy_stores s ON s.id = p.store_id
+    LEFT JOIN spy_ranks r ON r.product_id = p.id AND r.list = 'best'
+    WHERE s.cohort != 'own' AND p.status != 'skipped' AND p.available = 1
+    GROUP BY p.id
+    LIMIT 5000
+  `).map((r) => ({ ...r, source: 'spy', source_id: r.id }));
+
+  const findCandidates = dbRows(db, "SELECT * FROM spy_finds WHERE status = 'new' LIMIT 2000")
+    .map((r) => ({ ...r, source: 'find', source_id: r.id, price: r.price_cny, list_currency: 'CNY', best_rank: null, available: 1 }));
+
+  const all = [...spyCandidates, ...findCandidates];
+
+  // ── Score ─────────────────────────────────────────────────────────────────
+  const scored = [];
+  for (const c of all) {
+    const fk = familyKey({ title: c.title, image_url: c.image_url || '', source: c.source, source_id: c.source_id });
+    // Exclude seed family
+    if (fk === seedFk) continue;
+    // Exclude dismissed/accepted
+    if (skippedFks.has(fk)) continue;
+    // Exclude already on this store
+    if (checkAlreadyThere(db, store, fk)) continue;
+
+    const cTokens = new Set(titleTokens(c.title || ''));
+    const union = new Set([...seedTokens, ...cTokens]);
+    const intersection = [...seedTokens].filter((t) => cTokens.has(t));
+    const jaccard = union.size > 0 ? intersection.length / union.size : 0;
+
+    const sameDept = (c.department || '') === (seed.department || '') ? 0.2 : 0;
+
+    const cPrice = c.price > 0 ? convertToStoreCurrency(c.price, c.list_currency || storeCurrency, storeRow || { currency: storeCurrency }) || Number(c.price) : 0;
+    let priceSim = 0;
+    if (seedPriceInStore > 0 && cPrice > 0) {
+      const diff = Math.abs(cPrice - seedPriceInStore) / seedPriceInStore;
+      priceSim = diff <= 0.35 ? 0.1 : 0;
+    }
+
+    const rankBonus = c.best_rank && c.best_rank <= 100 ? 0.05 : 0;
+    const score = jaccard + sameDept + priceSim + rankBonus;
+    if (score <= 0) continue;
+
+    const why = [];
+    if (intersection.length >= 3) why.push(`${intersection.length} shared words`);
+    else if (intersection.length > 0) why.push(`${intersection.length} shared word${intersection.length > 1 ? 's' : ''}`);
+    if (sameDept) why.push('same department');
+    if (priceSim) {
+      const diffPct = cPrice > 0 && seedPriceInStore > 0 ? Math.round(Math.abs(cPrice - seedPriceInStore) / seedPriceInStore * 100) : 0;
+      why.push(`price within ${diffPct}%`);
+    }
+    if (rankBonus) why.push('best seller');
+
+    scored.push({
+      ref: `${c.source}:${c.source_id}`,
+      title: (c.title || '').slice(0, 120),
+      image_url: c.image_url || '',
+      price: cPrice || c.price || '',
+      currency: storeCurrency,
+      department: c.department || '',
+      season: c.season || '',
+      best_rank: c.best_rank || null,
+      why,
+      already_on_shelf: Boolean(dbOne(db, "SELECT id FROM pick_items WHERE store_slug = ? AND family_key = ? AND status = 'open' LIMIT 1", store, fk)),
+      score,
+      fk,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+
+  return {
+    store,
+    seed_ref: product_ref,
+    items: scored.slice(0, maxLimit).map(({ score: _s, fk: _f, ...item }) => item),
+  };
+}
+
+// ─── import_items ──────────────────────────────────────────────────────────────
+/**
+ * Import spy: or find: refs via the existing pipeline.
+ * Respects the shared daily import cap (pick_items accepted_at + import_log entries).
+ */
+export async function importItems(db, { store, refs }) {
+  if (!store) throw new Error('store is required.');
+  const refList = (Array.isArray(refs) ? refs : []).slice(0, 25).map(String).filter(Boolean);
+  if (!refList.length) throw new Error('refs array required (max 25).');
+
+  const storeRow = getStore(db, store);
+  if (!storeRow) throw new Error(`Unknown store "${store}".`);
+
+  const isMock = process.env.IMPORT_V2_MOCK === '1';
+  const stamp = new Date().toISOString();
+
+  // Daily cap: combine pick_items accepted today + import_log created today
+  const todayVan = (() => {
+    const d = new Date(Date.now() + (-8 * 60) * 60000);
+    return d.toISOString().slice(0, 10);
+  })();
+  const dayStartUtc = `${todayVan}T08:00:00.000Z`;
+  const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
+
+  const dailyCap = storeRow.daily_import_cap ?? 30;
+  let capUsed = db.prepare(
+    "SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'accepted' AND accepted_at >= ? AND accepted_at < ?"
+  ).get(store, dayStartUtc, dayEndUtc)?.n || 0;
+
+  // Add import_log entries (from chat/MCP imports)
+  try {
+    capUsed += db.prepare(
+      "SELECT COUNT(*) AS n FROM import_log WHERE store_slug = ? AND created_at >= ? AND created_at < ?"
+    ).get(store, dayStartUtc, dayEndUtc)?.n || 0;
+  } catch { /* table may not exist */ }
+
+  const results = [];
+
+  for (const ref of refList) {
+    if (capUsed >= dailyCap) {
+      results.push({ ref, status: 'capped', reason: `Daily import cap reached (${capUsed}/${dailyCap}).` });
+      continue;
+    }
+
+    const spyMatch = ref.match(/^spy:(\d+)$/);
+    const findMatch = ref.match(/^find:(\d+)$/);
+
+    if (spyMatch) {
+      const spyId = Number(spyMatch[1]);
+      const spyRow = dbOne(db, 'SELECT * FROM spy_products WHERE id = ?', spyId);
+      if (!spyRow) {
+        results.push({ ref, status: 'failed', reason: 'spy_products row not found.' });
+        continue;
+      }
+      const fk = familyKey({ title: spyRow.title, image_url: spyRow.image_url || '', source: 'spy', source_id: spyId });
+      if (checkAlreadyThere(db, store, fk)) {
+        results.push({ ref, status: 'skipped', reason: 'Product already in store or catalog.' });
+        continue;
+      }
+      // Check dismissed
+      const skipped = dbOne(db, 'SELECT family_key FROM pick_skips WHERE store_slug = ? AND family_key = ?', store, fk);
+      if (skipped) {
+        results.push({ ref, status: 'skipped', reason: 'Family dismissed.' });
+        continue;
+      }
+
+      try {
+        // Use spy v2 import path
+        const { buildSpyV2Import } = await import('../spy/v2Import.js');
+        const { params } = await buildSpyV2Import(db, spyId, store, { fetchImpl: opts => opts });
+        const groupResult = createImportGroup(db, params);
+        const jobId = groupResult.jobs?.[0]?.id;
+        if (jobId) {
+          enqueueImportJob(db, jobId, { mock: isMock });
+          // Add to import_log and pick_skips
+          try {
+            db.prepare('INSERT INTO import_log (store_slug, ref, job_id, actor, created_at) VALUES (?, ?, ?, ?, ?)').run(store, ref, jobId, 'mcp', stamp);
+          } catch { /* non-critical */ }
+          db.prepare(
+            `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at)
+             VALUES (?, ?, 'spy', ?, ?)
+             ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`
+          ).run(store, fk, spyId, stamp);
+          capUsed++;
+          results.push({ ref, status: 'queued', job_id: jobId });
+        } else {
+          results.push({ ref, status: 'failed', reason: 'Import group returned no job.' });
+        }
+      } catch (err) {
+        results.push({ ref, status: 'failed', reason: String(err.message || err).slice(0, 200) });
+      }
+
+    } else if (findMatch) {
+      const findId = Number(findMatch[1]);
+      const find = db.prepare('SELECT f.*, s.shop_url FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id WHERE f.id = ?').get(findId);
+      if (!find) {
+        results.push({ ref, status: 'failed', reason: 'spy_finds row not found.' });
+        continue;
+      }
+      const fk = familyKey({ title: find.title, image_url: find.image_url || '', source: 'find', source_id: findId });
+      if (checkAlreadyThere(db, store, fk)) {
+        results.push({ ref, status: 'skipped', reason: 'Product already in store.' });
+        continue;
+      }
+
+      try {
+        const { jobs } = enqueueIntake(db, {
+          url: find.offer_url,
+          source: 'finds',
+          store_slug: store,
+          scraped: { title: find.title, price: find.price_cny, currency: 'CNY', images: find.image_url ? [find.image_url] : [] },
+        }, { kind: 'mcp', id: 'mcp' });
+
+        const jobId = jobs?.[0]?.id;
+        // Mark find as imported
+        try {
+          db.prepare("UPDATE spy_finds SET status = 'imported', updated_at = ? WHERE id = ?").run(stamp, findId);
+        } catch { /* non-critical */ }
+        if (jobId) {
+          try {
+            db.prepare('INSERT INTO import_log (store_slug, ref, job_id, actor, created_at) VALUES (?, ?, ?, ?, ?)').run(store, ref, jobId, 'mcp', stamp);
+          } catch { /* non-critical */ }
+          db.prepare(
+            `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at)
+             VALUES (?, ?, 'find', ?, ?)
+             ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`
+          ).run(store, fk, findId, stamp);
+          capUsed++;
+          results.push({ ref, status: 'queued', job_id: jobId });
+        } else {
+          results.push({ ref, status: 'failed', reason: 'No job created.' });
+        }
+      } catch (err) {
+        results.push({ ref, status: 'failed', reason: String(err.message || err).slice(0, 200) });
+      }
+
+    } else {
+      results.push({ ref, status: 'failed', reason: 'Ref must be spy:<id> or find:<id>.' });
+    }
+  }
+
+  return { store, results };
+}
+
+// ─── get_rules ─────────────────────────────────────────────────────────────────
+export function getRules() {
+  const rulesPath = path.resolve(__dirname, '../../docs/CLAUDE_RULES.md');
+  try {
+    const text = fs.readFileSync(rulesPath, 'utf8');
+    if (text.length > 20_000) return text.slice(0, 20_000) + '\n\n[truncated]';
+    return text;
+  } catch (err) {
+    throw new Error(`Could not read CLAUDE_RULES.md: ${err.message}`);
+  }
+}
+
+// ─── get_draft (R50 update) ────────────────────────────────────────────────────
+// Adds ready check summary and push info
+export function getDraftWithReady(db, { id }) {
+  const base = getDraft(db, { id });
+  const job = db.prepare('SELECT shopify_product_id, shopify_push_error FROM intake_jobs WHERE id = ?').get(id);
+  // Add ready check summary (non-throwing)
+  let ready = null;
+  try {
+    const rc = readyCheck(db, id);
+    ready = {
+      ok: rc.ok,
+      errors: rc.errors.length,
+      warnings: rc.warnings.length,
+    };
+  } catch { /* non-critical */ }
+  return {
+    ...base,
+    ready,
+    shopify_product_id: job?.shopify_product_id || '',
+    push_error: job?.shopify_push_error ? (job.shopify_push_error || '').slice(0, 300) : null,
   };
 }

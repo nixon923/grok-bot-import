@@ -642,6 +642,8 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   );
   const [draftLanded, setDraftLanded] = useState('');
   const [saveState, setSaveState] = useState({ status: 'idle', message: '' });
+  const [readyResult, setReadyResult] = useState(null);
+  const [readyOpen, setReadyOpen] = useState(false);
   const [regen, setRegen] = useState({
     title: { ...REGEN_INIT },
     description: { ...REGEN_INIT },
@@ -671,6 +673,24 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       setShot(nextIdx >= 0 ? nextIdx : preserveShotIndex(shotRef.current, panelImages, imgs));
     }
   }, [job.id, initialImages, payload]);
+
+  useEffect(() => {
+    setReadyResult(null);
+    setReadyOpen(false);
+    if (!job.id || job.shopify_product_id) return;
+    fetch(`/api/v2/ready-check/${encodeURIComponent(job.id)}`)
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => { if (data) setReadyResult(data); })
+      .catch(() => {});
+  }, [job.id]);
+
+  function refreshReadyCheck() {
+    if (!job.id || job.shopify_product_id) return;
+    fetch(`/api/v2/ready-check/${encodeURIComponent(job.id)}`)
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => { if (data) setReadyResult(data); })
+      .catch(() => {});
+  }
 
   useEffect(() => {
     setBrandName(copy.brand_name || '');
@@ -746,6 +766,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       }
       setSaveState({ status: 'saved', message: 'Saved' });
       onRefresh?.();
+      refreshReadyCheck();
     } catch (err) {
       setSaveState({ status: 'error', message: err.message || 'Could not save' });
     }
@@ -899,6 +920,16 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
             {new Intl.NumberFormat(undefined, { style: 'currency', currency: payload?.competitor_currency || store?.currency || 'USD', currencyDisplay: 'narrowSymbol' }).format(payload.competitor_price_converted)}
           </span>
         ) : null}
+        {readyResult && !job.shopify_product_id ? (
+          <button
+            type="button"
+            className={`ready-badge ${readyResult.ok ? 'ready-badge--ok' : 'ready-badge--issues'}`}
+            title={readyResult.ok ? 'Ready to push' : `${readyResult.errors.length} error(s), ${readyResult.warnings.length} warning(s)`}
+            onClick={() => setReadyOpen((o) => !o)}
+          >
+            {readyResult.ok ? '✓ Ready' : `✗ ${readyResult.errors.length} issue${readyResult.errors.length !== 1 ? 's' : ''}`}
+          </button>
+        ) : null}
         <div className="iv2-shop-head-actions">
           <button type="button" className="iv2-head-nav" onClick={onPrev} disabled={index <= 0} aria-label="Previous">‹</button>
           <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
@@ -917,6 +948,16 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       </header>
 
       {job.shopify_push_error && job.lane === 'failed' ? <p className="iv2-eye-error">{job.shopify_push_error}</p> : null}
+      {readyOpen && readyResult && !readyResult.ok ? (
+        <div className="ready-panel">
+          {readyResult.errors.map((e) => (
+            <div key={e.code} className="ready-row ready-row--error"><span className="ready-code">{e.code}</span><span className="ready-msg">{e.message}</span></div>
+          ))}
+          {readyResult.warnings.map((w) => (
+            <div key={w.code} className="ready-row ready-row--warn"><span className="ready-code">{w.code}</span><span className="ready-msg">{w.message}</span></div>
+          ))}
+        </div>
+      ) : null}
       <div className="iv2-panel-body iv2-panel-shopify">
         <div className="iv2-shop-media">
           {activeImg ? (

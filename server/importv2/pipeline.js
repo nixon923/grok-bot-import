@@ -456,7 +456,7 @@ export async function processV2Job(db, jobId, options = {}) {
             const chartPrompt = applySizeChartAdditionalInstructions(
               GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
               { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2, sizeShiftDown3: payload.sizeShiftDown3 },
-            );
+            ) + '\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.';
             const imgParts = [];
             // Fetch the size chart image — retry once on failure.
             for (let attempt = 0; attempt < 2; attempt++) {
@@ -478,8 +478,12 @@ export async function processV2Job(db, jobId, options = {}) {
                 temperature: 0,
               });
               const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+              const rawTrimmedUp = rawHtml.trim().toUpperCase();
+              if (rawTrimmedUp === 'NO_CHART' || rawTrimmedUp.startsWith('NO_CHART')) return null;
               const cleanHtml = normalizeSizeChartHtml(rawHtml);
-              if (cleanHtml && cleanHtml.includes('<t')) {
+              const bodyRows = (cleanHtml?.match(/<tr[\s>]/gi) || []).length;
+              const hasDigits = /\d/.test(cleanHtml || '');
+              if (cleanHtml && cleanHtml.includes('<t') && bodyRows >= 2 && hasDigits) {
                 saveSharedSizeChart(db, job, { html: cleanHtml, imageUrl: sizeChartImageUrl });
                 return cleanHtml;
               }
@@ -686,6 +690,10 @@ export async function processV2Job(db, jobId, options = {}) {
       gender: brandGender,
       category: stage1?.category || productType,
     });
+    // Strip any <table> the AI placed in the description when no size chart exists.
+    if (copyResult.description_html && !hasSizeChart && !payload.ai_size_chart_html) {
+      copyResult.description_html = copyResult.description_html.replace(/<table[\s\S]*?<\/table>/gi, '').trim();
+    }
   }
 
   // §3: Smart variant cleanup — clean colours, check size sanity, apply learned renames

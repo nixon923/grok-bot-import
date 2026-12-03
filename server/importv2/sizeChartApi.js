@@ -53,10 +53,11 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
   }
   const url = imageUrl || payload.size_chart_image_url || payload.sizeChartImageUrl;
   if (!url) throw new Error('No size chart image');
-  const chartPrompt = applySizeChartAdditionalInstructions(
+  const basePrompt = applySizeChartAdditionalInstructions(
     GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
     payload,
   );
+  const chartPrompt = `${basePrompt}\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.`;
   const imgParts = [];
   try {
     const fetchImpl = opts.fetchImpl || fetch;
@@ -79,8 +80,35 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
     temperature: 0,
   });
   const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  // Treat NO_CHART sentinel (or empty/no-table/no-digits) as "no chart" — store nothing
+  const rawTrimmed = rawHtml.trim().toUpperCase();
+  if (rawTrimmed === 'NO_CHART' || rawTrimmed.startsWith('NO_CHART')) {
+    payload.ai_size_chart_html = '';
+    return null;
+  }
   const cleanHtml = normalizeSizeChartHtml(rawHtml);
-  if (!cleanHtml?.includes('<t')) throw new Error('Model did not return a table');
+  const bodyRows = (cleanHtml?.match(/<tr[\s>]/gi) || []).length;
+  const hasDigits = /\d/.test(cleanHtml || '');
+  if (!cleanHtml?.includes('<t') || bodyRows < 2 || !hasDigits) {
+    payload.ai_size_chart_html = '';
+    return null;
+  }
+  // Sanity-check: extracted size labels must overlap with variant sizes
+  const variantSizes = new Set(
+    (payload.variants || [])
+      .flatMap((v) => [v.size, v.option1, v.option2, v.option3])
+      .filter(Boolean)
+      .map((s) => String(s).toUpperCase().trim()),
+  );
+  if (variantSizes.size > 0) {
+    const cellText = (cleanHtml.match(/<t[dh][^>]*>([^<]*)<\/t[dh]>/gi) || [])
+      .map((cell) => cell.replace(/<[^>]+>/g, '').trim().toUpperCase());
+    const overlap = cellText.some((c) => variantSizes.has(c));
+    if (!overlap) {
+      payload.ai_size_chart_html = '';
+      return null;
+    }
+  }
   payload.ai_size_chart_html = cleanHtml;
   return cleanHtml;
 }

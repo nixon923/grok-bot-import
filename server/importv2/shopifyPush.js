@@ -1606,6 +1606,70 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
   }
 }
 
+// ── activateShopifyProduct ──────────────────────────────────────────────────
+/**
+ * Activate a pushed Shopify product (set status ACTIVE).
+ * Requires write_products scope (already required by the push flow).
+ * On failure: returns { ok: false, error } — the caller records a soft warning.
+ * Mock mode: returns { ok: true, mock: true, status: 'ACTIVE' } without network.
+ */
+export async function activateShopifyProduct(db, store, productId, fetchImpl = fetch) {
+  const isMock = process.env.IMPORT_V2_MOCK === '1';
+  if (isMock) return { ok: true, mock: true, status: 'ACTIVE' };
+
+  const domain = normalizeDomain(store);
+  const token = store.access_token;
+  if (!domain || !token) return { ok: false, error: 'Store not configured for Shopify push.' };
+
+  const mutation = `mutation productUpdate($input: ProductInput!) {
+    productUpdate(input: $input) {
+      product { id status }
+      userErrors { field message }
+    }
+  }`;
+  try {
+    const r = await shopifyAdminFetch(domain, token, mutation, {
+      input: { id: productId, status: 'ACTIVE' },
+    }, fetchImpl);
+    const errors = r?.data?.productUpdate?.userErrors || [];
+    if (errors.length) return { ok: false, error: errors.map((e) => e.message).join('; ') };
+    const status = r?.data?.productUpdate?.product?.status || 'ACTIVE';
+    return { ok: true, status };
+  } catch (err) {
+    return { ok: false, error: safeErr(err.message) };
+  }
+}
+
+/**
+ * Write a push_log row. Used by the MCP push tool and desk approve route.
+ */
+export function writePushLog(db, { jobId, storeSlug, mode, actor, status, shopifyProductId = '', note = '' }) {
+  const s = new Date().toISOString();
+  try {
+    db.prepare(`
+      INSERT INTO push_log (job_id, store_slug, mode, actor, status, shopify_product_id, note, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(jobId, storeSlug, mode, actor, status, shopifyProductId, note, s, s);
+  } catch { /* table may not exist on first run before schema migration */ }
+}
+
+/**
+ * Update the most recent push_log row for a job (started → done/failed).
+ */
+export function updatePushLog(db, { jobId, status, shopifyProductId = '', note = '' }) {
+  const s = new Date().toISOString();
+  try {
+    const row = db.prepare(
+      "SELECT id FROM push_log WHERE job_id = ? AND status = 'started' ORDER BY id DESC LIMIT 1"
+    ).get(jobId);
+    if (row) {
+      db.prepare(
+        'UPDATE push_log SET status = ?, shopify_product_id = COALESCE(NULLIF(?, \'\'), shopify_product_id), note = CASE WHEN ? != \'\' THEN ? ELSE note END, updated_at = ? WHERE id = ?'
+      ).run(status, shopifyProductId, note, note, s, row.id);
+    }
+  } catch { /* non-critical */ }
+}
+
 // Test-only exports
 export const _test = {
   parseVariants,
