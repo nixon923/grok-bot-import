@@ -2,6 +2,8 @@ import { putCandidate, listStores } from '../db.js';
 import { displayImageUrl } from '../spy/repo.js';
 import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
+import { seasonLabel } from '../spy/signals.js';
+import { isInSeason, seasonWindow, hemisphereOf } from './season.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((row) => ({ ...row }));
@@ -60,7 +62,7 @@ function gather(db, now = new Date()) {
   const spy = rows(
     db,
     `SELECT p.id, p.title, p.handle, p.product_url, p.price, p.compare_at_price, p.image_url,
-      p.class_season AS season, p.class_department AS department, p.first_seen_at, p.available,
+      p.class_season AS season, p.class_season_source, p.class_department AS department, p.first_seen_at, p.available,
       p.price, p.store_id AS competitor_store_id, s.currency AS list_currency,
       s.baseline_at AS store_baseline_at
      FROM spy_products p
@@ -84,6 +86,7 @@ function gather(db, now = new Date()) {
       list_currency: row.list_currency || '',
       compare_at_price: row.compare_at_price,
       season: row.season || 'evergreen',
+      season_source: row.class_season_source || '',
       department: row.department || 'misc',
       first_seen_at: row.first_seen_at,
       available: row.available,
@@ -102,6 +105,7 @@ function gather(db, now = new Date()) {
     const created = Date.parse(row.created_at || '');
     const daysOld = Number.isFinite(created) ? (now.getTime() - created) / 86400000 : null;
     const is_new = daysOld != null && daysOld >= 0 && daysOld <= 21;
+    const labelResult = seasonLabel(row.title);
     return {
       source: 'find',
       source_id: row.id,
@@ -109,6 +113,7 @@ function gather(db, now = new Date()) {
       product_url: row.offer_url,
       image_url: row.image_url,
       season: row.season || 'evergreen',
+      season_source: labelResult.hit ? 'rule' : '',
       department: row.department || 'misc',
       first_seen_at: row.created_at,
       available: 1,
@@ -186,8 +191,8 @@ function persistAssigned(db, week, assigned, stamp) {
   const upsert = db.prepare(
     `INSERT INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, candidate_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?)
+      list_price, list_currency, score, reasons_json, season, season_source, department, rank, tags_json, status, candidate_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?)
     ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET
       status      = CASE WHEN excluded.status = 'open' AND pick_items.status = 'expired'
                          THEN 'open' ELSE pick_items.status END,
@@ -196,6 +201,7 @@ function persistAssigned(db, week, assigned, stamp) {
       reasons_json= CASE WHEN pick_items.status = 'expired' THEN excluded.reasons_json ELSE pick_items.reasons_json END,
       tags_json   = CASE WHEN pick_items.status = 'expired' THEN excluded.tags_json   ELSE pick_items.tags_json   END,
       season      = CASE WHEN pick_items.status = 'expired' THEN excluded.season      ELSE pick_items.season      END,
+      season_source=CASE WHEN pick_items.status = 'expired' THEN excluded.season_source ELSE pick_items.season_source END,
       department  = CASE WHEN pick_items.status = 'expired' THEN excluded.department  ELSE pick_items.department  END,
       title       = CASE WHEN pick_items.status = 'expired' THEN excluded.title       ELSE pick_items.title       END,
       image_url   = CASE WHEN pick_items.status = 'expired' THEN excluded.image_url   ELSE pick_items.image_url   END,
@@ -227,6 +233,7 @@ function persistAssigned(db, week, assigned, stamp) {
       row.item.score,
       JSON.stringify(row.item.glyphs || []),
       row.item.season || '',
+      row.item.season_source || '',
       row.item.department || '',
       row.rank,
       JSON.stringify(computeTags(row.item)),
@@ -356,19 +363,36 @@ export function listPicks(db, { store, now = new Date() } = {}) {
 }
 
 // Shelf-facing list: open items only, newest first. Triggers lazy fill.
-export function listShelf(db, { store, now = new Date() } = {}) {
+export function listShelf(db, { store, now = new Date(), season = 'auto' } = {}) {
   const profiles = storeProfiles(db);
   const chosen = store || profiles[0]?.slug || '';
   const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
   if (!hasOpen) ensureShelf(db, now);
 
-  const items = rows(
+  const allItems = rows(
     db,
     `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' ORDER BY created_at DESC, score DESC, id DESC`,
     chosen,
   ).map((row) => presentItem(db, row));
-  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
+
   const profile = profiles.find((p) => p.slug === chosen) || null;
+  const hemisphere = hemisphereOf(profile?.market || '');
+  const window = seasonWindow(now, profile?.lead_weeks ?? 12, hemisphere);
+  const current_season = window.current;
+
+  const allItemsWithSeason = allItems.map((item) => ({
+    ...item,
+    in_season: isInSeason(item.season, window),
+  }));
+
+  const hidden_off_season = season === 'auto'
+    ? allItemsWithSeason.filter((i) => !i.in_season).length
+    : 0;
+  const items = season === 'auto'
+    ? allItemsWithSeason.filter((i) => i.in_season)
+    : allItemsWithSeason;
+
+  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
   const cap = dailyCapInfo(db, chosen, now);
   return {
     week: SHELF_WEEK,
@@ -377,11 +401,15 @@ export function listShelf(db, { store, now = new Date() } = {}) {
     stores: profiles,
     quota: profile?.quota || 100,
     overflow: weekRow?.overflow || 0,
-    open: items.length,
+    open: allItems.length,
     accepted: 0,
     daily_cap: cap.daily_cap,
     daily_used: cap.daily_used,
     daily_remaining: cap.daily_remaining,
+    hidden_off_season,
+    season_filter: season,
+    current_season,
+    hemisphere,
     items,
   };
 }
@@ -412,6 +440,7 @@ function presentItem(db, row) {
     glyphs,
     tags,
     season: row.season,
+    season_source: row.season_source || '',
     department: row.department,
     rank: row.rank,
     status: row.status,

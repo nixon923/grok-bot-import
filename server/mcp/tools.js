@@ -37,8 +37,8 @@ function imageRefHits(img, ref) {
 }
 
 // ─── get_shelf ─────────────────────────────────────────────────────────────────
-export function getShelf(db, { store }) {
-  const shelf = listShelf(db, { store: store || undefined });
+export function getShelf(db, { store, include_off_season = false }) {
+  const shelf = listShelf(db, { store: store || undefined, season: include_off_season ? 'all' : 'auto' });
   const items = (shelf.items || []).slice(0, 50).map((item) => ({
     id: item.id,
     title: (item.title || '').slice(0, 120),
@@ -49,6 +49,7 @@ export function getShelf(db, { store }) {
     needs_1688: item.source === 'spy',
     source: item.source,
     season: item.season || '',
+    season_source: item.season_source || '',
   }));
   return {
     store: shelf.store,
@@ -106,17 +107,23 @@ export function setSeason(db, { ids, season }) {
 
   let changed = 0;
   const spySourceIds = new Set();
+  const findSourceIds = new Set();
 
   for (const id of pickIds) {
     const row = dbOne(db, 'SELECT id, season, source, source_id FROM pick_items WHERE id = ?', id);
     if (!row) continue;
-    db.prepare('UPDATE pick_items SET season = ? WHERE id = ?').run(normalizedSeason, id);
+    db.prepare('UPDATE pick_items SET season = ?, season_source = \'claude\' WHERE id = ?').run(normalizedSeason, id);
     changed++;
     if (row.source === 'spy' && row.source_id) spySourceIds.add(row.source_id);
+    if (row.source === 'find' && row.source_id) findSourceIds.add(row.source_id);
   }
 
   for (const sourceId of spySourceIds) {
-    db.prepare('UPDATE spy_products SET class_season = ? WHERE id = ?').run(normalizedSeason, sourceId);
+    db.prepare('UPDATE spy_products SET class_season = ?, class_season_source = \'claude\' WHERE id = ?').run(normalizedSeason, sourceId);
+  }
+
+  for (const sourceId of findSourceIds) {
+    db.prepare('UPDATE spy_finds SET season = ? WHERE id = ?').run(normalizedSeason, sourceId);
   }
 
   return { changed, season: normalizedSeason };
@@ -485,6 +492,35 @@ export function competitorGap(db, { store, limit }) {
   }
 
   return { store, items: results };
+}
+
+// ─── list_unseasoned ────────────────────────────────────────────────────────────
+export function listUnseasoned(db, { store, limit = 25 }) {
+  if (!store) throw new Error('store is required.');
+  const maxLimit = Math.min(50, Math.max(1, Math.round(Number(limit) || 25)));
+  const rows = db.prepare(`
+    SELECT id, title, tags_json, department, source, product_url, season_source, created_at
+    FROM pick_items
+    WHERE store_slug = ? AND status = 'open' AND season_source = ''
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `).all(store, maxLimit).map((r) => ({ ...r }));
+  const remaining = db.prepare(
+    `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'open' AND season_source = ''`,
+  ).get(store)?.n || 0;
+  const items = rows.map((r) => {
+    let tags = [];
+    try { tags = JSON.parse(r.tags_json || '[]'); } catch { tags = []; }
+    return {
+      id: r.id,
+      title: (r.title || '').slice(0, 120),
+      tags,
+      department: r.department || '',
+      source: r.source || '',
+      product_url: r.product_url || '',
+    };
+  });
+  return { store, items, remaining };
 }
 
 // ─── finish_draft ───────────────────────────────────────────────────────────────

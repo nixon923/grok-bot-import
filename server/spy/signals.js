@@ -1,13 +1,21 @@
 const STOP = new Set(['the', 'and', 'for', 'with', 'womens', 'women', 'mens', 'men', 'ladies', 'damen', 'herren']);
 
-const FW = /\b(fall|autumn|winter|wool|coat|parka|knit|sweater|jumper|cashmere|fleece|boot|scarf|thermal|corduroy|flannel|puffer|turtleneck|pullover|christmas|xmas|advent|festive|snow)\b/i;
-const SS = /\b(spring|summer|linen|sandal|shorts|swim|bikini|sundress|resort|espadrille)\b/i;
+const FW = /\b(fall|autumn|winter|wool|coats?|parka|knits?|sweaters?|jumper|cashmere|fleece|boots?|scarfs?|scarves|thermal|corduroy|flannel|puffer|turtleneck|pullover|shearling|sherpa|beanie|mittens?|gloves?|snow|ski|christmas|xmas|advent|festive|quilted)\b|(?:down\s+jacket|faux\s+fur|fleece[- ]lined)/i;
+const SS = /\b(spring|summer|linen|sandals?|shorts?|swim|swimsuit|bikini|sundress|resort|espadrille|tank|cami|sleeveless|beach|kaftan|sarong|romper|slides?|bermuda)\b|(?:crop[- ]top|mini[- ]dress|flip[- ]flop|cover[- ]up)/i;
 const HOME = /\b(home|cushion|decor|kitchen|throw|blanket|furniture|candle|vase|bedding|towel|duvet|ornament|christmas tree|garland|lantern|lamp|lights?|advent|tent|playhouse|placemat|towel rack|organizer|toy|candle holder|bird|garden|bird feeder)\b/i;
 // EN + DE (Herren/Damen) + NL (heren/dames) + FR (homme/femme)
 const MEN = /\b(men|mens|herren|homme|heren)\b/i;
 const WOMEN = /\b(women|womens|ladies|damen|femme|dames)\b/i;
 
 export const CLASSIFIER_VERSION = 2;
+
+export function seasonLabel(text) {
+  const fw = FW.test(String(text || ''));
+  const ss = SS.test(String(text || ''));
+  if (fw && !ss) return { season: 'winter', hit: true };
+  if (ss && !fw) return { season: 'summer', hit: true };
+  return { season: 'evergreen', hit: false };
+}
 
 export function seasonOf(text) {
   const fw = FW.test(String(text || ''));
@@ -39,17 +47,7 @@ export function classifyListing({ title, productType, tags, storeCategory, colle
   const productHay = `${title || ''} ${productType || ''} ${(Array.isArray(tags) ? tags : []).join(' ')} ${collection || ''}`;
   // Full hay includes storeCategory only for season (which is global to the store anyway)
   const hay = `${productHay} ${storeCategory || ''}`;
-  const winter = FW.test(hay);
-  const summer = SS.test(hay);
-  let season = 'evergreen';
-  let seasonHit = false;
-  if (winter && !summer) {
-    season = 'winter';
-    seasonHit = true;
-  } else if (summer && !winter) {
-    season = 'summer';
-    seasonHit = true;
-  }
+  const { season, hit: seasonHit } = seasonLabel(hay);
 
   // Classify department from product text first; storeCategory is fallback only.
   const prodMen = MEN.test(productHay);
@@ -96,6 +94,7 @@ export function classifyListing({ title, productType, tags, storeCategory, colle
     audience: department === 'misc' ? 'general' : department,
     category_path,
     legacy_season: season === 'winter' ? 'fw' : season === 'summer' ? 'ss' : 'all',
+    season_hit: seasonHit,
   };
 }
 

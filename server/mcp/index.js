@@ -22,6 +22,7 @@ import {
   flagDraft,
   competitorGap,
   finishDraft,
+  listUnseasoned,
 } from './tools.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -74,15 +75,18 @@ function err(message) {
   return { isError: true, content: [{ type: 'text', text: String(message) }] };
 }
 
-/** Register all 10 tools on a fresh McpServer instance. */
+/** Register all 11 tools on a fresh McpServer instance. */
 function registerTools(server, db) {
   // ── get_shelf ──────────────────────────────────────────────────────────────
   server.tool(
     'get_shelf',
     'List the rolling shelf for a store (open pick candidates waiting for review). Max 50 newest.',
-    { store: z.string().describe('Store slug, e.g. adler-house or adler-bay') },
-    async ({ store }) => {
-      try { return ok(getShelf(db, { store })); }
+    {
+      store: z.string().describe('Store slug, e.g. adler-house or adler-bay'),
+      include_off_season: z.boolean().optional().describe('Include out-of-season items (default false)'),
+    },
+    async ({ store, include_off_season }) => {
+      try { return ok(getShelf(db, { store, include_off_season: include_off_season ?? false })); }
       catch (e) { return err(e.message); }
     },
   );
@@ -118,7 +122,7 @@ function registerTools(server, db) {
   // ── set_season ─────────────────────────────────────────────────────────────
   server.tool(
     'set_season',
-    'Set the season on pick items (and their spy_products source). season: Winter | Summer | Evergreen.',
+    'Set the season on pick items (and their source). season: Winter | Summer | Evergreen. Records the label as Claude-assigned (season_source = \'claude\').',
     {
       ids: z.array(z.number().int().positive()).describe('Pick item ids'),
       season: z.enum(['Winter', 'Summer', 'Evergreen']).describe('Season to assign'),
@@ -220,6 +224,20 @@ function registerTools(server, db) {
     { id: z.string().describe('Job id (ij_…)') },
     async ({ id }) => {
       try { return ok(finishDraft(db, { id })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── list_unseasoned ────────────────────────────────────────────────────────────
+  server.tool(
+    'list_unseasoned',
+    'List open shelf picks with no season label yet (season_source = \'\'), newest first. Use set_season to label them.',
+    {
+      store: z.string().describe('Store slug'),
+      limit: z.number().int().min(1).max(50).optional().describe('Max results (default 25, max 50)'),
+    },
+    async ({ store, limit }) => {
+      try { return ok(listUnseasoned(db, { store, limit: limit ?? 25 })); }
       catch (e) { return err(e.message); }
     },
   );

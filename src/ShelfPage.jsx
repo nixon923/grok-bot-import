@@ -9,6 +9,12 @@ function Badge({ label }) {
   return <span className={cls}>{label}</span>;
 }
 
+function SeasonTag({ season }) {
+  if (season !== 'winter' && season !== 'summer') return null;
+  const cls = season === 'winter' ? 'shelf-season-tag shelf-season-tag--winter' : 'shelf-season-tag shelf-season-tag--summer';
+  return <span className={cls}>{season === 'winter' ? 'Winter' : 'Summer'}</span>;
+}
+
 function ShelfCard({ item, selected, onToggle }) {
   const badges = [...(item.tags || [])];
   if (item.glyphs && item.glyphs.some((g) => g.key === 'gap') && !badges.includes('GAP')) badges.push('GAP');
@@ -38,6 +44,7 @@ function ShelfCard({ item, selected, onToggle }) {
       </div>
       <div className="shelf-card-body">
         <p className="shelf-card-title">{item.title || '—'}</p>
+        <SeasonTag season={item.season} />
         {badges.length > 0 && (
           <div className="shelf-card-badges">
             {badges.slice(0, 2).map((b) => <Badge key={b} label={b} />)}
@@ -72,21 +79,24 @@ export function ShelfPage() {
   const [toast, setToast] = useState(null);
   const [banner, setBanner] = useState('');
   const [busy, setBusy] = useState(false);
+  const [seasonFilter, setSeasonFilter] = useState('auto');
+  const [hiddenOffSeason, setHiddenOffSeason] = useState(0);
   const abortRef = useRef(null);
 
-  function load(store) {
+  function load(store, sf = seasonFilter) {
     if (abortRef.current) abortRef.current.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setLoading(true);
     setError('');
     setBanner('');
-    api(`/api/shelf?store=${encodeURIComponent(store)}`, { signal: ctrl.signal })
+    api(`/api/shelf?store=${encodeURIComponent(store)}&season=${sf}`, { signal: ctrl.signal })
       .then((data) => {
         setStores(data.stores || []);
         setActiveStore(data.store || store);
         setItems(data.items || []);
         setCap({ daily_cap: data.daily_cap ?? 30, daily_used: data.daily_used ?? 0, daily_remaining: data.daily_remaining ?? 30 });
+        setHiddenOffSeason(data.hidden_off_season ?? 0);
         setSelected(new Set());
         setLoading(false);
       })
@@ -113,7 +123,15 @@ export function ShelfPage() {
 
   function switchStore(slug) {
     setActiveStore(slug);
-    load(slug);
+    setSeasonFilter('auto');
+    load(slug, 'auto');
+  }
+
+  function toggleSeasonFilter() {
+    const next = seasonFilter === 'auto' ? 'all' : 'auto';
+    setSeasonFilter(next);
+    load(activeStore, next);
+    setSelected(new Set());
   }
 
   function toggle(id) {
@@ -201,6 +219,16 @@ export function ShelfPage() {
         <div className="shelf-banner">
           {banner}
           <button className="shelf-banner-close" onClick={() => setBanner('')}>×</button>
+        </div>
+      )}
+
+      {!loading && (
+        <div className="shelf-season-row">
+          <button className="shelf-season-chip" onClick={toggleSeasonFilter}>
+            {seasonFilter === 'auto'
+              ? `In season${hiddenOffSeason > 0 ? ` · ${hiddenOffSeason} hidden` : ''}`
+              : 'Showing all'}
+          </button>
         </div>
       )}
 

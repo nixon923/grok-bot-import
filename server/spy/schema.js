@@ -124,6 +124,7 @@ export function ensureSpySchema(db) {
   ensureColumn(db, 'spy_products', 'class_confidence', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_version', `INTEGER NOT NULL DEFAULT 0`);
   ensureColumn(db, 'spy_products', 'class_manual', `INTEGER NOT NULL DEFAULT 0`);
+  ensureColumn(db, 'spy_products', 'class_season_source', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_suppliers', 'category', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_finds', 'sort_source', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_finds', 'sales_30d', 'REAL');
@@ -160,7 +161,7 @@ export function backfillSpyClasses(db) {
   const update = db.prepare(
     `UPDATE spy_products
      SET class_season = ?, class_department = ?, class_confidence = ?, class_version = ?,
-         season = ?, audience = ?, category_path = ?
+         season = ?, audience = ?, category_path = ?, class_season_source = ?
      WHERE id = ? AND class_manual = 0`,
   );
   db.exec('BEGIN');
@@ -182,6 +183,7 @@ export function backfillSpyClasses(db) {
         listing.legacy_season,
         listing.audience,
         listing.category_path,
+        listing.season_hit ? 'rule' : '',
         row.id,
       );
     }

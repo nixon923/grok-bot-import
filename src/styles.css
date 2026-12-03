@@ -3147,3 +3147,11 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
   display: flex; gap: 10px; justify-content: center; z-index: 50;
 }
 .shelf-toast--ok { border-color: rgba(16,185,129,.5); color: #6ee7b7; background: rgba(16,185,129,.15); }
+
+/* R49 season sort */
+.shelf-season-row { padding: 6px 12px 0; flex-shrink: 0; }
+.shelf-season-chip { background: rgba(255,255,255,.06); border: 1px solid var(--line); color: var(--soft); font-size: 12px; padding: 3px 10px; cursor: pointer; white-space: nowrap; transition: background .12s, color .12s; }
+.shelf-season-chip:hover { background: rgba(255,255,255,.12); color: var(--ink); }
+.shelf-season-tag { display: inline-block; font-size: 10px; padding: 1px 5px; border-radius: 2px; font-weight: 600; letter-spacing: .3px; white-space: nowrap; margin-bottom: 3px; }
+.shelf-season-tag--winter { background: rgba(99,102,241,.18); color: #a5b4fc; }
+.shelf-season-tag--summer { background: rgba(234,179,8,.18); color: #fde68a; }
