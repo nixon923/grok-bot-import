@@ -207,7 +207,7 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     iso, iso,
   );
 
-  return status === 'queued' ? 'queued' : 'no_click_id';
+  return status;
 }
 
 export function formatBackfillLine(counts) {
@@ -218,6 +218,7 @@ export function formatBackfillLine(counts) {
     `${counts.no_click_id || 0} had no ad click`,
     `${counts.too_old || 0} ${counts.too_old === 1 ? 'was' : 'were'} older than 90 days`,
   ];
+  if (counts.no_consent) parts.push(`${counts.no_consent} had no consent`);
   if (counts.skipped) parts.push(`${counts.skipped} skipped`);
   return `Found ${counts.found || 0} orders from the last ${days} days: ${parts.join(', ')}. Nothing was sent to Google — click Run queue now to test them.`;
 }
@@ -228,6 +229,7 @@ export function emptyBackfillCounts(days) {
     queued: 0,
     already_in_queue: 0,
     no_click_id: 0,
+    no_consent: 0,
     too_old: 0,
     skipped: 0,
     days: clampBackfillDays(days),
@@ -259,6 +261,7 @@ export async function runBackfillWithStore(db, store, { days, fetchImpl = fetch,
       if (result === 'queued') counts.queued += 1;
       else if (result === 'already_in_queue') counts.already_in_queue += 1;
       else if (result === 'no_click_id') counts.no_click_id += 1;
+      else if (result === 'no_consent') counts.no_consent += 1;
       else if (result === 'too_old') counts.too_old += 1;
       else counts.skipped += 1;
     }

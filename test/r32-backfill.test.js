@@ -23,6 +23,17 @@ function makeDb() {
 
 const store = { slug: 'adler-bay', market: 'UK', shopify_domain: 'dbsn1p-tm.myshopify.com' };
 
+
+function seedGclCookie(db, storeSlug, orderId) {
+  db.prepare(
+    `INSERT INTO tracking_pixel_events
+       (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at,
+        click_id_type, click_id, checkout_token, cookie_seen)
+     VALUES (?, ?, '{}', '', '', ?, '', '', '', '_gcl_aw')`,
+  ).run(storeSlug, String(orderId), new Date().toISOString());
+}
+
+
 function makeOrder(overrides = {}) {
   return {
     id: 'gid://shopify/Order/5000000001',
@@ -110,6 +121,7 @@ describe('90-day click cutoff', () => {
     assert.equal(isClickTooOld(order, capture, now), false);
     assert.equal(clickTimeFromOrder(order, capture).toISOString(), '2026-11-20T12:00:00.000Z');
     const db = makeDb();
+    seedGclCookie(db, store.slug, '5000000001');
     assert.equal(ingestBackfillOrder(db, store, order, { now }), 'queued');
     const row = existingConversion(db, store.slug, '5000000001');
     assert.equal(row.status, 'queued');
@@ -131,6 +143,7 @@ describe('no click id and idempotency', () => {
   it('does not insert a second time for the same order', () => {
     const db = makeDb();
     const order = makeOrder();
+    seedGclCookie(db, store.slug, '5000000001');
     assert.equal(ingestBackfillOrder(db, store, order), 'queued');
     assert.equal(ingestBackfillOrder(db, store, order), 'already_in_queue');
     const n = db.prepare(`SELECT COUNT(*) AS n FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ?`).get(store.slug, '5000000001').n;
@@ -150,6 +163,8 @@ describe('runBackfillWithStore', () => {
       nodes: [makeOrder({ id: 'gid://shopify/Order/5000000003', name: '#1003' })],
       pageInfo: { hasNextPage: false, endCursor: null },
     };
+    seedGclCookie(db, store.slug, '5000000001');
+    seedGclCookie(db, store.slug, '5000000003');
     const calls = [];
     const fetchImpl = async (_url, init) => {
       const body = JSON.parse(init.body);

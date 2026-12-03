@@ -26,6 +26,16 @@ function makeFullDb() {
   return openDatabase({ dataDir: dir });
 }
 
+
+function seedGclCookie(db, orderId) {
+  db.prepare(
+    `INSERT INTO tracking_pixel_events
+       (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at,
+        click_id_type, click_id, checkout_token, cookie_seen)
+     VALUES ('adler-bay', ?, '{}', '', '', ?, '', '', '', '_gcl_aw')`,
+  ).run(String(orderId), new Date().toISOString());
+}
+
 function seedBay(db) {
   updateStore(db, 'adler-bay', {
     shopify_domain: DOMAIN,
@@ -144,6 +154,7 @@ describe('processOrderPaid with raw vs hydrated store', () => {
   it('queues a conversion when the store is hydrated', async () => {
     const db = makeFullDb();
     seedBay(db);
+    seedGclCookie(db, '19035194032351');
     const store = getStore(db, 'adler-bay');
     const status = await processOrderPaid(db, store, { id: '19035194032351' }, null, {
       fetchImpl: graphFetch('19035194032351'),
@@ -164,6 +175,7 @@ describe('webhook route hydrates the store before processing', () => {
   it('accepts a valid HMAC and enqueues using decrypted credentials', async () => {
     const db = makeFullDb();
     seedBay(db);
+    seedGclCookie(db, '19035194032351');
 
     const originalFetch = globalThis.fetch;
     globalThis.fetch = graphFetch('19035194032351');

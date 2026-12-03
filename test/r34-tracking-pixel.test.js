@@ -358,7 +358,8 @@ describe('Idempotent upsert — checkout_token', () => {
     db.prepare = realPrepare;
     const rows = db.prepare(`SELECT * FROM tracking_pixel_events WHERE checkout_token = 'tok_race'`).all();
     assert.equal(rows.length, 1);
-    assert.equal(rows[0].click_id, 'FIRST'); // never wipe the stored click id
+    // R52 last-click-wins: incoming click replaces when click_ts is equal or newer
+    assert.equal(rows[0].click_id, 'SECOND');
     assert.equal(rows[0].hashed_email, 'abc'); // fill in missing hash
   });
 });
@@ -451,7 +452,7 @@ describe('mergePixelClick — pixel click fills empty capture', () => {
     assert.ok(result);
     assert.equal(capture.click_id, 'PIX_GCLID');
     assert.equal(capture.click_id_type, 'gclid');
-    assert.equal(capture.click_source, 'pixel');
+    assert.equal(capture.click_source, 'pixel_order');
   });
 });
 
@@ -470,7 +471,7 @@ describe('mergePixelClick — lookup by checkout_token', () => {
     const capture = { click_id: '', click_id_type: '', click_source: '' };
     mergePixelClick(db, store, order, capture);
     assert.equal(capture.click_id, 'PIX_GB');
-    assert.equal(capture.click_source, 'pixel');
+    assert.equal(capture.click_source, 'pixel_order');
   });
 });
 
@@ -504,15 +505,15 @@ describe('ingestBackfillOrder — pixel click integration', () => {
     // Insert pixel row with click
     const orderId = String(order.id).replace(/\D/g, '');
     db.prepare(
-      `INSERT INTO tracking_pixel_events (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, click_id_type, click_id, checkout_token)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
-    ).run('adler-bay', orderId, '{}', '', '', new Date().toISOString(), 'gclid', 'PIXEL_CLICK', '');
+      `INSERT INTO tracking_pixel_events (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, click_id_type, click_id, checkout_token, cookie_seen)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run('adler-bay', orderId, '{}', '', '', new Date().toISOString(), 'gclid', 'PIXEL_CLICK', '', '_gcl_aw');
 
     const result = ingestBackfillOrder(db, store, order);
     assert.equal(result, 'queued');
     const row = db.prepare(`SELECT * FROM tracking_upload_queue WHERE order_id = ?`).get(orderId);
     assert.ok(row);
-    assert.equal(row.click_source, 'pixel');
+    assert.equal(row.click_source, 'pixel_order');
     assert.equal(row.status, 'queued');
   });
 
@@ -535,9 +536,9 @@ describe('ingestBackfillOrder — pixel click integration', () => {
     const row = db.prepare(`SELECT * FROM tracking_upload_queue WHERE order_id = ?`).get(orderId);
     assert.ok(row);
     assert.equal(row.status, 'no_click_id');
-    // Hashes should be stored even with no click
+    // R52: UK with no consent evidence drops hashes (DENIED)
     const hashes = JSON.parse(row.user_data_hash_json || '{}');
-    assert.ok(hashes.email); // from pixel row merge
+    assert.equal(hashes.email, undefined);
   });
 });
 
