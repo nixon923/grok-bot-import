@@ -220,6 +220,7 @@ export function decorate(product, store) {
     class_department: listing.department,
     class_confidence: listing.confidence,
     class_version: listing.version,
+    class_season_source: listing.season_hit ? 'rule' : '',
     image_filename: imageFilename(product.image_url),
     title_signature: titleSignature(product.title),
   };

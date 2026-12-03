@@ -127,8 +127,8 @@ export async function refreshSpyStore(db, storeId, options = {}) {
         store_id, handle, title, product_url, price, compare_at_price, vendor, product_type, tags_json,
         created_at_shop, published_at, image_url, image_filename, title_signature, season, audience,
         category_path, available, first_seen_at, updated_at,
-        class_season, class_department, class_confidence, class_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        class_season, class_department, class_confidence, class_version, class_season_source
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(store_id, handle) DO UPDATE SET
         title = excluded.title,
         product_url = excluded.product_url,
@@ -149,6 +149,7 @@ export async function refreshSpyStore(db, storeId, options = {}) {
         class_department = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_department ELSE excluded.class_department END,
         class_confidence = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_confidence ELSE excluded.class_confidence END,
         class_version = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_version ELSE excluded.class_version END,
+        class_season_source = CASE WHEN spy_products.class_manual = 1 THEN spy_products.class_season_source ELSE excluded.class_season_source END,
         available = excluded.available,
         updated_at = excluded.updated_at`,
     ).run(
@@ -176,6 +177,7 @@ export async function refreshSpyStore(db, storeId, options = {}) {
       product.class_department || 'misc',
       product.class_confidence || 'low',
       product.class_version || 1,
+      product.class_season_source || '',
     );
     const saved = one(db, 'SELECT id FROM spy_products WHERE store_id = ? AND handle = ?', store.id, product.handle);
     productIds.set(product.handle, saved.id);

@@ -48,6 +48,21 @@ export function ensurePicksSchema(db) {
   if (!cols.includes('list_price')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_price TEXT NOT NULL DEFAULT ''`);
   if (!cols.includes('list_currency')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_currency TEXT NOT NULL DEFAULT ''`);
   if (!cols.includes('tags_json')) db.exec(`ALTER TABLE pick_items ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'`);
+  if (!cols.includes('season_source')) db.exec(`ALTER TABLE pick_items ADD COLUMN season_source TEXT NOT NULL DEFAULT ''`);
+  // Backfill season_source for existing open items
+  db.prepare(`
+    UPDATE pick_items
+    SET season_source =
+      CASE
+        WHEN source = 'spy' THEN COALESCE(
+          (SELECT class_season_source FROM spy_products WHERE id = pick_items.source_id),
+          CASE WHEN season IN ('winter', 'summer') THEN 'rule' ELSE '' END
+        )
+        WHEN season IN ('winter', 'summer') THEN 'rule'
+        ELSE ''
+      END
+    WHERE season_source = '' AND status = 'open'
+  `).run();
   // Partial unique index: an open shelf slot is unique per store+family.
   // Wrap in try/catch because existing duplicate data would prevent creation.
   try {
