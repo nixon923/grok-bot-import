@@ -1441,7 +1441,7 @@ export function createApp(db) {
   app.use('/api', api);
 
   // R43 MCP server — mount before SPA fallback and /api 404 handler
-  mountMcp(app, db);
+  mountMcp(app, db, { vertex: resolveVertex(db), geminiPool, kiePool });
 
   if (process.env.NODE_ENV === 'production') {
     const dist = path.resolve('dist');

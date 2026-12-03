@@ -18,10 +18,16 @@ import {
   setSeason,
   listDrafts,
   getDraft,
+  getDraftWithReady,
   editDraft,
   flagDraft,
   competitorGap,
   finishDraft,
+  mcpReadyCheck,
+  pushToShopify,
+  findSimilar,
+  importItems,
+  getRules,
 } from './tools.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -74,8 +80,8 @@ function err(message) {
   return { isError: true, content: [{ type: 'text', text: String(message) }] };
 }
 
-/** Register all 10 tools on a fresh McpServer instance. */
-function registerTools(server, db) {
+/** Register all 15 tools on a fresh McpServer instance. */
+function registerTools(server, db, opts = {}) {
   // ── get_shelf ──────────────────────────────────────────────────────────────
   server.tool(
     'get_shelf',
@@ -146,10 +152,10 @@ function registerTools(server, db) {
   // ── get_draft ──────────────────────────────────────────────────────────────
   server.tool(
     'get_draft',
-    'Get one import job: title, SEO, description, price/compare_at (read-only), variant option values, images, flags, open doubts.',
+    'Get one import job: title, SEO, description, price/compare_at (read-only), variant option values, images, flags, open doubts, ready check summary, push status. See get_rules for limits.',
     { id: z.string().describe('Job id (ij_…)') },
     async ({ id }) => {
-      try { return ok(getDraft(db, { id })); }
+      try { return ok(getDraftWithReady(db, { id })); }
       catch (e) { return err(e.message); }
     },
   );
@@ -223,13 +229,78 @@ function registerTools(server, db) {
       catch (e) { return err(e.message); }
     },
   );
+
+  // ── ready_check ────────────────────────────────────────────────────────────
+  server.tool(
+    'ready_check',
+    'Audit a draft job for push-readiness. Returns ok, errors (block Active), warnings (informational only). Read-only. See get_rules for what each check means.',
+    { job_id: z.string().describe('Job id (ij_…)') },
+    async ({ job_id }) => {
+      try { return ok(mcpReadyCheck(db, { job_id })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── push_to_shopify ────────────────────────────────────────────────────────
+  server.tool(
+    'push_to_shopify',
+    'Push a job to Shopify. active:false (default) = draft, no ready_check required. active:true requires MCP_ALLOW_ACTIVE env, all ready_check errors to pass, and the per-store daily_active_cap not reached. Products land as drafts in Review; imports land in Review as drafts. See get_rules for the full workflow.',
+    {
+      job_id: z.string().describe('Job id (ij_…)'),
+      active: z.boolean().optional().default(false).describe('true = publish as Active. Requires MCP_ALLOW_ACTIVE=1 and clean ready_check.'),
+    },
+    async ({ job_id, active }) => {
+      try { return ok(await pushToShopify(db, { job_id, active }, opts)); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── find_similar ───────────────────────────────────────────────────────────
+  server.tool(
+    'find_similar',
+    'Find competitor/finds products similar to a seed product. Use competitor_gap or get_shelf to get refs (spy:<id> or find:<id>). Best-seller refs work well as seeds. Returns items with their own ref for use in import_items. See get_rules for the workflow.',
+    {
+      store: z.string().describe('Store slug (adler-house or adler-bay)'),
+      product_ref: z.string().describe('Seed ref: spy:<id> or find:<id>'),
+      limit: z.number().int().min(1).max(30).optional().default(12).describe('Max results (default 12, max 30)'),
+    },
+    async ({ store, product_ref, limit }) => {
+      try { return ok(findSimilar(db, { store, product_ref, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── import_items ───────────────────────────────────────────────────────────
+  server.tool(
+    'import_items',
+    'Import spy: or find: refs via the pipeline. Products land in Review as drafts — never published. Missing 1688 links are fine (marked Needs 1688; ready_check will warn about missing cost). Max 25 refs. Respects the daily import cap shared with shelf imports. See get_rules.',
+    {
+      store: z.string().describe('Store slug'),
+      refs: z.array(z.string()).max(25).describe('Refs to import: spy:<id> or find:<id>'),
+    },
+    async ({ store, refs }) => {
+      try { return ok(await importItems(db, { store, refs })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── get_rules ──────────────────────────────────────────────────────────────
+  server.tool(
+    'get_rules',
+    'Get the MOAR Desk rules doc: pricing rules, title/SEO limits, size chart rules, ready_check definitions, MCP guardrails, and recommended chat workflow.',
+    {},
+    async () => {
+      try { return ok({ rules: getRules() }); }
+      catch (e) { return err(e.message); }
+    },
+  );
 }
 
 /**
  * Mount POST /mcp/:token (and GET/DELETE → 405).
  * Call before the static/SPA fallback and /api 404 handler.
  */
-export function mountMcp(app, db) {
+export function mountMcp(app, db, opts = {}) {
   const tokenEnv = (process.env.MCP_TOKEN || '').trim();
   // Feature off when token not set or too short
   if (!tokenEnv || tokenEnv.length < 32) {
@@ -254,7 +325,7 @@ export function mountMcp(app, db) {
 
     // Build a fresh stateless McpServer per request
     const server = new McpServer({ name: 'moar-desk', version: '1.0.0' });
-    registerTools(server, db);
+    registerTools(server, db, opts);
 
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => {
