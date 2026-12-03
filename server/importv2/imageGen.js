@@ -69,11 +69,38 @@ const APPAREL_CATEGORIES = new Set([
   'kids-shoes', 'kids-tops', 'kids-bottoms',
 ]);
 
+// Reverse-lookup table: library path → fallback chain starting from that path.
+// E.g. 'WOMEN>BOTTOMS' → ['WOMEN>BOTTOMS', 'WOMEN>CLOTHING']
+function buildPathFallbackChains() {
+  const chains = new Map();
+  for (const pathList of Object.values(CATEGORY_PATH_MAP)) {
+    for (let i = 0; i < pathList.length; i++) {
+      const p = pathList[i];
+      if (!chains.has(p)) chains.set(p, pathList.slice(i));
+    }
+  }
+  return chains;
+}
+const PATH_FALLBACK_CHAINS = buildPathFallbackChains();
+
+/**
+ * Returns the fallback path chain starting from a library path.
+ * E.g. 'WOMEN>BOTTOMS' → ['WOMEN>BOTTOMS', 'WOMEN>CLOTHING']
+ * Used by scenesHandler to walk up to a parent category with scenes.
+ */
+export function pathFallbackChain(libraryPath) {
+  const p = String(libraryPath || '').trim().toUpperCase();
+  return PATH_FALLBACK_CHAINS.get(p) || [libraryPath];
+}
+
 /**
  * Resolve a prompt from the library with parent-path fallback.
  * Never throws — returns null if no path works.
+ *
+ * @param {string|null} backgroundName — name of the scene chosen by the user (case-insensitive).
+ *   Pass null/undefined to use the first available scene (existing "AI decides" behaviour).
  */
-export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect) {
+export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect, backgroundName = null) {
   const paths = CATEGORY_PATH_MAP[categoryId] || ['MISC>ALL'];
   for (const path of paths) {
     const category = getLibraryCategory(db, path);
@@ -85,7 +112,7 @@ export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect) {
       category,
       backgrounds: category.backgrounds,
       override,
-      backgroundName: null,
+      backgroundName: backgroundName || null,
       aspectRatio: aspect || '4:5',
     });
     if (result.ok) return result;
@@ -202,7 +229,16 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
   const isHome = HOME_CATEGORIES.has(categoryId);
   const dir = dataDirectory();
 
-  let promptResult = resolvePromptWithFallback(db, categoryId, storeSlug, aspect);
+  // Background name chosen on the plugin BACKGROUND pill (settings.backgrounds[0])
+  // or legacy settings.background / payload.background. Empty → "AI decides" (first scene).
+  const bgSettings = payload?.settings;
+  const backgroundName = (Array.isArray(bgSettings?.backgrounds) && bgSettings.backgrounds[0])
+    ? String(bgSettings.backgrounds[0])
+    : (bgSettings?.background ? String(bgSettings.background)
+      : (bgSettings?.background_key ? String(bgSettings.background_key)
+        : (payload?.background ? String(payload.background) : null)));
+
+  let promptResult = resolvePromptWithFallback(db, categoryId, storeSlug, aspect, backgroundName);
   if (!promptResult) {
     // Generic fallback: clean white-background product photo
     promptResult = {

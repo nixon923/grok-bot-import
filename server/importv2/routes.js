@@ -32,6 +32,7 @@ import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, reco
 import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
 import { getLibraryCategory } from '../promptLibrary.js';
+import { pathFallbackChain } from './imageGen.js';
 
 function imageRefHits(img, ref) {
   if (!img || !ref) return false;
@@ -97,11 +98,20 @@ export function v2ImportHandler(db, { vertex = null, geminiPool = null, kiePool 
   };
 }
 
-/** Prompt scenes for a tag path; shared by the desk and the plugin. */
+/** Prompt scenes for a tag path; shared by the desk and the plugin.
+ *  Walks the fallback chain (e.g. WOMEN>BOTTOMS → WOMEN>CLOTHING) when the
+ *  exact path has no backgrounds, so the pill is never empty for known categories.
+ */
 export function scenesHandler(db) {
   return (req, res) => {
-    const cat = getLibraryCategory(db, req.query.path || '');
-    const scenes = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
+    const reqPath = String(req.query.path || '').trim();
+    const chain = pathFallbackChain(reqPath);
+    let scenes = [];
+    for (const p of chain) {
+      const cat = getLibraryCategory(db, p);
+      const bgs = (cat?.backgrounds || []).map((b) => ({ id: b.id, name: b.name }));
+      if (bgs.length) { scenes = bgs; break; }
+    }
     res.json({ scenes });
   };
 }
