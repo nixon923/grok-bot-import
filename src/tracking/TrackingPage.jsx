@@ -100,6 +100,9 @@ export function TrackingPage() {
   const [managerId, setManagerId] = useState('');
   // Conversion actions table toggle
   const [showAllActions, setShowAllActions] = useState(false);
+  // R52: theme snippet + diagnostics
+  const [themeSnippet, setThemeSnippet] = useState('');
+  const [diag, setDiag] = useState(null);
 
   function showToast(msg) {
     setToast(msg);
@@ -111,6 +114,7 @@ export function TrackingPage() {
       .then((body) => {
         setConfig(body.config);
         setPixelLoader(body.pixel_loader || '');
+        setThemeSnippet(body.theme_snippet || '');
         setAdsAccount(body.ads_account || null);
         setManagerId(body.ads_account?.login_customer_id || '');
         setConfigEdit({
@@ -119,6 +123,12 @@ export function TrackingPage() {
         });
       })
       .catch((err) => setError(err.message || 'Failed to load config.'));
+  }, [store]);
+
+  const loadDiag = useCallback(() => {
+    api(`/api/tracking/diag/${store}`)
+      .then((body) => setDiag(body))
+      .catch(() => setDiag(null));
   }, [store]);
 
   const loadStats = useCallback(() => {
@@ -150,9 +160,9 @@ export function TrackingPage() {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
     setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7); setPixelLoader('');
-    setRegisterResult(null); setWebhookStatus(null);
-    loadConfig(); loadDiscovery(); loadStats(); loadLog(); loadWebhooks();
-  }, [store, loadConfig, loadDiscovery, loadStats, loadLog, loadWebhooks]);
+    setRegisterResult(null); setWebhookStatus(null); setDiag(null);
+    loadConfig(); loadDiscovery(); loadStats(); loadLog(); loadWebhooks(); loadDiag();
+  }, [store, loadConfig, loadDiscovery, loadStats, loadLog, loadWebhooks, loadDiag]);
 
   async function runDiscovery() {
     setRunning(true);
@@ -551,6 +561,20 @@ export function TrackingPage() {
                   Copy
                 </button>
               </div>
+              {themeSnippet && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    className="btn btn-sm"
+                    style={{ fontSize: 11 }}
+                    onClick={() => navigator.clipboard?.writeText(themeSnippet).then(() => showToast('Theme snippet copied!')).catch(() => {})}
+                  >
+                    Copy theme snippet
+                  </button>
+                  <span style={{ fontSize: 11, color: '#8b949e', marginLeft: 8 }}>
+                    Paste into theme.liquid before &lt;/head&gt; — reads click IDs from URL + cookies and writes cart attributes.
+                  </span>
+                </div>
+              )}
             </div>
           }
         />
@@ -643,6 +667,21 @@ export function TrackingPage() {
           {adsAccount.customer_id && <span style={{ color: '#e6edf3' }}>ID: {adsAccount.customer_id}</span>}
           {adsAccount.login_customer_id && <span style={{ color: '#e6edf3' }}>Manager: {adsAccount.login_customer_id}</span>}
           {adsAccount.composio_googleads_account && <span style={{ color: '#e6edf3' }}>Composio: {adsAccount.composio_googleads_account}</span>}
+        </div>
+      )}
+
+      {/* R52: Capture summary line */}
+      {diag && (
+        <div style={{
+          background: '#161b22', border: '1px solid #30363d', borderRadius: 6,
+          padding: '8px 14px', marginBottom: 16, fontSize: 12,
+          color: diag.paid_likely_capture_rate_pct < 85 ? '#f85149' : '#8b949e',
+        }}>
+          Capture rate {diag.capture_rate_pct}%
+          {diag.paid_likely > 0 && <span> (paid-likely {diag.paid_likely_capture_rate_pct}%)</span>}
+          {' · '}cart snippet seen {diag.theme_snippet_seen}
+          {' · '}pixel events 3d {diag.pixel?.events_3d ?? 0}
+          {' · '}no consent {diag.no_consent}
         </div>
       )}
 

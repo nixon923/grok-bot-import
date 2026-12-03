@@ -11,6 +11,16 @@ import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Theme snippet text (read once at startup)
+let _themeSnippet = '';
+try {
+  const __dirname = dirname(fileURLToPath(import.meta.url));
+  _themeSnippet = readFileSync(join(__dirname, '../../docs/theme/moar-click-capture.liquid'), 'utf8');
+} catch { /* file not found in test/build — ok */ }
 
 function asyncRoute(fn) {
   return (req, res, next) => {
@@ -64,7 +74,7 @@ function pixelRateLimit(key) {
     pixelRateMap.set(key, entry);
   }
   entry.count += 1;
-  return entry.count <= 20;
+  return entry.count <= 60;
 }
 
 // ── Webhook handlers (shared by mountTrackingWebhooks) ────────────────────────
@@ -191,6 +201,7 @@ export function mountTracking(api, db) {
       config: { ...publicConfig(cfg), pixel_last_event_at: pixelEvt?.last_at || null },
       allow_list: [...ALLOW_LIST],
       pixel_loader: PIXEL_LOADER_ONELINER,
+      theme_snippet: _themeSnippet,
       ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '', login_customer_id: adsAccount.login_customer_id || '' } : null,
     });
   });
@@ -226,8 +237,21 @@ export function mountTracking(api, db) {
       patch.value_mode = body.value_mode;
     }
     if (body.enabled != null) patch.enabled = body.enabled ? 1 : 0;
-    if (body.live != null) patch.live = body.live ? 1 : 0;
+    if (body.live != null) {
+      if (body.live) {
+        // Guard: refuse live=1 unless conversion_action_id and ads_customer_id are set
+        const currentCfg = getConfig(db, slug);
+        const hasAction = (currentCfg?.conversion_action_id || body.conversion_action_id || '').trim();
+        const hasCustomer = (currentCfg?.ads_customer_id || body.ads_customer_id || '').trim();
+        if (!hasAction || !hasCustomer) {
+          return res.status(400).json({ error: 'Cannot go live: conversion_action_id and ads_customer_id must be set.' });
+        }
+      }
+      patch.live = body.live ? 1 : 0;
+    }
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
+    if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
+    if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
 
     let loginUpdated = false;
     if (body.login_customer_id != null) {
@@ -276,6 +300,111 @@ export function mountTracking(api, db) {
   }));
 
   // ── Stats / queue log / alerts ────────────────────────────────────────────
+
+  // ── Diagnostics (read-only) ────────────────────────────────────────────────
+
+  api.get('/tracking/diag/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const n = Math.min(200, Math.max(1, parseInt(req.query.n, 10) || 50));
+    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000).toISOString();
+
+    // Queue rows
+    const queueRows = db.prepare(
+      `SELECT click_source, click_id, status, paid_likely, consent_basis, capture_sources,
+              first_click_id, first_click_ts, error, event_type
+       FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion'
+       ORDER BY created_at DESC LIMIT ?`,
+    ).all(slug, n);
+
+    const orders = queueRows.length;
+    const captureBySource = {};
+    let captured = 0, paidLikelyCount = 0, paidLikelyCaptured = 0, noConsent = 0, noClickId = 0;
+    let firstVsLastDiffers = 0;
+    const skippedByReason = {};
+    const uploadStatus = { queued: 0, validated: 0, accepted: 0, rejected: 0, retrying: 0 };
+    const errorCounts = {};
+
+    for (const row of queueRows) {
+      if (row.click_id) {
+        captured++;
+        const src = row.click_source || 'unknown';
+        captureBySource[src] = (captureBySource[src] || 0) + 1;
+      }
+      if (row.paid_likely) paidLikelyCount++;
+      if (row.paid_likely && row.click_id) paidLikelyCaptured++;
+      if (row.status === 'no_consent') noConsent++;
+      if (row.status === 'no_click_id') noClickId++;
+      if (row.first_click_id && row.click_id && row.first_click_id !== row.click_id) firstVsLastDiffers++;
+      if (uploadStatus[row.status] !== undefined) uploadStatus[row.status]++;
+      if (row.error) {
+        const code = row.error.split(':')[0].trim().slice(0, 40);
+        errorCounts[code] = (errorCounts[code] || 0) + 1;
+      }
+    }
+
+    // Pixel events (3 days)
+    const pixelRows = db.prepare(
+      `SELECT click_id, click_id_type, client_id, consent_marketing, landing_params, cookie_seen, received_at
+       FROM tracking_pixel_events WHERE store_slug = ? AND received_at >= ?
+       ORDER BY received_at DESC`,
+    ).all(slug, threeDaysAgo);
+
+    const pixelEventsByName = {};
+    let pixelWithClick = 0, distinctClients = new Set(), completedWithClick = 0, completedWithoutClick = 0;
+    const clickTypes = {};
+    const landingParamsTop = {};
+    const cookieSeenTop = {};
+    let consentMarketingTrue = 0, lastEventAt = '';
+
+    for (const p of pixelRows) {
+      if (p.click_id) pixelWithClick++;
+      if (p.client_id) distinctClients.add(p.client_id);
+      if (p.click_id_type) clickTypes[p.click_id_type] = (clickTypes[p.click_id_type] || 0) + 1;
+      if (p.consent_marketing === '1') consentMarketingTrue++;
+      if (p.landing_params) {
+        for (const lp of p.landing_params.split(',')) {
+          const k = lp.trim();
+          if (k) landingParamsTop[k] = (landingParamsTop[k] || 0) + 1;
+        }
+      }
+      if (p.cookie_seen) {
+        for (const ck of p.cookie_seen.split(',')) {
+          const k = ck.trim();
+          if (k) cookieSeenTop[k] = (cookieSeenTop[k] || 0) + 1;
+        }
+      }
+      if (!lastEventAt || p.received_at > lastEventAt) lastEventAt = p.received_at;
+    }
+
+    const themeSnippetSeen = queueRows.filter(r => r.click_source === 'cart_attr').length;
+
+    const captureRatePct = orders ? parseFloat(((captured / orders) * 100).toFixed(1)) : 0;
+    const paidLikelyCaptureRatePct = paidLikelyCount ? parseFloat(((paidLikelyCaptured / paidLikelyCount) * 100).toFixed(1)) : 0;
+
+    const lastErrors = Object.entries(errorCounts).map(([code, count]) => ({ code, n: count })).sort((a, b) => b.n - a.n).slice(0, 10);
+
+    // No raw click IDs, emails, hashes, order contents in response
+    res.json({
+      orders, capture_by_source: captureBySource, captured, capture_rate_pct: captureRatePct,
+      paid_likely: paidLikelyCount, paid_likely_captured: paidLikelyCaptured,
+      paid_likely_capture_rate_pct: paidLikelyCaptureRatePct,
+      no_consent: noConsent, no_click_id: noClickId,
+      skipped_by_reason: skippedByReason,
+      pixel: {
+        events_3d: pixelRows.length, with_click: pixelWithClick, click_types: clickTypes,
+        distinct_clients: distinctClients.size,
+        landing_params_top: landingParamsTop, cookie_seen_top: cookieSeenTop,
+        last_event_at: lastEventAt,
+        consent_marketing_true_pct: pixelRows.length ? parseFloat(((consentMarketingTrue / pixelRows.length) * 100).toFixed(1)) : 0,
+      },
+      theme_snippet_seen: themeSnippetSeen,
+      first_vs_last_click_differs: firstVsLastDiffers,
+      upload: uploadStatus,
+      last_errors: lastErrors,
+    });
+  });
 
   api.get('/tracking/stats/:slug', (req, res) => {
     const store = getStore(db, req.params.slug);

@@ -1,0 +1,96 @@
+{% comment %}
+  MOAR Click Capture — cart attribute snippet for Google Ads click tracking.
+  Install steps:
+  1. Shopify admin > Online Store > Themes > ⋯ > Edit code
+  2. Snippets > Add new snippet > name it "moar-click-capture" > paste this > Save
+  3. Open layout/theme.liquid, find </head>, add just above: {% render 'moar-click-capture' %}
+  4. Save. Test: visit ?gclid=TEST123 → browser console: fetch('/cart.js').then(r=>r.json()).then(c=>console.log(c.attributes))
+{% endcomment %}
+<script>
+(function(){
+  try {
+    var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+    var GCL_MAP = { '_gcl_aw': 'gclid', '_gcl_dc': 'gclid', '_gcl_gb': 'gbraid', '_gcl_ag': 'wbraid', '_gcl_wb': 'wbraid' };
+    var SENT_KEY = 'moar_cart_sent';
+
+    function parseGcl(val) {
+      if (!val) return null;
+      var entries = val.split(';'), best = null;
+      for (var i = 0; i < entries.length; i++) {
+        var p = entries[i].trim().split('.');
+        if (p.length < 3) continue;
+        var ts = Number(p[1]), id = p.slice(2).join('.');
+        if (!isFinite(ts) || ts <= 0 || !id) continue;
+        if (!best || ts > best.ts) best = { id: id, ts: ts * 1000 };
+      }
+      return best;
+    }
+
+    function getCookie(name) {
+      var m = document.cookie.match(new RegExp('(?:^|;)\\s*' + name + '=([^;]*)'));
+      return m ? decodeURIComponent(m[1]) : '';
+    }
+
+    function run() {
+      var params = new URLSearchParams(location.search);
+      var best = null, bestType = '';
+
+      // URL params
+      for (var i = 0; i < CLICK_PARAMS.length; i++) {
+        var v = params.get(CLICK_PARAMS[i]);
+        if (v) { best = { id: v, ts: Date.now() }; bestType = CLICK_PARAMS[i]; break; }
+      }
+
+      // GCL cookies
+      var cookieNames = Object.keys(GCL_MAP);
+      for (var c = 0; c < cookieNames.length; c++) {
+        var cv = getCookie(cookieNames[c]);
+        if (cv) {
+          var parsed = parseGcl(cv);
+          if (parsed && (!best || parsed.ts > best.ts)) {
+            best = parsed; bestType = GCL_MAP[cookieNames[c]];
+          }
+        }
+      }
+
+      if (!best || !best.id) return;
+
+      var sentVal = bestType + ':' + best.id;
+      try { if (localStorage.getItem(SENT_KEY) === sentVal) return; } catch (e) {}
+
+      var attrs = {};
+      // Set the found id; clear the other two
+      for (var j = 0; j < CLICK_PARAMS.length; j++) {
+        attrs['_' + CLICK_PARAMS[j]] = CLICK_PARAMS[j] === bestType ? best.id : '';
+      }
+      attrs['_moar_click_ts'] = String(best.ts);
+      attrs['_moar_landing'] = location.pathname;
+
+      fetch('/cart/update.js', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ attributes: attrs })
+      }).then(function () {
+        try { localStorage.setItem(SENT_KEY, sentVal); } catch (e) {}
+      }).catch(function () {});
+    }
+
+    // Consent gate
+    function tryRun() {
+      if (window.Shopify && Shopify.customerPrivacy) {
+        if (Shopify.customerPrivacy.marketingAllowed && !Shopify.customerPrivacy.marketingAllowed()) {
+          document.addEventListener('visitorConsentCollected', function () { run(); });
+          return;
+        }
+      }
+      run();
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', tryRun);
+    } else {
+      tryRun();
+    }
+  } catch (e) {}
+})();
+</script>

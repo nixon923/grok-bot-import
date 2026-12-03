@@ -103,7 +103,19 @@ export function ensureTrackingSchema(db) {
 
   addColumnIfMissing('tracking_config', 'conversion_action_created_at', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_config', 'pixel_key', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_config', 'upload_without_consent', "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing('tracking_config', 'hashed_only_fallback', "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing('tracking_upload_queue', 'refund_id', "TEXT NOT NULL DEFAULT ''");
+
+  // R52: click capture columns
+  addColumnIfMissing('tracking_upload_queue', 'click_ts', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'capture_sources', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'first_click_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'first_click_ts', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'consent_basis', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'order_created_at', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'paid_likely', "INTEGER DEFAULT 0");
+  addColumnIfMissing('tracking_upload_queue', 'recheck_until', "TEXT NOT NULL DEFAULT ''");
 
   // Phase 2 pixel event columns (additive migration).
   addColumnIfMissing('tracking_pixel_events', 'checkout_token', "TEXT NOT NULL DEFAULT ''");
@@ -114,11 +126,29 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_pixel_events', 'consent_ad_user_data', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_pixel_events', 'consent_ad_personalization', "TEXT NOT NULL DEFAULT ''");
 
+  // R52: pixel event columns for richer capture
+  addColumnIfMissing('tracking_pixel_events', 'client_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'click_ts', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'first_click_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'first_click_type', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'first_click_ts', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'landing_params', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'referrer_host', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'cart_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'consent_marketing', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'consent_analytics', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'cookie_seen', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'page_url_has_click', "INTEGER DEFAULT 0");
+
   // Unique index on (store_slug, checkout_token) for idempotent upserts.
   // Only when token is non-empty to avoid collisions on empty.
   try { db.exec(`CREATE UNIQUE INDEX idx_pixel_events_checkout ON tracking_pixel_events(store_slug, checkout_token) WHERE checkout_token != ''`); } catch { /* already exists */ }
   // Also keep the original order_id uniqueness for existing rows.
   try { db.exec(`CREATE UNIQUE INDEX idx_pixel_events_order ON tracking_pixel_events(store_slug, order_id) WHERE order_id != ''`); } catch { /* already exists */ }
+
+  // R52: non-unique indexes for client_id and hashed_email lookups
+  try { db.exec(`CREATE INDEX idx_pixel_events_client ON tracking_pixel_events(store_slug, client_id, click_ts) WHERE client_id != ''`); } catch { /* already exists */ }
+  try { db.exec(`CREATE INDEX idx_pixel_events_email ON tracking_pixel_events(store_slug, hashed_email) WHERE hashed_email != ''`); } catch { /* already exists */ }
 
   // Migration: drop old UNIQUE(store_slug, order_id, event_type) and create new partial indexes.
   // SQLite doesn't support DROP CONSTRAINT, so we create the new indexes and let the old

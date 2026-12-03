@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
-import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason } from './capture.js';
+import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason, hashEmail, isPaidLikely, parseClickIds } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
@@ -144,8 +144,15 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
     logTrackingSkip(store.slug, orderId, 'order_detail_fetch_failed');
     return 'skipped';
   }
-  // Order GraphQL has no checkoutToken field; the webhook payload carries it.
+  // Pass REST webhook fields to the order object for capture
   if (!order.checkoutToken && webhookOrder.checkout_token) order.checkoutToken = String(webhookOrder.checkout_token);
+  if (!order.landingSite && webhookOrder.landing_site) order.landingSite = String(webhookOrder.landing_site);
+  if (!order.referringSite && webhookOrder.referring_site) order.referringSite = String(webhookOrder.referring_site);
+  if (!order.cartToken && webhookOrder.cart_token) order.cartToken = String(webhookOrder.cart_token);
+  if (!order.noteAttributes && webhookOrder.note_attributes) order.noteAttributes = webhookOrder.note_attributes;
+  if (!order.webhookEmail && webhookOrder.email) order.webhookEmail = String(webhookOrder.email);
+  if (!order.webhookPhone && webhookOrder.phone) order.webhookPhone = String(webhookOrder.phone);
+  if (!order.webhookSourceName && webhookOrder.source_name) order.webhookSourceName = String(webhookOrder.source_name);
   const channelReason = onlineStoreSkipReason(order);
   if (channelReason) {
     logTrackingSkip(store.slug, orderId, channelReason);
@@ -162,45 +169,115 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
     return 'skipped';
   }
 
-  const capture = captureFromOrder(order);
+  // Build the full candidate list from all sources
+  const orderCandidates = buildOrderCandidates(order);
+  const orderTimeMs = order.processedAt ? new Date(order.processedAt).getTime() : Date.now();
   const market = getStoreMarket(store);
-  // Merge pixel click (mutates capture if no journey click found).
-  const pixelMerge = mergePixelClick(db, store, order, capture);
+
+  // Hash the order email for pixel email lookup
+  const orderEmail = order?.customer?.email || order?.webhookEmail || '';
+  const emailHash = orderEmail ? hashEmail(orderEmail) : '';
+
+  // Merge pixel click (extended join: order_id → checkout_token → cart_token → email)
+  const capture = captureFromOrder(order);
+  const pixelMerge = mergePixelClick(db, store, order, capture, { hashedEmail: emailHash });
+
+  // Combine all candidates: order sources + pixel sources
+  const allCandidates = [...orderCandidates];
+  if (pixelMerge?.candidates) allCandidates.push(...pixelMerge.candidates);
+  // Add pixel email lookup as last resort
+  if (pixelMerge?.pixelRow?.click_id && !allCandidates.some(c => c.source === 'pixel_email')) {
+    // pixel_order already added above
+  }
+
+  const pick = pickBestClick(allCandidates, orderTimeMs);
+  // Use the pick if it's better than captureFromOrder's result
+  if (pick.click_id && (!capture.click_id || pick.click_ts > (capture.click_ts || 0))) {
+    capture.click_id = pick.click_id;
+    capture.click_id_type = pick.click_id_type;
+    capture.click_source = pick.click_source;
+    capture.click_ts = pick.click_ts;
+    capture.sources_agreeing = pick.sources_agreeing;
+    capture.first_click_id = pick.first_click_id;
+    capture.first_click_ts = pick.first_click_ts;
+  }
+
   const pixelConsent = pixelMerge?.pixelConsent || null;
-  const consent = resolveConsent(order, market, pixelConsent);
+  const cookieSeen = pixelMerge?.pixelRow?.cookie_seen || '';
+  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen });
   const storeCountry = market === 'UK' ? 'GB' : market;
   let userDataHash = buildUserDataHashes(order, consent, storeCountry);
-  // Fill in any missing hashes from the pixel row.
-  if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  // Drop hashes for DENIED rows
+  if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
+  if (pixelMerge?.pixelRow && consent.ad_user_data !== 'DENIED') {
+    userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  }
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
-  const status = capture.click_id ? 'queued' : 'no_click_id';
+  const consentBasis = consent.consent_basis || '';
+
+  // Determine paid_likely and landing_params from pixel row
+  const pixelLandingParams = pixelMerge?.pixelRow?.landing_params || '';
+  const paidLikely = isPaidLikely(order, capture, pixelLandingParams) ? 1 : 0;
+  const orderCreatedAt = order.processedAt || order.createdAt || '';
+  const recheckUntil = new Date(orderTimeMs + 72 * 3600_000).toISOString();
+
+  // Determine status: UK + no consent evidence → no_consent (not uploaded)
+  let status;
+  if (capture.click_id) {
+    const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+    if (isEea && consent.consent_basis === 'none') {
+      status = 'no_consent';
+    } else {
+      status = 'queued';
+    }
+  } else {
+    status = 'no_click_id';
+  }
   const now = new Date().toISOString();
+
+  const captureSources = JSON.stringify(capture.sources_agreeing || []);
+  const clickTsStr = capture.click_ts ? String(capture.click_ts) : '';
+  const firstClickId = capture.first_click_id || '';
+  const firstClickTs = capture.first_click_ts ? String(capture.first_click_ts) : '';
 
   if (existing) {
     db.prepare(
       `UPDATE tracking_upload_queue SET
          click_id_type=?, click_id=?, click_source=?, conversion_time=?,
          value=?, currency=?, consent_ad_user_data=?, consent_ad_personalization=?,
-         user_data_hash_json=?, status=?, error='', retries=0, next_retry_at='', updated_at=?
+         user_data_hash_json=?, status=?, error='', retries=0, next_retry_at='',
+         click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?,
+         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?, updated_at=?
        WHERE store_slug=? AND order_id=? AND event_type='conversion'`,
     ).run(
       capture.click_id_type, capture.click_id, capture.click_source, conversionTime,
       value, currency, consent.ad_user_data, consent.ad_personalization,
-      userDataHash, status, now, store.slug, orderId,
+      userDataHash, status,
+      clickTsStr, captureSources, firstClickId, firstClickTs,
+      consentBasis, orderCreatedAt, paidLikely,
+      (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      now, store.slug, orderId,
     );
   } else {
     db.prepare(
       `INSERT INTO tracking_upload_queue
          (store_slug, order_id, order_name, event_type, click_id_type, click_id, click_source,
           conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
-          user_data_hash_json, status, webhook_id, created_at, updated_at)
-       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          user_data_hash_json, status, webhook_id,
+          click_ts, capture_sources, first_click_id, first_click_ts,
+          consent_basis, order_created_at, paid_likely, recheck_until,
+          created_at, updated_at)
+       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
     ).run(
       store.slug, orderId, order.name || '',
       capture.click_id_type, capture.click_id, capture.click_source,
       conversionTime, value, currency,
       consent.ad_user_data, consent.ad_personalization, userDataHash,
-      status, webhookRowId, now, now,
+      status, webhookRowId,
+      clickTsStr, captureSources, firstClickId, firstClickTs,
+      consentBasis, orderCreatedAt, paidLikely,
+      (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      now, now,
     );
   }
 

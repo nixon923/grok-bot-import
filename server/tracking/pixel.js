@@ -12,41 +12,43 @@ const NINETY_DAYS_MS = 90 * 86_400_000;
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
-// MOAR Tracking — paste this entire script into a Shopify Customer events custom pixel.
-// Shopify only detects subscriptions that appear in the pasted code (no external loader).
-const POST_URL = 'https://moarbrands.com/tracking/pixel';
-const STORAGE_KEY = 'moar_click';
-const TTL = 90 * 86400 * 1000;
-const CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+// MOAR Tracking pixel — paste into Shopify > Settings > Customer events > custom pixel.
+// Shopify requires literal analytics.subscribe('…') calls in the pasted source.
+try {
+var POST_URL = 'https://moarbrands.com/tracking/pixel';
+var STORAGE_KEY = 'moar_click';
+var COOKIE_KEY = 'moar_click';
+var TTL = 90 * 86400 * 1000;
+var SESSION_MS = 30 * 60 * 1000;
+var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+var GCL_COOKIES = ['_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ag', '_gcl_wb'];
 
-function hrefOf(event) {
-  try { return event.context.document.location.href || ''; } catch (e) { return ''; }
+// ── Helpers ──
+function hrefOf(ev) {
+  try { return ev.context.document.location.href || ''; } catch (e) { return ''; }
 }
-
+function uaOf(ev) {
+  try { return ev.context.navigator.userAgent || ''; } catch (e) { return ''; }
+}
 function parseParams(url) {
   var qs = String(url || '').split('?').slice(1).join('?');
   var out = {};
   try { new URLSearchParams(qs).forEach(function (v, k) { out[k] = v; }); } catch (e) {}
   return out;
 }
-
-async function readClick() {
-  try {
-    var raw = await browser.localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {}
-  return null;
+function paramNames(url) {
+  var qs = String(url || '').split('?').slice(1).join('?');
+  var names = [];
+  try { new URLSearchParams(qs).forEach(function (v, k) { if (names.indexOf(k) < 0) names.push(k); }); } catch (e) {}
+  return names.join(',');
 }
-
-async function writeClick(data) {
-  try { await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (e) {}
+function referrerHost(ev) {
+  try { var r = ev.context.document.referrer || ''; return r ? new URL(r).hostname : ''; } catch (e) { return ''; }
 }
-
 async function sha256hex(str) {
   var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
   return Array.from(new Uint8Array(buf)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
 }
-
 function normalizePhone(phone) {
   if (!phone) return '';
   var n = String(phone).replace(/[\\s\\-().]/g, '');
@@ -57,95 +59,340 @@ function normalizePhone(phone) {
   }
   return n;
 }
-
-async function captureFromPage(event) {
-  var params = parseParams(hrefOf(event));
-  var click_type = '', click_id = '';
-  for (var i = 0; i < CLICK_PARAMS.length; i++) {
-    if (params[CLICK_PARAMS[i]]) { click_type = CLICK_PARAMS[i]; click_id = params[CLICK_PARAMS[i]]; break; }
+function normalizeEmail(email) {
+  if (!email) return '';
+  var e = String(email).toLowerCase().trim();
+  var at = e.indexOf('@');
+  if (at > 0) {
+    var local = e.slice(0, at), domain = e.slice(at + 1);
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      var plus = local.indexOf('+');
+      if (plus >= 0) local = local.slice(0, plus);
+      local = local.replace(/\\./g, '');
+      e = local + '@gmail.com';
+    }
   }
-  var now = Date.now();
-  var existing = await readClick();
-  if (existing && existing.ts && (now - existing.ts) < TTL && existing.click_id && !click_id) return existing;
-  if (!click_id) return existing;
-  var data = {
-    click_type: click_type,
-    click_id: click_id,
-    utm_source: params.utm_source || '',
-    utm_medium: params.utm_medium || '',
-    utm_campaign: params.utm_campaign || '',
-    utm_content: params.utm_content || '',
-    utm_term: params.utm_term || '',
-    ts: now,
-  };
-  await writeClick(data);
-  return data;
+  return e;
 }
 
-async function postEvent(eventName, event, stored) {
-  var shop = '';
-  try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
-  var data = event && event.data;
-  var checkout = data && data.checkout;
-  var order = data && data.order;
-  var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
-  var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
-  var email = (checkout && checkout.email) || (order && order.email) || '';
-  var phone = (checkout && checkout.phone)
-    || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
-    || (order && order.shippingAddress && order.shippingAddress.phone)
-    || '';
-  var consent_ad_user_data = 'UNSPECIFIED';
-  var consent_ad_personalization = 'UNSPECIFIED';
+// ── GCL cookie parsing (same logic as server parseGclCookie) ──
+function parseGclCookie(value) {
+  if (!value) return null;
+  var entries = String(value).split(';');
+  var best = null;
+  for (var i = 0; i < entries.length; i++) {
+    var parts = entries[i].trim().split('.');
+    if (parts.length < 3) continue;
+    var ts = Number(parts[1]);
+    var id = parts.slice(2).join('.');
+    if (!isFinite(ts) || ts <= 0 || !id) continue;
+    var tsMs = ts * 1000;
+    if (!best || tsMs > best.ts) best = { id: id, ts: tsMs };
+  }
+  return best;
+}
+function gclCookieType(name) {
+  var n = String(name).toLowerCase();
+  if (n === '_gcl_aw' || n === '_gcl_dc' || n.indexOf('_gcl_aw') === 0) return 'gclid';
+  if (n === '_gcl_gb') return 'gbraid';
+  if (n === '_gcl_ag' || n === '_gcl_wb') return 'wbraid';
+  return null;
+}
+
+// ── Storage ──
+var _lastClick = null, _firstClick = null, _lastPostedClick = null, _lastPostTime = 0;
+
+async function loadState() {
   try {
-    if (typeof customerPrivacy !== 'undefined' && customerPrivacy && typeof customerPrivacy.getTrackingConsent === 'function') {
-      var granted = customerPrivacy.getTrackingConsent() === true;
-      consent_ad_user_data = granted ? 'GRANTED' : 'DENIED';
-      consent_ad_personalization = consent_ad_user_data;
+    var raw = await browser.localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      var s = JSON.parse(raw);
+      _lastClick = s.last || null;
+      _firstClick = s.first || null;
+      _lastPostedClick = s.lastPosted || null;
+      _lastPostTime = s.lastPostTime || 0;
     }
   } catch (e) {}
-  var hashed_email = email ? await sha256hex(email.toLowerCase().trim()) : '';
-  var hashed_phone = phone ? await sha256hex(normalizePhone(phone)) : '';
-  fetch(POST_URL, {
-    method: 'POST',
-    keepalive: true,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  // Also try moar_click cookie
+  try {
+    var ck = await browser.cookie.get(COOKIE_KEY);
+    if (ck) {
+      var p = String(ck).split(':');
+      if (p.length >= 3 && p[1]) {
+        var fromCk = { type: p[0], id: p[1], ts: Number(p[2]) || 0 };
+        if (fromCk.id && (!_lastClick || fromCk.ts > (_lastClick.ts || 0))) {
+          _lastClick = fromCk;
+        }
+      }
+    }
+  } catch (e) {}
+}
+
+async function saveState(consentOk) {
+  if (!consentOk) return; // don't persist if consent not granted
+  try {
+    await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      last: _lastClick, first: _firstClick,
+      lastPosted: _lastPostedClick, lastPostTime: _lastPostTime,
+    }));
+  } catch (e) {}
+  if (_lastClick && _lastClick.id) {
+    try {
+      await browser.cookie.set(COOKIE_KEY + '=' + _lastClick.type + ':' + _lastClick.id + ':' + _lastClick.ts + '; Max-Age=7776000; Path=/; SameSite=Lax; Secure');
+    } catch (e) {}
+  }
+}
+
+// ── Consent ──
+var _consentState = { marketing: '', analytics: '' };
+
+function readConsent() {
+  try {
+    var priv = init.customerPrivacy || {};
+    if (priv.marketingAllowed === true) _consentState.marketing = '1';
+    else if (priv.marketingAllowed === false) _consentState.marketing = '0';
+    if (priv.analyticsProcessingAllowed === true) _consentState.analytics = '1';
+    else if (priv.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+  } catch (e) {}
+}
+function consentAdValues() {
+  if (_consentState.marketing === '1' && _consentState.analytics === '1') return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' };
+  if (_consentState.marketing === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
+  return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED' };
+}
+function isConsentGranted() { return _consentState.marketing === '1'; }
+// Subscribe to consent updates
+try {
+  if (typeof customerPrivacy !== 'undefined' && customerPrivacy && customerPrivacy.subscribe) {
+    customerPrivacy.subscribe('visitorConsentCollected', function (ev) {
+      try {
+        var p = ev.customerPrivacy || ev;
+        if (p.marketingAllowed === true) _consentState.marketing = '1';
+        else if (p.marketingAllowed === false) _consentState.marketing = '0';
+        if (p.analyticsProcessingAllowed === true) _consentState.analytics = '1';
+        else if (p.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+      } catch (e2) {}
+    });
+  }
+} catch (e) {}
+readConsent();
+
+// ── Click capture ──
+async function captureClicks(event) {
+  var now = Date.now();
+  var candidates = [];
+
+  // 1. URL params
+  var href = hrefOf(event);
+  var params = parseParams(href);
+  for (var i = 0; i < CLICK_PARAMS.length; i++) {
+    if (params[CLICK_PARAMS[i]]) {
+      candidates.push({ type: CLICK_PARAMS[i], id: params[CLICK_PARAMS[i]], ts: now, source: 'url' });
+      break;
+    }
+  }
+
+  // 2. Cookies (_gcl_*)
+  var cookiesSeen = [];
+  try {
+    var allCookies = await browser.cookie.get();
+    if (allCookies) {
+      var cookieStr = typeof allCookies === 'string' ? allCookies : '';
+      for (var ci = 0; ci < GCL_COOKIES.length; ci++) {
+        var cName = GCL_COOKIES[ci];
+        var cVal = '';
+        // Parse from cookie string
+        var regex = new RegExp('(?:^|;)\\\\s*' + cName.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&') + '=([^;]*)');
+        var m = cookieStr.match(regex);
+        if (m) cVal = decodeURIComponent(m[1]);
+        if (cVal) {
+          cookiesSeen.push(cName);
+          var cType = gclCookieType(cName);
+          if (cType) {
+            var parsed = parseGclCookie(cVal);
+            if (parsed) candidates.push({ type: cType, id: parsed.id, ts: parsed.ts, source: 'cookie' });
+          }
+        }
+      }
+    }
+  } catch (e) {}
+
+  // 3. Existing stored click
+  if (_lastClick && _lastClick.id && (now - (_lastClick.ts || 0)) < TTL) {
+    candidates.push({ type: _lastClick.type, id: _lastClick.id, ts: _lastClick.ts || 0, source: 'stored' });
+  }
+
+  // Pick newest
+  var best = null;
+  for (var j = 0; j < candidates.length; j++) {
+    var c = candidates[j];
+    if (!best || (c.ts > best.ts)) best = c;
+  }
+
+  if (best && best.id) {
+    if (!_lastClick || best.ts > (_lastClick.ts || 0) || best.id !== _lastClick.id) {
+      _lastClick = { type: best.type, id: best.id, ts: best.ts };
+    }
+    if (!_firstClick || (best.ts > 0 && best.ts < (_firstClick.ts || Infinity))) {
+      _firstClick = { type: best.type, id: best.id, ts: best.ts };
+    }
+  }
+
+  var consentOk = isConsentGranted();
+  await saveState(consentOk);
+
+  return { last: _lastClick, first: _firstClick, cookiesSeen: cookiesSeen, urlHasClick: candidates.some(function(c){ return c.source === 'url'; }) };
+}
+
+// ── Checkout attributes (from theme snippet cart attrs) ──
+function readCheckoutAttrs(event) {
+  try {
+    var attrs = event.data && event.data.checkout && event.data.checkout.attributes;
+    if (!attrs || !Array.isArray(attrs)) return null;
+    for (var i = 0; i < CLICK_PARAMS.length; i++) {
+      var key = '_' + CLICK_PARAMS[i];
+      var found = attrs.find(function(a) { return a.key === key; });
+      if (found && found.value) {
+        var tsAttr = attrs.find(function(a) { return a.key === '_moar_click_ts'; });
+        var ts = tsAttr ? Number(tsAttr.value) : 0;
+        if (ts > 0 && ts < 1e12) ts = ts * 1000;
+        return { type: CLICK_PARAMS[i], id: found.value, ts: ts || 0, source: 'checkout_attr' };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+// ── Post event ──
+async function postEvent(eventName, event, capture) {
+  try {
+    var shop = '';
+    try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
+    var cartId = '';
+    try { cartId = init.data.cart.id || ''; } catch (e) {}
+    var data = event && event.data;
+    var checkout = data && data.checkout;
+    var order = data && data.order;
+    var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
+    var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
+    var email = (checkout && checkout.email) || (order && order.email) || '';
+    var phone = (checkout && checkout.phone)
+      || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
+      || (order && order.shippingAddress && order.shippingAddress.phone)
+      || '';
+    var consent = consentAdValues();
+    var consentOk = isConsentGranted();
+    var hashed_email = '', hashed_phone = '';
+    // Only hash PII when consent is not explicitly denied
+    if (consent.ad_user_data !== 'DENIED' && email) hashed_email = await sha256hex(normalizeEmail(email));
+    if (consent.ad_user_data !== 'DENIED' && phone) hashed_phone = await sha256hex(normalizePhone(phone));
+    var last = capture.last || {};
+    var first = capture.first || {};
+    var href = hrefOf(event);
+    var body = {
       shop: shop,
       event: eventName,
       checkout_token: checkout_token,
       order_id: order_id,
-      click_id_type: stored ? (stored.click_type || '') : '',
-      click_id: stored ? (stored.click_id || '') : '',
-      utm_json: JSON.stringify(stored ? {
-        source: stored.utm_source || '',
-        medium: stored.utm_medium || '',
-        campaign: stored.utm_campaign || '',
-        content: stored.utm_content || '',
-        term: stored.utm_term || '',
-      } : {}),
+      client_id: event.clientId || '',
+      click_id_type: last.type || '',
+      click_id: last.id || '',
+      click_ts: String(last.ts || ''),
+      first_click_id: first.id || '',
+      first_click_type: first.type || '',
+      first_click_ts: String(first.ts || ''),
+      utm_json: JSON.stringify({
+        source: parseParams(href).utm_source || '',
+        medium: parseParams(href).utm_medium || '',
+        campaign: parseParams(href).utm_campaign || '',
+        content: parseParams(href).utm_content || '',
+        term: parseParams(href).utm_term || '',
+      }),
       hashed_email: hashed_email,
       hashed_phone: hashed_phone,
-      consent_ad_user_data: consent_ad_user_data,
-      consent_ad_personalization: consent_ad_personalization,
-    }),
-  }).catch(function () {});
+      consent_ad_user_data: consent.ad_user_data,
+      consent_ad_personalization: consent.ad_personalization,
+      consent_marketing: _consentState.marketing,
+      consent_analytics: _consentState.analytics,
+      user_agent: uaOf(event),
+      landing_params: paramNames(href),
+      referrer_host: referrerHost(event),
+      cart_id: cartId,
+      cookie_seen: (capture.cookiesSeen || []).join(','),
+      page_url_has_click: capture.urlHasClick ? 1 : 0,
+    };
+    fetch(POST_URL, {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(function () {
+      // Retry once after 2s
+      setTimeout(function () {
+        try { fetch(POST_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(function () {}); } catch (e) {}
+      }, 2000);
+    });
+    _lastPostTime = Date.now();
+  } catch (e) {}
 }
 
+// ── Init ──
+loadState();
+
+// ── Event subscriptions (literal calls required by Shopify) ──
 analytics.subscribe('page_viewed', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('page_viewed', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    // Throttle: only post when click differs from last posted or first event of 30-min session
+    var now = Date.now();
+    var clickChanged = capture.last && capture.last.id && (!_lastPostedClick || _lastPostedClick !== capture.last.id);
+    var sessionFirst = (now - _lastPostTime) > SESSION_MS;
+    if (clickChanged || sessionFirst) {
+      _lastPostedClick = capture.last ? capture.last.id : null;
+      await postEvent('page_viewed', event, capture);
+    }
+  } catch (e) {}
 });
 
 analytics.subscribe('checkout_started', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('checkout_started', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_started', event, capture);
+  } catch (e) {}
+});
+
+analytics.subscribe('checkout_contact_info_submitted', async function (event) {
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_contact_info_submitted', event, capture);
+  } catch (e) {}
+});
+
+analytics.subscribe('payment_info_submitted', async function (event) {
+  try {
+    var capture = await captureClicks(event);
+    await postEvent('payment_info_submitted', event, capture);
+  } catch (e) {}
 });
 
 analytics.subscribe('checkout_completed', async function (event) {
-  var stored = await captureFromPage(event);
-  await postEvent('checkout_completed', event, stored);
+  try {
+    var capture = await captureClicks(event);
+    var chkAttr = readCheckoutAttrs(event);
+    if (chkAttr && chkAttr.id && (!capture.last || chkAttr.ts > (capture.last.ts || 0))) {
+      capture.last = chkAttr;
+    }
+    await postEvent('checkout_completed', event, capture);
+  } catch (e) {}
 });
+} catch (_fatalErr) { /* pixel must never throw */ }
 `.trim();
 
 // The paste script is the pixel itself — no external loader.
@@ -155,6 +402,10 @@ export function buildPixelJs(_storeSlug) {
 }
 
 export const PIXEL_LOADER_ONELINER = PIXEL_JS_TEMPLATE;
+
+// Exported for unit tests: the pixel template text (string) so tests can check
+// that specific strings appear without needing a browser.
+export const PIXEL_TEMPLATE_TEXT = PIXEL_JS_TEMPLATE;
 
 // ── CORS helpers ─────────────────────────────────────────────────────────────
 
@@ -182,6 +433,9 @@ export function pixelCorsHeaders(store, requestOrigin) {
 // Idempotent upsert: keyed by (store_slug, checkout_token) or (store_slug, order_id).
 // Never overwrites a stored click_id with an empty one.
 
+// Never 429 checkout_completed or order-carrying posts
+const CHECKOUT_EVENTS = new Set(['checkout_completed', 'checkout_started', 'checkout_contact_info_submitted', 'payment_info_submitted']);
+
 export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain }) {
   const body = req.body || {};
 
@@ -195,20 +449,27 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   if (!store) return res.status(404).json({ error: 'Unknown shop.' });
 
   const eventName = String(body.event || '').trim();
+  const clientId = String(body.client_id || '').trim().slice(0, 200);
   let checkoutToken = String(body.checkout_token || '').trim();
   const orderId = String(body.order_id || '').replace(/\D/g, '');
-  // page_viewed is a heartbeat so "Pixel seen" updates after a storefront visit.
+
+  // page_viewed keying: use page_viewed:<client_id> when available, else fallback
   if (!checkoutToken && !orderId && eventName === 'page_viewed') {
-    checkoutToken = '__page_viewed__';
+    checkoutToken = clientId ? `page_viewed:${clientId}` : '__page_viewed__';
   }
   if (!checkoutToken && !orderId) {
     return res.status(400).json({ error: 'checkout_token or order_id is required.' });
   }
 
-  // Rate limit per (store_slug, ip)
-  const clientIp = req.ip || req.socket?.remoteAddress || '';
-  if (!pixelRateLimit(`${store.slug}:${clientIp}`)) {
-    return res.status(429).json({ error: 'Rate limit exceeded. Max 20 requests per 60 seconds.' });
+  // Rate limit: key by store:client_id when present, else store:ip
+  // Never 429 checkout/order events
+  const isCheckoutEvent = CHECKOUT_EVENTS.has(eventName) || orderId;
+  if (!isCheckoutEvent) {
+    const clientIp = req.ip || req.socket?.remoteAddress || '';
+    const rateLimitKey = clientId ? `${store.slug}:${clientId}` : `${store.slug}:${clientIp}`;
+    if (!pixelRateLimit(rateLimitKey)) {
+      return res.status(429).json({ error: 'Rate limit exceeded.' });
+    }
   }
 
   // CORS
@@ -223,18 +484,33 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
 
   const clickId = String(body.click_id || '').trim();
   const clickIdType = String(body.click_id_type || '').trim();
+  const clickTs = String(body.click_ts || '').trim().slice(0, 30);
+  const firstClickId = String(body.first_click_id || '').trim();
+  const firstClickType = String(body.first_click_type || '').trim();
+  const firstClickTs = String(body.first_click_ts || '').trim().slice(0, 30);
   const hashedEmail = String(body.hashed_email || '').trim();
   const hashedPhone = String(body.hashed_phone || '').trim();
   const utmJson = String(body.utm_json || '{}').slice(0, 2000);
   const userAgent = String(body.user_agent || '').slice(0, 500);
   const consentAdUserData = String(body.consent_ad_user_data || '').trim();
   const consentAdPersonalization = String(body.consent_ad_personalization || '').trim();
+  const consentMarketing = String(body.consent_marketing || '').trim().slice(0, 5);
+  const consentAnalytics = String(body.consent_analytics || '').trim().slice(0, 5);
+  const landingParams = String(body.landing_params || '').slice(0, 500);
+  const referrerHost = String(body.referrer_host || '').slice(0, 200);
+  const cartId = String(body.cart_id || '').slice(0, 200);
+  const cookieSeen = String(body.cookie_seen || '').slice(0, 200);
+  const pageUrlHasClick = body.page_url_has_click ? 1 : 0;
 
   const now = new Date().toISOString();
   const incoming = {
-    orderId, checkoutToken, clickId, clickIdType,
+    orderId, checkoutToken, clientId, clickId, clickIdType, clickTs,
+    firstClickId, firstClickType, firstClickTs,
     hashedEmail, hashedPhone, utmJson, userAgent,
-    consentAdUserData, consentAdPersonalization, now,
+    consentAdUserData, consentAdPersonalization,
+    consentMarketing, consentAnalytics,
+    landingParams, referrerHost, cartId, cookieSeen, pageUrlHasClick,
+    now, eventName,
   };
 
   // Try to find existing row (by checkout_token first, then order_id)
@@ -247,8 +523,6 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
       try {
         insertPixelEvent(db, store.slug, incoming);
       } catch (err) {
-        // Concurrent checkout_started + checkout_completed can both miss the
-        // SELECT and hit UNIQUE(store_slug, checkout_token) or order_id.
         if (!isUniqueConstraint(err)) throw err;
         existingRow = findPixelEvent(db, store.slug, checkoutToken, orderId);
         if (!existingRow) throw err;
@@ -267,7 +541,7 @@ function isUniqueConstraint(err) {
   return code.includes('SQLITE_CONSTRAINT') || /UNIQUE constraint failed/i.test(msg);
 }
 
-function findPixelEvent(db, slug, checkoutToken, orderId) {
+export function findPixelEvent(db, slug, checkoutToken, orderId) {
   let existingRow = null;
   if (checkoutToken) {
     existingRow = db.prepare(
@@ -283,34 +557,59 @@ function findPixelEvent(db, slug, checkoutToken, orderId) {
 }
 
 function updatePixelEvent(db, existingRow, incoming) {
-  // Never wipe a stored click_id; fill in missing fields.
-  const newClickId = existingRow.click_id || incoming.clickId;
-  const newClickIdType = existingRow.click_id || incoming.clickId
-    ? (existingRow.click_id ? existingRow.click_id_type : incoming.clickIdType)
-    : '';
+  // Newer click replaces older (compare click_ts); empty click never wipes.
+  let newClickId = existingRow.click_id;
+  let newClickIdType = existingRow.click_id_type;
+  let newClickTs = existingRow.click_ts || '';
+  if (incoming.clickId) {
+    const incomingTs = Number(incoming.clickTs) || 0;
+    const existingTs = Number(existingRow.click_ts) || 0;
+    if (!existingRow.click_id || incomingTs >= existingTs) {
+      newClickId = incoming.clickId;
+      newClickIdType = incoming.clickIdType;
+      newClickTs = incoming.clickTs;
+    }
+  }
   const newOrderId = existingRow.order_id || incoming.orderId;
   const newCheckoutToken = existingRow.checkout_token || incoming.checkoutToken;
   const newEmail = existingRow.hashed_email || incoming.hashedEmail;
   const newPhone = existingRow.hashed_phone || incoming.hashedPhone;
   const newUtm = existingRow.utm_json && existingRow.utm_json !== '{}' ? existingRow.utm_json : incoming.utmJson;
-  const newConsent = existingRow.consent_ad_user_data || incoming.consentAdUserData;
-  const newConsentP = existingRow.consent_ad_personalization || incoming.consentAdPersonalization;
+  const newConsent = incoming.consentAdUserData || existingRow.consent_ad_user_data;
+  const newConsentP = incoming.consentAdPersonalization || existingRow.consent_ad_personalization;
+  const newClientId = existingRow.client_id || incoming.clientId;
 
   db.prepare(
     `UPDATE tracking_pixel_events SET
-       order_id = ?, checkout_token = ?,
-       click_id_type = ?, click_id = ?,
+       order_id = ?, checkout_token = ?, client_id = ?,
+       click_id_type = ?, click_id = ?, click_ts = ?,
+       first_click_id = CASE WHEN first_click_id = '' THEN ? ELSE first_click_id END,
+       first_click_type = CASE WHEN first_click_type = '' THEN ? ELSE first_click_type END,
+       first_click_ts = CASE WHEN first_click_ts = '' THEN ? ELSE first_click_ts END,
        hashed_email = ?, hashed_phone = ?,
        utm_json = ?, user_agent = CASE WHEN user_agent = '' THEN ? ELSE user_agent END,
        consent_ad_user_data = ?, consent_ad_personalization = ?,
+       consent_marketing = CASE WHEN ? != '' THEN ? ELSE consent_marketing END,
+       consent_analytics = CASE WHEN ? != '' THEN ? ELSE consent_analytics END,
+       landing_params = CASE WHEN landing_params = '' THEN ? ELSE landing_params END,
+       referrer_host = CASE WHEN referrer_host = '' THEN ? ELSE referrer_host END,
+       cart_id = CASE WHEN cart_id = '' THEN ? ELSE cart_id END,
+       cookie_seen = CASE WHEN ? != '' THEN ? ELSE cookie_seen END,
+       page_url_has_click = CASE WHEN ? = 1 THEN 1 ELSE page_url_has_click END,
        received_at = ?
      WHERE id = ?`,
   ).run(
-    newOrderId, newCheckoutToken,
-    newClickIdType, newClickId,
+    newOrderId, newCheckoutToken, newClientId,
+    newClickIdType, newClickId, newClickTs,
+    incoming.firstClickId, incoming.firstClickType, incoming.firstClickTs,
     newEmail, newPhone,
     newUtm, incoming.userAgent,
     newConsent, newConsentP,
+    incoming.consentMarketing, incoming.consentMarketing,
+    incoming.consentAnalytics, incoming.consentAnalytics,
+    incoming.landingParams, incoming.referrerHost, incoming.cartId,
+    incoming.cookieSeen, incoming.cookieSeen,
+    incoming.pageUrlHasClick,
     incoming.now, existingRow.id,
   );
 }
@@ -318,79 +617,139 @@ function updatePixelEvent(db, existingRow, incoming) {
 function insertPixelEvent(db, slug, incoming) {
   db.prepare(
     `INSERT INTO tracking_pixel_events
-       (store_slug, order_id, checkout_token,
-        click_ids_json, click_id_type, click_id,
+       (store_slug, order_id, checkout_token, client_id,
+        click_ids_json, click_id_type, click_id, click_ts,
+        first_click_id, first_click_type, first_click_ts,
         hashed_email, hashed_phone,
         utm_json, user_agent,
         consent_ad_user_data, consent_ad_personalization,
+        consent_marketing, consent_analytics,
+        landing_params, referrer_host, cart_id,
+        cookie_seen, page_url_has_click,
         received_at, joined_at)
-     VALUES (?,?,?, '{}',?,?, ?,?, ?,?, ?,?, ?,?)`,
+     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?)`,
   ).run(
-    slug, incoming.orderId, incoming.checkoutToken,
-    incoming.clickIdType, incoming.clickId,
+    slug, incoming.orderId, incoming.checkoutToken, incoming.clientId,
+    incoming.clickIdType, incoming.clickId, incoming.clickTs,
+    incoming.firstClickId, incoming.firstClickType, incoming.firstClickTs,
     incoming.hashedEmail, incoming.hashedPhone,
     incoming.utmJson, incoming.userAgent,
     incoming.consentAdUserData, incoming.consentAdPersonalization,
+    incoming.consentMarketing, incoming.consentAnalytics,
+    incoming.landingParams, incoming.referrerHost, incoming.cartId,
+    incoming.cookieSeen, incoming.pageUrlHasClick,
     incoming.now, '',
   );
 }
 
+// ── Helpers for cross-row lookups ───────────────────────────────────────────
+// Find the latest click for a given client_id (within sinceMs).
+export function latestClickForClient(db, slug, clientId, sinceMs) {
+  if (!clientId) return null;
+  const since = new Date(sinceMs).toISOString();
+  return db.prepare(
+    `SELECT * FROM tracking_pixel_events
+     WHERE store_slug = ? AND client_id = ? AND click_id != '' AND received_at >= ?
+     ORDER BY click_ts DESC, received_at DESC LIMIT 1`,
+  ).get(slug, clientId, since) || null;
+}
+
+// Find the latest click for a given hashed email (within sinceMs, last resort).
+export function latestClickForEmail(db, slug, hashedEmail, sinceMs) {
+  if (!hashedEmail) return null;
+  const since = new Date(sinceMs).toISOString();
+  return db.prepare(
+    `SELECT * FROM tracking_pixel_events
+     WHERE store_slug = ? AND hashed_email = ? AND click_id != '' AND received_at >= ?
+     ORDER BY click_ts DESC, received_at DESC LIMIT 1`,
+  ).get(slug, hashedEmail, since) || null;
+}
+
 // ── mergePixelClick ──────────────────────────────────────────────────────────
-// Called from processOrderPaid / ingestBackfillOrder after captureFromOrder.
-// Mutates capture in-place (sets click_id/type/source if pixel has one and journey doesn't).
-// Returns { pixelRow, pixelConsent } or null if no pixel row found.
-export function mergePixelClick(db, store, order, capture) {
+// Extended join: order_id → checkout_token → client_id → cart_token/cart_id → hashed email.
+// Mutates capture in-place. Returns { pixelRow, pixelConsent, candidates } or null.
+export function mergePixelClick(db, store, order, capture, { hashedEmail = '' } = {}) {
   const orderId = String(order?.id || '').replace(/\D/g, '');
   const checkoutToken = String(order?.checkoutToken || '');
+  const cartToken = String(order?.cartToken || '');
+  const thirtyDaysMs = Date.now() - 30 * 86_400_000;
 
-  // Find the pixel event row
+  // Find the pixel event row via multiple join paths
   let pixelRow = null;
+  // 1. By order_id
   if (orderId) {
     pixelRow = db.prepare(
       `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?`,
     ).get(store.slug, orderId);
   }
+  // 2. By checkout_token
   if (!pixelRow && checkoutToken) {
     pixelRow = db.prepare(
       `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND checkout_token = ?`,
     ).get(store.slug, checkoutToken);
   }
+  // 3. By client_id (from an already found pixel row, or via cart_token/cart_id match)
+  if (!pixelRow && cartToken) {
+    pixelRow = db.prepare(
+      `SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND cart_id = ? AND cart_id != ''`,
+    ).get(store.slug, cartToken);
+  }
+  // 4. By hashed email (last resort, within 30 days)
+  if (!pixelRow && hashedEmail) {
+    pixelRow = latestClickForEmail(db, store.slug, hashedEmail, thirtyDaysMs);
+  }
+
   if (!pixelRow) return null;
 
   // Record the join
   const now = new Date().toISOString();
   db.prepare(`UPDATE tracking_pixel_events SET joined_at = ? WHERE id = ?`).run(now, pixelRow.id);
-  // Also fill in order_id on the pixel row if it was keyed by checkout_token only
   if (orderId && !pixelRow.order_id) {
     try {
       db.prepare(`UPDATE tracking_pixel_events SET order_id = ? WHERE id = ?`).run(orderId, pixelRow.id);
-    } catch { /* unique conflict if another row already has this order_id — ok */ }
+    } catch { /* unique conflict */ }
+  }
+
+  // Build pixel candidates for the caller
+  const pixelCandidates = [];
+  if (pixelRow.click_id && pixelRow.click_id_type) {
+    const clickTs = Number(pixelRow.click_ts) || 0;
+    pixelCandidates.push({ type: pixelRow.click_id_type, id: pixelRow.click_id, ts: clickTs, source: 'pixel_order' });
+  }
+  // Also look up latest click for same client_id
+  if (pixelRow.client_id) {
+    const clientRow = latestClickForClient(db, store.slug, pixelRow.client_id, thirtyDaysMs);
+    if (clientRow && clientRow.id !== pixelRow.id && clientRow.click_id) {
+      pixelCandidates.push({
+        type: clientRow.click_id_type, id: clientRow.click_id,
+        ts: Number(clientRow.click_ts) || 0, source: 'pixel_client',
+      });
+    }
   }
 
   const pixelConsent = pixelRow.consent_ad_user_data
     ? { ad_user_data: pixelRow.consent_ad_user_data, ad_personalization: pixelRow.consent_ad_personalization || pixelRow.consent_ad_user_data }
     : null;
 
-  // If capture already has a click ID (from journey/cart_attr/landing_site) keep it.
-  // Still return pixelRow so the caller can merge hashes + consent.
+  // If capture already has a click ID, still return for consent/hashes
   if (capture.click_id) {
-    return { pixelRow, pixelConsent };
+    return { pixelRow, pixelConsent, candidates: pixelCandidates };
   }
 
-  // Try to use the pixel click ID.
+  // Try pixel click ID
   const pixelClickId = pixelRow.click_id || '';
   const pixelClickType = pixelRow.click_id_type || '';
   if (pixelClickId && pixelClickType) {
-    // Respect 90-day expiry from when the pixel event was received.
     const receivedMs = new Date(pixelRow.received_at).getTime();
     if (!Number.isNaN(receivedMs) && (Date.now() - receivedMs) < NINETY_DAYS_MS) {
       capture.click_id = pixelClickId;
       capture.click_id_type = pixelClickType;
-      capture.click_source = 'pixel';
+      capture.click_source = 'pixel_order';
+      capture.click_ts = Number(pixelRow.click_ts) || 0;
     }
   }
 
-  return { pixelRow, pixelConsent };
+  return { pixelRow, pixelConsent, candidates: pixelCandidates };
 }
 
 // Merge pixel hashes into an existing user_data_hash_json string.

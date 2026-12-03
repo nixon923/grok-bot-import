@@ -3,6 +3,150 @@
 import { createHash } from 'node:crypto';
 
 const CLICK_ID_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+const NINETY_DAYS_MS = 90 * 86_400_000;
+const FIVE_MIN_MS = 5 * 60_000;
+const VALID_CLICK_RE = /^[A-Za-z0-9_-]+$/;
+
+// ── GCL cookie parsing ───────────────────────────────────────────────────────
+// Google stores click IDs in cookies like _gcl_aw with format:
+//   GCL.<unixSeconds>.<clickId>  or  1.<unixSeconds>.<clickId>
+// _gcl_aw may hold multiple ;-separated entries — return the newest ts.
+// Returns { id, ts } or null on garbage.
+export function parseGclCookie(value) {
+  if (!value || typeof value !== 'string') return null;
+  const entries = value.split(';').map(s => s.trim()).filter(Boolean);
+  let best = null;
+  for (const entry of entries) {
+    const parts = entry.split('.');
+    // Expect prefix.timestamp.id  (prefix = 'GCL' or '1' or similar)
+    if (parts.length < 3) continue;
+    const tsStr = parts[1];
+    const id = parts.slice(2).join('.'); // id may contain dots
+    const ts = Number(tsStr);
+    if (!Number.isFinite(ts) || ts <= 0 || !id) continue;
+    // ts is in seconds; convert to ms
+    const tsMs = ts * 1000;
+    if (!best || tsMs > best.ts) {
+      best = { id, ts: tsMs };
+    }
+  }
+  return best;
+}
+
+// Map cookie name → click ID type.
+// _gcl_aw/_gcl_dc → gclid; _gcl_gb → gbraid; _gcl_ag/_gcl_wb → wbraid (best effort).
+export function gclCookieType(cookieName) {
+  const n = String(cookieName || '').toLowerCase();
+  if (n === '_gcl_aw' || n === '_gcl_dc' || n.startsWith('_gcl_aw')) return 'gclid';
+  if (n === '_gcl_gb') return 'gbraid';
+  if (n === '_gcl_ag' || n === '_gcl_wb') return 'wbraid';
+  return null;
+}
+
+// Validate a click ID: length 20–200, URL-safe chars only.
+export function isValidClickId(id) {
+  if (!id || typeof id !== 'string') return false;
+  return id.length >= 20 && id.length <= 200 && VALID_CLICK_RE.test(id);
+}
+
+// ── Candidate model ──────────────────────────────────────────────────────────
+// Every source yields { type, id, ts (ms, 0 if unknown), source }.
+// Source tie-priority (higher = preferred when ts ties):
+const SOURCE_PRIORITY = {
+  cart_attr: 7,
+  pixel_order: 6,
+  pixel_cookie: 5,
+  pixel_client: 4,
+  journey: 3,
+  landing_site: 2,
+  pixel_email: 1,
+};
+// Type priority: gclid > wbraid > gbraid
+const TYPE_PRIORITY = { gclid: 3, wbraid: 2, gbraid: 1 };
+
+// Pick the best click from candidates.
+// Drop candidates older than 90 days vs orderTimeMs, newer than orderTimeMs + 5min, or malformed.
+// Choose latest ts (last paid click); unknown-ts candidates rank below any dated one.
+// On tie: prefer gclid > wbraid > gbraid, then source priority.
+// Returns { click_id_type, click_id, click_ts, click_source, sources_agreeing, first_click_id, first_click_ts } or nulls.
+export function pickBestClick(candidates, orderTimeMs, now = Date.now(), { validateLength = true } = {}) {
+  if (!candidates?.length) return emptyPickResult();
+
+  const valid = [];
+  const diag = { invalid_click_id: 0 };
+
+  for (const c of candidates) {
+    if (!c?.id || !c?.type) continue;
+    if (validateLength && !isValidClickId(c.id)) { diag.invalid_click_id++; continue; }
+    // Drop if older than 90 days relative to order time
+    if (c.ts > 0 && orderTimeMs && (orderTimeMs - c.ts) > NINETY_DAYS_MS) continue;
+    // Drop if click is after the order + 5min clock skew
+    if (c.ts > 0 && orderTimeMs && c.ts > orderTimeMs + FIVE_MIN_MS) continue;
+    valid.push(c);
+  }
+
+  if (!valid.length) return { ...emptyPickResult(), diag };
+
+  // Sort: latest ts first (unknown=0 ranks last), then type priority, then source priority
+  valid.sort((a, b) => {
+    // Dated vs undated
+    const aHasTs = a.ts > 0 ? 1 : 0;
+    const bHasTs = b.ts > 0 ? 1 : 0;
+    if (aHasTs !== bHasTs) return bHasTs - aHasTs; // dated first
+    // Both dated: latest wins
+    if (aHasTs && bHasTs && a.ts !== b.ts) return b.ts - a.ts;
+    // Type priority
+    const aPri = TYPE_PRIORITY[a.type] || 0;
+    const bPri = TYPE_PRIORITY[b.type] || 0;
+    if (aPri !== bPri) return bPri - aPri;
+    // Source priority
+    return (SOURCE_PRIORITY[b.source] || 0) - (SOURCE_PRIORITY[a.source] || 0);
+  });
+
+  const best = valid[0];
+  // Find first (earliest) click for diagnostics
+  const dated = valid.filter(c => c.ts > 0);
+  const first = dated.length ? dated[dated.length - 1] : best;
+  // Sources that agree with the best click ID
+  const agreeing = [...new Set(valid.filter(c => c.id === best.id).map(c => c.source))];
+
+  return {
+    click_id_type: best.type,
+    click_id: best.id,
+    click_ts: best.ts || 0,
+    click_source: best.source,
+    sources_agreeing: agreeing,
+    first_click_id: first.id !== best.id ? first.id : '',
+    first_click_ts: first.id !== best.id ? (first.ts || 0) : 0,
+    diag,
+  };
+}
+
+function emptyPickResult() {
+  return {
+    click_id_type: '', click_id: '', click_ts: 0, click_source: '',
+    sources_agreeing: [], first_click_id: '', first_click_ts: 0, diag: {},
+  };
+}
+
+// ── UTM / paid-likely detection ──────────────────────────────────────────────
+// Returns true when signals indicate a paid click (not just organic/free listing).
+export function isPaidLikely(order, capture, landingParams = '') {
+  const utm = capture || {};
+  const medium = String(utm.utm_medium || '').toLowerCase();
+  if (['cpc', 'paid', 'ppc'].includes(medium)) return true;
+  const source = String(utm.utm_source || '').toLowerCase();
+  if (source === 'google' && capture?.click_id_type === 'gclid') return true;
+  // Landing params (names only)
+  const params = String(landingParams || '').toLowerCase();
+  if (/\bgclid\b/.test(params) || /\bgbraid\b/.test(params) || /\bwbraid\b/.test(params) || /\bgad_source\b/.test(params)) return true;
+  // Referrer host
+  const ref = String(order?.referringSite || order?.referringHost || '').toLowerCase();
+  if (ref.includes('googleads.g.doubleclick.net') || ref.includes('googleadservices.com')) return true;
+  // srsltid alone = free listing = NOT paid
+  if (/\bsrsltid\b/.test(params) && !/\bgclid\b/.test(params)) return false;
+  return false;
+}
 
 // Parse click ID from a URL query string. Returns { type, id } or null.
 export function parseClickIds(url) {
@@ -24,63 +168,107 @@ export function parseClickIds(url) {
   return null;
 }
 
-// Extract the best click ID from an order's journey, customAttributes, and sourceName.
-// Returns { click_id_type, click_id, click_source, utm_source, utm_medium, utm_campaign }.
-// Priority: customerJourneySummary > customAttributes > sourceName.
-export function captureFromOrder(order) {
-  const result = {
-    click_id_type: '',
-    click_id: '',
-    click_source: '',
-    utm_source: '',
-    utm_medium: '',
-    utm_campaign: '',
-  };
+// Build candidates from order data (journey, cart attrs, landing site, referring site).
+// Returns an array of { type, id, ts (ms), source }.
+export function buildOrderCandidates(order) {
+  const candidates = [];
 
-  // 1. customerJourneySummary (server-side, most reliable)
+  // 1. customerJourneySummary — lastVisit then firstVisit
   const journey = order?.customerJourneySummary;
-  for (const visit of [journey?.firstVisit, journey?.lastVisit]) {
+  for (const visit of [journey?.lastVisit, journey?.firstVisit]) {
     if (!visit) continue;
     const hit = parseClickIds(visit.landingPage);
     if (hit) {
-      result.click_id_type = hit.type;
-      result.click_id = hit.id;
-      result.click_source = 'journey';
-      const utm = visit.utmParameters || {};
-      result.utm_source = utm.source || '';
-      result.utm_medium = utm.medium || '';
-      result.utm_campaign = utm.campaign || '';
-      return result;
+      const ts = visit.occurredAt ? new Date(visit.occurredAt).getTime() : 0;
+      candidates.push({ type: hit.type, id: hit.id, ts: Number.isNaN(ts) ? 0 : ts, source: 'journey' });
     }
   }
 
-  // 2. customAttributes written by the cart snippet (Phase 2 theme snippet)
-  const attrs = order?.customAttributes || order?.noteAttributes || [];
+  // 2. customAttributes / noteAttributes (cart snippet writes _gclid, _gbraid, _wbraid, also __gclid, plain gclid)
+  const attrs = [
+    ...(order?.customAttributes || []),
+    ...(order?.noteAttributes || []),
+  ];
   for (const type of CLICK_ID_PARAMS) {
-    const attr = attrs.find((a) => (a.key || a.name) === `_${type}`);
-    if (attr?.value?.trim()) {
-      result.click_id_type = type;
-      result.click_id = attr.value.trim();
-      result.click_source = 'cart_attr';
-      result.utm_source = attrs.find((a) => (a.key || a.name) === '_utm_source')?.value || '';
-      result.utm_medium = attrs.find((a) => (a.key || a.name) === '_utm_medium')?.value || '';
-      result.utm_campaign = attrs.find((a) => (a.key || a.name) === '_utm_campaign')?.value || '';
-      return result;
+    // Check _gclid, __gclid, and plain gclid (and similar for braids)
+    for (const prefix of [`_${type}`, `__${type}`, type]) {
+      const attr = attrs.find((a) => (a.key || a.name) === prefix);
+      if (attr?.value?.trim()) {
+        // Read _moar_click_ts if present (ms or seconds → normalise)
+        let ts = 0;
+        const tsAttr = attrs.find((a) => (a.key || a.name) === '_moar_click_ts');
+        if (tsAttr?.value) {
+          let raw = Number(tsAttr.value);
+          if (Number.isFinite(raw) && raw > 0) {
+            // If < 1e12, it's seconds; otherwise ms
+            if (raw < 1e12) raw *= 1000;
+            ts = raw;
+          }
+        }
+        candidates.push({ type, id: attr.value.trim(), ts, source: 'cart_attr' });
+        break; // first matching prefix wins for this type
+      }
     }
   }
 
-  // 3. landingSite URL in the order (legacy fallback)
+  // 3. landingSite URL (webhook REST payload)
   if (order?.landingSite) {
     const hit = parseClickIds(order.landingSite);
     if (hit) {
-      result.click_id_type = hit.type;
-      result.click_id = hit.id;
-      result.click_source = 'landing_site';
-      return result;
+      candidates.push({ type: hit.type, id: hit.id, ts: 0, source: 'landing_site' });
     }
   }
 
-  return result; // no click ID found
+  // 4. referringSite (sometimes carries a gclid in URL)
+  if (order?.referringSite) {
+    const hit = parseClickIds(order.referringSite);
+    if (hit) {
+      candidates.push({ type: hit.type, id: hit.id, ts: 0, source: 'landing_site' });
+    }
+  }
+
+  return candidates;
+}
+
+// Extract UTM params from order data (journey or cart attrs).
+function extractUtm(order) {
+  const journey = order?.customerJourneySummary;
+  for (const visit of [journey?.lastVisit, journey?.firstVisit]) {
+    if (!visit) continue;
+    const utm = visit.utmParameters || {};
+    if (utm.source || utm.medium || utm.campaign) {
+      return { utm_source: utm.source || '', utm_medium: utm.medium || '', utm_campaign: utm.campaign || '' };
+    }
+  }
+  const attrs = [...(order?.customAttributes || []), ...(order?.noteAttributes || [])];
+  return {
+    utm_source: attrs.find((a) => (a.key || a.name) === '_utm_source')?.value || '',
+    utm_medium: attrs.find((a) => (a.key || a.name) === '_utm_medium')?.value || '',
+    utm_campaign: attrs.find((a) => (a.key || a.name) === '_utm_campaign')?.value || '',
+  };
+}
+
+// Extract the best click ID from an order's journey, customAttributes, and sourceName.
+// Returns { click_id_type, click_id, click_source, utm_source, utm_medium, utm_campaign }.
+// Implemented on top of the candidate model: journey → cart_attr → landing_site → none.
+export function captureFromOrder(order) {
+  const candidates = buildOrderCandidates(order);
+  const orderTime = order?.processedAt ? new Date(order.processedAt).getTime() : Date.now();
+  const pick = pickBestClick(candidates, orderTime, Date.now(), { validateLength: false });
+  const utm = extractUtm(order);
+
+  return {
+    click_id_type: pick.click_id_type,
+    click_id: pick.click_id,
+    click_source: pick.click_source,
+    click_ts: pick.click_ts,
+    sources_agreeing: pick.sources_agreeing,
+    first_click_id: pick.first_click_id,
+    first_click_ts: pick.first_click_ts,
+    utm_source: utm.utm_source,
+    utm_medium: utm.utm_medium,
+    utm_campaign: utm.utm_campaign,
+  };
 }
 
 // SHA-256 of a normalized string. Returns lowercase hex.
@@ -89,9 +277,24 @@ function sha256(value) {
 }
 
 // Normalize + hash email per Google's spec: lowercase, trim.
+// Gmail/googlemail: strip dots and +suffix before @.
 export function hashEmail(email) {
   if (!email) return '';
-  return sha256(String(email).toLowerCase().trim());
+  let e = String(email).toLowerCase().trim();
+  const atIdx = e.indexOf('@');
+  if (atIdx > 0) {
+    let local = e.slice(0, atIdx);
+    const domain = e.slice(atIdx + 1);
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      // Strip +suffix
+      const plusIdx = local.indexOf('+');
+      if (plusIdx >= 0) local = local.slice(0, plusIdx);
+      // Strip dots
+      local = local.replace(/\./g, '');
+      e = local + '@gmail.com'; // normalize googlemail → gmail
+    }
+  }
+  return sha256(e);
 }
 
 // Normalize + hash phone per Google's spec: E.164 format required.
@@ -140,32 +343,44 @@ export function buildUserDataHashes(order, consent, storeCountry = '') {
 }
 
 // Determine consent signals for a given order + store market.
-// Adler Bay (UK) defaults to DENIED; Adler House (US) defaults to UNSPECIFIED.
-// For UK/EEA: only grant consent when pixelConsent explicitly sets it.
-// Without pixel consent, always return DENIED for UK/EEA.
-export function resolveConsent(order, market, pixelConsent = null) {
-  // Pixel consent (Phase 2) overrides everything — it has explicit browser-side CMP state.
+// Returns { ad_user_data, ad_personalization, consent_basis }.
+// consent_basis: 'pixel_marketing' | 'gcl_cookie' | 'market_default' | 'none'
+// Fix: only treat pixel consent as authoritative when it is explicitly GRANTED or DENIED
+// (not the truthy string 'UNSPECIFIED' — that is "unknown", not "granted").
+export function resolveConsent(order, market, pixelConsent = null, { cookieSeen = '' } = {}) {
+  const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+
+  // 1. Pixel marketingAllowed = true → GRANTED (consent_basis: pixel_marketing)
   if (pixelConsent) {
-    return {
-      ad_user_data: pixelConsent.ad_user_data || 'DENIED',
-      ad_personalization: pixelConsent.ad_personalization || 'DENIED',
-    };
+    const aud = pixelConsent.ad_user_data;
+    const ap = pixelConsent.ad_personalization;
+    // Only treat as authoritative when explicitly GRANTED or DENIED — not 'UNSPECIFIED'
+    if (aud === 'GRANTED') {
+      return { ad_user_data: 'GRANTED', ad_personalization: ap === 'GRANTED' ? 'GRANTED' : 'DENIED', consent_basis: 'pixel_marketing' };
+    }
+    if (aud === 'DENIED') {
+      return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
+    }
+    // 'UNSPECIFIED' from pixel falls through to cookie/market check
   }
 
-  // EEA/UK: default deny. Pixel consent required for GRANTED; email opt-in alone is NOT enough.
-  const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+  // 2. GCL cookie seen by pixel (_gcl_aw, _gcl_gb, _gcl_dc → Google only writes these when
+  //    ad_storage consent is granted) → treat as GRANTED
+  if (cookieSeen) {
+    const cookies = String(cookieSeen).toLowerCase();
+    if (cookies.includes('_gcl_aw') || cookies.includes('_gcl_gb') || cookies.includes('_gcl_dc')) {
+      return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED', consent_basis: 'gcl_cookie' };
+    }
+  }
+
+  // 3. Market-based default
   if (isEea) {
-    return {
-      ad_user_data: 'DENIED',
-      ad_personalization: 'DENIED',
-    };
+    // UK/EU: default DENIED when no evidence
+    return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
   }
 
   // US: unspecified (Google treats as granted for non-EEA).
-  return {
-    ad_user_data: 'UNSPECIFIED',
-    ad_personalization: 'UNSPECIFIED',
-  };
+  return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED', consent_basis: 'market_default' };
 }
 
 // Net merchandise value for a Shopify order: subtotal after discounts, excl. tax.

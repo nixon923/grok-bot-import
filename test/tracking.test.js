@@ -202,7 +202,7 @@ test('parseClickIds: returns null when no click IDs', () => {
 
 // ── captureFromOrder: priority order ─────────────────────────────────────────
 
-test('captureFromOrder: journey takes priority over noteAttributes', () => {
+test('captureFromOrder: cart_attr has highest source priority when ts ties', () => {
   const order = makeOrder({
     customerJourneySummary: {
       firstVisit: { landingPage: '/?gclid=journey-id', occurredAt: '', utmParameters: {} },
@@ -212,8 +212,9 @@ test('captureFromOrder: journey takes priority over noteAttributes', () => {
     landingSite: '/?gclid=landing-id',
   });
   const result = captureFromOrder(order);
-  assert.equal(result.click_id, 'journey-id');
-  assert.equal(result.click_source, 'journey');
+  // R52: cart_attr has highest source priority when timestamps are unknown
+  assert.equal(result.click_id, 'note-id');
+  assert.equal(result.click_source, 'cart_attr');
 });
 
 test('captureFromOrder: noteAttributes when no journey', () => {
@@ -662,7 +663,9 @@ test('buildConversionPayload: user_identifiers is an array', () => {
   assert.ok(conv.user_identifiers.length >= 2, 'should have at least email + phone entries');
   assert.ok(conv.user_identifiers.some((u) => u.hashed_email === 'abc123hash'));
   assert.ok(conv.user_identifiers.some((u) => u.hashed_phone_number === 'def456hash'));
-  assert.ok(conv.user_identifiers.some((u) => u.address_info?.hashed_first_name === 'fn'));
+  // R52: address_info removed (Google: not supported for click-conversion user identifiers)
+  assert.ok(!conv.user_identifiers.some((u) => u.address_info), 'address_info must not be present');
+  assert.equal(conv.user_identifier_source, 'FIRST_PARTY');
 });
 
 // T7.7: capture_by_source in stats
