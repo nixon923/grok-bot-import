@@ -272,6 +272,17 @@ export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL'
 const SIZE_ALIASES = { '2XL': 'XXL', XXXL: '3XL', '4X': '4XL', '5X': '5XL', '6X': '6XL', '7X': '7XL', '8X': '8XL' };
 
 /**
+ * Normalize a size label: uppercase, apply SIZE_ALIASES.
+ * Returns the canonical label (e.g. '2XL' → 'XXL', 'xxxl' → '3XL').
+ * @param {string} label
+ * @returns {string}
+ */
+export function normalizeSizeLabel(label) {
+  const up = String(label || '').trim().toUpperCase();
+  return SIZE_ALIASES[up] || up;
+}
+
+/**
  * Shift a clothing size label DOWN by `steps` (CN runs large vs Western).
  * M + 1 down = S, L + 2 down = XS, etc.
  * Returns the original label if not found in the order.

@@ -21,6 +21,7 @@ import {
   editDraft,
   flagDraft,
   competitorGap,
+  finishDraft,
 } from './tools.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -73,7 +74,7 @@ function err(message) {
   return { isError: true, content: [{ type: 'text', text: String(message) }] };
 }
 
-/** Register all 9 tools on a fresh McpServer instance. */
+/** Register all 10 tools on a fresh McpServer instance. */
 function registerTools(server, db) {
   // ── get_shelf ──────────────────────────────────────────────────────────────
   server.tool(
@@ -208,6 +209,17 @@ function registerTools(server, db) {
     },
     async ({ store, limit }) => {
       try { return ok(competitorGap(db, { store, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── finish_draft ───────────────────────────────────────────────────────────
+  server.tool(
+    'finish_draft',
+    'Run the auto-finish step on a draft: clean variant labels, reorder photos, polish the title. Returns changes made and any flags raised. Refuses already-pushed jobs.',
+    { id: z.string().describe('Job id (ij_…)') },
+    async ({ id }) => {
+      try { return ok(finishDraft(db, { id })); }
       catch (e) { return err(e.message); }
     },
   );

@@ -203,6 +203,19 @@ export function createBotV2Router(db) {
     res.json({ id });
   });
 
+  // ---- Auto-finish (R44) ----
+
+  router.post('/v2/finish/:id', async (req, res) => {
+    try {
+      const { finishJob } = await import('./finish.js');
+      const result = await finishJob(db, req.params.id);
+      if (!result.ok && result.skipped) return res.status(400).json({ error: result.skipped });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // ---- Catalog ----
 
   router.post('/v2/catalog', (req, res) => {

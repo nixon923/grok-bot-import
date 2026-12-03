@@ -35,6 +35,7 @@ import { normColour } from './colourMatch.js';
 import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
 import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey } from './sharedGallery.js';
 import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
+import { finishJob } from './finish.js';
 
 /** Map a supplier option label to generated image URL via renames + case-insensitive match. */
 export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
@@ -966,6 +967,16 @@ export async function processV2Job(db, jobId, options = {}) {
   if (group && groupImages.length) {
     db.prepare('UPDATE import_groups SET images_json = ?, updated_at = ? WHERE id = ?')
       .run(JSON.stringify(groupImages), stamp, group.id);
+  }
+
+  // Auto-finish step (R44) — deterministic tidy-up after processing.
+  // Skipped when AUTO_FINISH=0, in mock mode, or when finishJob itself errors.
+  if (process.env.AUTO_FINISH !== '0' && !options.mock) {
+    try {
+      finishJob(db, jobId, { dataDir: dataDirectory() });
+    } catch (finishErr) {
+      console.error('[finish] auto-finish error (non-fatal):', finishErr?.message || 'unknown');
+    }
   }
 
   return {
