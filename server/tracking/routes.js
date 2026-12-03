@@ -48,6 +48,66 @@ function upsertConfig(db, slug, patch) {
   return db.prepare('SELECT * FROM tracking_config WHERE store_slug = ?').get(slug);
 }
 
+// Extract the numeric conversion action ID from a mutate result.
+// Google often returns only resourceName ("customers/NNN/conversionActions/NNNN").
+export function extractConversionActionId(result) {
+  // 1. Direct numeric id in common response shapes
+  const direct = result?.results?.[0]?.conversionAction?.id
+    || result?.results?.[0]?.conversion_action?.id
+    || result?.results?.[0]?.id
+    || result?.conversion_action_id
+    || result?.id;
+  if (direct) return String(direct);
+
+  // 2. Trailing digits of resourceName / resource_name
+  const resourceName = result?.results?.[0]?.resourceName
+    || result?.results?.[0]?.resource_name
+    || result?.resourceName
+    || result?.resource_name;
+  if (resourceName) {
+    const m = /conversionActions\/(\d+)$/i.exec(String(resourceName));
+    if (m) return m[1];
+  }
+  return '';
+}
+
+// Apply post-create saves: conversion_action_id + ads_customer_id.
+// Never blanks an existing id. Returns { actionId, now }.
+export function applyConversionActionCreate(db, slug, result, cfg, adsAccount) {
+  const actionId = extractConversionActionId(result);
+  const now = new Date().toISOString();
+  const patch = {
+    conversion_action_id: String(actionId),
+    conversion_action_created_at: now,
+  };
+  const customerId = cfg?.ads_customer_id || adsAccount?.customer_id || '';
+  if (!cfg?.ads_customer_id && customerId) patch.ads_customer_id = customerId;
+  upsertConfig(db, slug, patch);
+  return { actionId, now };
+}
+
+// Auto-fill conversion_action_id and ads_customer_id from a discovery report.
+// Never overwrites a value that is already set.
+export function applyDiscoveryAutoFill(db, slug, report) {
+  const cfg = getConfig(db, slug);
+  const patch = {};
+
+  if (!cfg?.conversion_action_id) {
+    const actionsCheck = report.checks?.find(c => c.id === 'conversion_actions');
+    const serverAction = actionsCheck?.actions?.find(a => a.name === 'Purchase (Server)');
+    if (serverAction?.id) patch.conversion_action_id = String(serverAction.id);
+  }
+
+  if (!cfg?.ads_customer_id) {
+    const adsAcc = db.prepare(
+      'SELECT customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?'
+    ).get(slug, 'google');
+    if (adsAcc?.customer_id) patch.ads_customer_id = adsAcc.customer_id;
+  }
+
+  if (Object.keys(patch).length) upsertConfig(db, slug, patch);
+}
+
 function publicConfig(row) {
   if (!row) return null;
   return {
@@ -285,17 +345,7 @@ export function mountTracking(api, db) {
     const store = getStore(db, slug);
     if (!store) return res.status(404).json({ error: `Store "${slug}" not found.` });
     const report = await runDiscovery(db, slug);
-
-    // Auto-fill conversion_action_id when Purchase (Server) found and not already set
-    const cfg = getConfig(db, slug);
-    if (!cfg?.conversion_action_id) {
-      const actionsCheck = report.checks?.find(c => c.id === 'conversion_actions');
-      const serverAction = actionsCheck?.actions?.find(a => a.name === 'Purchase (Server)');
-      if (serverAction?.id) {
-        upsertConfig(db, slug, { conversion_action_id: String(serverAction.id) });
-      }
-    }
-
+    applyDiscoveryAutoFill(db, slug, report);
     res.json(report);
   }));
 
@@ -540,18 +590,7 @@ export function mountTracking(api, db) {
       return res.status(500).json({ error: String(err?.message || err), code: err?.code || '' });
     }
 
-    // Extract action ID from result (shape varies).
-    const actionId = result?.results?.[0]?.conversionAction?.id
-      || result?.results?.[0]?.conversion_action?.id
-      || result?.conversion_action_id
-      || result?.id
-      || '';
-
-    const now = new Date().toISOString();
-    upsertConfig(db, slug, {
-      conversion_action_id: String(actionId),
-      conversion_action_created_at: now,
-    });
+    const { actionId, now } = applyConversionActionCreate(db, slug, result, cfg, adsAccount);
 
     res.json({
       ok: true,
