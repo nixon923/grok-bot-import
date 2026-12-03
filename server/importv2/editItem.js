@@ -108,15 +108,19 @@ export function patchImportItem(db, jobId, fields = {}) {
     }
   }
   if (fields.price !== undefined) {
-    setCopy('price', coerceMoney(fields.price));
     const typed = Number(fields.price);
+    const current = Number(copy.price || copy.sale_price || 0);
+    setCopy('price', coerceMoney(fields.price));
     if (Number.isFinite(typed) && typed > 0) {
-      // A price the user typed wins over every recalc (weight, cost, dims, sibling sync).
-      payload.price_manual = true;
       copy.sale_price = typed;
-      for (const g of payload.variant_pricing?.groups || []) {
-        g.price = typed;
-        g.price_manual = true;
+      // Only a price the user actually changed is a manual override.
+      // A blur with no edit, a compare-tier click, or a compare-at-only save must not lock it.
+      if (Math.abs(typed - current) >= 0.005) {
+        payload.price_manual = true;
+        for (const g of payload.variant_pricing?.groups || []) {
+          g.price = typed;
+          g.price_manual = true;
+        }
       }
     }
   }

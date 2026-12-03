@@ -704,7 +704,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
         }
       } catch {}
     });
-  }, [job.id, copy, title, compareAt, payload.cost_cny, payload.unitPriceRMB, payload.landed_cost, payload.landed_cost_override, store]);
+  }, [job.id, copy, title, compareAt, payload.cost_cny, payload.unitPriceRMB, payload.weight_g, payload.landed_cost, payload.landed_cost_override, store]);
 
   function getActiveBody(field) {
     const chosen = regen[field]?.versions.find((v) => v.chosen);
@@ -726,12 +726,36 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   async function persistFields(fields) {
     setSaveState({ status: 'saving', message: 'Saving…' });
     try {
-      await api(`/api/v2/items/${job.id}`, { method: 'PATCH', body: fields });
+      const r = await api(`/api/v2/items/${job.id}`, { method: 'PATCH', body: fields });
+      // Apply the saved copy immediately so this listing's price updates without waiting on a list refetch.
+      const nextCopy = r?.payload?.copy;
+      if (nextCopy && !priceFocusedRef.current) {
+        if (nextCopy.price != null && nextCopy.price !== '') setDraftPrice(String(nextCopy.price));
+        if (fields.weight_g !== undefined || fields.cost_cny !== undefined || fields.compare_tier !== undefined || fields.package_dims !== undefined) {
+          setDraftCompare(nextCopy.compare_at ? String(nextCopy.compare_at) : '');
+        } else if (nextCopy.compare_at != null && nextCopy.compare_at !== '') {
+          setDraftCompare(String(nextCopy.compare_at));
+        }
+      }
       setSaveState({ status: 'saved', message: 'Saved' });
       onRefresh?.();
     } catch (err) {
       setSaveState({ status: 'error', message: err.message || 'Could not save' });
     }
+  }
+
+  function commitHeaderPrice() {
+    const n = Number(draftPrice);
+    const saved = Number(copy.price || copy.sale_price || 0);
+    const caRaw = draftCompare === '' || draftCompare == null ? 0 : Number(draftCompare);
+    const savedCa = Number(copy.compare_at || 0);
+    const priceChanged = Number.isFinite(n) && n > 0 && Math.abs(n - saved) >= 0.005;
+    const compareChanged = (Number.isFinite(caRaw) ? caRaw : 0) !== (Number.isFinite(savedCa) ? savedCa : 0);
+    if (!priceChanged && !compareChanged) return;
+    const body = {};
+    if (priceChanged) body.price = n;
+    if (compareChanged) body.compare_at = draftCompare;
+    persistFields(body);
   }
 
   async function persistSeo(value) {
@@ -1025,7 +1049,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
                   inputMode="decimal"
                   value={draftPrice}
                   onChange={(e) => setDraftPrice(e.target.value)}
-                  onBlur={() => persistFields({ price: draftPrice, compare_at: draftCompare })}
+                  onBlur={() => commitHeaderPrice()}
                 />
               </label>
               <label className="iv2-mini-label">Compare at
@@ -1034,7 +1058,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
                   inputMode="decimal"
                   value={draftCompare}
                   onChange={(e) => setDraftCompare(e.target.value)}
-                  onBlur={() => persistFields({ price: draftPrice, compare_at: draftCompare })}
+                  onBlur={() => commitHeaderPrice()}
                 />
               </label>
             </div>

@@ -6,6 +6,9 @@ import {
   landedFromSupplier,
   SUGGESTION_SHIPPING,
   detectShippingRoute,
+  applyLowPriceFloor,
+  resolveStoreCurrency,
+  LOW_PRICE_FLOOR,
 } from './charmPricing.js';
 import { compareForTier } from './compareTiers.js';
 
@@ -166,7 +169,7 @@ function explicitCogsTarget(store = {}) {
 
 // Deterministic retail from a landed COGS in shop currency. No AI.
 // Default: the x4.99 / x9.99 charm nearest 33.5% COGS of (sale + $7.99),
-// never under about 32%, and $29.99 when COGS is under $12.
+// never under about 32%, and the per-currency low-landed floor (USD: $29.99 under $12).
 // A shop COGS % or an active launch COGS % overrides the default target.
 export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
   const landed = money(cogs);
@@ -176,17 +179,20 @@ export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
   const active = activeCogsPct(store, now);
   const explicit = explicitCogsTarget(store);
   const target = active.launch ? active.pct : explicit;
+  const currency = resolveStoreCurrency(store);
   let price;
   if (target == null) {
-    price = calculateSuggestedPricingFromCogsUsd(landed).price;
+    price = calculateSuggestedPricingFromCogsUsd(landed, { currency, store }).price;
   } else {
     const maxPct = Math.max(target, landed <= 15 ? 30 : 35);
-    price = calculateSuggestedPricingFromCogsUsd(landed, { targetPct: target, maxPct }).price;
-    if (landed < 12) price = 29.99;
+    price = calculateSuggestedPricingFromCogsUsd(landed, { targetPct: target, maxPct, currency, store }).price;
+    // Same low-landed floor even when a store/launch target is set (USD only today).
+    price = applyLowPriceFloor(price, landed, store);
   }
   const floor = Math.max(0, Number(store.price_floor) || 0);
   if (floor > 0 && price < floor) price = snapUpToCharmPrice(floor);
-  if (!isCharmPrice(price)) price = snapUpToCharmPrice(price || 29.99);
+  const fallback = LOW_PRICE_FLOOR[currency]?.price || 29.99;
+  if (!isCharmPrice(price)) price = snapUpToCharmPrice(price || fallback);
   return {
     cogs: landed,
     price,
@@ -206,10 +212,11 @@ export function quoteFromCogs(cogs, store = {}, now = new Date(), extra = {}) {
 /**
  * Price from landed cost using the v2 rule: price = smallest charm ≥ landed / 0.34.
  * COGS% = landed / price (stores have free shipping).
- * Floor: $29.99 when landed < $12.
- * Respects store-level COGS overrides and launch overrides.
+ * Floor: per-currency (USD: $29.99 when landed < $12). GBP / EUR have no floor.
+ * Respects store-level COGS overrides and launch overrides. Never floors a manual price
+ * (callers must skip this function when payload.price_manual is set).
  */
-export function quoteFromCogsV2(landed, store = {}, now = new Date()) {
+export function quoteFromCogsV2(landed, store = {}, now = new Date(), extra = {}) {
   const cogs = Number(landed);
   if (!(cogs > 0)) return { cogs: 0, price: null, actual_cogs_pct: null };
 
@@ -223,11 +230,10 @@ export function quoteFromCogsV2(landed, store = {}, now = new Date()) {
   const targetPct = launchPct || explicitPct || 34;
 
   const ending = effectiveEnding(store);
-  let price;
-  if (cogs < 12 && !launchPct && !explicitPct) {
-    price = 29.99;
-  } else {
-    price = charmPrice(cogs / (targetPct / 100), ending);
+  let price = charmPrice(cogs / (targetPct / 100), ending);
+  // Floor only when no launch / explicit target override is in play.
+  if (!launchPct && !explicitPct) {
+    price = applyLowPriceFloor(price, cogs, store, { priceManual: Boolean(extra.priceManual) });
   }
 
   if (store.price_floor && price < Number(store.price_floor)) {

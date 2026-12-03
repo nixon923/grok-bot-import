@@ -219,7 +219,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   router.patch('/v2/items/:id', (req, res) => {
     const result = patchImportItem(db, req.params.id, req.body || {});
     if (result.error) return res.status(result.status || 400).json({ error: result.error });
-    res.json({ ok: true, edits: result.edits });
+    res.json({ ok: true, edits: result.edits, payload: result.payload });
   });
 
   router.post('/v2/imports/bulk-delete', (req, res) => {

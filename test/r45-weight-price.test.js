@@ -178,3 +178,41 @@ describe('R45 manual price wins', () => {
     assert.equal(p.copy.price, 1);
   });
 });
+
+describe('R45 current listing always re-quotes unless the user typed a price', () => {
+  it('the listing being edited re-quotes on a weight change (no price_manual)', () => {
+    const uk = seed('t-uk', 'offer:r45self');
+    patchImportItem(db, uk, { weight_g: 300 });
+    const mid = load(uk);
+    assert.notEqual(mid.price_manual, true);
+    const midPrice = mid.copy.price;
+    assert.ok(midPrice > 1);
+    patchImportItem(db, uk, { weight_g: 2000 });
+    const after = load(uk);
+    assert.ok(after.copy.price > midPrice, `self should re-quote, was ${midPrice} now ${after.copy.price}`);
+    assert.notEqual(after.price_manual, true);
+  });
+
+  it('posting the same price (blur with no edit) does not set price_manual, so a later weight change still re-quotes', () => {
+    const uk = seed('t-uk', 'offer:r45blur');
+    patchImportItem(db, uk, { weight_g: 400 });
+    const before = load(uk).copy.price;
+    const r = patchImportItem(db, uk, { price: before });
+    assert.ok(r.ok);
+    assert.notEqual(load(uk).price_manual, true, 'same-price save must not lock the price');
+    patchImportItem(db, uk, { weight_g: 1800 });
+    assert.ok(load(uk).copy.price !== before, 'weight change still re-quotes after a no-op price save');
+  });
+
+  it('compare-tier buttons (49/30/10/None) do not set price_manual and do not block a later weight re-quote', () => {
+    const uk = seed('t-uk', 'offer:r45tier');
+    patchImportItem(db, uk, { weight_g: 400 });
+    const before = load(uk).copy.price;
+    for (const tier of ['mid', 'light', 'none', 'deep']) {
+      patchImportItem(db, uk, { compare_tier: tier });
+      assert.notEqual(load(uk).price_manual, true, `compare_tier=${tier} must not set price_manual`);
+    }
+    patchImportItem(db, uk, { weight_g: 1800 });
+    assert.ok(load(uk).copy.price !== before, 'weight change still re-quotes after a compare-tier click');
+  });
+});

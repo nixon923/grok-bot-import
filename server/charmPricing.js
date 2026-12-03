@@ -8,6 +8,33 @@ export const FX_DEFAULT = 6.858;
 export const PLATFORM_RMB = 5.5;
 export const VALUE_ADDED_RMB = 1.5;
 
+/**
+ * Low-landed retail floor, keyed by store currency.
+ * Only USD has a floor today; GBP / EUR / others are intentionally empty so one can be added later.
+ * A price the user typed (price_manual) is never floored — see applyLowPriceFloor.
+ */
+export const LOW_PRICE_FLOOR = {
+  USD: { maxLanded: 12, price: 29.99 },
+};
+
+export function resolveStoreCurrency(store = {}) {
+  const raw = String(store.currency || '').toUpperCase();
+  if (raw) return raw;
+  const market = String(store.market || '').toUpperCase();
+  if (market === 'UK') return 'GBP';
+  if (market === 'DE') return 'EUR';
+  return 'USD';
+}
+
+/** If this currency has a floor and landed is under the cutoff, return the floor price; otherwise return `price`. */
+export function applyLowPriceFloor(price, landed, store = {}, { priceManual = false } = {}) {
+  if (priceManual) return price;
+  const rule = LOW_PRICE_FLOOR[resolveStoreCurrency(store)];
+  if (!rule) return price;
+  if (Number(landed) > 0 && Number(landed) < rule.maxLanded) return rule.price;
+  return price;
+}
+
 export function charmCandidates(around) {
   const center = Math.max(0, Number(around) || 0);
   const start = Math.max(0, Math.floor(center / 5) * 5 - 30);
@@ -49,9 +76,13 @@ export function cogsPctOfGrossOrder(price, cogs, shipping = SUGGESTION_SHIPPING)
   return (Number(cogs) / gross) * 100;
 }
 
-export function suggestSalePriceForCogsUsd(cogs, { targetPct, shipping = SUGGESTION_SHIPPING } = {}) {
+export function suggestSalePriceForCogsUsd(cogs, { targetPct, shipping = SUGGESTION_SHIPPING, currency = 'USD', store } = {}) {
   const amount = Number(cogs);
-  if (amount < 12 && targetPct == null) return 29.99;
+  const ctx = store || { currency };
+  if (targetPct == null) {
+    const floored = applyLowPriceFloor(null, amount, ctx);
+    if (floored != null) return floored;
+  }
   const target = targetPct == null ? 33.5 : Number(targetPct);
   const ideal = amount / (target / 100) - shipping;
   const raised = snapUpToCharmPrice(Math.max(ideal, 4.99));
@@ -91,8 +122,11 @@ export function roundCompareAtUp(price) {
 export function calculateSuggestedPricingFromCogsUsd(cogs, options = {}) {
   const amount = Number(cogs);
   if (!(amount > 0)) return { price: null, compareAt: null, cogs_pct: null };
-  if (amount < 12 && options.targetPct == null) {
-    return { price: 29.99, compareAt: null, cogs_pct: cogsPctOfGrossOrder(29.99, amount, options.shipping) };
+  if (options.targetPct == null) {
+    const floored = applyLowPriceFloor(null, amount, options.store || { currency: options.currency || 'USD' });
+    if (floored != null) {
+      return { price: floored, compareAt: null, cogs_pct: cogsPctOfGrossOrder(floored, amount, options.shipping) };
+    }
   }
   const price = suggestSalePriceForCogsUsd(amount, options);
   return {
