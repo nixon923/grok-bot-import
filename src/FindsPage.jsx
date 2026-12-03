@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Density, Pop, useDensity } from './Pop.jsx';
 import { Banner } from './ui.jsx';
@@ -15,10 +15,16 @@ export function FindsPage() {
   const [busy, setBusy] = useState('');
   const [density, setDensity] = useDensity();
   const [rail, setRail] = useState(true);
+  const [chip, setChip] = useState('all');
+  const [selected, setSelected] = useState(new Set());
+
+  const sortSource = chip === 'new' ? 'newest' : chip === 'best' ? 'sales' : '';
 
   async function load() {
+    const params = new URLSearchParams({ store: shop });
+    if (sortSource) params.set('sort_source', sortSource);
     const [findData, supplierData, shopData] = await Promise.all([
-      api(`/api/spy/finds?store=${encodeURIComponent(shop)}`),
+      api(`/api/spy/finds?${params}`),
       api('/api/spy/suppliers'),
       api('/api/stores'),
     ]);
@@ -26,12 +32,75 @@ export function FindsPage() {
     setSuppliers(supplierData.suppliers);
     setShops(shopData.stores);
     if (shopData.stores[0]) setShop((current) => current || shopData.stores[0].slug);
+    setSelected(new Set());
   }
 
   useEffect(() => {
     load().catch((err) => setError(err.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shop]);
+  }, [shop, chip]);
+
+  const allIds = (finds || []).map((f) => f.id);
+  const allSelected = allIds.length > 0 && allIds.every((id) => selected.has(id));
+
+  function toggleSelect(id) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    setSelected(allSelected ? new Set() : new Set(allIds));
+  }
+
+  async function importSelected() {
+    if (!selected.size) return;
+    setBusy('import');
+    setError('');
+    try {
+      const data = await api('/api/spy/finds/import', { method: 'POST', body: { ids: [...selected], store: shop } });
+      const n = data.imported?.length || 0;
+      setNotice(`${n} imported. Items go to Review as drafts — not published.`);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function dismissSelected() {
+    if (!selected.size) return;
+    setBusy('dismiss');
+    setError('');
+    try {
+      const data = await api('/api/spy/finds/dismiss', { method: 'POST', body: { ids: [...selected] } });
+      const n = data.dismissed?.length || 0;
+      setNotice(`${n} dismissed.`);
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function sendOne(find) {
+    setBusy(String(find.id));
+    setError('');
+    try {
+      const data = await api('/api/spy/finds/import', { method: 'POST', body: { ids: [find.id], store: shop } });
+      const n = data.imported?.length || 0;
+      setNotice(n ? 'Sent. Item goes to Review as a draft — not published.' : 'Already imported.');
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
 
   return (
     <div className="hub-page">
@@ -39,7 +108,7 @@ export function FindsPage() {
         <div className="hud">
           <p className="count">
             {finds ? finds.length.toLocaleString() : '—'}
-            <span>this week</span>
+            <span>open</span>
           </p>
           <p className="count-sub">{suppliers.length} saved</p>
           <Pop
@@ -51,7 +120,20 @@ export function FindsPage() {
           />
           <Density value={density} onChange={setDensity} />
           <button className="pop-btn" type="button" aria-pressed={rail} onClick={() => setRail((open) => !open)}>Suppliers</button>
-          <button className="ui-btn ghost" type="button" onClick={() => setNotice('Install BRANDR to scan suppliers. Open any vetted supplier page on 1688, then click "Scan this page" or "Scan suppliers" in the extension.')}>Scan suppliers</button>
+          <button className="ui-btn ghost" type="button" onClick={() => setNotice('Open a vetted shop on 1688 and click Scan this shop in the plugin.')}>Scan suppliers</button>
+        </div>
+        <div className="finds-chips">
+          {['all', 'new', 'best'].map((c) => (
+            <button key={c} type="button" className={`finds-chip${chip === c ? ' active' : ''}`} onClick={() => { setChip(c); setSelected(new Set()); }}>
+              {c === 'all' ? 'All' : c === 'new' ? 'New' : 'Best'}
+            </button>
+          ))}
+          {finds && finds.length > 0 && (
+            <label className="finds-select-all">
+              <input type="checkbox" checked={allSelected} onChange={toggleAll} />
+              {allSelected ? 'Deselect all' : 'Select all'}
+            </label>
+          )}
         </div>
       </div>
       <Banner>{error}</Banner>
@@ -59,12 +141,22 @@ export function FindsPage() {
       <div className={`finds-body ${rail ? '' : 'rail-closed'}`}>
         <div>
           {finds === null ? <p className="muted">Loading…</p> : null}
-          {finds && !finds.length ? <p className="empty">No finds yet. Grok posts them. You keep the supplier list.</p> : null}
+          {finds && !finds.length ? (
+            <p className="empty">No finds yet. Open a vetted shop on 1688 and click Scan this shop in the plugin.</p>
+          ) : null}
           <div className="dense" data-density={density}>
             {(finds || []).map((find) => {
-              const sent = find.status === 'imported';
+              const isSelected = selected.has(find.id);
               return (
-                <article key={find.id} className="pcard static">
+                <article
+                  key={find.id}
+                  className={`pcard static finds-card${isSelected ? ' finds-selected' : ''}`}
+                  onClick={() => toggleSelect(find.id)}
+                  role="checkbox"
+                  aria-checked={isSelected}
+                  tabIndex={0}
+                  onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleSelect(find.id); } }}
+                >
                   <span className="frame">
                     {find.image_url
                       ? <img src={find.image_url} alt="" width="480" height="480" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
@@ -80,25 +172,13 @@ export function FindsPage() {
                     <span>{find.host}</span>
                   </span>
                   <button
-                    className={`send ${sent ? 'done' : ''}`}
+                    className="send"
                     type="button"
                     disabled={busy === String(find.id)}
-                    onClick={async () => {
-                      setBusy(String(find.id));
-                      setError('');
-                      try {
-                        const data = await api('/api/intake', { method: 'POST', body: { url: find.offer_url, source: 'ui', store_slug: shop, scraped: { title: find.title, price: find.price_cny, currency: 'CNY', images: find.image_url ? [find.image_url] : [] } } });
-                        setNotice(data.jobs?.[0]?.deduped ? 'Already in the queue.' : 'Sent.');
-                        await load();
-                      } catch (err) {
-                        setError(err.message);
-                      } finally {
-                        setBusy('');
-                      }
-                    }}
+                    onClick={(e) => { e.stopPropagation(); sendOne(find); }}
                   >
-                    {sent ? <Check /> : <Send />}
-                    {sent ? 'Sent' : 'Send'}
+                    <Send />
+                    Send
                   </button>
                 </article>
               );
@@ -152,6 +232,17 @@ export function FindsPage() {
           </aside>
         ) : null}
       </div>
+
+      {selected.size > 0 && (
+        <div className="finds-action-bar">
+          <button className="ui-btn" type="button" disabled={busy === 'import'} onClick={importSelected}>
+            Import {selected.size}
+          </button>
+          <button className="ui-btn ghost" type="button" disabled={busy === 'dismiss'} onClick={dismissSelected}>
+            Dismiss {selected.size}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -168,14 +259,6 @@ function Send() {
   return (
     <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
       <path d="M3 8h10M9 4l4 4-4 4" />
-    </svg>
-  );
-}
-
-function Check() {
-  return (
-    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3.5 8.2l3 3 6-6.5" />
     </svg>
   );
 }

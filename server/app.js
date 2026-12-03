@@ -20,6 +20,7 @@ import {
   overrideSpyClass,
   parseStoreCsv,
   removeSpySupplier,
+  setFindStatus,
   setOwnStores,
   setSpyProductStatus,
   spyThumbPath,
@@ -472,8 +473,8 @@ export function createApp(db) {
     try {
       const body = req.body || {};
       const many = Array.isArray(body) || Array.isArray(body.finds);
-      const finds = addSpyFinds(db, many ? (Array.isArray(body) ? body : body.finds) : body);
-      res.status(201).json(many ? { finds } : { find: finds[0], finds });
+      const result = addSpyFinds(db, many ? (Array.isArray(body) ? body : body.finds) : body);
+      res.status(201).json(many ? { finds: result.finds } : { find: result.finds[0], finds: result.finds });
     } catch (error) {
       knownError(res, error);
     }
@@ -1031,7 +1032,9 @@ export function createApp(db) {
   });
   api.get('/spy/finds', (req, res) => {
     const store = getStore(db, String(req.query.store || 'adler-house'));
-    const finds = listSpyFinds(db).map((find) => {
+    const statusFilter = String(req.query.status || 'new');
+    const sortSource = String(req.query.sort_source || '');
+    const finds = listSpyFinds(db, { status: statusFilter, sort_source: sortSource }).map((find) => {
       const quote = store ? quoteOffer(find.price_cny, store) : null;
       return {
         ...find,
@@ -1043,6 +1046,47 @@ export function createApp(db) {
       };
     });
     res.json({ finds });
+  });
+  api.post('/spy/finds/import', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isFinite) : [];
+    const store = String(req.body?.store || '');
+    if (!ids.length) return res.status(400).json({ error: 'Send ids array.' });
+    if (!store) return res.status(400).json({ error: 'Send store.' });
+    if (!getStore(db, store)) return res.status(400).json({ error: `Unknown store "${store}".` });
+    const imported = [];
+    const errors = [];
+    for (const id of ids) {
+      try {
+        const find = db.prepare(`SELECT f.*, s.shop_url FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id WHERE f.id = ?`).get(id);
+        if (!find) { errors.push({ id, error: 'Find not found.' }); continue; }
+        const { jobs } = enqueueIntake(db, {
+          url: find.offer_url,
+          source: 'finds',
+          store_slug: store,
+          scraped: { title: find.title, price: find.price_cny, currency: 'CNY', images: find.image_url ? [find.image_url] : [] },
+        }, { kind: 'desk', id: 'desk' });
+        setFindStatus(db, id, 'imported');
+        imported.push({ id, job_id: jobs[0]?.id });
+      } catch (err) {
+        errors.push({ id, error: String(err.message || err) });
+      }
+    }
+    res.status(201).json({ imported, errors });
+  });
+  api.post('/spy/finds/dismiss', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isFinite) : [];
+    if (!ids.length) return res.status(400).json({ error: 'Send ids array.' });
+    const dismissed = [];
+    const errors = [];
+    for (const id of ids) {
+      try {
+        setFindStatus(db, id, 'dismissed');
+        dismissed.push({ id });
+      } catch (err) {
+        errors.push({ id, error: String(err.message || err) });
+      }
+    }
+    res.json({ dismissed, errors });
   });
   api.post('/spy/finds/:id/import', (req, res) => {
     try {
@@ -1319,6 +1363,40 @@ export function createApp(db) {
     if (unknown.length) return res.status(400).json({ error: `Unknown store: ${unknown.join(', ')}.` });
     req.body.stores = stores;
     return pluginImport(req, res);
+  });
+  app.post('/plugin/v1/spy/finds', intakeAuth, (req, res) => {
+    try {
+      const body = req.body || {};
+      // Accept { shop_url, finds: [...] } or { supplier_ref, finds: [...] } or top-level array
+      const findsArray = Array.isArray(body) ? body : (Array.isArray(body.finds) ? body.finds : [body]);
+      const shopUrl = body.shop_url || (Array.isArray(body) ? '' : '');
+      const supplierRef = body.supplier_ref || '';
+      if (!shopUrl && !supplierRef) return res.status(400).json({ error: 'shop_url or supplier_ref is required.' });
+      if (findsArray.length > 200) return res.status(400).json({ error: 'At most 200 finds per request. Batch them.' });
+
+      // Auto-create supplier if needed
+      let host = supplierRef;
+      if (shopUrl) {
+        try {
+          host = new URL(shopUrl).hostname.replace(/^www\./, '').toLowerCase();
+        } catch {
+          return res.status(400).json({ error: 'shop_url is not a valid URL.' });
+        }
+      } else if (supplierRef && supplierRef.includes('://')) {
+        try {
+          host = new URL(supplierRef).hostname.replace(/^www\./, '').toLowerCase();
+        } catch { /* use as-is */ }
+      }
+      // Ensure supplier exists
+      addSpySupplier(db, { shop_url: shopUrl || `https://${host}/` });
+
+      // Inject supplier_ref into each find
+      const inputs = findsArray.map((f) => ({ ...f, supplier_ref: f.supplier_ref || host }));
+      const result = addSpyFinds(db, inputs);
+      res.status(201).json({ added: result.added, updated: result.updated, finds: result.finds });
+    } catch (error) {
+      knownError(res, error);
+    }
   });
   // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
   app.get('/plugin/v1/import-check', intakeAuth, async (req, res) => {

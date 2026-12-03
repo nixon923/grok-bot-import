@@ -781,6 +781,7 @@ export function addSpyFind(db, input = {}) {
   try { offerUrl = canonicalSupplierUrl(input.offer_url || input.supplier_offer_url || ''); } catch {
     throw new Error('Offer URL is not a valid URL.');
   }
+  const preExisting = one(db, 'SELECT id FROM spy_finds WHERE offer_url = ?', offerUrl);
   const imageRaw = optionalUrl(input.image_url, 'Image URL');
   const chartRaw = optionalUrl(input.size_chart_image_url, 'size_chart_image_url');
   const supplier = resolveSupplier(db, { supplier_ref: input.supplier_ref, offer_url: offerUrl });
@@ -856,13 +857,15 @@ export function addSpyFind(db, input = {}) {
     tokens,
     String(input.notes || '').slice(0, 1000),
   );
-  return presentFind(one(
+  const find = presentFind(one(
     db,
     `SELECT f.*, s.shop_url, s.host, s.note
      FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
      WHERE f.offer_url = ?`,
     offerUrl,
   ));
+  find.created = !preExisting;
+  return find;
 }
 
 export function addSpyFinds(db, inputs) {
@@ -873,21 +876,46 @@ export function addSpyFinds(db, inputs) {
   try {
     const finds = list.map((input) => addSpyFind(db, input || {}));
     db.exec('COMMIT');
-    return finds;
+    const added = finds.filter((f) => f.created).length;
+    const updated = finds.filter((f) => !f.created).length;
+    return { finds, added, updated };
   } catch (error) {
     db.exec('ROLLBACK');
     throw error;
   }
 }
 
-export function listSpyFinds(db) {
+export function listSpyFinds(db, query = {}) {
+  const where = [];
+  const params = [];
+  const status = String(query.status || '');
+  if (status && status !== 'all') {
+    where.push('f.status = ?');
+    params.push(status);
+  }
+  const sortSource = String(query.sort_source || '');
+  if (sortSource === 'newest') {
+    where.push("f.sort_source = 'newest'");
+  } else if (sortSource === 'sales') {
+    where.push("f.sort_source = 'sales'");
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   return rows(
     db,
     `SELECT f.*, s.shop_url, s.host, s.note
      FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id
+     ${whereSql}
      ORDER BY f.created_at DESC, f.id DESC
      LIMIT 200`,
+    ...params,
   ).map(presentFind);
+}
+
+export function setFindStatus(db, id, status) {
+  if (!['new', 'imported', 'dismissed'].includes(status)) throw new Error('Status must be new, imported, or dismissed.');
+  const info = db.prepare('UPDATE spy_finds SET status = ? WHERE id = ?').run(status, id);
+  if (!info.changes) throw new Error('Find not found.');
+  return one(db, `SELECT f.*, s.shop_url, s.host, s.note FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id WHERE f.id = ?`, id);
 }
 
 export function importSpyFind(db, id, shopSlug) {
