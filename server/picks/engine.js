@@ -1,4 +1,6 @@
 import { imageFilename, titleSignature } from '../spy/signals.js';
+import { seasonOfDate, seasonWindow } from './season.js';
+export { seasonOfDate, seasonWindow } from './season.js';
 
 export const SCORER_VERSION = 2;
 
@@ -13,18 +15,6 @@ export function isoWeek(date = new Date()) {
   return `${utc.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
-export function seasonOfDate(date) {
-  const month = date.getUTCMonth();
-  if (month >= 9 || month <= 1) return 'winter';
-  if (month >= 3 && month <= 7) return 'summer';
-  return 'evergreen';
-}
-
-export function seasonWindow(now = new Date(), leadWeeks = 12) {
-  const lead = Number.isFinite(Number(leadWeeks)) ? Number(leadWeeks) : 12;
-  const aheadDate = new Date(now.getTime() + lead * 7 * 86400000);
-  return { current: seasonOfDate(now), ahead: seasonOfDate(aheadDate) };
-}
 
 export function familyKey(item) {
   const title = titleSignature(item.title || '');
