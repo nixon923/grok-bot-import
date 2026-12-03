@@ -49,6 +49,12 @@ function checkPartialFailure(data) {
   const pfe = data.partial_failure_error || data.partialFailureError;
   if (!pfe) return null;
   const msg = typeof pfe === 'string' ? pfe : JSON.stringify(pfe);
+  // DUPLICATE_ORDER_ID / "already exists" → treat as accepted (safe dedupe)
+  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) return 'accepted';
+  // TOO_RECENT_CLICK / CLICK_NOT_FOUND are transient
+  if (/TOO_RECENT_CLICK|CLICK_NOT_FOUND/i.test(msg)) return 'retrying';
+  // CONVERSION_PRECEDES_EVENT → fixable, retry
+  if (/CONVERSION_PRECEDES_EVENT/i.test(msg)) return 'retrying';
   // Permanent errors.
   if (/INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED/i.test(msg)) {
     return 'rejected';
@@ -140,6 +146,12 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
 
     // Check for partial_failure_error in live response.
     const pfOutcome = checkPartialFailure(result);
+    if (pfOutcome === 'accepted') {
+      // DUPLICATE_ORDER_ID — already uploaded, treat as accepted
+      db.prepare(`UPDATE tracking_upload_queue SET status='accepted', google_response=?, error='duplicate', retries=?, updated_at=? WHERE id=?`)
+        .run(String(JSON.stringify(result) || '').slice(0, 1000), row.retries || 0, now, row.id);
+      return 'accepted';
+    }
     if (pfOutcome === 'rejected') {
       const pfMsg = String(JSON.stringify(result?.partial_failure_error || result?.partialFailureError) || '').slice(0, 400);
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
@@ -160,6 +172,12 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     return 'accepted';
   } catch (err) {
     const msg = String(err?.message || err);
+    // DUPLICATE_ORDER_ID → treat as accepted even when thrown as error
+    if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+      db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
+        .run(row.retries || 0, now, row.id);
+      return 'accepted';
+    }
     const isPermanent = isPermError(msg);
     const retries = (row.retries || 0) + 1;
 
@@ -176,6 +194,12 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
 
 // Is this error type a permanent failure (don't retry)?
 function isPermError(msg) {
+  // TOO_RECENT_CLICK and CLICK_NOT_FOUND are transient (retry ≤ 24h)
+  if (/TOO_RECENT_CLICK|CLICK_NOT_FOUND/i.test(msg)) return false;
+  // CONVERSION_PRECEDES_EVENT is fixable (see fixConversionPrecedesEvent)
+  if (/CONVERSION_PRECEDES_EVENT/i.test(msg)) return false;
+  // DUPLICATE_ORDER_ID / "already exists" → treat as accepted
+  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) return false;
   return /INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED|SLUG_BLOCKED|conversion_action.*not found/i.test(msg);
 }
 
