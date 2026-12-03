@@ -127,21 +127,26 @@ export function buildConversionPayload(row, config, validateOnly = false) {
   else if (row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
   else if (row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
 
-  // User data (Enhanced Conversions) — user_identifiers must be an array.
+  // User data (Enhanced Conversions) — user_identifiers only work with gclid.
+  // Braid-only → Google ignores identifiers, so don't send them.
+  // Only email + phone; no address_info (Google: not supported for click-conversion user identifiers).
+  const isGclid = row.click_id_type === 'gclid';
   const hashes = JSON.parse(row.user_data_hash_json || '{}');
-  if (Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
+  if (isGclid && Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
     const identifiers = [];
     if (hashes.email) identifiers.push({ hashed_email: hashes.email });
     if (hashes.phone) identifiers.push({ hashed_phone_number: hashes.phone });
-    if (hashes.firstName || hashes.lastName || hashes.country || hashes.postalCode) {
-      const addr = {};
-      if (hashes.firstName) addr.hashed_first_name = hashes.firstName;
-      if (hashes.lastName) addr.hashed_last_name = hashes.lastName;
-      if (hashes.country) addr.country_code = hashes.country;
-      if (hashes.postalCode) addr.postal_code = hashes.postalCode;
-      identifiers.push({ address_info: addr });
+    if (identifiers.length) {
+      conversion.user_identifiers = identifiers;
+      // Google requires user_identifier_source when providing identifiers
+      conversion.user_identifier_source = 'FIRST_PARTY';
     }
-    if (identifiers.length) conversion.user_identifiers = identifiers;
+  }
+
+  // Currency: require valid 3-letter code; fall back to store's configured currency.
+  // The Google account is CAD; sending GBP is correct — Google converts at its own rate.
+  if (!conversion.currency_code || !/^[A-Z]{3}$/.test(conversion.currency_code)) {
+    conversion.currency_code = String(config.store_currency || conversion.currency_code || '').toUpperCase();
   }
 
   // Consent object — only include when at least one is not UNSPECIFIED.

@@ -343,32 +343,44 @@ export function buildUserDataHashes(order, consent, storeCountry = '') {
 }
 
 // Determine consent signals for a given order + store market.
-// Adler Bay (UK) defaults to DENIED; Adler House (US) defaults to UNSPECIFIED.
-// For UK/EEA: only grant consent when pixelConsent explicitly sets it.
-// Without pixel consent, always return DENIED for UK/EEA.
-export function resolveConsent(order, market, pixelConsent = null) {
-  // Pixel consent (Phase 2) overrides everything — it has explicit browser-side CMP state.
+// Returns { ad_user_data, ad_personalization, consent_basis }.
+// consent_basis: 'pixel_marketing' | 'gcl_cookie' | 'market_default' | 'none'
+// Fix: only treat pixel consent as authoritative when it is explicitly GRANTED or DENIED
+// (not the truthy string 'UNSPECIFIED' — that is "unknown", not "granted").
+export function resolveConsent(order, market, pixelConsent = null, { cookieSeen = '' } = {}) {
+  const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+
+  // 1. Pixel marketingAllowed = true → GRANTED (consent_basis: pixel_marketing)
   if (pixelConsent) {
-    return {
-      ad_user_data: pixelConsent.ad_user_data || 'DENIED',
-      ad_personalization: pixelConsent.ad_personalization || 'DENIED',
-    };
+    const aud = pixelConsent.ad_user_data;
+    const ap = pixelConsent.ad_personalization;
+    // Only treat as authoritative when explicitly GRANTED or DENIED — not 'UNSPECIFIED'
+    if (aud === 'GRANTED') {
+      return { ad_user_data: 'GRANTED', ad_personalization: ap === 'GRANTED' ? 'GRANTED' : 'DENIED', consent_basis: 'pixel_marketing' };
+    }
+    if (aud === 'DENIED') {
+      return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
+    }
+    // 'UNSPECIFIED' from pixel falls through to cookie/market check
   }
 
-  // EEA/UK: default deny. Pixel consent required for GRANTED; email opt-in alone is NOT enough.
-  const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+  // 2. GCL cookie seen by pixel (_gcl_aw, _gcl_gb, _gcl_dc → Google only writes these when
+  //    ad_storage consent is granted) → treat as GRANTED
+  if (cookieSeen) {
+    const cookies = String(cookieSeen).toLowerCase();
+    if (cookies.includes('_gcl_aw') || cookies.includes('_gcl_gb') || cookies.includes('_gcl_dc')) {
+      return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED', consent_basis: 'gcl_cookie' };
+    }
+  }
+
+  // 3. Market-based default
   if (isEea) {
-    return {
-      ad_user_data: 'DENIED',
-      ad_personalization: 'DENIED',
-    };
+    // UK/EU: default DENIED when no evidence
+    return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
   }
 
   // US: unspecified (Google treats as granted for non-EEA).
-  return {
-    ad_user_data: 'UNSPECIFIED',
-    ad_personalization: 'UNSPECIFIED',
-  };
+  return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED', consent_basis: 'market_default' };
 }
 
 // Net merchandise value for a Shopify order: subtotal after discounts, excl. tax.

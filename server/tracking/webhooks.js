@@ -203,11 +203,17 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   }
 
   const pixelConsent = pixelMerge?.pixelConsent || null;
-  const consent = resolveConsent(order, market, pixelConsent);
+  const cookieSeen = pixelMerge?.pixelRow?.cookie_seen || '';
+  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen });
   const storeCountry = market === 'UK' ? 'GB' : market;
   let userDataHash = buildUserDataHashes(order, consent, storeCountry);
-  if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  // Drop hashes for DENIED rows
+  if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
+  if (pixelMerge?.pixelRow && consent.ad_user_data !== 'DENIED') {
+    userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  }
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
+  const consentBasis = consent.consent_basis || '';
 
   // Determine paid_likely and landing_params from pixel row
   const pixelLandingParams = pixelMerge?.pixelRow?.landing_params || '';
@@ -215,7 +221,18 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   const orderCreatedAt = order.processedAt || order.createdAt || '';
   const recheckUntil = new Date(orderTimeMs + 72 * 3600_000).toISOString();
 
-  const status = capture.click_id ? 'queued' : 'no_click_id';
+  // Determine status: UK + no consent evidence → no_consent (not uploaded)
+  let status;
+  if (capture.click_id) {
+    const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+    if (isEea && consent.consent_basis === 'none') {
+      status = 'no_consent';
+    } else {
+      status = 'queued';
+    }
+  } else {
+    status = 'no_click_id';
+  }
   const now = new Date().toISOString();
 
   const captureSources = JSON.stringify(capture.sources_agreeing || []);
@@ -230,14 +247,15 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
          value=?, currency=?, consent_ad_user_data=?, consent_ad_personalization=?,
          user_data_hash_json=?, status=?, error='', retries=0, next_retry_at='',
          click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?,
-         order_created_at=?, paid_likely=?, recheck_until=?, updated_at=?
+         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?, updated_at=?
        WHERE store_slug=? AND order_id=? AND event_type='conversion'`,
     ).run(
       capture.click_id_type, capture.click_id, capture.click_source, conversionTime,
       value, currency, consent.ad_user_data, consent.ad_personalization,
       userDataHash, status,
       clickTsStr, captureSources, firstClickId, firstClickTs,
-      orderCreatedAt, paidLikely, status === 'no_click_id' ? recheckUntil : '',
+      consentBasis, orderCreatedAt, paidLikely,
+      (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
       now, store.slug, orderId,
     );
   } else {
@@ -247,9 +265,9 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
           conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
           user_data_hash_json, status, webhook_id,
           click_ts, capture_sources, first_click_id, first_click_ts,
-          order_created_at, paid_likely, recheck_until,
+          consent_basis, order_created_at, paid_likely, recheck_until,
           created_at, updated_at)
-       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?)`,
+       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
     ).run(
       store.slug, orderId, order.name || '',
       capture.click_id_type, capture.click_id, capture.click_source,
@@ -257,7 +275,8 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       consent.ad_user_data, consent.ad_personalization, userDataHash,
       status, webhookRowId,
       clickTsStr, captureSources, firstClickId, firstClickTs,
-      orderCreatedAt, paidLikely, status === 'no_click_id' ? recheckUntil : '',
+      consentBasis, orderCreatedAt, paidLikely,
+      (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
       now, now,
     );
   }

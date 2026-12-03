@@ -159,18 +159,29 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
   if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
 
   const market = String(store?.market || '').toUpperCase();
-  const consent = resolveConsent(order, market, pixelConsent);
+  const cookieSeen = pixelMerge?.pixelRow?.cookie_seen || '';
+  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen });
   const storeCountry = market === 'UK' ? 'GB' : market;
   let userDataHash = buildUserDataHashes(order, consent, storeCountry);
-  if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
+  if (pixelMerge?.pixelRow && consent.ad_user_data !== 'DENIED') {
+    userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
+  }
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
+  const consentBasis = consent.consent_basis || '';
 
   const pixelLandingParams = pixelMerge?.pixelRow?.landing_params || '';
   const paidLikely = isPaidLikely(order, capture, pixelLandingParams) ? 1 : 0;
   const orderCreatedAt = order.processedAt || order.createdAt || '';
   const recheckUntil = new Date(orderTimeMs + 72 * 3600_000).toISOString();
 
-  const status = capture.click_id ? 'queued' : 'no_click_id';
+  let status;
+  if (capture.click_id) {
+    const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+    status = (isEea && consent.consent_basis === 'none') ? 'no_consent' : 'queued';
+  } else {
+    status = 'no_click_id';
+  }
   const iso = new Date(now).toISOString();
   const captureSources = JSON.stringify(capture.sources_agreeing || []);
   const clickTsStr = capture.click_ts ? String(capture.click_ts) : '';
@@ -181,9 +192,9 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
         conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
         user_data_hash_json, status, webhook_id,
         click_ts, capture_sources, first_click_id, first_click_ts,
-        order_created_at, paid_likely, recheck_until,
+        consent_basis, order_created_at, paid_likely, recheck_until,
         created_at, updated_at)
-     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?)`,
+     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
   ).run(
     store.slug, orderId, order.name || '',
     capture.click_id_type, capture.click_id, capture.click_source,
@@ -191,7 +202,8 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     consent.ad_user_data, consent.ad_personalization, userDataHash,
     status, '',
     clickTsStr, captureSources, capture.first_click_id || '', capture.first_click_ts ? String(capture.first_click_ts) : '',
-    orderCreatedAt, paidLikely, status === 'no_click_id' ? recheckUntil : '',
+    consentBasis, orderCreatedAt, paidLikely,
+    (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
     iso, iso,
   );
 

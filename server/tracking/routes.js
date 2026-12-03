@@ -226,8 +226,21 @@ export function mountTracking(api, db) {
       patch.value_mode = body.value_mode;
     }
     if (body.enabled != null) patch.enabled = body.enabled ? 1 : 0;
-    if (body.live != null) patch.live = body.live ? 1 : 0;
+    if (body.live != null) {
+      if (body.live) {
+        // Guard: refuse live=1 unless conversion_action_id and ads_customer_id are set
+        const currentCfg = getConfig(db, slug);
+        const hasAction = (currentCfg?.conversion_action_id || body.conversion_action_id || '').trim();
+        const hasCustomer = (currentCfg?.ads_customer_id || body.ads_customer_id || '').trim();
+        if (!hasAction || !hasCustomer) {
+          return res.status(400).json({ error: 'Cannot go live: conversion_action_id and ads_customer_id must be set.' });
+        }
+      }
+      patch.live = body.live ? 1 : 0;
+    }
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
+    if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
+    if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
 
     let loginUpdated = false;
     if (body.login_customer_id != null) {

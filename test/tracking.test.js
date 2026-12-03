@@ -663,7 +663,9 @@ test('buildConversionPayload: user_identifiers is an array', () => {
   assert.ok(conv.user_identifiers.length >= 2, 'should have at least email + phone entries');
   assert.ok(conv.user_identifiers.some((u) => u.hashed_email === 'abc123hash'));
   assert.ok(conv.user_identifiers.some((u) => u.hashed_phone_number === 'def456hash'));
-  assert.ok(conv.user_identifiers.some((u) => u.address_info?.hashed_first_name === 'fn'));
+  // R52: address_info removed (Google: not supported for click-conversion user identifiers)
+  assert.ok(!conv.user_identifiers.some((u) => u.address_info), 'address_info must not be present');
+  assert.equal(conv.user_identifier_source, 'FIRST_PARTY');
 });
 
 // T7.7: capture_by_source in stats
