@@ -56,50 +56,68 @@ export function storeProfiles(db) {
   }));
 }
 
-function gather(db) {
+function gather(db, now = new Date()) {
   const spy = rows(
     db,
     `SELECT p.id, p.title, p.handle, p.product_url, p.price, p.compare_at_price, p.image_url,
       p.class_season AS season, p.class_department AS department, p.first_seen_at, p.available,
-      p.price, p.store_id AS competitor_store_id, s.currency AS list_currency
+      p.price, p.store_id AS competitor_store_id, s.currency AS list_currency,
+      s.baseline_at AS store_baseline_at
      FROM spy_products p
      JOIN spy_stores s ON s.id = p.store_id
      WHERE p.status != 'skipped' AND s.cohort != 'own'`,
-  ).map((row) => ({
-    source: 'spy',
-    source_id: row.id,
-    title: row.title,
-    product_url: row.product_url,
-    image_url: row.image_url,
-    price: row.price,
-    list_currency: row.list_currency || '',
-    compare_at_price: row.compare_at_price,
-    season: row.season || 'evergreen',
-    department: row.department || 'misc',
-    first_seen_at: row.first_seen_at,
-    available: row.available,
-    best_rank: null,
-    cost_cny: 0,
-    competitor_store_id: row.competitor_store_id,
-  }));
+  ).map((row) => {
+    // An item is "new" only when it was first seen AFTER the baseline crawl and within 21 days.
+    // Items seen on or before the baseline crawl are not new — they were part of the initial seed.
+    const firstSeen = Date.parse(row.first_seen_at || '');
+    const baseline = Date.parse(row.store_baseline_at || '');
+    const daysOld = Number.isFinite(firstSeen) ? (now.getTime() - firstSeen) / 86400000 : null;
+    const afterBaseline = Number.isFinite(baseline) && Number.isFinite(firstSeen) ? firstSeen > baseline : !Number.isFinite(baseline);
+    const is_new = daysOld != null && daysOld >= 0 && daysOld <= 21 && afterBaseline;
+    return {
+      source: 'spy',
+      source_id: row.id,
+      title: row.title,
+      product_url: row.product_url,
+      image_url: row.image_url,
+      price: row.price,
+      list_currency: row.list_currency || '',
+      compare_at_price: row.compare_at_price,
+      season: row.season || 'evergreen',
+      department: row.department || 'misc',
+      first_seen_at: row.first_seen_at,
+      available: row.available,
+      best_rank: null,
+      cost_cny: 0,
+      competitor_store_id: row.competitor_store_id,
+      is_new,
+    };
+  });
   const ranks = rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`);
   const rankOf = new Map(ranks.map((row) => [row.product_id, row.rank]));
   for (const item of spy) item.best_rank = rankOf.get(item.source_id) || null;
 
-  const finds = rows(db, 'SELECT id, title, offer_url, image_url, price_cny, season, department, created_at FROM spy_finds').map((row) => ({
-    source: 'find',
-    source_id: row.id,
-    title: row.title,
-    product_url: row.offer_url,
-    image_url: row.image_url,
-    season: row.season || 'evergreen',
-    department: row.department || 'misc',
-    first_seen_at: row.created_at,
-    available: 1,
-    best_rank: null,
-    cost_cny: row.price_cny,
-    competitor_store_id: `find-${row.id}`,
-  }));
+  // Fix 5: only include finds with status = 'new' (not imported or dismissed)
+  const finds = rows(db, `SELECT id, title, offer_url, image_url, price_cny, season, department, created_at FROM spy_finds WHERE status = 'new'`).map((row) => {
+    const created = Date.parse(row.created_at || '');
+    const daysOld = Number.isFinite(created) ? (now.getTime() - created) / 86400000 : null;
+    const is_new = daysOld != null && daysOld >= 0 && daysOld <= 21;
+    return {
+      source: 'find',
+      source_id: row.id,
+      title: row.title,
+      product_url: row.offer_url,
+      image_url: row.image_url,
+      season: row.season || 'evergreen',
+      department: row.department || 'misc',
+      first_seen_at: row.created_at,
+      available: 1,
+      best_rank: null,
+      cost_cny: row.price_cny,
+      competitor_store_id: `find-${row.id}`,
+      is_new,
+    };
+  });
   return [...spy, ...finds].map((item) => ({ ...item, family_key: familyKey(item) }));
 }
 
@@ -129,8 +147,10 @@ function ownKeys(db) {
     map.set(row.store_slug, set);
   }
 
-  // 3. Already open or accepted pick items (open = already on shelf; accepted = never-return belt-and-suspenders)
-  const inShelf = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('open', 'accepted')`);
+  // 3. Already open pick items (already on shelf — prevents re-assignment in same call).
+  //    Accepted items are excluded via the skipSet / exclusion set in ensureShelf.
+  //    Expired rows are intentionally NOT blocked here so they can be revived.
+  const inShelf = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status = 'open'`);
   for (const row of inShelf) {
     const set = map.get(row.store_slug) || new Set();
     set.add(row.family_key);
@@ -148,32 +168,51 @@ function skipSet(db) {
   return set;
 }
 
-function computeTags(item, now) {
+function computeTags(item) {
   const tags = [];
   const hasBestRank = Number.isFinite(Number(item.best_rank)) && Number(item.best_rank) > 0;
   if (hasBestRank || item.own_best) tags.push('BEST SELLER');
-  const then = Date.parse(item.first_seen_at || '');
-  if (Number.isFinite(then)) {
-    const days = (now.getTime() - then) / 86400000;
-    if (days >= 0 && days <= 21) tags.push('NEW');
-  }
+  // is_new is pre-computed in gather() — only items seen after the store's baseline crawl.
+  if (item.is_new) tags.push('NEW');
   return tags;
 }
 
+// Returns the number of rows that were actually opened (inserted fresh or revived from expired).
 function persistAssigned(db, week, assigned, stamp) {
-  const now = new Date(stamp);
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO pick_items (
+  void stamp; // stamp used only for created_at below
+  // Upsert: insert new rows as open; if an expired row exists for the same
+  // (week, store_slug, source, source_id), revive it to open with fresh data.
+  // For accepted/skipped rows do nothing (they should not reach here — see ensureShelf).
+  const upsert = db.prepare(
+    `INSERT INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, candidate_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?)
+    ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET
+      status      = CASE WHEN excluded.status = 'open' AND pick_items.status = 'expired'
+                         THEN 'open' ELSE pick_items.status END,
+      rank        = CASE WHEN pick_items.status = 'expired' THEN excluded.rank        ELSE pick_items.rank        END,
+      score       = CASE WHEN pick_items.status = 'expired' THEN excluded.score       ELSE pick_items.score       END,
+      reasons_json= CASE WHEN pick_items.status = 'expired' THEN excluded.reasons_json ELSE pick_items.reasons_json END,
+      tags_json   = CASE WHEN pick_items.status = 'expired' THEN excluded.tags_json   ELSE pick_items.tags_json   END,
+      season      = CASE WHEN pick_items.status = 'expired' THEN excluded.season      ELSE pick_items.season      END,
+      department  = CASE WHEN pick_items.status = 'expired' THEN excluded.department  ELSE pick_items.department  END,
+      title       = CASE WHEN pick_items.status = 'expired' THEN excluded.title       ELSE pick_items.title       END,
+      image_url   = CASE WHEN pick_items.status = 'expired' THEN excluded.image_url   ELSE pick_items.image_url   END,
+      product_url = CASE WHEN pick_items.status = 'expired' THEN excluded.product_url ELSE pick_items.product_url END,
+      list_price  = CASE WHEN pick_items.status = 'expired' THEN excluded.list_price  ELSE pick_items.list_price  END,
+      list_currency=CASE WHEN pick_items.status = 'expired' THEN excluded.list_currency ELSE pick_items.list_currency END,
+      cost_cny    = CASE WHEN pick_items.status = 'expired' THEN excluded.cost_cny    ELSE pick_items.cost_cny    END,
+      candidate_id= CASE WHEN pick_items.status = 'expired' THEN ''                   ELSE pick_items.candidate_id END,
+      created_at  = CASE WHEN pick_items.status = 'expired' THEN excluded.created_at  ELSE pick_items.created_at  END`,
   );
   const ensureWeekRow = db.prepare(
     `INSERT OR IGNORE INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, 0, ?, ?)`,
   );
+  let opened = 0;
   for (const row of assigned) {
     ensureWeekRow.run(week, row.store_slug, SCORER_VERSION, stamp);
-    insert.run(
+    const result = upsert.run(
       week,
       row.store_slug,
       row.item.source,
@@ -190,10 +229,13 @@ function persistAssigned(db, week, assigned, stamp) {
       row.item.season || '',
       row.item.department || '',
       row.rank,
-      JSON.stringify(computeTags(row.item, now)),
+      JSON.stringify(computeTags(row.item)),
       stamp,
     );
+    // changes = 1 for new insert or for a revived expired row; 0 for no-op
+    if (result.changes > 0) opened++;
   }
+  return opened;
 }
 
 const SHELF_WEEK = 'shelf';
@@ -223,14 +265,30 @@ export function ensureShelf(db, now = new Date()) {
   }
 
   const skips = skipSet(db);
-  const own = ownKeys(db); // includes open/accepted pick items + catalog
+
+  // Exclude accepted and skipped pick_items from quota AND from ownKeys so they
+  // never re-consume a slot. Expired rows are allowed to come back.
+  const acceptedSkippedRows = rows(
+    db,
+    `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped')`,
+  );
+  for (const row of acceptedSkippedRows) {
+    skips.add(`${row.store_slug}|${row.family_key}`);
+  }
+
+  const own = ownKeys(db); // includes open pick items + catalog (not accepted — handled above)
   const counts = Object.fromEntries(stores.map((s) => [s.slug, openCounts[s.slug] || 0]));
 
-  const ranked = rankCandidates(gather(db), { now, leadWeeks: 12 });
+  const ranked = rankCandidates(gather(db, now), { now, leadWeeks: 12 });
   // Pass overflow:{} so allocate caps at quota only (not quota+overflow).
   const assigned = allocate(ranked, stores, { skips, ownKeys: own, counts, overflow: {} });
 
-  if (assigned.length) persistAssigned(db, SHELF_WEEK, assigned, stamp);
+  let opened = 0;
+  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp);
+
+  if (assigned.length > opened) {
+    console.warn('shelf refill dropped', { assigned: assigned.length, opened });
+  }
 
   // Expire oldest if any store is now over its actual cap (quota + overflow).
   const overflowRows = rows(db, `SELECT store_slug, overflow FROM pick_weeks WHERE week = ?`, SHELF_WEEK);
@@ -389,7 +447,7 @@ export function requestMore(db, { store, season, department, query, limit = 24, 
   const take = Math.min(room, Math.max(1, Math.min(80, Number(limit) || 24)));
   if (!room) return { ...listPicks(db, { store, now }), added: 0 };
   const needle = String(query || '').trim().toLowerCase();
-  let ranked = rankCandidates(gather(db), { now, leadWeeks: profile.lead_weeks });
+  let ranked = rankCandidates(gather(db, now), { now, leadWeeks: profile.lead_weeks });
   if (season) ranked = ranked.filter((item) => item.season === season);
   if (department) ranked = ranked.filter((item) => item.department === department);
   if (needle) ranked = ranked.filter((item) => String(item.title || '').toLowerCase().includes(needle));

@@ -1,6 +1,6 @@
 import { imageFilename, titleSignature } from '../spy/signals.js';
 
-export const SCORER_VERSION = 2;
+export const SCORER_VERSION = 3;
 
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
 
@@ -47,8 +47,12 @@ export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, le
   const window = seasonWindow(now, leadWeeks);
   let score = 0;
   const reasons = [];
-  const age = daysBetween(item.first_seen_at, now);
-  if (age != null && age >= 0 && age <= 21) {
+  // is_new is pre-computed by gather() — only post-baseline items within 21 days are new.
+  // Fall back to age-based check for callers that don't supply is_new (e.g. requestMore).
+  const isNew = item.is_new != null
+    ? item.is_new
+    : (() => { const age = daysBetween(item.first_seen_at, now); return age != null && age >= 0 && age <= 21; })();
+  if (isNew) {
     score += 40;
     reasons.push({ key: 'new', label: 'New' });
   }

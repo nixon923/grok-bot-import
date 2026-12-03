@@ -36,6 +36,7 @@ import {
   reassignPick,
   requestMore,
   skipPick,
+  storeProfiles,
   undoAccept,
 } from './picks/repo.js';
 import { patchStoreSettings, readStoreSettings, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
@@ -569,6 +570,57 @@ export function createApp(db) {
       for (const id of ids) { skipPick(db, id); dismissed.push(id); }
       res.json({ dismissed });
     } catch (error) { knownError(res, error); }
+  });
+
+  // Fix 6: read-only shelf diagnostics (admin only). No side effects.
+  api.get('/shelf/diag', (req, res) => {
+    try {
+      const stores = listStores(db);
+      const storeProfs = storeProfiles(db);
+      const overflowRows = db.prepare(`SELECT store_slug, overflow FROM pick_weeks WHERE week = 'shelf'`).all();
+      const overflowOf = Object.fromEntries(overflowRows.map((r) => [r.store_slug, r.overflow || 0]));
+      const statusCounts = db.prepare(
+        `SELECT store_slug, status, COUNT(*) AS n FROM pick_items WHERE week = 'shelf' GROUP BY store_slug, status`,
+      ).all();
+      const skipCounts = db.prepare(`SELECT store_slug, COUNT(*) AS n FROM pick_skips GROUP BY store_slug`).all();
+      const skipOf = Object.fromEntries(skipCounts.map((r) => [r.store_slug, r.n]));
+      const newestOpen = db.prepare(
+        `SELECT store_slug, MAX(created_at) AS newest, MIN(created_at) AS oldest FROM pick_items WHERE week = 'shelf' AND status = 'open' GROUP BY store_slug`,
+      ).all();
+      const newestOf = Object.fromEntries(newestOpen.map((r) => [r.store_slug, { newest: r.newest, oldest: r.oldest }]));
+
+      const storesDiag = stores.map((store) => {
+        const prof = storeProfs.find((p) => p.slug === store.slug);
+        const quota = prof?.quota || 100;
+        const overflow = overflowOf[store.slug] || 0;
+        const statusMap = {};
+        for (const row of statusCounts.filter((r) => r.store_slug === store.slug)) {
+          statusMap[row.status] = row.n;
+        }
+        const { daily_cap, daily_used } = dailyCapInfo(db, store.slug);
+        return {
+          slug: store.slug,
+          name: store.name,
+          quota,
+          overflow,
+          status_counts: statusMap,
+          open: statusMap.open || 0,
+          pick_skips: skipOf[store.slug] || 0,
+          daily_cap,
+          daily_used,
+          newest_open: newestOf[store.slug]?.newest || null,
+          oldest_open: newestOf[store.slug]?.oldest || null,
+        };
+      });
+
+      const spyProductCount = db.prepare(`SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).get().n;
+      const newestFetch = db.prepare(`SELECT MAX(last_fetch_at) AS ts FROM spy_stores WHERE enabled = 1 AND cohort != 'own'`).get()?.ts || null;
+      const jobRuns = db.prepare(`SELECT job, last_run_at FROM job_runs ORDER BY job`).all();
+
+      res.json({ stores: storesDiag, spy_products: spyProductCount, newest_spy_fetch_at: newestFetch, job_runs: jobRuns });
+    } catch (error) {
+      knownError(res, error);
+    }
   });
 
   api.get('/stores/:slug/settings', (req, res) => {
