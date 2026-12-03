@@ -531,7 +531,8 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     }
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: String(err?.message || err) });
+    console.error(`[pixel] ${store?.slug ?? '?'} event=${eventName} token=${!!checkoutToken} orderId=${!!orderId}:`, err?.message || err);
+    res.status(204).end();
   }
 }
 
