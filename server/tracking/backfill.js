@@ -2,7 +2,7 @@
 // Does not upload to Google Ads. runQueue later decides validate-only vs live.
 import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
-import { captureFromOrder, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds } from './capture.js';
+import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds, hashEmail, isPaidLikely } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 export const BACKFILL_MAX_DAYS = 90;
@@ -130,12 +130,33 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     return 'skipped';
   }
 
+  // Build full candidate list and use pickBestClick
+  const orderCandidates = buildOrderCandidates(order);
+  const orderTimeMs = order.processedAt ? new Date(order.processedAt).getTime() : now;
   const capture = captureFromOrder(order);
   if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
 
-  // Merge pixel click (mutates capture if no journey click found).
-  const pixelMerge = mergePixelClick(db, store, order, capture);
+  const orderEmail = order?.customer?.email || '';
+  const emailHash = orderEmail ? hashEmail(orderEmail) : '';
+  const pixelMerge = mergePixelClick(db, store, order, capture, { hashedEmail: emailHash });
   const pixelConsent = pixelMerge?.pixelConsent || null;
+
+  // Combine candidates
+  const allCandidates = [...orderCandidates];
+  if (pixelMerge?.candidates) allCandidates.push(...pixelMerge.candidates);
+
+  const pick = pickBestClick(allCandidates, orderTimeMs);
+  if (pick.click_id && (!capture.click_id || pick.click_ts > (capture.click_ts || 0))) {
+    capture.click_id = pick.click_id;
+    capture.click_id_type = pick.click_id_type;
+    capture.click_source = pick.click_source;
+    capture.click_ts = pick.click_ts;
+    capture.sources_agreeing = pick.sources_agreeing;
+    capture.first_click_id = pick.first_click_id;
+    capture.first_click_ts = pick.first_click_ts;
+  }
+
+  if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
 
   const market = String(store?.market || '').toUpperCase();
   const consent = resolveConsent(order, market, pixelConsent);
@@ -143,21 +164,35 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
   let userDataHash = buildUserDataHashes(order, consent, storeCountry);
   if (pixelMerge?.pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
   const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
+
+  const pixelLandingParams = pixelMerge?.pixelRow?.landing_params || '';
+  const paidLikely = isPaidLikely(order, capture, pixelLandingParams) ? 1 : 0;
+  const orderCreatedAt = order.processedAt || order.createdAt || '';
+  const recheckUntil = new Date(orderTimeMs + 72 * 3600_000).toISOString();
+
   const status = capture.click_id ? 'queued' : 'no_click_id';
   const iso = new Date(now).toISOString();
+  const captureSources = JSON.stringify(capture.sources_agreeing || []);
+  const clickTsStr = capture.click_ts ? String(capture.click_ts) : '';
 
   db.prepare(
     `INSERT INTO tracking_upload_queue
        (store_slug, order_id, order_name, event_type, click_id_type, click_id, click_source,
         conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
-        user_data_hash_json, status, webhook_id, created_at, updated_at)
-     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        user_data_hash_json, status, webhook_id,
+        click_ts, capture_sources, first_click_id, first_click_ts,
+        order_created_at, paid_likely, recheck_until,
+        created_at, updated_at)
+     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?, ?,?)`,
   ).run(
     store.slug, orderId, order.name || '',
     capture.click_id_type, capture.click_id, capture.click_source,
     conversionTime, value, currency,
     consent.ad_user_data, consent.ad_personalization, userDataHash,
-    status, '', iso, iso,
+    status, '',
+    clickTsStr, captureSources, capture.first_click_id || '', capture.first_click_ts ? String(capture.first_click_ts) : '',
+    orderCreatedAt, paidLikely, status === 'no_click_id' ? recheckUntil : '',
+    iso, iso,
   );
 
   return status === 'queued' ? 'queued' : 'no_click_id';
