@@ -2,6 +2,8 @@ import { putCandidate, listStores } from '../db.js';
 import { displayImageUrl } from '../spy/repo.js';
 import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
+import { seasonLabel } from '../spy/signals.js';
+import { isInSeason, seasonWindow, hemisphereOf } from './season.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((row) => ({ ...row }));
@@ -60,7 +62,7 @@ function gather(db) {
   const spy = rows(
     db,
     `SELECT p.id, p.title, p.handle, p.product_url, p.price, p.compare_at_price, p.image_url,
-      p.class_season AS season, p.class_department AS department, p.first_seen_at, p.available,
+      p.class_season AS season, p.class_season_source, p.class_department AS department, p.first_seen_at, p.available,
       p.price, p.store_id AS competitor_store_id, s.currency AS list_currency
      FROM spy_products p
      JOIN spy_stores s ON s.id = p.store_id
@@ -75,6 +77,7 @@ function gather(db) {
     list_currency: row.list_currency || '',
     compare_at_price: row.compare_at_price,
     season: row.season || 'evergreen',
+    season_source: row.class_season_source || '',
     department: row.department || 'misc',
     first_seen_at: row.first_seen_at,
     available: row.available,
@@ -86,20 +89,24 @@ function gather(db) {
   const rankOf = new Map(ranks.map((row) => [row.product_id, row.rank]));
   for (const item of spy) item.best_rank = rankOf.get(item.source_id) || null;
 
-  const finds = rows(db, 'SELECT id, title, offer_url, image_url, price_cny, season, department, created_at FROM spy_finds').map((row) => ({
-    source: 'find',
-    source_id: row.id,
-    title: row.title,
-    product_url: row.offer_url,
-    image_url: row.image_url,
-    season: row.season || 'evergreen',
-    department: row.department || 'misc',
-    first_seen_at: row.created_at,
-    available: 1,
-    best_rank: null,
-    cost_cny: row.price_cny,
-    competitor_store_id: `find-${row.id}`,
-  }));
+  const finds = rows(db, 'SELECT id, title, offer_url, image_url, price_cny, season, department, created_at FROM spy_finds').map((row) => {
+    const labelResult = seasonLabel(row.title);
+    return {
+      source: 'find',
+      source_id: row.id,
+      title: row.title,
+      product_url: row.offer_url,
+      image_url: row.image_url,
+      season: row.season || 'evergreen',
+      season_source: labelResult.hit ? 'rule' : '',
+      department: row.department || 'misc',
+      first_seen_at: row.created_at,
+      available: 1,
+      best_rank: null,
+      cost_cny: row.price_cny,
+      competitor_store_id: `find-${row.id}`,
+    };
+  });
   return [...spy, ...finds].map((item) => ({ ...item, family_key: familyKey(item) }));
 }
 
@@ -165,8 +172,8 @@ function persistAssigned(db, week, assigned, stamp) {
   const insert = db.prepare(
     `INSERT OR IGNORE INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
+      list_price, list_currency, score, reasons_json, season, season_source, department, rank, tags_json, status, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)`,
   );
   const ensureWeekRow = db.prepare(
     `INSERT OR IGNORE INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, 0, ?, ?)`,
@@ -188,6 +195,7 @@ function persistAssigned(db, week, assigned, stamp) {
       row.item.score,
       JSON.stringify(row.item.glyphs || []),
       row.item.season || '',
+      row.item.season_source || '',
       row.item.department || '',
       row.rank,
       JSON.stringify(computeTags(row.item, now)),
@@ -298,19 +306,36 @@ export function listPicks(db, { store, now = new Date() } = {}) {
 }
 
 // Shelf-facing list: open items only, newest first. Triggers lazy fill.
-export function listShelf(db, { store, now = new Date() } = {}) {
+export function listShelf(db, { store, now = new Date(), season = 'auto' } = {}) {
   const profiles = storeProfiles(db);
   const chosen = store || profiles[0]?.slug || '';
   const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
   if (!hasOpen) ensureShelf(db, now);
 
-  const items = rows(
+  const allItems = rows(
     db,
     `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' ORDER BY created_at DESC, score DESC, id DESC`,
     chosen,
   ).map((row) => presentItem(db, row));
-  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
+
   const profile = profiles.find((p) => p.slug === chosen) || null;
+  const hemisphere = hemisphereOf(profile?.market || '');
+  const window = seasonWindow(now, profile?.lead_weeks ?? 12, hemisphere);
+  const current_season = window.current;
+
+  const allItemsWithSeason = allItems.map((item) => ({
+    ...item,
+    in_season: isInSeason(item.season, window),
+  }));
+
+  const hidden_off_season = season === 'auto'
+    ? allItemsWithSeason.filter((i) => !i.in_season).length
+    : 0;
+  const items = season === 'auto'
+    ? allItemsWithSeason.filter((i) => i.in_season)
+    : allItemsWithSeason;
+
+  const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
   const cap = dailyCapInfo(db, chosen, now);
   return {
     week: SHELF_WEEK,
@@ -319,11 +344,15 @@ export function listShelf(db, { store, now = new Date() } = {}) {
     stores: profiles,
     quota: profile?.quota || 100,
     overflow: weekRow?.overflow || 0,
-    open: items.length,
+    open: allItems.length,
     accepted: 0,
     daily_cap: cap.daily_cap,
     daily_used: cap.daily_used,
     daily_remaining: cap.daily_remaining,
+    hidden_off_season,
+    season_filter: season,
+    current_season,
+    hemisphere,
     items,
   };
 }
@@ -354,6 +383,7 @@ function presentItem(db, row) {
     glyphs,
     tags,
     season: row.season,
+    season_source: row.season_source || '',
     department: row.department,
     rank: row.rank,
     status: row.status,

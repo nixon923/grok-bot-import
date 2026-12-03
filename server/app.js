@@ -403,7 +403,8 @@ export function createApp(db) {
   });
   // Rolling shelf aliases
   bot.get('/shelf', (req, res) => {
-    res.json(listShelf(db, { store: String(req.query.store || '') }));
+    const seasonParam = req.query.season === 'all' ? 'all' : 'auto';
+    res.json(listShelf(db, { store: String(req.query.store || ''), season: seasonParam }));
   });
   bot.post('/shelf/import', (req, res) => {
     try {
@@ -549,7 +550,8 @@ export function createApp(db) {
   api.get('/shelf', (req, res) => {
     try {
       const store = String(req.query.store || '');
-      const data = listShelf(db, { store });
+      const seasonParam = req.query.season === 'all' ? 'all' : 'auto';
+      const data = listShelf(db, { store, season: seasonParam });
       res.json(data);
     } catch (error) { knownError(res, error); }
   });
