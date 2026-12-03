@@ -915,6 +915,14 @@ export function setFindStatus(db, id, status) {
   if (!['new', 'imported', 'dismissed'].includes(status)) throw new Error('Status must be new, imported, or dismissed.');
   const info = db.prepare('UPDATE spy_finds SET status = ? WHERE id = ?').run(status, id);
   if (!info.changes) throw new Error('Find not found.');
+  // Fix 5: when a find is imported or dismissed, mark any open pick_items row that
+  // references this find (source='find', source_id=id) as skipped so it never
+  // reappears on the shelf.
+  if (status === 'imported' || status === 'dismissed') {
+    db.prepare(
+      `UPDATE pick_items SET status = 'skipped' WHERE source = 'find' AND source_id = ? AND status = 'open'`,
+    ).run(id);
+  }
   return one(db, `SELECT f.*, s.shop_url, s.host, s.note FROM spy_finds f JOIN spy_suppliers s ON s.id = f.supplier_id WHERE f.id = ?`, id);
 }
 
@@ -965,6 +973,10 @@ export function importSpyFind(db, id, shopSlug) {
     db.prepare('UPDATE candidates SET size_table_json = ? WHERE id = ?').run(JSON.stringify(sizeTable), candidate.id);
   }
   db.prepare(`UPDATE spy_finds SET status = 'imported', candidate_id = ? WHERE id = ?`).run(candidate.id, find.id);
+  // Fix 5: also skip the open pick_items row for this find so it doesn't reappear.
+  db.prepare(
+    `UPDATE pick_items SET status = 'skipped' WHERE source = 'find' AND source_id = ? AND status = 'open'`,
+  ).run(find.id);
   return { candidate, created, find_id: find.id };
 }
 
