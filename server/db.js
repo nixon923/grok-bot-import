@@ -36,7 +36,7 @@ import {
 import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
-import { ensurePicksSchema } from './picks/schema.js';
+import { ensureJobRunsSchema, ensurePicksSchema } from './picks/schema.js';
 import { ensureIntakeSchema } from './intake/schema.js';
 import { ensureAdsSchema } from './ads/schema.js';
 import { ensureCsSchema } from './cs/schema.js';
@@ -347,6 +347,7 @@ function migrate(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_candidates_week ON candidates(store_slug, week_tag)');
   ensureSpySchema(db);
   ensurePicksSchema(db);
+  ensureJobRunsSchema(db);
   ensureIntakeSchema(db);
   ensureAdsSchema(db);
   ensureCsSchema(db);
@@ -473,9 +474,30 @@ function seed(db) {
   seedExamples(db);
   seedSpyWatchlist(db, { getSetting, setSetting, now });
   backfillSpyClasses(db);
+  backfillOpenPickDepartments(db);
   clearStaleCogsTarget(db);
   seedFeedDomains(db);
   seedStoreRules(db);
+}
+
+// After backfillSpyClasses re-classifies spy_products, sync the new department/season
+// onto any open shelf rows that came from spy. Manual-class rows already have correct
+// class_department/class_season in spy_products, so this is safe for all versions.
+function backfillOpenPickDepartments(db) {
+  try {
+    db.exec(`
+      UPDATE pick_items
+      SET department = (
+            SELECT sp.class_department FROM spy_products sp WHERE sp.id = pick_items.source_id
+          ),
+          season = (
+            SELECT sp.class_season FROM spy_products sp WHERE sp.id = pick_items.source_id
+          )
+      WHERE pick_items.status = 'open'
+        AND pick_items.source = 'spy'
+        AND EXISTS (SELECT 1 FROM spy_products sp WHERE sp.id = pick_items.source_id AND COALESCE(sp.class_department, '') != '')
+    `);
+  } catch { /* table may not exist yet on first boot */ }
 }
 
 // Public storefront for My Feeds when a shop has no Admin connection yet.

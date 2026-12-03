@@ -1,12 +1,13 @@
 const STOP = new Set(['the', 'and', 'for', 'with', 'womens', 'women', 'mens', 'men', 'ladies', 'damen', 'herren']);
 
-const FW = /\b(fall|autumn|winter|wool|coat|parka|knit|sweater|jumper|cashmere|fleece|boot|scarf|thermal|corduroy|flannel|puffer|turtleneck|pullover)\b/i;
+const FW = /\b(fall|autumn|winter|wool|coat|parka|knit|sweater|jumper|cashmere|fleece|boot|scarf|thermal|corduroy|flannel|puffer|turtleneck|pullover|christmas|xmas|advent|festive|snow)\b/i;
 const SS = /\b(spring|summer|linen|sandal|shorts|swim|bikini|sundress|resort|espadrille)\b/i;
-const HOME = /\b(home|cushion|decor|kitchen|throw|blanket|furniture|candle|vase|bedding|towel|duvet)\b/i;
-const MEN = /\b(men|mens|herren|homme)\b/i;
-const WOMEN = /\b(women|womens|ladies|damen|femme)\b/i;
+const HOME = /\b(home|cushion|decor|kitchen|throw|blanket|furniture|candle|vase|bedding|towel|duvet|ornament|christmas tree|garland|lantern|lamp|lights?|advent|tent|playhouse|placemat|towel rack|organizer|toy|candle holder|bird|garden|bird feeder)\b/i;
+// EN + DE (Herren/Damen) + NL (heren/dames) + FR (homme/femme)
+const MEN = /\b(men|mens|herren|homme|heren)\b/i;
+const WOMEN = /\b(women|womens|ladies|damen|femme|dames)\b/i;
 
-export const CLASSIFIER_VERSION = 1;
+export const CLASSIFIER_VERSION = 2;
 
 export function seasonOf(text) {
   const fw = FW.test(String(text || ''));
@@ -25,8 +26,19 @@ function clothingKind(hay) {
 
 // Deterministic, versioned. No model calls. Unknown season is evergreen and
 // unknown department is misc, both stored as low confidence.
+//
+// Department classification order (v2):
+//   1. HOME hit in product text (title/productType/tags/collection) → home
+//   2. Explicit MEN hit in product text, no WOMEN → men
+//   3. WOMEN hit in product text → women
+//   4. Fallback to storeCategory (women/men only, no home fallback)
+//   5. else misc
+// A product with both MEN and WOMEN in its own text is misc (unisex).
 export function classifyListing({ title, productType, tags, storeCategory, collection } = {}) {
-  const hay = `${title || ''} ${productType || ''} ${(Array.isArray(tags) ? tags : []).join(' ')} ${storeCategory || ''} ${collection || ''}`;
+  // Product-own text: title, productType, tags, collection (no storeCategory yet)
+  const productHay = `${title || ''} ${productType || ''} ${(Array.isArray(tags) ? tags : []).join(' ')} ${collection || ''}`;
+  // Full hay includes storeCategory only for season (which is global to the store anyway)
+  const hay = `${productHay} ${storeCategory || ''}`;
   const winter = FW.test(hay);
   const summer = SS.test(hay);
   let season = 'evergreen';
@@ -38,21 +50,36 @@ export function classifyListing({ title, productType, tags, storeCategory, colle
     season = 'summer';
     seasonHit = true;
   }
-  const men = MEN.test(hay) && !WOMEN.test(hay);
-  const women = WOMEN.test(hay);
-  const home = HOME.test(hay) && !men && !women;
+
+  // Classify department from product text first; storeCategory is fallback only.
+  const prodMen = MEN.test(productHay);
+  const prodWomen = WOMEN.test(productHay);
+  const prodHome = HOME.test(productHay);
   let department = 'misc';
   let deptHit = false;
-  if (home) {
+  if (prodHome && !prodMen && !prodWomen) {
+    // HOME wins when no gender signal overrides it
     department = 'home';
     deptHit = true;
-  } else if (men) {
+  } else if (prodMen && !prodWomen) {
     department = 'men';
     deptHit = true;
-  } else if (women) {
+  } else if (prodWomen && !prodMen) {
     department = 'women';
     deptHit = true;
+  } else if (!prodHome && !prodMen && !prodWomen) {
+    // No product-level hit: fall back to storeCategory
+    const storeLower = String(storeCategory || '').toLowerCase();
+    if (WOMEN.test(storeLower)) {
+      department = 'women';
+      deptHit = false; // low confidence — store fallback
+    } else if (MEN.test(storeLower)) {
+      department = 'men';
+      deptHit = false;
+    }
+    // No home fallback from storeCategory (store label "Women's Fashion" ≠ home)
   }
+  // prodMen && prodWomen → misc (unisex), leave as 'misc'
   const kind = clothingKind(hay);
   const category_path = department === 'women'
     ? `WOMEN>${kind}`
