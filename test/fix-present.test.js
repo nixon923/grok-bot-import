@@ -32,7 +32,8 @@ test('variant facets and size chart fall back across listing and supplier data',
   assert.deepEqual(facets.oos, ['L']);
   assert.deepEqual(variantFacets({ scraped: { variants: [{ name: 'XL' }, { name: 'Ivory' }] } }), { colors: ['Ivory'], sizes: ['XL'], oos: [] });
   assert.deepEqual(sizeChartRows({ scraped: { size_table: { unit: 'cm', rows: [{ size: 'S', chest: 96 }] } } }), [{ size: 'S', chest: 96 }]);
-  assert.deepEqual(sizeChartRows({ copy: { size_chart_cm: [['Size', 'Chest'], ['S', 96]] } }), [{ Size: 'S', Chest: 96 }]);
+  // copy.size_chart_cm is ignored (R50 §5 — only supplier-scraped data counts as a valid source)
+  assert.deepEqual(sizeChartRows({ copy: { size_chart_cm: [['Size', 'Chest'], ['S', 96]] } }), []);
   assert.deepEqual(sizeChartRows({}), []);
   assert.equal(cleanOptionLabel('MY06-Blue'), 'Blue');
   assert.equal(cleanOptionLabel('A12 Black'), 'Black');
@@ -60,7 +61,8 @@ test('present() returns size chart, colors, sizes, and the Shopify draft id and 
   const job = await runIntakeJob(db, enq.jobs[0].id, { generateCopy: copy, kie: null, client: null });
   assert.deepEqual(job.colors, ['Camel', 'Black']);
   assert.deepEqual(job.sizes, ['S', 'M']);
-  assert.equal(job.size_chart.length, 2);
+  // R50 §5: copy.size_chart_cm is ignored; only scraped size_table counts (1 row from scraped)
+  assert.equal(job.size_chart.length, 1);
   assert.equal(job.size_chart[0].chest, 96);
   assert.equal(job.shopify_product_id, '');
   assert.equal(job.admin_url, '');

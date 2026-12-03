@@ -189,7 +189,7 @@ test('GET /mcp/<token> → 405', async () => {
 // ─────────────────────────────────────────────────────────────
 // 2. tools/list returns expected tool names
 // ─────────────────────────────────────────────────────────────
-test('tools/list returns all 9 tool names', async () => {
+test('tools/list returns all 15 tool names', async () => {
   const dir = mkTmp();
   const db = openDatabase({ dataDir: dir });
   const saved = process.env.MCP_TOKEN;
@@ -208,7 +208,7 @@ test('tools/list returns all 9 tool names', async () => {
       assert.equal(r.status, 200);
       const text = await r.text();
       // Response may be JSON or SSE; either way it should contain tool names
-      const expected = ['get_shelf', 'import_from_shelf', 'dismiss', 'set_season', 'list_drafts', 'get_draft', 'edit_draft', 'flag', 'competitor_gap'];
+      const expected = ['get_shelf', 'import_from_shelf', 'dismiss', 'set_season', 'list_drafts', 'get_draft', 'edit_draft', 'flag', 'competitor_gap', 'finish_draft', 'ready_check', 'push_to_shopify', 'find_similar', 'import_items', 'get_rules'];
       for (const name of expected) {
         assert.ok(text.includes(name), `tools/list response should include "${name}"`);
       }
