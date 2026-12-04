@@ -70,6 +70,7 @@ export function getShelf(db, { store, include_off_season = false }) {
     store: shelf.store,
     open: shelf.open,
     quota: shelf.quota,
+    settings: shelf.settings || null,
     items,
   };
 }

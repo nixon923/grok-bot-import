@@ -34,6 +34,7 @@ import {
   listPicks,
   listShelf,
   reassignPick,
+  refillShelf,
   requestMore,
   skipPick,
   storeProfiles,
@@ -624,6 +625,15 @@ export function createApp(db) {
       const dismissed = [];
       for (const id of ids) { skipPick(db, id); dismissed.push(id); }
       res.json({ dismissed });
+    } catch (error) { knownError(res, error); }
+  });
+  api.post('/shelf/refill', (req, res) => {
+    try {
+      const store = String(req.body?.store || '');
+      if (!store) return res.status(400).json({ error: 'Send store.' });
+      const fillToLimit = req.body?.fill_to_limit === true || req.body?.fill_to_limit === 'true';
+      const result = refillShelf(db, { store, fillToLimit });
+      res.json(result);
     } catch (error) { knownError(res, error); }
   });
 

@@ -68,11 +68,86 @@ function Toast({ msg, type, onDone }) {
   return <div className={`shelf-toast shelf-toast--${type}`}>{msg}</div>;
 }
 
+function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
+  const [limit, setLimit] = useState(String(initialSettings?.limit ?? 100));
+  const [dailyNew, setDailyNew] = useState(String(initialSettings?.daily_new ?? 30));
+  const [findsMax, setFindsMax] = useState(String(initialSettings?.finds_max ?? 5));
+  const [saving, setSaving] = useState(false);
+  const [filling, setFilling] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function handleSave() {
+    setSaving(true);
+    setErr('');
+    try {
+      await api(`/api/stores/${encodeURIComponent(activeStore)}/settings`, {
+        method: 'PATCH',
+        body: JSON.stringify({ pick_quota: Number(limit), pick_daily_new: Number(dailyNew), pick_finds_max: Number(findsMax) }),
+      });
+      onSaved();
+      onClose();
+    } catch (e) {
+      setErr(e.message || 'Save failed.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleFill() {
+    setFilling(true);
+    setErr('');
+    try {
+      await api('/api/shelf/refill', { method: 'POST', body: JSON.stringify({ store: activeStore, fill_to_limit: true }) });
+      onSaved();
+      onClose();
+    } catch (e) {
+      setErr(e.message || 'Fill failed.');
+    } finally {
+      setFilling(false);
+    }
+  }
+
+  return (
+    <div className="shelf-settings-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="shelf-settings-panel">
+        <div className="shelf-settings-header">
+          <span>AI Picks settings</span>
+          <button className="shelf-settings-close" onClick={onClose}>×</button>
+        </div>
+        <div className="shelf-settings-body">
+          <label className="shelf-settings-field">
+            <span>Shelf size limit</span>
+            <input type="number" min="1" max="2000" value={limit} onChange={(e) => setLimit(e.target.value)} />
+          </label>
+          <label className="shelf-settings-field">
+            <span>New picks per day <small>(0 = no limit)</small></span>
+            <input type="number" min="0" max="500" value={dailyNew} onChange={(e) => setDailyNew(e.target.value)} />
+          </label>
+          <label className="shelf-settings-field">
+            <span>Max 1688 Finds on shelf</span>
+            <input type="number" min="0" max="2000" value={findsMax} onChange={(e) => setFindsMax(e.target.value)} />
+          </label>
+          {err && <p className="shelf-settings-err">{err}</p>}
+          <div className="shelf-settings-actions">
+            <button className="shelf-settings-btn shelf-settings-btn--fill" disabled={filling} onClick={handleFill}>
+              {filling ? 'Filling…' : 'Fill now'}
+            </button>
+            <button className="shelf-settings-btn shelf-settings-btn--save" disabled={saving} onClick={handleSave}>
+              {saving ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ShelfPage() {
   const [stores, setStores] = useState([]);
   const [activeStore, setActiveStore] = useState('');
   const [items, setItems] = useState([]);
   const [cap, setCap] = useState({ daily_cap: 30, daily_used: 0, daily_remaining: 30 });
+  const [settings, setSettings] = useState(null);
   const [selected, setSelected] = useState(new Set());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -81,6 +156,7 @@ export function ShelfPage() {
   const [busy, setBusy] = useState(false);
   const [seasonFilter, setSeasonFilter] = useState('auto');
   const [hiddenOffSeason, setHiddenOffSeason] = useState(0);
+  const [showSettings, setShowSettings] = useState(false);
   const abortRef = useRef(null);
 
   function load(store, sf = seasonFilter) {
@@ -96,6 +172,7 @@ export function ShelfPage() {
         setActiveStore(data.store || store);
         setItems(data.items || []);
         setCap({ daily_cap: data.daily_cap ?? 30, daily_used: data.daily_used ?? 0, daily_remaining: data.daily_remaining ?? 30 });
+        setSettings(data.settings || null);
         setHiddenOffSeason(data.hidden_off_season ?? 0);
         setSelected(new Set());
         setLoading(false);
@@ -199,21 +276,31 @@ export function ShelfPage() {
 
   return (
     <div className="shelf-page">
-      {stores.length > 1 && (
-        <div className="shelf-tabs" role="tablist">
-          {stores.map((s) => (
-            <button
-              key={s.slug}
-              className={`shelf-tab${activeStore === s.slug ? ' shelf-tab--active' : ''}`}
-              role="tab"
-              aria-selected={activeStore === s.slug}
-              onClick={() => switchStore(s.slug)}
-            >
-              {s.name}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="shelf-header-row">
+        {stores.length > 1 && (
+          <div className="shelf-tabs" role="tablist">
+            {stores.map((s) => (
+              <button
+                key={s.slug}
+                className={`shelf-tab${activeStore === s.slug ? ' shelf-tab--active' : ''}`}
+                role="tab"
+                aria-selected={activeStore === s.slug}
+                onClick={() => switchStore(s.slug)}
+              >
+                {s.name}
+              </button>
+            ))}
+          </div>
+        )}
+        <button
+          className="shelf-gear-btn"
+          aria-label="Shelf settings"
+          title="Shelf settings"
+          onClick={() => setShowSettings(true)}
+        >
+          ⚙
+        </button>
+      </div>
 
       {banner && (
         <div className="shelf-banner">
@@ -278,6 +365,15 @@ export function ShelfPage() {
           msg={toast.msg}
           type={toast.type}
           onDone={() => setToast(null)}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsPanel
+          activeStore={activeStore}
+          initialSettings={settings}
+          onClose={() => setShowSettings(false)}
+          onSaved={() => load(activeStore)}
         />
       )}
     </div>
