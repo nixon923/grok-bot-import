@@ -2,7 +2,87 @@
 // Additive only — new tables, no changes to existing ones.
 import { randomBytes } from 'node:crypto';
 
+// Detect whether tracking_pixel_events was created with the old table-level
+// UNIQUE(store_slug, order_id) constraint (no WHERE clause).  SQLite creates an
+// autoindex for every table-level UNIQUE; that autoindex is the signal.
+// If the SQL text also contains the clause, that is an additional check.
+function needsPixelEventsMigration(db) {
+  const tblRow = db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type='table' AND name='tracking_pixel_events'"
+  ).get();
+  if (!tblRow) return false; // table not created yet
+
+  // Any autoindex on this table = old table-level UNIQUE(store_slug, order_id).
+  // (tracking_pixel_events only ever had one table-level constraint.)
+  const autoIdx = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='tracking_pixel_events' AND name LIKE 'sqlite_autoindex_%'"
+  ).get();
+  if (autoIdx) return true;
+
+  // Fallback: check CREATE TABLE SQL text
+  return /UNIQUE\s*\(\s*store_slug\s*,\s*order_id\s*\)/i.test(String(tblRow.sql || ''));
+}
+
+// Rebuild tracking_pixel_events without the old table-level unique.
+// Copies every existing row; recreates partial indexes afterward.
+// Called only when needsPixelEventsMigration() is true.
+function migratePixelEventsTable(db) {
+  // Discover which columns actually exist in the old table so the INSERT
+  // only references real columns (safe across different upgrade paths).
+  const existingCols = new Set(
+    db.prepare('PRAGMA table_info(tracking_pixel_events)').all().map(c => c.name)
+  );
+
+  db.exec(`CREATE TABLE tracking_pixel_events_new (
+    id INTEGER PRIMARY KEY,
+    store_slug TEXT NOT NULL,
+    order_id TEXT NOT NULL DEFAULT '',
+    click_ids_json TEXT NOT NULL DEFAULT '{}',
+    hashed_email TEXT NOT NULL DEFAULT '',
+    hashed_phone TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL DEFAULT '',
+    joined_at TEXT NOT NULL DEFAULT '',
+    checkout_token TEXT NOT NULL DEFAULT '',
+    click_id_type TEXT NOT NULL DEFAULT '',
+    click_id TEXT NOT NULL DEFAULT '',
+    utm_json TEXT NOT NULL DEFAULT '{}',
+    user_agent TEXT NOT NULL DEFAULT '',
+    consent_ad_user_data TEXT NOT NULL DEFAULT '',
+    consent_ad_personalization TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    click_ts TEXT NOT NULL DEFAULT '',
+    first_click_id TEXT NOT NULL DEFAULT '',
+    first_click_type TEXT NOT NULL DEFAULT '',
+    first_click_ts TEXT NOT NULL DEFAULT '',
+    landing_params TEXT NOT NULL DEFAULT '',
+    referrer_host TEXT NOT NULL DEFAULT '',
+    cart_id TEXT NOT NULL DEFAULT '',
+    consent_marketing TEXT NOT NULL DEFAULT '',
+    consent_analytics TEXT NOT NULL DEFAULT '',
+    cookie_seen TEXT NOT NULL DEFAULT '',
+    page_url_has_click INTEGER DEFAULT 0
+  )`);
+
+  const newCols = new Set(['id','store_slug','order_id','click_ids_json','hashed_email',
+    'hashed_phone','received_at','joined_at','checkout_token','click_id_type','click_id',
+    'utm_json','user_agent','consent_ad_user_data','consent_ad_personalization','client_id',
+    'click_ts','first_click_id','first_click_type','first_click_ts','landing_params',
+    'referrer_host','cart_id','consent_marketing','consent_analytics','cookie_seen',
+    'page_url_has_click']);
+
+  const copyCols = [...existingCols].filter(c => newCols.has(c));
+  if (copyCols.length) {
+    const colList = copyCols.join(', ');
+    db.exec(`INSERT INTO tracking_pixel_events_new (${colList}) SELECT ${colList} FROM tracking_pixel_events`);
+  }
+
+  db.exec('DROP TABLE tracking_pixel_events');
+  db.exec('ALTER TABLE tracking_pixel_events_new RENAME TO tracking_pixel_events');
+}
+
 export function ensureTrackingSchema(db) {
+  // Repair old table-level unique before the CREATE TABLE IF NOT EXISTS runs.
+  if (needsPixelEventsMigration(db)) migratePixelEventsTable(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_config (
       store_slug TEXT PRIMARY KEY,
