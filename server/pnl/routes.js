@@ -1,0 +1,109 @@
+// P&L API routes. Mounted under /api (admin-authed) by server/app.js.
+import { runDay } from './run.js';
+import { getStores } from './config.js';
+
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+}
+
+export function mountPnl(api, db) {
+  /**
+   * POST /api/pnl/run
+   * Body: { store, date, dryRun?, rebuildTab? }
+   * Runs the P&L for the given store+date.
+   */
+  api.post(
+    '/pnl/run',
+    asyncRoute(async (req, res) => {
+      const { store, date, dryRun = true, rebuildTab = false } = req.body || {};
+
+      if (!store || typeof store !== 'string') {
+        return res.status(400).json({ error: 'store is required' });
+      }
+      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+      }
+
+      try {
+        const result = await runDay(db, store, date, {
+          dryRun: Boolean(dryRun),
+          rebuildTab: Boolean(rebuildTab),
+        });
+        return res.json({
+          ok: true,
+          runId: result.runId,
+          dryRun: Boolean(dryRun),
+          skipped: result.skipped || false,
+          recap: result.recapText,
+          row: result.row,
+        });
+      } catch (err) {
+        return res.status(500).json({ error: err.message || String(err) });
+      }
+    }),
+  );
+
+  /**
+   * GET /api/pnl/runs?store=&limit=
+   * Returns the last N runs (default 20).
+   */
+  api.get('/pnl/runs', (req, res) => {
+    const store = req.query.store || null;
+    const limit = Math.min(parseInt(req.query.limit ?? 20, 10) || 20, 200);
+
+    let rows;
+    if (store) {
+      rows = db
+        .prepare(
+          `SELECT id, store, date, mode, status, recap_text, error, started_at, finished_at
+           FROM pnl_runs WHERE store = ? ORDER BY id DESC LIMIT ?`,
+        )
+        .all(store, limit);
+    } else {
+      rows = db
+        .prepare(
+          `SELECT id, store, date, mode, status, recap_text, error, started_at, finished_at
+           FROM pnl_runs ORDER BY id DESC LIMIT ?`,
+        )
+        .all(limit);
+    }
+
+    res.json({ runs: rows });
+  });
+
+  /**
+   * GET /api/pnl/runs/:id
+   * Returns full run details including row_json.
+   */
+  api.get('/pnl/runs/:id', (req, res) => {
+    const run = db
+      .prepare(`SELECT * FROM pnl_runs WHERE id = ?`)
+      .get(req.params.id);
+    if (!run) return res.status(404).json({ error: 'Run not found' });
+
+    let row = {};
+    try {
+      row = JSON.parse(run.row_json || '{}');
+    } catch { /* ignore */ }
+
+    const writes = db
+      .prepare(`SELECT * FROM pnl_writes WHERE run_id = ? ORDER BY id`)
+      .all(run.id);
+
+    res.json({ run: { ...run, row }, writes });
+  });
+
+  /**
+   * GET /api/pnl/stores
+   * Returns configured PNL stores.
+   */
+  api.get('/pnl/stores', (_req, res) => {
+    const stores = getStores().map(({ slug, currency, timezone, sheetId }) => ({
+      slug,
+      currency,
+      timezone,
+      sheetConfigured: Boolean(sheetId),
+    }));
+    res.json({ stores });
+  });
+}
