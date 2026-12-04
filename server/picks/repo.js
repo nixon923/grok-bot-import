@@ -309,13 +309,25 @@ export function ensureShelf(db, now = new Date()) {
 
   const counts = Object.fromEntries(stores.map((s) => [s.slug, openCounts[s.slug] || 0]));
 
+  // Build store profiles for allocate with effective quota capped by daily_new remaining.
+  const storesForAllocation = eligibleStores.map((store) => {
+    const open = counts[store.slug] || 0;
+    const dailyNew = store.daily_new ?? 30;
+    const dailyUsed = dailyNewPerStore.get(store.slug) || 0;
+    const quota = store.quota || 100;
+    if (dailyNew > 0) {
+      const dailyRemaining = Math.max(0, dailyNew - dailyUsed);
+      return { ...store, quota: Math.min(quota, open + dailyRemaining) };
+    }
+    return store;
+  });
+
   const ranked = rankCandidates(gather(db, now), { now, leadWeeks: 12 });
   if (!ranked.length) {
     console.log('shelf refill: no ranked candidates — spy_products table may be empty');
   }
   // Pass overflow:{} so allocate caps at quota only (not quota+overflow).
-  // Use eligibleStores (daily cap not hit) instead of all stores.
-  const assigned = allocate(ranked, eligibleStores, { skips, ownKeys: own, counts, overflow: {} });
+  const assigned = allocate(ranked, storesForAllocation, { skips, ownKeys: own, counts, overflow: {} });
 
   if (!assigned.length && ranked.length > 0) {
     for (const store of eligibleStores) {
