@@ -5,7 +5,6 @@ const PRODUCTS = [
   ['overview', 'Overview', 'chart'],
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
-  ['catalog', '1688 Catalog', 'spark'],
   ['mine', 'My Feeds', 'home'],
   ['finds', '1688 Finds', 'spark'],
   ['spy', 'Spy', 'mark'],

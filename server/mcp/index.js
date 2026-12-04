@@ -29,6 +29,8 @@ import {
   findSimilar,
   importItems,
   getRules,
+  listFinds,
+  promoteFinds,
 } from './tools.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -309,6 +311,35 @@ function registerTools(server, db, opts = {}) {
     {},
     async () => {
       try { return ok({ rules: getRules() }); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── list_finds ─────────────────────────────────────────────────────────────
+  server.tool(
+    'list_finds',
+    'List 1688 Finds with status=new that are waiting to be promoted to a shelf. Read-only.',
+    {
+      since: z.string().optional().describe('ISO date string — only return finds created after this date'),
+      supplier: z.string().optional().describe('Filter by supplier host, e.g. 1688.com'),
+      limit: z.number().int().min(1).max(200).optional().describe('Max results (default 50)'),
+    },
+    async ({ since, supplier, limit }) => {
+      try { return ok(listFinds(db, { since, supplier, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── promote_finds ──────────────────────────────────────────────────────────
+  server.tool(
+    'promote_finds',
+    'Add specific 1688 Finds to a store\'s AI Picks shelf. Respects pick_finds_max setting. Finds are imported through the browser queue when accepted — never direct server publish.',
+    {
+      store: z.string().describe('Store slug, e.g. adler-house'),
+      find_ids: z.array(z.number().int().positive()).max(50).describe('IDs of finds to promote (from list_finds)'),
+    },
+    async ({ store, find_ids }) => {
+      try { return ok(promoteFinds(db, { store, find_ids })); }
       catch (e) { return err(e.message); }
     },
   );

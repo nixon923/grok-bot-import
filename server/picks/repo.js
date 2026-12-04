@@ -820,3 +820,58 @@ export function listOwnFeed(db, slug) {
     stores: rows(db, `SELECT id, name, domain, own_slug FROM spy_stores WHERE cohort = 'own' AND enabled = 1 ORDER BY name`),
   };
 }
+
+// Add specific 1688 Finds to a store's AI Picks shelf. Respects pick_finds_max.
+// Finds appear on shelf as source='find'; they go through browser/plugin import when accepted.
+export function promoteFinds(db, { store, find_ids }) {
+  if (!store) throw new Error('store is required.');
+  const profile = storeProfiles(db).find((p) => p.slug === store);
+  if (!profile) throw new Error(`Unknown store: ${store}.`);
+  const ids = (Array.isArray(find_ids) ? find_ids : []).map(Number).filter((n) => n > 0);
+  if (!ids.length) throw new Error('find_ids must be a non-empty array of find ids.');
+
+  const findsMax = profile.finds_max ?? 5;
+  const stamp = nowIso();
+
+  const openFinds = one(
+    db,
+    `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND source = 'find'`,
+    store,
+  ).n;
+  const room = findsMax > 0 ? Math.max(0, findsMax - openFinds) : ids.length;
+  if (room === 0) throw new Error(`finds_max (${findsMax}) already reached for ${store}.`);
+
+  const toPromote = ids.slice(0, room);
+  const promoted = [];
+  const errors = [];
+
+  for (const findId of toPromote) {
+    const find = db.prepare(`SELECT * FROM spy_finds WHERE id = ? AND status = 'new'`).get(findId);
+    if (!find) { errors.push({ id: findId, error: 'Find not found or not status=new.' }); continue; }
+    const fk = `find:${find.offer_url || findId}`;
+    try {
+      db.prepare(
+        `INSERT INTO pick_items (
+          week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
+          list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, candidate_id, created_at
+        ) VALUES ('shelf', ?, 'find', ?, ?, ?, ?, ?, ?, '', '', 0, '[]', ?, ?, 0, '["1688 FIND"]', 'open', '', ?)
+        ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET
+          status = CASE WHEN pick_items.status = 'expired' THEN 'open' ELSE pick_items.status END`,
+      ).run(
+        store, find.id, fk,
+        (find.title || '').slice(0, 300),
+        find.image_url || '',
+        find.offer_url || '',
+        find.price_cny ?? null,
+        find.season || 'evergreen',
+        find.department || 'misc',
+        stamp,
+      );
+      promoted.push(findId);
+    } catch (e) {
+      errors.push({ id: findId, error: e.message });
+    }
+  }
+
+  return { promoted, errors, finds_open: openFinds + promoted.length };
+}

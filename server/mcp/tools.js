@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { listShelf, skipPick, acceptPicks, dailyCapInfo } from '../picks/repo.js';
+import { listSpyFinds } from '../spy/repo.js';
 import { familyKey } from '../picks/engine.js';
 import { titleTokens } from '../spy/signals.js';
 import { listV2Jobs } from '../importv2/pipeline.js';
@@ -1019,8 +1020,33 @@ export function getRules() {
   }
 }
 
-// ─── get_draft (R50 update) ────────────────────────────────────────────────────
-// Adds ready check summary and push info
+// ─── list_finds ───────────────────────────────────────────────────────────────
+// Read-only: return 1688 Finds waiting to be promoted.
+export function listFinds(db, { since, supplier, limit = 50 } = {}) {
+  const query = { status: 'new' };
+  const finds = listSpyFinds(db, query)
+    .filter((f) => {
+      if (since && f.created_at < since) return false;
+      if (supplier && !String(f.host || '').includes(supplier) && !String(f.shop_url || '').includes(supplier)) return false;
+      return true;
+    })
+    .slice(0, Math.min(200, Math.max(1, Number(limit) || 50)));
+  return { finds: finds.map((f) => ({
+    id: f.id,
+    title: (f.title || '').slice(0, 120),
+    offer_url: f.offer_url || '',
+    image_url: f.image_url || '',
+    price_cny: f.price_cny ?? null,
+    season: f.season || '',
+    department: f.department || '',
+    supplier: f.host || '',
+    created_at: f.created_at || '',
+  })) };
+}
+
+// promoteFinds lives in picks/repo.js — re-exported here for MCP layer
+export { promoteFinds } from '../picks/repo.js';
+
 export function getDraftWithReady(db, { id }) {
   const base = getDraft(db, { id });
   const job = db.prepare('SELECT shopify_product_id, shopify_push_error FROM intake_jobs WHERE id = ?').get(id);

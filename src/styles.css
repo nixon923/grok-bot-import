@@ -3142,6 +3142,17 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
 .shelf-badge--new { background: rgba(99,102,241,.25); color: #a5b4fc; }
 .shelf-badge--best { background: rgba(234,179,8,.2); color: #fde68a; }
 .shelf-badge--gap { background: rgba(16,185,129,.18); color: #6ee7b7; }
+
+/* Source badges */
+.shelf-source-badge { font-size: 9px; padding: 1px 5px; border-radius: 2px; font-weight: 700; letter-spacing: .4px; white-space: nowrap; display: inline-block; margin-bottom: 3px; }
+.shelf-source-badge--find { background: rgba(249,115,22,.2); color: #fdba74; }
+.shelf-source-badge--competitor { background: rgba(99,102,241,.15); color: #c7d2fe; }
+.shelf-source-badge--best { background: rgba(234,179,8,.15); color: #fde68a; }
+
+/* Source filter chips */
+.shelf-source-row { display: flex; gap: 4px; padding: 6px 12px 2px; overflow-x: auto; }
+.shelf-source-chip { background: transparent; border: 1px solid var(--line); color: var(--soft); padding: 3px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.shelf-source-chip--active { border-color: var(--accent, #6366f1); color: var(--ink); background: rgba(99,102,241,.12); }
 .shelf-card-pricing { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; margin-bottom: 2px; }
 .shelf-card-price { font-size: 13px; font-weight: 600; color: var(--ink); }
 .shelf-card-cogs { font-size: 11px; color: var(--soft); }
@@ -3170,6 +3181,10 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
 .finds-card { cursor: pointer; outline: none; }
 .finds-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .finds-selected { box-shadow: 0 0 0 2px var(--accent) inset; }
+.finds-card-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.finds-picks-btn { font-size: 11px; padding: 3px 8px; background: rgba(99,102,241,.18); border: 1px solid rgba(99,102,241,.4); color: #c7d2fe; cursor: pointer; white-space: nowrap; }
+.finds-picks-btn:hover { background: rgba(99,102,241,.3); }
+.finds-picks-btn:disabled { opacity: .45; cursor: default; }
 .finds-action-bar {
   position: fixed; bottom: 0; left: 0; right: 0;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom));

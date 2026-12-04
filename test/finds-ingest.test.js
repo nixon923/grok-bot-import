@@ -17,12 +17,13 @@ test('bot can ingest suppliers and finds in bulk, and import keeps the variant d
   const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' };
   const offer = 'https://detail.1688.com/offer/7123456789.html?spm=a.b';
   try {
-    const unknown = await fetch(`${base}/bot/v1/spy/finds`, {
+    // r55: bot /spy/finds auto-creates supplier — no longer 400 for unsaved supplier
+    const autoCreated = await fetch(`${base}/bot/v1/spy/finds`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ offer_url: offer, supplier_ref: 'shop123.1688.com', title: 'Coat' }),
     });
-    assert.equal(unknown.status, 400);
+    assert.equal(autoCreated.status, 201);
 
     const shops = await fetch(`${base}/bot/v1/spy/suppliers`, {
       method: 'POST',

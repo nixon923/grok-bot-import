@@ -102,6 +102,20 @@ export function FindsPage() {
     }
   }
 
+  async function addToPicks(find) {
+    setBusy(`pick-${find.id}`);
+    setError('');
+    try {
+      const data = await api('/api/shelf/promote-finds', { method: 'POST', body: { store: shop, find_ids: [find.id] } });
+      const promoted = (data.promoted || []).length;
+      setNotice(promoted ? `Added to AI Picks for ${shop}.` : 'Already on the shelf or finds_max reached.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
   return (
     <div className="hub-page">
       <div className="command">
@@ -171,15 +185,25 @@ export function FindsPage() {
                     <span>{find.title}</span>
                     <span>{find.host}</span>
                   </span>
-                  <button
-                    className="send"
-                    type="button"
-                    disabled={busy === String(find.id)}
-                    onClick={(e) => { e.stopPropagation(); sendOne(find); }}
-                  >
-                    <Send />
-                    Send
-                  </button>
+                  <div className="finds-card-actions">
+                    <button
+                      className="send"
+                      type="button"
+                      disabled={busy === String(find.id)}
+                      onClick={(e) => { e.stopPropagation(); sendOne(find); }}
+                    >
+                      <Send />
+                      Send
+                    </button>
+                    <button
+                      className="finds-picks-btn"
+                      type="button"
+                      disabled={busy === `pick-${find.id}`}
+                      onClick={(e) => { e.stopPropagation(); addToPicks(find); }}
+                    >
+                      + AI Picks
+                    </button>
+                  </div>
                 </article>
               );
             })}

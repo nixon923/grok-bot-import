@@ -15,8 +15,23 @@ function SeasonTag({ season }) {
   return <span className={cls}>{season === 'winter' ? 'Winter' : 'Summer'}</span>;
 }
 
+function sourceLabel(item) {
+  const tags = item.tags || [];
+  if (tags.includes('OUR BEST') || tags.includes('BEST SELLER')) return 'OUR BEST';
+  if (item.source === 'find') return '1688 FIND';
+  return 'COMPETITOR';
+}
+
+function SourceBadge({ item }) {
+  const label = sourceLabel(item);
+  const cls = label === '1688 FIND' ? 'shelf-source-badge shelf-source-badge--find'
+    : label === 'OUR BEST' ? 'shelf-source-badge shelf-source-badge--best'
+    : 'shelf-source-badge shelf-source-badge--competitor';
+  return <span className={cls}>{label}</span>;
+}
+
 function ShelfCard({ item, selected, onToggle }) {
-  const badges = [...(item.tags || [])];
+  const badges = (item.tags || []).filter((b) => b !== 'OUR BEST' && b !== 'BEST SELLER');
   if (item.glyphs && item.glyphs.some((g) => g.key === 'gap') && !badges.includes('GAP')) badges.push('GAP');
 
   const price = item.suggested_price ?? item.price ?? null;
@@ -44,6 +59,7 @@ function ShelfCard({ item, selected, onToggle }) {
       </div>
       <div className="shelf-card-body">
         <p className="shelf-card-title">{item.title || '—'}</p>
+        <SourceBadge item={item} />
         <SeasonTag season={item.season} />
         {badges.length > 0 && (
           <div className="shelf-card-badges">
@@ -157,6 +173,7 @@ export function ShelfPage() {
   const [seasonFilter, setSeasonFilter] = useState('auto');
   const [hiddenOffSeason, setHiddenOffSeason] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState('all');
   const abortRef = useRef(null);
 
   function load(store, sf = seasonFilter) {
@@ -319,15 +336,42 @@ export function ShelfPage() {
         </div>
       )}
 
+      {!loading && items.length > 0 && (() => {
+        const nAll = items.length;
+        const nComp = items.filter((i) => i.source !== 'find').length;
+        const nFinds = items.filter((i) => i.source === 'find').length;
+        return (
+          <div className="shelf-source-row">
+            {[
+              { key: 'all', label: `All · ${nAll}` },
+              { key: 'competitor', label: `Competitors · ${nComp}` },
+              { key: 'find', label: `1688 Finds · ${nFinds}` },
+            ].map(({ key, label }) => (
+              <button
+                key={key}
+                className={`shelf-source-chip${sourceFilter === key ? ' shelf-source-chip--active' : ''}`}
+                onClick={() => { setSourceFilter(key); setSelected(new Set()); }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+
       <div className="shelf-content">
         {loading && <p className="shelf-empty">Loading shelf…</p>}
         {!loading && error && <p className="shelf-empty shelf-empty--err">{error}</p>}
         {!loading && !error && items.length === 0 && (
           <p className="shelf-empty">No items on the shelf right now.</p>
         )}
-        {!loading && !error && items.length > 0 && (
+        {!loading && !error && items.length > 0 && (() => {
+          const filtered = sourceFilter === 'competitor' ? items.filter((i) => i.source !== 'find')
+            : sourceFilter === 'find' ? items.filter((i) => i.source === 'find')
+            : items;
+          return (
           <div className="shelf-grid">
-            {items.map((item) => (
+            {filtered.map((item) => (
               <ShelfCard
                 key={item.id}
                 item={item}
@@ -336,7 +380,8 @@ export function ShelfPage() {
               />
             ))}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       <div className="shelf-bar">

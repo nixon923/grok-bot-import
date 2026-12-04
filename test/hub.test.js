@@ -124,7 +124,7 @@ test('feed is paged, classified, and a manual class survives the next crawl', as
   db.close();
 });
 
-test('weekly finds require a saved supplier and import into the candidate queue', async () => {
+test('weekly finds auto-create supplier and import into the candidate queue', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-finds-'));
   const db = openDatabase({ dataDir: dir });
   const app = createApp(db);
@@ -133,7 +133,8 @@ test('weekly finds require a saved supplier and import into the candidate queue'
   const base = `http://127.0.0.1:${server.address().port}`;
   const key = getSetting(db, 'bot_api_key');
   try {
-    const rejected = await fetch(`${base}/bot/v1/spy/finds`, {
+    // r55: bot /spy/finds now auto-creates the supplier, so unsaved supplier → 201
+    const autoCreated = await fetch(`${base}/bot/v1/spy/finds`, {
       method: 'POST',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -144,14 +145,7 @@ test('weekly finds require a saved supplier and import into the candidate queue'
         supplier_ref: 'shop.1688.com',
       }),
     });
-    assert.equal(rejected.status, 400);
-
-    const added = await fetch(`${base}/api/spy/suppliers`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ shop_url: 'https://shop.1688.com/page/offerlist.htm', note: 'trusted' }),
-    });
-    assert.equal(added.status, 201);
+    assert.equal(autoCreated.status, 201);
 
     const posted = await fetch(`${base}/bot/v1/spy/finds`, {
       method: 'POST',
@@ -168,11 +162,12 @@ test('weekly finds require a saved supplier and import into the candidate queue'
     });
     assert.equal(posted.status, 201);
     const body = await posted.json();
-    assert.equal(body.find.season, 'winter');
-    assert.equal(body.find.confidence, 'high');
-    assert.equal(body.find.price_cny, 38);
+    const find = body.finds?.[0] || body.find;
+    assert.equal(find.season, 'winter');
+    assert.equal(find.confidence, 'high');
+    assert.equal(find.price_cny, 38);
 
-    const imported = await fetch(`${base}/api/spy/finds/${body.find.id}/import`, {
+    const imported = await fetch(`${base}/api/spy/finds/${find.id}/import`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ store: 'adler-house' }),
@@ -184,7 +179,7 @@ test('weekly finds require a saved supplier and import into the candidate queue'
     assert.equal(row.cost_cny, 38);
     assert.equal(row.store_slug, 'adler-house');
 
-    const again = await fetch(`${base}/api/spy/finds/${body.find.id}/import`, {
+    const again = await fetch(`${base}/api/spy/finds/${find.id}/import`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ store: 'adler-house' }),
