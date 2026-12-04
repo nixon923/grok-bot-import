@@ -214,6 +214,8 @@
       /** EU integers selected in shoe picker (35–47). */
       shoeEuSelected: new Set(),
       shoeEuDragFrom: null,
+      /** User-typed EU sizes (halves allowed, 33–50). Sent to server for hand-built variants. */
+      customShoeSizes: new Set(),
       productKey: '',
       expanded: true,
       showAll: false
@@ -966,9 +968,16 @@
       const selected = state.shoeEuSelected;
       for (const v of opt.values) {
         const eu = valueEuMap.get(String(v.id)) || [];
-        const keep = eu.length > 0 && eu.some((n) => selected.has(n));
-        if (!keep) state.excluded.add(v.id);
-        else state.excluded.delete(v.id);
+        if (eu.length === 0) {
+          // Unparseable supplier label — leave inclusion/exclusion as the user set it.
+          // These values show up in the supplier-label chip row and default to included.
+          continue;
+        }
+        if (eu.some((n) => selected.has(n))) {
+          state.excluded.delete(v.id);
+        } else {
+          state.excluded.add(v.id);
+        }
       }
     }
 
@@ -1082,6 +1091,91 @@
         chips.appendChild(chip);
       }
       wrap.appendChild(chips);
+
+      // Supplier-label chip sub-row for values whose labels didn't parse to EU numbers.
+      // These default to included and can be toggled off.
+      const unparseableValues = opt.values.filter((v) => {
+        const eu = valueEuMap?.get(String(v.id)) || [];
+        return eu.length === 0;
+      });
+      if (unparseableValues.length) {
+        const subRow = document.createElement('div');
+        subRow.className = 'agent-import-variant-chip-label-row';
+        subRow.style.marginTop = '4px';
+        const subLabel = document.createElement('div');
+        subLabel.className = 'agent-import-variant-chip-label';
+        subLabel.style.fontSize = '11px';
+        subLabel.textContent = 'Supplier sizes (not mapped to EU)';
+        subRow.appendChild(subLabel);
+        wrap.appendChild(subRow);
+
+        const supplierChips = document.createElement('div');
+        supplierChips.className = 'agent-import-variant-chips';
+        for (const v of unparseableValues) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'agent-import-variant-chip';
+          chip.dataset.valueId = String(v.id);
+          chip.textContent = v.value || v.original || String(v.id);
+          if (state.excluded.has(v.id)) chip.classList.add('is-excluded');
+          chip.setAttribute('aria-pressed', String(!state.excluded.has(v.id)));
+          chip.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (state.excluded.has(v.id)) {
+              state.excluded.delete(v.id);
+              chip.classList.remove('is-excluded');
+              chip.setAttribute('aria-pressed', 'true');
+            } else {
+              // Don't exclude the last remaining size value
+              const anyOtherIncluded = opt.values.some((ov) => ov.id !== v.id && !state.excluded.has(ov.id));
+              if (!anyOtherIncluded) {
+                chip.classList.add('is-shake');
+                setTimeout(() => chip.classList.remove('is-shake'), 320);
+                return;
+              }
+              state.excluded.add(v.id);
+              chip.classList.add('is-excluded');
+              chip.setAttribute('aria-pressed', 'false');
+            }
+            notifyChange();
+          });
+          supplierChips.appendChild(chip);
+        }
+        wrap.appendChild(supplierChips);
+      }
+
+      // Custom sizes input: user can type explicit EU numbers (e.g. "36 37.5 40")
+      // that will be passed to the server to build hand-made variants.
+      const customRow = document.createElement('div');
+      customRow.style.marginTop = '6px';
+      const customLabel = document.createElement('label');
+      customLabel.className = 'agent-import-variant-chip-label';
+      customLabel.style.fontSize = '11px';
+      customLabel.textContent = 'Custom sizes (EU, e.g. 36 37 38 40): ';
+      const customInput = document.createElement('input');
+      customInput.type = 'text';
+      customInput.className = 'agent-import-variant-rename-input';
+      customInput.style.width = '160px';
+      customInput.style.marginLeft = '4px';
+      customInput.placeholder = '36 37 38 40';
+      customInput.setAttribute('aria-label', 'Custom EU shoe sizes');
+      // Populate from current state
+      if (state.customShoeSizes.size) {
+        customInput.value = [...state.customShoeSizes].sort((a, b) => a - b).join(' ');
+      }
+      customInput.addEventListener('change', () => {
+        const nums = customInput.value
+          .split(/[\s,]+/)
+          .map((s) => parseFloat(s.trim()))
+          .filter((n) => Number.isFinite(n) && n >= 33 && n <= 50);
+        state.customShoeSizes = new Set(nums);
+        notifyChange();
+      });
+      customInput.addEventListener('click', (e) => e.stopPropagation());
+      customLabel.appendChild(customInput);
+      customRow.appendChild(customLabel);
+      wrap.appendChild(customRow);
+
       return wrap;
     }
 
@@ -1361,6 +1455,7 @@
         state.sizeShiftDown2Ids = new Set();
         state.lowStockFocusColorId = null;
         state.shoeEuSelected = new Set();
+        state.customShoeSizes = new Set();
         state.shoeSupplierEuMap = null;
         for (const opt of state.options) {
           for (const v of opt.values) {
@@ -1399,6 +1494,7 @@
       state.colorOrderDirty = false;
       state.lowStockFocusColorId = null;
       state.shoeEuSelected = new Set();
+      state.customShoeSizes = new Set();
       state.shoeSupplierEuMap = null;
       state.productKey = '';
       state.expanded = true;
@@ -1442,6 +1538,9 @@
         out.shoeEuMin = nums[0];
         out.shoeEuMax = nums[nums.length - 1];
       }
+      if (state.customShoeSizes?.size) {
+        out.customShoeSizes = [...state.customShoeSizes].sort((a, b) => a - b);
+      }
       return out;
     }
 
@@ -1471,6 +1570,7 @@
       getSizeShiftDown2: () => !!state.sizeShiftDown2,
       getSizeShiftDown3: () => !!state.sizeShiftDown3,
       getShoeEuRange,
+      getCustomShoeSizes: () => state.customShoeSizes?.size ? [...state.customShoeSizes].sort((a, b) => a - b) : [],
       hasVariants: () => state.options.length > 0
     };
   }

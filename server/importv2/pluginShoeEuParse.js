@@ -7,6 +7,13 @@ export const EU_SHOE_CHIP_MAX = 47;
 
 const EU_RANGE_SEP = /[-–—~/～至]/;
 
+// Foot length in mm → EU size (safe lookup, explicit mm suffix or 脚长/foot length prefix only).
+const MM_TO_EU = new Map([
+  [215, 33], [220, 34], [225, 35], [230, 36], [235, 37], [240, 38],
+  [245, 39], [250, 40], [255, 41], [260, 42], [265, 43], [270, 44],
+  [275, 45], [280, 46], [285, 47], [290, 48],
+]);
+
 function clampEu(n) {
   if (!Number.isFinite(n) || n < 20 || n > 52) return null;
   return n % 1 === 0 ? n : n;
@@ -19,6 +26,22 @@ function clampEu(n) {
 export function parseSupplierLabelToEuSizes(label) {
   let s = String(label || '').trim();
   if (!s) return [];
+
+  // Safe: explicit foot-length mm labels (e.g. "235mm", "脚长245mm", "脚长24.5cm").
+  // Only parse when there's an unambiguous mm/cm + foot-length cue.
+  const mmMatch = s.match(/^(?:脚长|foot\s*length)\s*(\d{3}(?:\.\d)?)\s*(?:mm|毫米)/i)
+    || s.match(/^(\d{3})\s*mm$/i);
+  if (mmMatch) {
+    const mm = Math.round(parseFloat(mmMatch[1]));
+    if (MM_TO_EU.has(mm)) return [MM_TO_EU.get(mm)];
+    return [];
+  }
+  const cmMatch = s.match(/^(?:脚长|foot\s*length)\s*(\d{2}(?:\.\d)?)\s*(?:cm|厘米)/i);
+  if (cmMatch) {
+    const mm = Math.round(parseFloat(cmMatch[1]) * 10);
+    if (MM_TO_EU.has(mm)) return [MM_TO_EU.get(mm)];
+    return [];
+  }
 
   s = s
     .replace(/^(EU|CN|UK|US|SIZE|尺码|码号)\s*/gi, '')
