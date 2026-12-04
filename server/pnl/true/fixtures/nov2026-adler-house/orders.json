@@ -1,0 +1,94 @@
+{
+  "_note": "Mock order data for Nov 2026 (single representative day 2026-11-10). Aggregated month in month_summary.json.",
+  "created_orders": [
+    {
+      "id": "gid://shopify/Order/1001",
+      "name": "#1001",
+      "test": false,
+      "cancelledAt": null,
+      "createdAt": "2026-11-10T18:00:00-08:00",
+      "sourceName": "web",
+      "app": null,
+      "subtotalPriceSet": { "shopMoney": { "amount": "299.95" } },
+      "totalDiscountsSet": { "shopMoney": { "amount": "10.00" } },
+      "currentTotalPriceSet": { "shopMoney": { "amount": "289.95" } },
+      "lineItems": {
+        "nodes": [
+          {
+            "id": "gid://shopify/LineItem/2001",
+            "variantId": "gid://shopify/ProductVariant/5001",
+            "quantity": 2,
+            "originalTotalSet": { "shopMoney": { "amount": "199.98" } },
+            "discountedTotalSet": { "shopMoney": { "amount": "189.98" } },
+            "variant": {
+              "inventoryItem": {
+                "unitCost": { "amount": "32.50", "currencyCode": "USD" }
+              }
+            }
+          },
+          {
+            "id": "gid://shopify/LineItem/2002",
+            "variantId": "gid://shopify/ProductVariant/5002",
+            "quantity": 1,
+            "originalTotalSet": { "shopMoney": { "amount": "99.97" } },
+            "discountedTotalSet": { "shopMoney": { "amount": "99.97" } },
+            "variant": {
+              "inventoryItem": {
+                "unitCost": { "amount": "28.00", "currencyCode": "USD" }
+              }
+            }
+          }
+        ]
+      },
+      "refunds": [],
+      "transactions": {
+        "nodes": [
+          {
+            "kind": "SALE",
+            "status": "SUCCESS",
+            "processedAt": "2026-11-10T18:00:05-08:00",
+            "amountSet": { "shopMoney": { "amount": "289.95" } },
+            "fees": [
+              { "flatFee": { "amount": "0.30", "currencyCode": "USD" },
+                "rateFee": { "amount": "8.41", "currencyCode": "USD" } }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "updated_orders": [
+    {
+      "id": "gid://shopify/Order/900",
+      "name": "#900",
+      "test": false,
+      "createdAt": "2026-09-15T10:00:00-07:00",
+      "refunds": [
+        {
+          "id": "gid://shopify/Refund/8001",
+          "createdAt": "2026-11-10T14:00:00-08:00",
+          "totalRefundedSet": { "shopMoney": { "amount": "49.99" } },
+          "refundLineItems": {
+            "nodes": [
+              {
+                "quantity": 1,
+                "restockType": "RETURN",
+                "lineItem": {
+                  "variantId": "gid://shopify/ProductVariant/4001",
+                  "quantity": 1,
+                  "originalTotalSet": { "shopMoney": { "amount": "49.99" } },
+                  "variant": {
+                    "inventoryItem": {
+                      "unitCost": { "amount": "15.00", "currencyCode": "USD" }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "transactions": { "nodes": [] }
+    }
+  ]
+}

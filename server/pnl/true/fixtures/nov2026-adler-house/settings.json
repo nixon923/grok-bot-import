@@ -1,0 +1,12 @@
+{
+  "fx_mode": "sheet_fixed_rate",
+  "sheet_fx_rate": 0.71,
+  "boc_avg_rate": 1.4203,
+  "paypal_pct": 0.0435,
+  "paypal_fixed": 0,
+  "tp_fee_pct": 0,
+  "target_margin_default": 0.10,
+  "mb_fee_basis": "sheet_fixed_rate",
+  "paypal_rev": 1049.86,
+  "paypal_orders": 14
+}
