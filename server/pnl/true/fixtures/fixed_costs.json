@@ -1,0 +1,26 @@
+[
+  {
+    "id": "shopify-adler-house",
+    "name": "Shopify Plan - Adler House",
+    "vendor": "Shopify",
+    "scope": "adler-house",
+    "amount": 79,
+    "currency": "USD",
+    "frequency": "monthly",
+    "start_date": "2026-01-01",
+    "end_date": "",
+    "allocation": "none"
+  },
+  {
+    "id": "domain-adler-house",
+    "name": "Domain - adlerhouse.com",
+    "vendor": "Namecheap",
+    "scope": "adler-house",
+    "amount": 14.99,
+    "currency": "USD",
+    "frequency": "annual",
+    "start_date": "2026-06-01",
+    "end_date": "",
+    "allocation": "none"
+  }
+]
