@@ -560,25 +560,38 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  // Pricing: use real charm pricing from cost, not a placeholder.
-  // Determine the cost in CNY from the best available source.
+  // Pricing: Review price (copy.price) takes priority over re-quoting from cost.
+  // Strict order per variant: (a) combo.sale_price, (b) group price, (c) copy.price, (d) live quote.
   const costCny = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0);
   const domesticCny = Number(payload.domesticShippingRMB || 0);
   const baseWeightG = Number(payload.weightG || payload.weight_g || 0) || (variants.find((v) => v.weightG > 0)?.weightG || 0);
   const route = detectShippingRoute(payload.tags || []);
   let basePrice = null;
+  let basePriceSource = 'quote';
   let baseLanded = 0;
   const landedOverride = payload.landed_cost_override && Number(payload.landed_cost) > 0
     ? Number(payload.landed_cost)
     : 0;
+
+  // Always compute baseLanded — feeds inventoryItem.cost regardless of price source
   if (landedOverride > 0) {
     baseLanded = landedOverride;
   } else if (costCny > 0 && store) {
     baseLanded = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined, route });
-    const quote = quoteFromCogsV2(baseLanded, store);
-    if (quote.price) basePrice = String(quote.price);
   }
-  if (!basePrice && copy.price) basePrice = String(copy.price);
+
+  // (c) Review price: copy.price / copy.sale_price wins over re-quoting
+  const reviewPrice = Number(copy.price || 0) > 0
+    ? Number(copy.price)
+    : Number(copy.sale_price || 0) > 0 ? Number(copy.sale_price) : null;
+  if (reviewPrice) {
+    basePrice = String(reviewPrice);
+    basePriceSource = 'copy';
+  } else if (baseLanded > 0) {
+    // (d) Fall back to live quote when no Review price
+    const quote = quoteFromCogsV2(baseLanded, store);
+    if (quote.price) { basePrice = String(quote.price); basePriceSource = 'quote'; }
+  }
   // If still no price, fail — never push a placeholder.
 
   const variantInputs = variants.length
@@ -598,8 +611,12 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           }
         } else if (!editedSale && !landedOverride && v.costCny > 0 && store) {
           vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
-          const vQuote = quoteFromCogsV2(vLandedCost, store);
-          if (vQuote.price) price = String(vQuote.price);
+          // Per-variant cost quote only overrides price when copy.price is NOT set;
+          // when reviewPrice exists it's already in basePrice and must not be overridden.
+          if (!reviewPrice) {
+            const vQuote = quoteFromCogsV2(vLandedCost, store);
+            if (vQuote.price) price = String(vQuote.price);
+          }
         } else if (!editedSale && v.price != null) {
           price = String(v.price);
         }
@@ -704,7 +721,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  return { input, variantInputs, singleColour: dropColour };
+  return { input, variantInputs, singleColour: dropColour, basePriceSource };
 }
 
 const TAXONOMY_UPDATE_MUTATION = `
@@ -1098,7 +1115,7 @@ async function readProductBack(db, store, productId, fetchImpl) {
         seo { title }
         variants(first: 100, after: $cursor) {
           pageInfo { hasNextPage endCursor }
-          nodes { id sku inventoryItem { sku } }
+          nodes { id sku price inventoryItem { sku } }
         }
         media(first: 50) { nodes { id mediaContentType } }
         collections(first: 25) { nodes { id title } }
@@ -1142,7 +1159,7 @@ async function reorderMedia(db, store, productId, moves, fetchImpl) {
  * Returns { verified, verifyErrors, mediaTokensToDelete }.
  * Caller must delete tokens ONLY on verified===true.
  */
-async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia, expectFiles = 0 }, fetchImpl) {
+async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia, expectFiles = 0, jobId = null }, fetchImpl) {
   const verifyErrors = [];
 
   const product = await readProductBack(db, store, productId, fetchImpl);
@@ -1187,6 +1204,21 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
     }
   }
 
+  // Price readback: non-fatal warning on mismatch — does not affect verified flag
+  if (jobId) {
+    const variantNodes = product.variants?.nodes || [];
+    for (const vinput of variantInputs) {
+      const returned = variantNodes.find((n) => n.inventoryItem?.sku === vinput.sku || n.sku === vinput.sku);
+      if (returned?.price !== undefined) {
+        const expected = Number(vinput.price).toFixed(2);
+        const actual = Number(returned.price).toFixed(2);
+        if (expected !== actual) {
+          recordPushWarning(db, jobId, `Price mismatch sku ${vinput.sku}: pushed ${expected}, Shopify returned ${actual}`);
+        }
+      }
+    }
+  }
+
   return { verified: verifyErrors.length === 0, verifyErrors, mediaTokensToDelete };
 }
 
@@ -1217,7 +1249,8 @@ async function fixAndVerify(db, storeRow, {
   const sizeLabel = storeRules.size_option_label || 'Size';
 
   const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-  const { input: baseInput, variantInputs, singleColour } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  console.log(`[push] price job=${jobId} store=${storeSlug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
   // Use productSet with the existing product id to fix any mismatches
   try {
@@ -1255,7 +1288,7 @@ async function fixAndVerify(db, storeRow, {
   }
 
   const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
-    db, storeRow, productId, { copy, variantInputs, uploadedMedia }, fetchImpl,
+    db, storeRow, productId, { copy, variantInputs, uploadedMedia, jobId }, fetchImpl,
   );
 
   const domain = normalizeDomain(storeRow);
@@ -1423,11 +1456,12 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
-    const { input: productSetInput, variantInputs, singleColour } = buildProductSetInput(
+    const { input: productSetInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
         withFiles: useSupplierFiles,
       },
     );
+    console.log(`[push] price job=${jobId} store=${job.store_slug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
     if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
       await ensureSourceUrlMetafieldDefinition(db, storeRow, fetchImpl);
@@ -1529,7 +1563,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     // Verify (status, SEO title, SKUs, image order by actual IDs)
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
-      db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length }, fetchImpl,
+      db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length, jobId }, fetchImpl,
     );
 
     // Write DB — lane=done ONLY when verified, else lane=failed; always save product_id for retry

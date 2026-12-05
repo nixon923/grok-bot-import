@@ -140,13 +140,18 @@ export function createShopifyMock() {
       return ok({ product: { media: { nodes: state.mediaOrder.map((id) => ({ id, status: 'READY' })) } } });
     }
     if (q.includes('readProductBack')) {
+      // Build a price map from the last productSet input so readback prices match what was pushed
+      const pushedPrices = {};
+      for (const v of (state.setInput?.variants || [])) {
+        if (v.sku) pushedPrices[v.sku] = v.price ?? null;
+      }
       return ok({
         product: {
           id: 'gid://shopify/Product/555',
           handle: 'p',
           status: 'DRAFT',
           seo: { title: state.setInput?.seo?.title || '' },
-          variants: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.variants.map((v) => ({ id: v.id, sku: v.sku, inventoryItem: { sku: v.sku } })) },
+          variants: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.variants.map((v) => ({ id: v.id, sku: v.sku, price: pushedPrices[v.sku] ?? null, inventoryItem: { sku: v.sku } })) },
           media: { nodes: state.mediaOrder.map((id) => ({ id, mediaContentType: 'IMAGE' })) },
           collections: { nodes: [] },
         },
