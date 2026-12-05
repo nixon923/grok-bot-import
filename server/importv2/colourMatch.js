@@ -168,20 +168,14 @@ export function resolveVariantMedia(payload, colour) {
   const ref = explicitVariantImage(colour, payload);
   if (!ref) return null;
   const hit = imagePools(payload).find((img) => imageMatchesRef(img, ref));
-  // Unwrap /img?u= proxy URLs — the desk wraps alicdn URLs in /img?u= for display;
-  // the real supplier URL must be used as the fetchUrl (and for supplierHostAllowed checks).
-  const rawRef = unwrapProxiedUrl(ref);
-  if (!hit && !/^https?:\/\//i.test(rawRef)) return null;
+  if (!hit && !/^https?:\/\//i.test(ref)) return null;
   const file = hit?.file || '';
-  // Keep pipeline URL from gallery hit or from a bare /m/pipeline/ ref
-  const pipelineUrl = hit?.pipeline_url || (ref.startsWith('/m/pipeline/') ? ref : '');
-  // source_url / url on the hit may also be proxied — unwrap to get the real fetch URL
-  const rawHitUrl = unwrapProxiedUrl(hit?.source_url || hit?.url || '');
-  const fetchUrl = rawHitUrl || (/^https?:\/\//i.test(rawRef) ? rawRef : '');
+  const pipelineUrl = hit?.pipeline_url || '';
+  const fetchUrl = hit?.source_url || hit?.url || (/^https?:\/\//i.test(ref) ? ref : '');
   if (!file && !pipelineUrl && !fetchUrl) return null;
   return {
     colour,
-    sourceKey: sourceKey(hit?.source_url || hit?.url || rawRef || ref),
+    sourceKey: sourceKey(hit?.source_url || hit?.url || fetchUrl || ref),
     filePath: file,
     pipelineUrl,
     fetchUrl: /^https?:\/\//i.test(fetchUrl) ? fetchUrl : '',
