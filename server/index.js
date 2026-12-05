@@ -1,6 +1,6 @@
 import './silence.js';
 import { createApp } from './app.js';
-import { openDatabase } from './db.js';
+import { openDatabase, getSetting, setSetting } from './db.js';
 import { copyMode } from './settings.js';
 import { startSpyScheduler } from './spy/schedule.js';
 import { startPicksScheduler } from './picks/schedule.js';
@@ -8,6 +8,8 @@ import { startAdsScheduler } from './ads/schedule.js';
 import { startCsScheduler } from './cs/schedule.js';
 import { startTrackingQueueScheduler, startTrackingReconScheduler } from './tracking/schedule.js';
 import { startPnlScheduler } from './pnl/schedule.js';
+import { initFxRates } from './fxRates.js';
+import { requoteAllUnpushed } from './storeSettings.js';
 
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 22) {
@@ -16,7 +18,23 @@ if (major < 22) {
 }
 
 const db = openDatabase();
+
+// R64: initialise live FX rates (applies stored rate immediately; fetches if stale).
+const fxSchedule = initFxRates(db);
+
 const app = createApp(db);
+
+// R64 one-time migration: re-cost all unpushed Review listings with the new fee formula.
+if (getSetting(db, 'r64_recost_done') !== 'done') {
+  try {
+    const updated = requoteAllUnpushed(db);
+    setSetting(db, 'r64_recost_done', 'done');
+    console.log(`[r64] re-costed ${updated} unpushed listings on startup`);
+  } catch (err) {
+    console.error('[r64] startup re-cost failed:', err.message);
+  }
+}
+
 const spySchedule = startSpyScheduler(db);
 const picksSchedule = startPicksScheduler(db);
 const adsSchedule = startAdsScheduler(db);
@@ -34,6 +52,7 @@ const server = app.listen(port, '0.0.0.0', () => {
 });
 
 function shutdown() {
+  fxSchedule.stop();
   spySchedule.stop();
   picksSchedule.stop();
   adsSchedule.stop();
