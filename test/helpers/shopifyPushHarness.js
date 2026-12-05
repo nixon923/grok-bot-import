@@ -146,7 +146,20 @@ export function createShopifyMock() {
           handle: 'p',
           status: 'DRAFT',
           seo: { title: state.setInput?.seo?.title || '' },
-          variants: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.variants.map((v) => ({ id: v.id, sku: v.sku, inventoryItem: { sku: v.sku } })) },
+          variants: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: state.variants.map((v) => {
+              const appendEntry = state.appended.find((a) => a.variantId === v.id);
+              const appendedMediaId = appendEntry?.mediaIds?.[0] || null;
+              return {
+                id: v.id,
+                sku: v.sku,
+                inventoryItem: { sku: v.sku },
+                selectedOptions: v.selectedOptions || [],
+                featuredMedia: appendedMediaId ? { id: appendedMediaId } : null,
+              };
+            }),
+          },
           media: { nodes: state.mediaOrder.map((id) => ({ id, mediaContentType: 'IMAGE' })) },
           collections: { nodes: [] },
         },
