@@ -127,12 +127,13 @@ export function buildConversionPayload(row, config, validateOnly = false) {
   else if (row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
   else if (row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
 
-  // User data (Enhanced Conversions) — user_identifiers only work with gclid.
+  // User data (Enhanced Conversions) — user_identifiers work with gclid or hashed-only (no click ID).
   // Braid-only → Google ignores identifiers, so don't send them.
   // Only email + phone; no address_info (Google: not supported for click-conversion user identifiers).
   const isGclid = row.click_id_type === 'gclid';
+  const isHashedOnly = !row.click_id;
   const hashes = JSON.parse(row.user_data_hash_json || '{}');
-  if (isGclid && Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
+  if ((isGclid || isHashedOnly) && Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
     const identifiers = [];
     if (hashes.email) identifiers.push({ hashed_email: hashes.email });
     if (hashes.phone) identifiers.push({ hashed_phone_number: hashes.phone });

@@ -191,7 +191,14 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     const isEea = market === 'UK' || market === 'DE' || market === 'EU';
     status = (isEea && consent.consent_basis === 'none') ? 'no_consent' : 'queued';
   } else {
-    status = 'no_click_id';
+    // R57 §6: hashed_only_fallback — queue click-less orders when user hashes exist
+    const hasHashes = userDataHash !== '{}' && Object.keys(JSON.parse(userDataHash || '{}')).length > 0;
+    const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);
+    if (hasHashes && trackingCfg?.hashed_only_fallback) {
+      status = 'queued';
+    } else {
+      status = 'no_click_id';
+    }
   }
   const iso = new Date(now).toISOString();
   const captureSources = JSON.stringify(capture.sources_agreeing || []);
