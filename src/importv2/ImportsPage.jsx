@@ -2512,6 +2512,7 @@ function CropIcon() {
 function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDropImage, panelImages, shot, setShot, onCropped, onReorder }) {
   const [showDropped, setShowDropped] = useState(false);
   const [showTray, setShowTray] = useState(false);
+  const [trayError, setTrayError] = useState('');
   const [cropTarget, setCropTarget] = useState(null); // { img, src, cropBox }
   const [cropMode, setCropMode] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
@@ -2612,10 +2613,14 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
     const sourceUrl = typeof img === 'string' ? '' : (img?.source_url || img?.url || '');
     if (!imageId && !sourceUrl) return;
     setBusy(true);
+    setTrayError('');
     try {
       const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'add_from_tray', imageId, sourceUrl } });
       await applyImageResult(res);
-    } catch {}
+    } catch (err) {
+      // Never fail silently: say why the photo could not be added.
+      setTrayError(err?.message || 'Could not add that photo.');
+    }
     setBusy(false);
   }
 
@@ -2999,6 +3004,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
           <button type="button" className="iv2-tray-toggle" onClick={() => setShowTray(!showTray)}>
             {showTray ? '▾' : '▸'} {supplierTray.length} more from supplier
           </button>
+          {trayError ? <p className="subtle" role="alert" style={{ color: '#f87171', fontSize: 12, margin: '2px 0' }}>Could not add photo: {trayError}</p> : null}
           {showTray ? (
             <div className="iv2-tray-grid" style={{ '--tile-aspect': tileAspect }}>
               {supplierTray.map((img) => {
