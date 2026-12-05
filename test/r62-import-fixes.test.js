@@ -3,6 +3,7 @@
  * Part 1: Shopify draft gets the price Review shows.
  * Part 2: COGS requote covers all cost paths and reports skipped counts.
  * Part 3: Variant thumbnails link after media is READY; failed attach is a warning.
+ * Part 4: Custom shoe sizes from Chrome plugin appear in the draft as US/UK sizes.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,8 +16,10 @@ import { requoteUnpushedJobs } from '../server/storeSettings.js';
 import { quoteFromCogsV2 } from '../server/pricing.js';
 import { landedFromSupplier } from '../server/charmPricing.js';
 import { cleanup, createShopifyMock, freshDb, insertJob, galleryFile, storeRow } from './helpers/shopifyPushHarness.js';
+import { _test as pipelineTest } from '../server/importv2/pipeline.js';
 
 const { buildProductSetInput, parseVariants, buildColourToMediaMap } = pushTest;
+const { _injectCustomShoeSizes } = pipelineTest;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -665,5 +668,110 @@ describe('Part 3 — variant thumbnails link after media READY', () => {
       cleanup(db, dir);
       resetStoreQueues();
     }
+  });
+});
+
+// ── Part 4: custom shoe sizes ─────────────────────────────────────────────────
+
+function shoePayload(overrides = {}) {
+  return {
+    tags: ['WOMEN', 'SHOES'],
+    shopifyOptions: [
+      { name: 'Color', values: [{ value: 'Black' }, { value: 'White' }] },
+      { name: 'Size', values: [{ value: '38' }, { value: '39' }] },
+    ],
+    variantCombinations: [
+      { optionValues: ['Black', '38'], skuId: 'bk38', price: 50, variant_stock: true },
+      { optionValues: ['Black', '39'], skuId: 'bk39', price: 55, variant_stock: true },
+      { optionValues: ['White', '38'], skuId: 'wh38', price: 50, variant_stock: true },
+      { optionValues: ['White', '39'], skuId: 'wh39', price: 55, variant_stock: true },
+    ],
+    customShoeSizes: [36, 37.5, 40],
+    ...overrides,
+  };
+}
+
+describe('Part 4 — custom shoe sizes from plugin appear as US/UK sizes', () => {
+  it('4a. custom EU 36 and 40 injected; EU 37.5 (rounds to 38, exists) → unmapped doubt', () => {
+    const payload = shoePayload();
+    _injectCustomShoeSizes(payload, { market: 'US' });
+    const sizeOpt = payload.shopifyOptions.find((o) => /size/i.test(o.name));
+    const sizeVals = sizeOpt.values.map((v) => v.name || v.value);
+    assert.ok(sizeVals.includes('36'), `EU 36 should be injected; got ${sizeVals}`);
+    assert.ok(sizeVals.includes('40'), `EU 40 should be injected; got ${sizeVals}`);
+
+    const doubts = payload._customSizeDoubts || [];
+    const unmapped = doubts.filter((d) => d.code === 'custom_shoe_size_unmapped');
+    assert.ok(unmapped.length >= 1, `EU 37.5→38 (exists) should produce unmapped doubt; doubts: ${JSON.stringify(doubts)}`);
+
+    const newCombos = payload.variantCombinations.filter((c) => c._custom);
+    assert.ok(newCombos.length >= 4, `expected ≥4 custom combos (2 colours × 2 custom sizes); got ${newCombos.length}`);
+
+    const skuIds = newCombos.map((c) => c.skuId);
+    const uniqueSkuIds = new Set(skuIds);
+    assert.equal(uniqueSkuIds.size, skuIds.length, `duplicate skuIds found: ${skuIds}`);
+  });
+
+  it('4b. duplicate supplier EU size → unmapped doubt, no new variant', () => {
+    const payload = shoePayload({ customShoeSizes: [38] }); // 38 already in supplier
+    _injectCustomShoeSizes(payload, { market: 'US' });
+    const doubts = payload._customSizeDoubts || [];
+    assert.ok(doubts.some((d) => d.code === 'custom_shoe_size_unmapped'), `EU 38 (duplicate) should produce unmapped doubt; got ${JSON.stringify(doubts)}`);
+    const newCombos = payload.variantCombinations.filter((c) => c._custom);
+    assert.equal(newCombos.length, 0, `should not add custom combos for duplicate EU 38; got ${newCombos.length}`);
+  });
+
+  it('4c. EU size not on women chart → custom_shoe_size_unmapped', () => {
+    // EU 48 is on the men's chart but NOT the women's
+    const payload = shoePayload({ customShoeSizes: [48] });
+    _injectCustomShoeSizes(payload, { market: 'US' });
+    const doubts = payload._customSizeDoubts || [];
+    assert.ok(doubts.some((d) => d.code === 'custom_shoe_size_unmapped'), `EU 48 (not on women's chart) should produce unmapped doubt; got ${JSON.stringify(doubts)}`);
+  });
+
+  it('4d. non-shoe listing ignores customShoeSizes', () => {
+    const payload = {
+      tags: ['TOPS', 'WOMEN'],
+      shopifyOptions: [{ name: 'Size', values: [{ value: 'S' }, { value: 'M' }] }],
+      variantCombinations: [
+        { optionValues: ['S'], skuId: 's1', price: 30, variant_stock: true },
+      ],
+      customShoeSizes: [36, 38],
+    };
+    _injectCustomShoeSizes(payload, { market: 'US' });
+    const newCombos = payload.variantCombinations.filter((c) => c._custom);
+    assert.equal(newCombos.length, 0, 'non-shoe listing should not add custom combos');
+  });
+
+  it('4e. UK store: EU 36 injected, converts to UK labels after applyMarketShoeSizes', async () => {
+    const { applyMarketShoeSizes } = await import('../server/importv2/shoeSizes.js');
+    const payload = shoePayload({ customShoeSizes: [36, 40] });
+    const ukStore = { market: 'UK' };
+    _injectCustomShoeSizes(payload, ukStore);
+    applyMarketShoeSizes(payload, ukStore);
+
+    const sizeOpt = payload.shopifyOptions.find((o) => /size/i.test(o.name));
+    const sizeVals = sizeOpt.values.map((v) => v.name || v.value);
+    // EU 36 → UK women: US 5/5.5 → UK = US-2 → 3/3.5
+    assert.ok(sizeVals.some((v) => v === '3' || v === '3.5'), `EU 36 should become UK 3 or 3.5; got ${sizeVals}`);
+    // EU 40 → UK women: US 9/9.5 → UK 7/7.5
+    assert.ok(sizeVals.some((v) => v === '7' || v === '7.5'), `EU 40 should become UK 7 or 7.5; got ${sizeVals}`);
+    const customCombos = payload.variantCombinations.filter((c) => c._custom);
+    const skuIds = customCombos.map((c) => c.skuId);
+    assert.equal(new Set(skuIds).size, skuIds.length, `duplicate skuIds: ${skuIds}`);
+  });
+
+  it('4f. buildProductSetInput includes custom-size variants with unique SKUs', async () => {
+    const { applyMarketShoeSizes } = await import('../server/importv2/shoeSizes.js');
+    const payload = shoePayload({ customShoeSizes: [36] });
+    const store = { market: 'US', currency: 'USD', cny_per_currency: 7.2, shipping_local: 0, _lang: 'en' };
+    _injectCustomShoeSizes(payload, store);
+    applyMarketShoeSizes(payload, store);
+    const copy = { title: 'Custom Shoe', price: 49.99, compare_tier: 'none' };
+    const { variantInputs } = buildProductSetInput(payload, {}, copy, 'custom_shoe_test', 'Color', 'Size (US)', store);
+    const skus = variantInputs.map((v) => v.sku);
+    assert.equal(new Set(skus).size, skus.length, `duplicate SKUs in push input: ${skus}`);
+    // 2 original EU sizes (38, 39) + 1 custom (36) = 3 EU sizes × 2 halves × 2 colours = 12 variants
+    assert.ok(variantInputs.length >= 8, `expected ≥8 variants; got ${variantInputs.length}`);
   });
 });
