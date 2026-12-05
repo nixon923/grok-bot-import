@@ -50,12 +50,12 @@ describe('s7 part A', () => {
       const copy = {};
       applyPipelineEconomics(db, store, payload, copy, { perceived: 5 });
       assert.equal(payload.weight_g, 670);
-      assert.equal(copy.price, 75.99); // 25.59 / 0.34 = 75.26 → charmPrice → 75.99
+      assert.equal(copy.price, 76.99); // 25.99 / 0.34 = 76.44 → charmPrice → 76.99
       const landed = landedFromSupplier(76, store, { domesticCny: 10, weightG: 670, route: 'clothing' });
-      assert.ok(Math.abs(landed - 25.59) < 0.02);
+      assert.ok(Math.abs(landed - 25.99) < 0.02);
       const econ = computeReviewEconomics(payload, copy, copy.price, store);
-      assert.ok(Math.abs(econ.cogsUsd - 25.59) < 0.05);
-      assert.ok(Math.abs(econ.cogsPct - (25.59 / 75.99) * 100) < 1);
+      assert.ok(Math.abs(econ.cogsUsd - 25.99) < 0.05);
+      assert.ok(Math.abs(econ.cogsPct - (25.99 / 76.99) * 100) < 1);
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
     });
 

@@ -100,7 +100,7 @@ describe('s6 part A', () => {
       applyPipelineEconomics(db, store, payload, copy, { perceived: 5 });
       assert.equal(payload.cost_cny, 110);
       assert.equal(payload.weight_g, 800);
-      assert.equal(copy.price, 94.99);
+      assert.equal(copy.price, 96.99);
       assert.ok(Number(copy.compare_at) > copy.price);
     });
 

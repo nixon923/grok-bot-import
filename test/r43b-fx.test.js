@@ -37,24 +37,24 @@ describe('landedFromSupplier zero-freight (costCny=100, freightCny=0)', () => {
     assert.ok(Math.abs(USD_RAW - 15.6022) < 0.001, `got ${USD_RAW}`);
   });
 
-  test('US: 16.37', () => {
+  test('US: 16.59', () => {
     const result = zeroFreightLanded({ market: 'US', currency: 'USD' });
-    assert.equal(result, 16.37);
+    assert.equal(result, 16.59);
   });
 
-  test('UK: 12.29', () => {
+  test('UK: 12.60', () => {
     const result = zeroFreightLanded({ market: 'UK', currency: 'GBP' });
-    assert.equal(result, 12.29);
+    assert.equal(result, 12.60);
   });
 
-  test('DE: 17.45', () => {
+  test('DE: 18.08', () => {
     const result = zeroFreightLanded({ market: 'DE', currency: 'EUR' });
-    assert.equal(result, 17.45);
+    assert.equal(result, 18.08);
   });
 
-  test('UK store with market but no currency → inferred GBP → 12.29', () => {
+  test('UK store with market but no currency → inferred GBP → 12.60', () => {
     const result = zeroFreightLanded({ market: 'UK' });
-    assert.equal(result, 12.29);
+    assert.equal(result, 12.60);
   });
 
   test('unknown currency (XYZ) → no conversion, same as USD processing path', () => {
@@ -79,11 +79,11 @@ describe('landedFromSupplier with freight (extras weightG=400, route=clothing)',
     const freight = yunexpressCny(400, market, 'clothing', {});
     const totalRmb = 100 + PLATFORM_RMB + VALUE_ADDED_RMB + freight;
     const usd      = totalRmb / FX_DEFAULT;
+    const usdWithFee = usd * 1.05 + 0.21;
     const fxRate   = TO_USD[currency] ?? 1;
-    const local    = usd / fxRate;
-    if (currency === 'GBP') return Math.round(local * 100) / 100;
-    if (currency === 'EUR') return Math.round((local + 3) * 100) / 100;
-    return Math.round((usd * 1.03 + 0.3) * 100) / 100;
+    if (currency === 'GBP') return Math.round((usdWithFee / fxRate) * 100) / 100;
+    if (currency === 'EUR') return Math.round((usdWithFee / fxRate + 3) * 100) / 100;
+    return Math.round(usdWithFee * 100) / 100;
   }
 
   test('US landed derived from exported pieces', () => {
@@ -134,9 +134,9 @@ describe('quoteFromCogsV2 on UK landed still produces valid charm prices', () =>
 // ─── convertToStoreCurrency still works ─────────────────────────────────────
 
 describe('convertToStoreCurrency (unchanged behaviour)', () => {
-  test('100 USD → GBP ≈ 78.74', () => {
+  test('100 USD → GBP ≈ 75.92', () => {
     const result = convertToStoreCurrency(100, 'USD', { currency: 'GBP' });
-    assert.equal(result, 78.74);
+    assert.equal(result, 75.92);
   });
 
   test('100 USD → USD = 100', () => {

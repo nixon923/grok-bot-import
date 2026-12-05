@@ -784,13 +784,13 @@ describe('Part 4 — custom shoe sizes from plugin appear as US/UK sizes', () =>
 describe('Part 5 — Review landed cost equals server landed cost', () => {
   const copy = { title: 'Test', price: 49.99, compare_tier: 'none' };
 
-  it('5a. UK store 500g clothing: landedFieldValue matches computeReviewEconomics (£12.03)', () => {
+  it('5a. UK store 500g clothing: landedFieldValue matches computeReviewEconomics (£12.34)', () => {
     const payload = { cost_cny: 50, weight_g: 500, tags: ['TOPS'] };
     const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
     const econ = computeReviewEconomics(payload, copy, undefined, store);
     const field = landedFieldValue(payload, copy, store);
     assert.equal(field, econ.landedUsd.toFixed(2), `UK 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
-    assert.equal(field, '12.03');
+    assert.equal(field, '12.34');
   });
 
   it('5b. US store 500g clothing: landedFieldValue matches computeReviewEconomics', () => {
@@ -809,12 +809,12 @@ describe('Part 5 — Review landed cost equals server landed cost', () => {
     assert.equal(field, econ.landedUsd.toFixed(2), `DE 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
   });
 
-  it('5d. UK landed changes with weight: 300g→11.04, 500g→12.03, 1000g→14.44', () => {
+  it('5d. UK landed changes with weight: 300g→11.34, 500g→12.34, 1000g→14.78', () => {
     const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
     const cases = [
-      [300, '11.04'],
-      [500, '12.03'],
-      [1000, '14.44'],
+      [300, '11.34'],
+      [500, '12.34'],
+      [1000, '14.78'],
     ];
     for (const [weight_g, expected] of cases) {
       const payload = { cost_cny: 50, weight_g, tags: ['TOPS'] };
