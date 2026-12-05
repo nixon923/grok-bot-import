@@ -100,6 +100,9 @@ export function TrackingPage() {
   const [managerId, setManagerId] = useState('');
   // Conversion actions table toggle
   const [showAllActions, setShowAllActions] = useState(false);
+  // R57: reconciliation
+  const [reconData, setReconData] = useState(null);
+  const [reconRunning, setReconRunning] = useState(false);
   // R52: theme snippet + diagnostics
   const [themeSnippet, setThemeSnippet] = useState('');
   const [diag, setDiag] = useState(null);
@@ -131,6 +134,12 @@ export function TrackingPage() {
       .catch(() => setDiag(null));
   }, [store]);
 
+  const loadRecon = useCallback(() => {
+    api(`/api/tracking/recon/${store}?days=14`)
+      .then((body) => setReconData(body?.rows || []))
+      .catch(() => setReconData(null));
+  }, [store]);
+
   const loadStats = useCallback(() => {
     api(`/api/tracking/stats/${store}`)
       .then((body) => setStats(body))
@@ -160,8 +169,8 @@ export function TrackingPage() {
     setDiscovery(null); setStats(null); setLog([]); setConfig(null); setError('');
     setCreateResult(null); setCreateConfirm(''); setQueueResult(null);
     setDetectedAccounts(null); setAdsAccount(null); setManagerId(''); setBackfillResult(null); setBackfillDays(7); setPixelLoader('');
-    setRegisterResult(null); setWebhookStatus(null); setDiag(null);
-    loadConfig(); loadDiscovery(); loadStats(); loadLog(); loadWebhooks(); loadDiag();
+    setRegisterResult(null); setWebhookStatus(null); setDiag(null); setReconData(null);
+    loadConfig(); loadDiscovery(); loadStats(); loadLog(); loadWebhooks(); loadDiag(); loadRecon();
   }, [store, loadConfig, loadDiscovery, loadStats, loadLog, loadWebhooks, loadDiag]);
 
   async function runDiscovery() {
@@ -707,7 +716,7 @@ export function TrackingPage() {
 
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
-        {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log']].map(([id, label]) => (
+        {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon']].map(([id, label]) => (
           <button
             key={id}
             className={tab === id ? 'btn btn-sm active' : 'btn btn-sm'}
@@ -983,6 +992,63 @@ export function TrackingPage() {
                 ))}
               </tbody>
             </table>
+          )}
+        </div>
+      )}
+
+      {tab === 'recon' && (
+        <div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 16 }}>
+            <button
+              className="btn btn-primary"
+              onClick={async () => {
+                setReconRunning(true);
+                try {
+                  await api(`/api/tracking/recon/${store}/run`, { method: 'POST', body: JSON.stringify({}) });
+                  loadRecon();
+                } catch (err) {
+                  setError(String(err?.message || err));
+                }
+                setReconRunning(false);
+              }}
+              disabled={reconRunning}
+              style={{ fontSize: 12 }}
+            >
+              {reconRunning ? 'Running…' : 'Run check now'}
+            </button>
+          </div>
+
+          {reconData && reconData.length > 0 ? (
+            <div style={{ fontSize: 12 }}>
+              {reconData.map((row) => {
+                const statusColor = row.status === 'ok' ? '#3fb950' : row.status === 'warn' ? '#d29922' : '#8b949e';
+                const textColor = row.status === 'warn' ? '#f85149' : row.status === 'error' ? '#8b949e' : '#e6edf3';
+                return (
+                  <div key={row.date} style={{
+                    padding: '6px 0', borderBottom: '1px solid #21262d', color: textColor,
+                    display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap',
+                  }}>
+                    <span style={{ color: statusColor, fontWeight: 600, minWidth: 32 }}>
+                      {row.status === 'ok' ? '✓' : row.status === 'warn' ? '⚠' : '✗'}
+                    </span>
+                    <span style={{ minWidth: 70 }}>{row.date?.slice(5)}</span>
+                    <span>Shopify {row.shopify_orders}</span>
+                    <span>tracker {row.tracker_orders}</span>
+                    <span>click {row.with_click}</span>
+                    <span>uploaded {row.accepted + row.uploaded_pending}</span>
+                    <span>capture {row.capture_pct != null ? `${row.capture_pct}%` : '—'}</span>
+                    {row.missing_from_tracker > 0 && (
+                      <span style={{ color: '#f85149' }}>missing {row.missing_from_tracker}</span>
+                    )}
+                    {row.error && (
+                      <span style={{ color: '#8b949e', fontSize: 11 }}>{row.error.slice(0, 60)}</span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ color: '#8b949e', fontSize: 13 }}>No reconciliation data yet. Press "Run check now" to start.</div>
           )}
         </div>
       )}

@@ -11,6 +11,7 @@ import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
+import { runRecon } from './recon.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -598,5 +599,39 @@ export function mountTracking(api, db) {
       created_at: now,
       raw: result,
     });
+  }));
+
+  // ── R57: Reconciliation routes ──────────────────────────────────────────────
+
+  api.get('/tracking/recon/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const days = Math.min(60, Math.max(1, parseInt(req.query.days || '14', 10) || 14));
+    const rows = db.prepare(
+      `SELECT * FROM tracking_recon_daily WHERE store_slug = ? ORDER BY date DESC LIMIT ?`,
+    ).all(slug, days);
+    res.json({ store: slug, days, rows });
+  });
+
+  api.post('/tracking/recon/:slug/run', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const { getAccount, yesterdayIn } = await import('../ads/sync.js');
+    const { getStoreConfig } = await import('../pnl/config.js');
+    const account = getAccount(db, slug);
+    const cfg = getStoreConfig(slug);
+    const adsTz = account?.ads_time_zone || cfg?.timezone || 'America/Vancouver';
+
+    const date = req.body?.date || yesterdayIn(adsTz);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
+
+    const result = await runRecon(db, slug, date);
+    res.json({ ok: true, result });
   }));
 }
