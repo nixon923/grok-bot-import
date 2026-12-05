@@ -140,9 +140,11 @@ test('T4: Google CAD → USD at sheet rate and BoC rate', () => {
 
 test('T4b: FX rate — sheet vs BoC via resolveFxRate', async () => {
   const db = tempDb();
-  // Seed BoC cache with FXUSDCAD = 1/1.4203
-  const bocUSDperCAD = 1 / MONTH.boc_avg_rate;
-  seedFxCache(db, '2026-11-10', 'FXUSDCAD', bocUSDperCAD);
+  // Seed BoC cache with raw BoC value (FXUSDCAD = CAD per USD, e.g. 1.4203).
+  // resolveFxRate inverts this to get CAD→USD = 1/1.4203.
+  const bocRawValue = MONTH.boc_avg_rate; // e.g. 1.4203 (CAD per USD)
+  const bocUSDperCAD = 1 / bocRawValue;
+  seedFxCache(db, '2026-11-10', 'FXUSDCAD', bocRawValue);
 
   const mockSheetClient = {
     async readValues(range) {
@@ -566,4 +568,127 @@ test('aggregateTrueRows: sums daily rows correctly', () => {
   assert.strictEqual(agg.spFees, 30, 'aggregated spFees');
   assert.strictEqual(agg.googleCAD, 100, 'aggregated googleCAD');
   assert.strictEqual(agg.days, 2, 'days count');
+});
+
+// ── B-5: payoutFxFee tests ────────────────────────────────────────────────────
+
+test('B-5a: payoutFxFee = gross × 0.015; CM reduced by exactly payoutFxFee', () => {
+  const gross = 1000.00;
+  const netRev = 950.00; // after refunds
+  const cogsOnDate = 300;
+  const spFees = 30;
+
+  const row = computeTrueRow({
+    netRev,
+    cogsOnDate,
+    cogsReversals: 0,
+    spFees,
+    ppFees: 0,
+    tpFee: 0,
+    disputes: 0,
+    googleCAD: null,
+    shopAds: 0,
+    fxRate: 0.71,
+    mbFeePct: 0.10,
+    storeFixed: 0,
+    sharedAlloc: 0,
+    payoutFxFeePct: 0.015,
+    grossCaptured: gross,
+  });
+
+  // payoutFxFee = 1000 × 0.015 = 15.00
+  assert.strictEqual(row.payoutFxFee, 15.00, 'payoutFxFee = gross × 0.015');
+
+  // CM without payoutFxFee would be: 950 - (300 + 30) = 620
+  // CM with payoutFxFee: 950 - (300 + 30 + 15) = 605
+  assert.strictEqual(row.cm, 605.00, 'CM reduced by payoutFxFee');
+
+  // Verify reduction is exactly payoutFxFee
+  const cmWithoutFee = netRev - (cogsOnDate + spFees);
+  assert.strictEqual(cmWithoutFee - row.cm, 15.00, 'CM reduction equals payoutFxFee');
+});
+
+test('B-5b: domestic store (pct 0) → payoutFxFee = 0', () => {
+  const row = computeTrueRow({
+    netRev: 1000,
+    cogsOnDate: 300,
+    cogsReversals: 0,
+    spFees: 30,
+    ppFees: 0,
+    tpFee: 0,
+    disputes: 0,
+    googleCAD: null,
+    shopAds: 0,
+    fxRate: 1.0,
+    mbFeePct: 0,
+    storeFixed: 0,
+    sharedAlloc: 0,
+    payoutFxFeePct: 0, // domestic store: no conversion fee
+    grossCaptured: 1000,
+  });
+
+  assert.strictEqual(row.payoutFxFee, 0, 'domestic store: payoutFxFee = 0');
+  assert.strictEqual(row.cm, 670, 'CM unaffected when payoutFxFeePct = 0');
+});
+
+test('B-5c: refund on the day does not reduce payoutFxFee (fee is on gross, not net)', () => {
+  const gross = 1000.00;
+  const refund = 200.00;
+  // grossCaptured stays at gross even though net = gross - refund
+  const netRev = gross - refund; // 800
+
+  const rowWithRefund = computeTrueRow({
+    netRev,
+    cogsOnDate: 300,
+    cogsReversals: 0,
+    spFees: 30,
+    ppFees: 0,
+    tpFee: 0,
+    disputes: 0,
+    googleCAD: null,
+    shopAds: 0,
+    fxRate: 0.71,
+    mbFeePct: 0,
+    storeFixed: 0,
+    sharedAlloc: 0,
+    payoutFxFeePct: 0.015,
+    grossCaptured: gross, // gross, not net
+  });
+
+  // payoutFxFee still = 1000 × 0.015 = 15 (not 800 × 0.015 = 12)
+  assert.strictEqual(rowWithRefund.payoutFxFee, 15.00, 'refund does not reduce payoutFxFee (fee on gross)');
+});
+
+test('B-5d: Adler House mbFeePct = 0.10 from config (fixture already loaded)', () => {
+  // CFG is adler-house (loaded at top of file)
+  assert.strictEqual(CFG.mbFeePct, 0.10, 'adler-house mbFeePct = 0.10');
+});
+
+test('B-5d-adler-bay: Adler Bay mbFeePct is 0 in config', () => {
+  const bayCfg = getStoreConfig('adler-bay');
+  assert.strictEqual(bayCfg.mbFeePct, 0, 'adler-bay mbFeePct must be 0');
+});
+
+test('B-5e: computeTrueRow with Adler Bay config → MB fee = 0', () => {
+  const row = computeTrueRow({
+    netRev: 1000,
+    cogsOnDate: 300,
+    cogsReversals: 0,
+    spFees: 30,
+    ppFees: 0,
+    tpFee: 0,
+    disputes: 0,
+    googleCAD: 200,
+    shopAds: 0,
+    fxRate: 0.55,
+    mbFeePct: 0, // Adler Bay
+    storeFixed: 0,
+    sharedAlloc: 0,
+  });
+
+  // With mbFeePct=0: googleUSD = 200 × 0.55 = 110; mbFee = 0
+  assert.strictEqual(row.mbFee, 0, 'Adler Bay: mbFee = 0');
+  assert.strictEqual(row.googleUSD, 110, 'googleUSD computed');
+  // totalAds = googleUSD + shopAds + mbFee = 110 + 0 + 0 = 110
+  assert.strictEqual(row.totalAds, 110, 'totalAds without MB fee');
 });

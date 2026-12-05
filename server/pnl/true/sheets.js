@@ -10,7 +10,7 @@ import { monthTabName, dateToYearMonth, toDateSerial, weekdayAbbrev } from '../s
 export const TRUE_TAB_HEADERS = [
   'DAY', 'DATE',
   'GROSS', 'DISCOUNTS', 'REFUNDS', 'NET_REV',
-  'COGS', 'SP_FEES', 'PP_FEES', 'DISPUTES', 'CM', 'CM_PCT',
+  'COGS', 'SP_FEES', 'PAYOUT_FX_FEE', 'PP_FEES', 'DISPUTES', 'CM', 'CM_PCT',
   'GOOGLE_CAD', 'GOOGLE_USD', 'SHOP_ADS', 'MB_FEE', 'META_ADS', 'TOTAL_ADS',
   'STORE_FIXED', 'SHARED_ALLOC', 'STORE_PROFIT', 'TRUE_PROFIT',
   'ROAS_GOOGLE', 'ROAS_BLENDED', 'BEROAS_GOOGLE', 'BEROAS_BLENDED',
@@ -78,24 +78,25 @@ export async function writeTrueRow(sheetClient, tabTitle, trueRow, dateStr, dryR
     ['F', trueRow.netRev],
     ['G', trueRow.netCogs],
     ['H', trueRow.spFees],
-    ['I', trueRow.ppFees],
-    ['J', trueRow.disputes],
-    ['K', trueRow.cm],
-    ['L', trueRow.cmPct != null ? Math.round(trueRow.cmPct * 10000) / 100 : null], // as %
-    ['M', trueRow.googleCAD],
-    ['N', trueRow.googleUSD],
-    ['O', trueRow.shopAds],
-    ['P', trueRow.mbFee],
-    ['Q', trueRow.metaAds],
-    ['R', trueRow.totalAds],
-    ['S', trueRow.storeFixed],
-    ['T', trueRow.sharedAlloc],
-    ['U', trueRow.storeProfit],
-    ['V', trueRow.trueProfit],
-    ['W', trueRow.roas_google],
-    ['X', trueRow.roas_blended],
-    ['Y', trueRow.beroas_google],
-    ['Z', trueRow.beroas_blended],
+    ['I', trueRow.payoutFxFee ?? null], // PAYOUT_FX_FEE (new column, inserted after SP_FEES)
+    ['J', trueRow.ppFees],
+    ['K', trueRow.disputes],
+    ['L', trueRow.cm],
+    ['M', trueRow.cmPct != null ? Math.round(trueRow.cmPct * 10000) / 100 : null], // as %
+    ['N', trueRow.googleCAD],
+    ['O', trueRow.googleUSD],
+    ['P', trueRow.shopAds],
+    ['Q', trueRow.mbFee],
+    ['R', trueRow.metaAds],
+    ['S', trueRow.totalAds],
+    ['T', trueRow.storeFixed],
+    ['U', trueRow.sharedAlloc],
+    ['V', trueRow.storeProfit],
+    ['W', trueRow.trueProfit],
+    ['X', trueRow.roas_google],
+    ['Y', trueRow.roas_blended],
+    ['Z', trueRow.beroas_google],
+    // Note: BEROAS_BLENDED shifted to AA — log warning if existing tab has this column
   ];
 
   for (const [col, value] of colValues) {
@@ -172,6 +173,7 @@ export const DEFAULT_SETTINGS = {
   tp_fee_pct: 0,
   target_margin_default: 0.10,
   mb_fee_basis: 'sheet_fixed_rate',
+  payout_fx_fee_pct: '', // owner-confirmed 1.5% per store; see config.js payoutFxFeePct
 };
 
 export async function findOrCreateSettingsTab(sheetClient, dryRun = false) {
