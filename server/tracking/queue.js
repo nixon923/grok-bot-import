@@ -73,7 +73,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   }
 
   const adsAccount = adsAccountFor(db, row.store_slug);
-  const composioConfig = {
+  let composioConfig = {
     ads_customer_id: config.ads_customer_id || adsAccount.customer_id || '',
     conversion_action_id: config.conversion_action_id || '',
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
@@ -81,6 +81,13 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     // Per-store Google Ads Composio account for the write path (mirrors the read path).
     composio_googleads_account: composioGoogleAdsAccount(adsAccount.composio_googleads_account || '', row.store_slug),
     login_customer_id: adsAccount.login_customer_id || '',
+    // R57: cart_data + customer_type config
+    merchant_id: config.merchant_id || '',
+    feed_country_code: config.feed_country_code || '',
+    feed_language_code: config.feed_language_code || 'en',
+    merchant_item_id_format: config.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}',
+    send_cart_data: config.send_cart_data ?? 1,
+    send_customer_type: config.send_customer_type ?? 1,
   };
 
   if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {
@@ -121,26 +128,54 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='', updated_at=? WHERE id=?`).run(now, row.id);
   } catch (err) {
     const msg = String(err?.message || err);
-    const isPermanent = isPermError(msg);
-    const retries = (row.retries || 0) + 1;
 
-    if (isPermanent || retries > MAX_RETRIES) {
-      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
-        .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, now, row.id);
-      return 'rejected';
+    // R57 safety net: if error mentions cart_data/customer_type fields, retry without them
+    if (!isAdjustment && /cart_data|customer_type|CartData|product_id/i.test(msg)) {
+      console.warn('[tracking] optional fields dropped');
+      try {
+        const strippedConfig = { ...composioConfig, merchant_id: '', send_cart_data: 0, send_customer_type: 0 };
+        const retryArgs = buildConversionPayload(row, strippedConfig, true);
+        const retryResult = asObject(await executeTracking(uploadSlug, retryArgs, composioConfig, fetchImpl));
+        const retryPf = checkPartialFailure(retryResult);
+        if (retryPf === 'rejected') {
+          db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
+            .run(`partial_failure (stripped): ${JSON.stringify(retryResult?.partial_failure_error || '').slice(0, 400)}`, now, row.id);
+          return 'rejected';
+        }
+        db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='optional_fields_dropped', updated_at=? WHERE id=?`).run(now, row.id);
+        // Continue to live upload below (without optional fields — set flag)
+        composioConfig._stripped = true;
+      } catch (retryErr) {
+        const retryMsg = String(retryErr?.message || retryErr);
+        db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
+          .run(`validate_only failed (stripped): ${retryMsg.slice(0, 400)}`, now, row.id);
+        return 'rejected';
+      }
+    } else {
+      const isPermanent = isPermError(msg);
+      const retries = (row.retries || 0) + 1;
+
+      if (isPermanent || retries > MAX_RETRIES) {
+        db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
+          .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, now, row.id);
+        return 'rejected';
+      }
+      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
+        .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, nextRetryAt(retries), now, row.id);
+      return 'retrying';
     }
-    db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
-      .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, nextRetryAt(retries), now, row.id);
-    return 'retrying';
   }
 
   // Live upload (only when enabled).
   if (!liveMode) return 'validated';
 
   try {
+    const liveConfig = composioConfig._stripped
+      ? { ...composioConfig, merchant_id: '', send_cart_data: 0, send_customer_type: 0 }
+      : composioConfig;
     const liveArgs = isAdjustment
-      ? buildAdjustmentPayload(row, composioConfig, false)
-      : buildConversionPayload(row, composioConfig, false);
+      ? buildAdjustmentPayload(row, liveConfig, false)
+      : buildConversionPayload(row, liveConfig, false);
 
     const result = asObject(await executeTracking(uploadSlug, liveArgs, composioConfig, fetchImpl));
 

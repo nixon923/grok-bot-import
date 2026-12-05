@@ -34,3 +34,76 @@ export function startTrackingQueueScheduler(db) {
     stop() { clearInterval(timer); },
   };
 }
+
+// R57: Daily reconciliation scheduler.
+// Gated by TRACKING_RECON_ENABLED env var — off by default.
+// Tick every 15 min. Per store: run yesterday (ads tz) once local time ≥ 07:00
+// if no ok|warn row exists. Also fill missed days of the last 3.
+export function startTrackingReconScheduler(db) {
+  if (process.env.NODE_ENV === 'test') return { stop() {} };
+  const flag = (process.env.TRACKING_RECON_ENABLED || '').trim();
+  if (!flag || flag === '0') return { stop() {} };
+
+  const INTERVAL_MS = 15 * 60 * 1000;
+  let reconFn = null;
+
+  function dateAdd(dateStr, days) {
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  async function tick() {
+    if (!reconFn) {
+      try {
+        const mod = await import('./recon.js');
+        reconFn = mod.runRecon;
+      } catch {
+        return;
+      }
+    }
+
+    // Dynamic imports for timezone + account
+    const { getAccount, yesterdayIn } = await import('../ads/sync.js');
+    const { getStoreConfig } = await import('../pnl/config.js');
+    const { dayInZone } = await import('../ads/shopify.js');
+
+    for (const slug of ['adler-house', 'adler-bay']) {
+      try {
+        const cfg = getStoreConfig(slug);
+        const account = getAccount(db, slug);
+        const adsTz = account?.ads_time_zone || cfg?.timezone || 'America/Vancouver';
+
+        // Check if local time ≥ 07:00 in the ads tz
+        const nowIso = new Date().toISOString();
+        const localHour = parseInt(new Intl.DateTimeFormat('en-US', {
+          timeZone: adsTz, hour: 'numeric', hour12: false,
+        }).format(new Date()), 10);
+        if (localHour < 7) continue;
+
+        const yesterday = yesterdayIn(adsTz);
+
+        // Run yesterday + last 3 missed days
+        const datesToCheck = [yesterday];
+        for (let i = 1; i <= 3; i++) datesToCheck.push(dateAdd(yesterday, -i));
+
+        for (const date of datesToCheck) {
+          const existing = db.prepare(
+            `SELECT status FROM tracking_recon_daily WHERE store_slug = ? AND date = ? AND status IN ('ok', 'warn')`,
+          ).get(slug, date);
+          if (existing) continue;
+
+          await reconFn(db, slug, date);
+        }
+      } catch (err) {
+        console.error(`[tracking-recon] recon failed for ${slug}:`, err?.message || err);
+      }
+    }
+  }
+
+  const timer = setInterval(tick, INTERVAL_MS);
+  timer.unref?.();
+  return {
+    stop() { clearInterval(timer); },
+  };
+}

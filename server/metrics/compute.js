@@ -83,7 +83,7 @@ export function computeDayFields(d, cogsPct, cfg) {
 
   return {
     ...d,
-    shop: { ...shop, net_revenue: netRevenue, qty },
+    shop: { ...shop, net_revenue: netRevenue, qty, orders: shop.orders ?? null },
     spend_store: spendStore,
     mb_fee: mbFee,
     cogs_est: cogsEst,
@@ -141,10 +141,16 @@ export function computeRollup(days, dates) {
   const shopRefunds = sumField('refunds', 'shop');
   const shopNetRevenue = sumField('net_revenue', 'shop');
   const shopQty = sumField('qty', 'shop');
+  const shopOrders = sumField('orders', 'shop');
   const smOrdersPaid = sumField('orders_paid', 'server_matched');
   const smOrdersWithClick = sumField('orders_with_click', 'server_matched');
   const smValue = sumField('value', 'server_matched');
   const smRefundedOrders = sumField('refunded_orders', 'server_matched');
+  const serverNetValue = sumField('net_value', 'server');
+  const serverOrders = sumField('orders', 'server');
+  const serverRefunds = sumField('refunds', 'server');
+  const serverPaidLikely = sumField('paid_likely', 'server');
+  const serverPaidLikelyWithClick = sumField('paid_likely_with_click', 'server');
   const spendStore = sumField('spend_store');
   const mbFee = sumField('mb_fee');
   const cogsEst = sumField('cogs_est');
@@ -165,6 +171,10 @@ export function computeRollup(days, dates) {
     ? r4(spendCad / purchasesConv) : null;
   const convRate = clicks != null && purchasesConv != null && clicks > 0
     ? r4(purchasesConv / clicks) : null;
+  const serverRoas = serverNetValue != null && spendStore != null && spendStore > 0
+    ? r4(serverNetValue / spendStore) : null;
+  const serverCapturePct = serverPaidLikely != null && serverPaidLikelyWithClick != null && serverPaidLikely > 0
+    ? Math.round((serverPaidLikelyWithClick / serverPaidLikely) * 10000) / 100 : null;
   const profitPct = profitEst != null && shopNetRevenue != null && shopNetRevenue > 0
     ? r4(profitEst / shopNetRevenue) : null;
 
@@ -183,6 +193,7 @@ export function computeRollup(days, dates) {
       shop_refunds: shopRefunds,
       shop_net_revenue: shopNetRevenue,
       shop_qty: shopQty,
+      shop_orders: shopOrders,
       server_matched_orders_paid: smOrdersPaid,
       server_matched_orders_with_click: smOrdersWithClick,
       server_matched_value: smValue,
@@ -193,10 +204,15 @@ export function computeRollup(days, dates) {
       fees_est: feesEst,
       payout_fx_fee: payoutFxFee,
       profit_est: profitEst,
+      server_net_value: serverNetValue,
+      server_orders: serverOrders,
+      server_refunds: serverRefunds,
     },
     ratios: {
       roas_google: roasGoogle,
       roas_blended: roasBlended,
+      server_roas: serverRoas,
+      server_capture_pct: serverCapturePct,
       cpc_cad: cpcCad,
       cpc_store: cpcStore,
       cpa_cad: cpaCad,

@@ -46,7 +46,20 @@ export function recheckRow(db, row, store) {
     }
   }
 
-  if (!candidates.length) return false;
+  if (!candidates.length) {
+    // R57 §6: hashed_only_fallback — promote no_click_id rows with user hashes
+    if (row.status === 'no_click_id' && row.user_data_hash_json && row.user_data_hash_json !== '{}') {
+      const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);
+      if (trackingCfg?.hashed_only_fallback) {
+        const now = new Date().toISOString();
+        db.prepare(
+          `UPDATE tracking_upload_queue SET status='queued', error='', retries=0, next_retry_at='', updated_at=? WHERE id=?`,
+        ).run(now, row.id);
+        return true;
+      }
+    }
+    return false;
+  }
 
   const orderTimeMs = row.order_created_at ? new Date(row.order_created_at).getTime() : Date.now();
   const pick = pickBestClick(candidates, orderTimeMs);

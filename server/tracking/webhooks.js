@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
-import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason, hashEmail, isPaidLikely, parseClickIds } from './capture.js';
+import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason, hashEmail, isPaidLikely, parseClickIds, extractCartItems, extractNewCustomer } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
@@ -47,8 +47,19 @@ query OrderDetail($id: ID!) {
       firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
       lastVisit  { landingPage occurredAt utmParameters { source medium campaign } }
     }
+    lineItems(first: 50) {
+      nodes {
+        quantity
+        sku
+        discountedTotalSet { shopMoney { amount } }
+        taxLines { priceSet { shopMoney { amount } } }
+        product { legacyResourceId }
+        variant { legacyResourceId }
+      }
+    }
     customer {
       email phone firstName lastName
+      numberOfOrders
       emailMarketingConsent { marketingState }
       smsMarketingConsent   { marketingState }
       defaultAddress { country zip }
@@ -231,7 +242,14 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       status = 'queued';
     }
   } else {
-    status = 'no_click_id';
+    // R57 §6: hashed_only_fallback — queue click-less orders when user hashes exist
+    const hasHashes = userDataHash !== '{}' && Object.keys(JSON.parse(userDataHash || '{}')).length > 0;
+    const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);
+    if (hasHashes && trackingCfg?.hashed_only_fallback) {
+      status = 'queued';
+    } else {
+      status = 'no_click_id';
+    }
   }
   const now = new Date().toISOString();
 
@@ -240,6 +258,11 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   const firstClickId = capture.first_click_id || '';
   const firstClickTs = capture.first_click_ts ? String(capture.first_click_ts) : '';
 
+  // R57: cart items and customer type
+  const cartItems = extractCartItems(order);
+  const cartJson = cartItems.length ? JSON.stringify(cartItems) : '';
+  const newCustomer = extractNewCustomer(order);
+
   if (existing) {
     db.prepare(
       `UPDATE tracking_upload_queue SET
@@ -247,7 +270,8 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
          value=?, currency=?, consent_ad_user_data=?, consent_ad_personalization=?,
          user_data_hash_json=?, status=?, error='', retries=0, next_retry_at='',
          click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?,
-         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?, updated_at=?
+         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?,
+         cart_json=?, new_customer=?, updated_at=?
        WHERE store_slug=? AND order_id=? AND event_type='conversion'`,
     ).run(
       capture.click_id_type, capture.click_id, capture.click_source, conversionTime,
@@ -256,6 +280,7 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       clickTsStr, captureSources, firstClickId, firstClickTs,
       consentBasis, orderCreatedAt, paidLikely,
       (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      cartJson, newCustomer,
       now, store.slug, orderId,
     );
   } else {
@@ -266,8 +291,9 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
           user_data_hash_json, status, webhook_id,
           click_ts, capture_sources, first_click_id, first_click_ts,
           consent_basis, order_created_at, paid_likely, recheck_until,
+          cart_json, new_customer,
           created_at, updated_at)
-       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
+       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?, ?,?)`,
     ).run(
       store.slug, orderId, order.name || '',
       capture.click_id_type, capture.click_id, capture.click_source,
@@ -277,6 +303,7 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       clickTsStr, captureSources, firstClickId, firstClickTs,
       consentBasis, orderCreatedAt, paidLikely,
       (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      cartJson, newCustomer,
       now, now,
     );
   }
@@ -295,17 +322,57 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
   const orderId = String(webhookOrder.id || '').replace(/\D/g, '') || String(webhookOrder.id || '');
   if (!orderId) return 'skipped';
 
-  // Only adjust if we have a successful conversion upload for this order.
+  // Only adjust if we have a conversion upload for this order (any status — for refund log).
   const conversion = db.prepare(
-    `SELECT id, value, status FROM tracking_upload_queue
+    `SELECT id, value, status, click_id FROM tracking_upload_queue
      WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped'; // no conversion to adjust
+
+  // R57: Record refund in tracking_refund_log BEFORE the accepted-only gate.
+  // This ensures server ROAS accounts for all refunds, not just those with accepted uploads.
+  const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
+  if (refundId && conversion.click_id) {
+    try {
+      // Fetch order to compute accurate refund amount
+      let refundAmount = 0;
+      let refundOrder = null;
+      try {
+        refundOrder = await fetchOrderDetail(db, store, orderId, fetchImpl);
+      } catch { /* fallback below */ }
+
+      if (refundOrder) {
+        const taxesIncl = Boolean(refundOrder.taxesIncluded);
+        const refundList = Array.isArray(refundOrder.refunds) ? refundOrder.refunds : (refundOrder.refunds?.nodes ?? []);
+        // Find this specific refund
+        const thisRefund = refundList.find((r) => String(r.id || '').replace(/\D/g, '') === refundId);
+        if (thisRefund) {
+          const lines = thisRefund.refundLineItems?.nodes ?? [];
+          refundAmount = lines.reduce((s, line) => {
+            const sub = parseFloat(line?.subtotalSet?.shopMoney?.amount || 0);
+            const tax = parseFloat(line?.totalTaxSet?.shopMoney?.amount || 0);
+            return s + (taxesIncl ? sub - tax : sub);
+          }, 0);
+        }
+      }
+      if (refundAmount <= 0) {
+        // Fallback: sum refund line items from webhook data
+        const refundLines = refundData?.refund_line_items || [];
+        refundAmount = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
+      }
+
+      const refundedAt = refundData?.created_at || new Date().toISOString();
+      db.prepare(
+        `INSERT OR IGNORE INTO tracking_refund_log (store_slug, order_id, refund_id, refunded_at, amount, kind)
+         VALUES (?, ?, ?, ?, ?, 'refund')`,
+      ).run(store.slug, orderId, refundId, refundedAt, Math.max(0, refundAmount));
+    } catch (err) {
+      console.warn(`[tracking] refund log write failed for ${store.slug}/${orderId}:`, err?.message);
+    }
+  }
+
   // Skip adjustment if the conversion row is not accepted.
   if (conversion.status !== 'accepted') return 'skipped';
-
-  // Extract refund GID or numeric ID for idempotency key.
-  const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
 
   // Fetch full order detail to compute accurate restatement value.
   let order;
@@ -383,9 +450,23 @@ export async function processOrderCancelled(db, store, webhookOrder, webhookRowI
   if (!orderId) return 'skipped';
 
   const conversion = db.prepare(
-    `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
+    `SELECT id, value, status, click_id FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped';
+
+  // R57: Record cancel in tracking_refund_log BEFORE the accepted-only gate
+  if (conversion.click_id) {
+    try {
+      const cancelledAt = webhookOrder.cancelled_at || webhookOrder.cancelledAt || new Date().toISOString();
+      db.prepare(
+        `INSERT OR IGNORE INTO tracking_refund_log (store_slug, order_id, refund_id, refunded_at, amount, kind)
+         VALUES (?, ?, ?, ?, ?, 'cancel')`,
+      ).run(store.slug, orderId, `cancel_${orderId}`, cancelledAt, conversion.value || 0);
+    } catch (err) {
+      console.warn(`[tracking] refund log cancel write failed for ${store.slug}/${orderId}:`, err?.message);
+    }
+  }
+
   if (conversion.status !== 'accepted') return 'skipped';
 
   const existing = db.prepare(

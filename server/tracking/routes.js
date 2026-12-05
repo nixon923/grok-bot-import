@@ -11,6 +11,7 @@ import { runBackfill, clampBackfillDays } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
+import { runRecon } from './recon.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +120,13 @@ function publicConfig(row) {
     enabled: Boolean(row.enabled),
     live: Boolean(row.live),
     kill_switch: Boolean(row.kill_switch),
+    hashed_only_fallback: Boolean(row.hashed_only_fallback),
+    merchant_id: row.merchant_id || '',
+    feed_country_code: row.feed_country_code || '',
+    feed_language_code: row.feed_language_code || 'en',
+    merchant_item_id_format: row.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}',
+    send_cart_data: Boolean(row.send_cart_data),
+    send_customer_type: Boolean(row.send_customer_type),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -312,6 +320,24 @@ export function mountTracking(api, db) {
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
     if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
     if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
+
+    // R57: merchant / cart_data / customer_type config
+    if (body.merchant_id != null) {
+      const mid = String(body.merchant_id).replace(/\D/g, '');
+      if (body.merchant_id && !/^\d*$/.test(mid)) return res.status(400).json({ error: 'merchant_id must be digits only.' });
+      patch.merchant_id = mid;
+    }
+    if (body.feed_country_code != null) patch.feed_country_code = String(body.feed_country_code).toUpperCase().slice(0, 5);
+    if (body.feed_language_code != null) patch.feed_language_code = String(body.feed_language_code).toLowerCase().slice(0, 5);
+    if (body.merchant_item_id_format != null) {
+      const fmt = String(body.merchant_item_id_format).trim();
+      if (fmt && !fmt.includes('{product_id}') && !fmt.includes('{sku}')) {
+        return res.status(400).json({ error: 'merchant_item_id_format must contain {product_id} or {sku}.' });
+      }
+      patch.merchant_item_id_format = fmt;
+    }
+    if (body.send_cart_data != null) patch.send_cart_data = body.send_cart_data ? 1 : 0;
+    if (body.send_customer_type != null) patch.send_customer_type = body.send_customer_type ? 1 : 0;
 
     let loginUpdated = false;
     if (body.login_customer_id != null) {
@@ -598,5 +624,39 @@ export function mountTracking(api, db) {
       created_at: now,
       raw: result,
     });
+  }));
+
+  // ── R57: Reconciliation routes ──────────────────────────────────────────────
+
+  api.get('/tracking/recon/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const days = Math.min(60, Math.max(1, parseInt(req.query.days || '14', 10) || 14));
+    const rows = db.prepare(
+      `SELECT * FROM tracking_recon_daily WHERE store_slug = ? ORDER BY date DESC LIMIT ?`,
+    ).all(slug, days);
+    res.json({ store: slug, days, rows });
+  });
+
+  api.post('/tracking/recon/:slug/run', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const { getAccount, yesterdayIn } = await import('../ads/sync.js');
+    const { getStoreConfig } = await import('../pnl/config.js');
+    const account = getAccount(db, slug);
+    const cfg = getStoreConfig(slug);
+    const adsTz = account?.ads_time_zone || cfg?.timezone || 'America/Vancouver';
+
+    const date = req.body?.date || yesterdayIn(adsTz);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
+    }
+
+    const result = await runRecon(db, slug, date);
+    res.json({ ok: true, result });
   }));
 }
