@@ -63,11 +63,11 @@ test('assertStore: throws PnlStoreMismatch on currency mismatch', async () => {
   );
 });
 
-test('assertStore: throws PnlStoreMismatch on timezone mismatch', async () => {
+test('assertStore: timezone mismatch logs warning and returns live timezone (no throw)', async () => {
   const mockGraphql = async () => ({
     shop: {
       myshopifyDomain: 'mijgiu-xs.myshopify.com',
-      ianaTimezone: 'America/Toronto', // wrong
+      ianaTimezone: 'America/Toronto', // different from config
       currencyCode: 'USD',
     },
   });
@@ -77,14 +77,9 @@ test('assertStore: throws PnlStoreMismatch on timezone mismatch', async () => {
     currency: 'USD',
     timezone: 'America/Vancouver',
   };
-  await assert.rejects(
-    () => assertStore(mockGraphql, cfg),
-    (err) => {
-      assert.ok(err instanceof PnlStoreMismatch);
-      assert.ok(err.message.includes('imezone'));
-      return true;
-    },
-  );
+  // R62 fix: no longer throws — logs a warning and uses the live timezone
+  const result = await assertStore(mockGraphql, cfg);
+  assert.equal(result.shopTimezone, 'America/Toronto', 'should return live timezone on mismatch');
 });
 
 test('assertStore: succeeds and returns shopTimezone', async () => {

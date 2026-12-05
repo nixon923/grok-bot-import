@@ -41,7 +41,7 @@ import {
   storeProfiles,
   undoAccept,
 } from './picks/repo.js';
-import { patchStoreSettings, readStoreSettings, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
+import { patchStoreSettings, readStoreSettings, requoteUnpushedJobs, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
@@ -727,6 +727,16 @@ export function createApp(db) {
       const settings = patchStoreSettings(db, req.params.slug, req.body || {});
       if (!settings) return res.status(404).json({ error: 'Store not found.' });
       res.json({ settings });
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/stores/:slug/requote', (req, res) => {
+    try {
+      const store = getStore(db, req.params.slug);
+      if (!store) return res.status(404).json({ error: 'Store not found.' });
+      const requote = requoteUnpushedJobs(db, req.params.slug);
+      res.json({ requote });
     } catch (error) {
       knownError(res, error);
     }

@@ -261,7 +261,7 @@ export async function fetchTrueDay(graphql, db, cfg, date, timezone, opts = {}) 
     const qlData = await graphql(
       `query TruePnlQL($q: String!) {
         shopifyqlQuery(query: $q) {
-          parseErrors { code message }
+          parseErrors
           tableData { columns { name } rowData }
         }
       }`,
@@ -270,8 +270,11 @@ export async function fetchTrueDay(graphql, db, cfg, date, timezone, opts = {}) 
     const ql = qlData.shopifyqlQuery;
     const cols = (ql.tableData?.columns || []).map((c) => c.name);
     const rows = ql.tableData?.rowData || [];
-    if (ql.parseErrors?.length) {
-      warnings.push(`ShopifyQL parse errors: ${JSON.stringify(ql.parseErrors)}`);
+    // parseErrors is a scalar (String) in API 2026-07; normalise to array for compat
+    const rawPe = ql.parseErrors;
+    const peArr = Array.isArray(rawPe) ? rawPe : (rawPe ? [rawPe] : []);
+    if (peArr.length) {
+      warnings.push(`ShopifyQL parse errors: ${JSON.stringify(peArr)}`);
     }
     // Sum all channels
     const iGross = cols.indexOf('gross_sales');

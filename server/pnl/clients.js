@@ -31,11 +31,10 @@ export async function assertStore(graphql, cfg) {
     );
   }
   if (cfg.timezone && shop.ianaTimezone && shop.ianaTimezone !== cfg.timezone) {
-    throw new PnlStoreMismatch(
-      `Timezone mismatch for ${cfg.slug}: expected ${cfg.timezone}, got ${shop.ianaTimezone}`,
+    console.warn(
+      `[pnl] ${cfg.slug}: timezone mismatch — config says ${cfg.timezone}, shop reports ${shop.ianaTimezone}; using live timezone`,
     );
-  }
-  if (!cfg.timezone && shop.ianaTimezone) {
+  } else if (!cfg.timezone && shop.ianaTimezone) {
     console.log(`[pnl] ${cfg.slug}: using live timezone ${shop.ianaTimezone} (cfg.timezone is null)`);
   }
   return { shopTimezone: shop.ianaTimezone || cfg.timezone };

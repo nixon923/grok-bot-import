@@ -114,7 +114,7 @@ function StoreSheet({ store, draft, patch, onSaved, onError, busy }) {
       <div className="sheet-grid">
         <label title="Shop market">Market<select value={draft.market} onChange={(event) => set('market', event.target.value)}>{['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}</select></label>
         <label title="Store currency">Currency<select value={draft.currency} onChange={(event) => set('currency', event.target.value)}>{['USD', 'CAD', 'GBP', 'EUR'].map((code) => <option key={code}>{code}</option>)}</select></label>
-        <label title="How many CNY buy one unit of the store currency. Manual. No live rate.">FX CNY<input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => set('cny_per_currency', event.target.value)} /></label>
+        <label title="How many CNY buy one unit of the store currency. Manual. Not used for import pricing (fixed 6.858 CNY/USD plus fixed USD→GBP/EUR rates); feeds old desk/candidate maths only.">FX CNY<input type="number" step="0.01" min="0.01" value={draft.cny_per_currency} onChange={(event) => set('cny_per_currency', event.target.value)} /></label>
         <label title="Date the FX rate was last saved">FX updated<input value={store.fx_updated_at || '—'} readOnly /></label>
         <label title="Landed shipping estimate in store currency">Shipping<input type="number" step="0.01" min="0" value={draft.shipping_local} onChange={(event) => set('shipping_local', event.target.value)} /></label>
         <label title="Percent of the converted product cost">Duty %<input type="number" step="0.1" min="0" value={draft.duty_pct} onChange={(event) => set('duty_pct', event.target.value)} /></label>
@@ -319,6 +319,7 @@ export function SettingsPage() {
   const [tokens, setTokens] = useState([]);
   const [tokenName, setTokenName] = useState('');
   const [freshToken, setFreshToken] = useState('');
+  const [requoteResults, setRequoteResults] = useState({});
 
   async function load() {
     const [settingsData, storeData] = await Promise.all([api('/api/settings'), api('/api/stores')]);
@@ -406,17 +407,52 @@ export function SettingsPage() {
     setBusy(slug);
     setError('');
     setNotice('');
+    setRequoteResults((r) => ({ ...r, [slug]: null }));
     const draft = drafts[slug];
     const body = storeSaveBody(draft);
     try {
       await api(`/api/stores/${slug}`, { method: 'PUT', body });
       setNotice(`${draft.name} saved.`);
       await load();
+      // Trigger requote to get feedback on how many listings were re-priced
+      try {
+        const rq = await api(`/api/stores/${slug}/requote`, { method: 'POST', body: {} });
+        if (rq.requote) setRequoteResults((r) => ({ ...r, [slug]: rq.requote }));
+      } catch { /* non-critical */ }
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy('');
     }
+  }
+
+  async function runRequote(slug) {
+    setBusy(`requote-${slug}`);
+    setError('');
+    try {
+      const rq = await api(`/api/stores/${slug}/requote`, { method: 'POST', body: {} });
+      if (rq.requote) setRequoteResults((r) => ({ ...r, [slug]: rq.requote }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function requoteNotice(rq) {
+    if (!rq) return null;
+    const { requoted, skipped, active_pct, launch, launch_until } = rq;
+    if (launch) {
+      return `Launch COGS ${active_pct}% is active until ${launch_until}, so it's used instead of the base COGS %.`;
+    }
+    if (!requoted && !skipped) return null;
+    const parts = [`Re-priced ${requoted} listing${requoted !== 1 ? 's' : ''} to ${active_pct}%`];
+    const sk = skipped || {};
+    const skParts = [];
+    if (sk.manual > 0) skParts.push(`${sk.manual} typed price${sk.manual !== 1 ? 's' : ''}`);
+    if (sk.no_cost > 0) skParts.push(`${sk.no_cost} with no cost`);
+    if (skParts.length) parts.push(`skipped ${skParts.join(', ')}`);
+    return parts.join(' · ');
   }
 
   async function addShop(event) {
@@ -735,7 +771,11 @@ export function SettingsPage() {
                     Use {draft.market} defaults
                   </button>
                   <button className="btn" type="submit" disabled={busy === store.slug}>Save {store.name}</button>
+                  <button className="btn ghost" type="button" disabled={!!busy} onClick={() => runRequote(store.slug)}>Re-price Review now</button>
                 </div>
+                {requoteResults[store.slug] && (
+                  <p className="muted" style={{ fontSize: '12px', margin: '6px 0 0' }}>{requoteNotice(requoteResults[store.slug])}</p>
+                )}
               </form>
             );
           })}

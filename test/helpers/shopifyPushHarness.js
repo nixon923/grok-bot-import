@@ -94,6 +94,10 @@ export function createShopifyMock() {
     const q = String(parsed.query || '');
     const vars = parsed.variables || {};
     if (q) state.calls.push({ name: (q.match(/(?:mutation|query)\s+(\w+)/) || [])[1] || 'anon', vars });
+    // Reject queries using featuredMedia — that field does not exist on ProductVariant in this API version
+    if (q.includes('featuredMedia')) {
+      return { ok: false, status: 422, text: async () => JSON.stringify({ errors: [{ message: "Field 'featuredMedia' doesn't exist on type 'ProductVariant'." }] }) };
+    }
 
     if (q.includes('checkOfferExists')) return ok({ products: { nodes: [] } });
     if (q.includes('mutation productSet')) {
@@ -140,13 +144,29 @@ export function createShopifyMock() {
       return ok({ product: { media: { nodes: state.mediaOrder.map((id) => ({ id, status: 'READY' })) } } });
     }
     if (q.includes('readProductBack')) {
+      // Build a price map from the last productSet input so readback prices match what was pushed
+      const pushedPrices = {};
+      for (const v of (state.setInput?.variants || [])) {
+        if (v.sku) pushedPrices[v.sku] = v.price ?? null;
+      }
       return ok({
         product: {
           id: 'gid://shopify/Product/555',
           handle: 'p',
           status: 'DRAFT',
           seo: { title: state.setInput?.seo?.title || '' },
-          variants: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: state.variants.map((v) => ({ id: v.id, sku: v.sku, inventoryItem: { sku: v.sku } })) },
+          variants: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: state.variants.map((v) => ({
+              id: v.id,
+              sku: v.sku,
+              price: pushedPrices[v.sku] ?? null,
+              inventoryItem: { sku: v.sku },
+              selectedOptions: v.selectedOptions || [],
+              // Note: featuredMedia is NOT a valid field on ProductVariant in this API version.
+              // Any query containing featuredMedia must be rejected (see Part 3 fixes).
+            })),
+          },
           media: { nodes: state.mediaOrder.map((id) => ({ id, mediaContentType: 'IMAGE' })) },
           collections: { nodes: [] },
         },

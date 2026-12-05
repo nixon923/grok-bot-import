@@ -25,6 +25,7 @@ import { generatedUrlForOption, finalizePushedImportJob } from './pipeline.js';
 import { unreferencedTokens } from './sharedFiles.js';
 import { buildPanelImages, isSizeChartEntry } from './panelImages.js';
 import { stampColourPicks, variantImageAllowed, planVariantMedia, resolveVariantMedia, sourceKey as imageSourceKey } from './colourMatch.js';
+import { unwrapProxiedUrl, supplierHostAllowed, readSupplierImage } from './imageProxy.js';
 import { capCompareAt, compareForTier } from '../compareTiers.js';
 import { resolveTaxonomyGid, pickDeepestTaxonomySuggestion } from './categories.js';
 import { loadSharedSizeChart } from './sharedSizeChart.js';
@@ -202,16 +203,29 @@ export function skusPresent(expectedSkus, nodes) {
 
 async function readImageBytesForPush(item, dataDir, fetchImpl) {
   if (item.bytes) return item.bytes;
+  // (1) Local file on disk — pipeline file or generated token
   if (item.filePath && fs.existsSync(item.filePath)) {
     return fs.readFileSync(item.filePath);
+  }
+  // Try pipeline URL → resolve to file (use push dataDir first, then global)
+  if (item.pipelineUrl) {
+    const pFile = pipelineFileFromUrl(item.pipelineUrl, dataDir) || pipelineFileFromUrl(item.pipelineUrl);
+    if (pFile && fs.existsSync(pFile)) return fs.readFileSync(pFile);
   }
   const token = item.trackId;
   if (token) {
     const filePath = path.join(mediaDir(dataDir), `${token}.jpg`);
     if (fs.existsSync(filePath)) return fs.readFileSync(filePath);
   }
-  if (item.fetchUrl && isRealUrl(item.fetchUrl)) {
-    const resp = await fetchImpl(item.fetchUrl, { signal: AbortSignal.timeout(60_000) });
+  // (2) & (3) Remote fetch — unwrap /img?u= before fetching; never fetch a proxy path
+  const rawUrl = unwrapProxiedUrl(item.fetchUrl || '');
+  if (rawUrl && isRealUrl(rawUrl)) {
+    if (supplierHostAllowed(rawUrl)) {
+      // Use readSupplierImage which sends the required 1688 Referer header
+      const { bytes } = await readSupplierImage(rawUrl, fetchImpl);
+      return bytes;
+    }
+    const resp = await fetchImpl(rawUrl, { signal: AbortSignal.timeout(60_000) });
     if (!resp.ok) throw new Error(`fetch image HTTP ${resp.status}`);
     const buf = typeof resp.arrayBuffer === 'function'
       ? Buffer.from(await resp.arrayBuffer())
@@ -221,10 +235,11 @@ async function readImageBytesForPush(item, dataDir, fetchImpl) {
   return null;
 }
 
-function pipelineFileFromUrl(url) {
+function pipelineFileFromUrl(url, dataDir) {
   const match = String(url || '').split('?')[0].match(/\/m\/pipeline\/([^/]+)\/([^/]+)$/);
   if (!match) return '';
-  const root = path.join(dataDirectory(), 'pipeline-images');
+  const baseDir = dataDir || dataDirectory();
+  const root = path.join(baseDir, 'pipeline-images');
   const file = path.join(root, match[1], match[2]);
   return file.startsWith(root + path.sep) ? file : '';
 }
@@ -271,8 +286,13 @@ export function buildReviewMediaQueue(payload, jobId = '') {
   return scUrl ? queue.filter((item) => item.fetchUrl !== scUrl && item.dedupeKey !== scUrl) : queue;
 }
 
-function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null) {
+function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null, lang = 'en') {
   const map = {};
+  const renameRaw = (raw) => {
+    const key = String(raw || '').trim();
+    if (!key) return key;
+    return renames[key] || renames[normalizeCnVariant(key)] || key;
+  };
   const put = (colourName, mediaId) => {
     const colour = String(colourName).trim();
     map[normColourKey(colour)] = mediaId;
@@ -296,7 +316,16 @@ function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null) {
       const resolved = resolveVariantMedia(payload, colour);
       if (!resolved?.sourceKey) continue;
       const row = uploadedMedia.find((r) => r.mediaId && r.sourceKey && r.sourceKey === resolved.sourceKey);
-      if (row) put(colour, row.mediaId);
+      if (row) {
+        put(colour, row.mediaId);
+        // Also key by translateVariant(renameColour(raw)) — exactly as parseVariants builds option values.
+        // The Shopify variant's selectedOptions.value is translated (e.g. 黑色 → Black), so
+        // linkVariantColourMedia must find the entry under the same key.
+        const translated = translateVariant(renameRaw(colour), lang);
+        if (translated && normColourKey(translated) !== normColourKey(colour)) {
+          map[normColourKey(translated)] = row.mediaId;
+        }
+      }
     }
   }
   return map;
@@ -408,11 +437,28 @@ function parseVariants(payload, stage1, lang = 'en') {
       }
     }
 
+    // Pre-pass: assign unique translated names to each distinct raw colour.
+    // Two different source colours that translate to the same English name get "Green", "Green 2", etc.
+    // The same source colour appearing multiple times (across different sizes) always keeps the same name.
+    const rawToDisplayed = new Map();
+    const translatedCounts = new Map();
+    for (const combo of combos) {
+      const parts = combo.optionValues || [];
+      const rawColor = colorIdx >= 0 ? String(parts[colorIdx] || '').trim() : '';
+      if (!rawColor || rawToDisplayed.has(rawColor)) continue;
+      const translated = rawColor ? translateVariant(renameColour(rawColor), lang) : 'Default';
+      if (!translated || translated === 'Default') { rawToDisplayed.set(rawColor, 'Default'); continue; }
+      const norm = translated.toLowerCase();
+      const n = (translatedCounts.get(norm) || 0) + 1;
+      translatedCounts.set(norm, n);
+      rawToDisplayed.set(rawColor, n === 1 ? translated : `${translated} ${n}`);
+    }
+
     return combos.map((combo, i) => {
       const parts = combo.optionValues || [];
       const rawColor = colorIdx >= 0 ? String(parts[colorIdx] || '').trim() : '';
       const rawSize = sizeIdx >= 0 ? String(parts[sizeIdx] || '').trim() : '';
-      const color = rawColor ? translateVariant(renameColour(rawColor), lang) : 'Default';
+      const color = rawColor ? (rawToDisplayed.get(rawColor) || translateVariant(renameColour(rawColor), lang) || 'Default') : 'Default';
       const size = rawSize || '';
       const key = combo.label || parts.join(' / ');
       const ps = priceStock[key] || {};
@@ -560,25 +606,38 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  // Pricing: use real charm pricing from cost, not a placeholder.
-  // Determine the cost in CNY from the best available source.
+  // Pricing: Review price (copy.price) takes priority over re-quoting from cost.
+  // Strict order per variant: (a) combo.sale_price, (b) group price, (c) copy.price, (d) live quote.
   const costCny = Number(payload.cost_cny || payload.price_cny || payload.unitPriceRMB || 0);
   const domesticCny = Number(payload.domesticShippingRMB || 0);
   const baseWeightG = Number(payload.weightG || payload.weight_g || 0) || (variants.find((v) => v.weightG > 0)?.weightG || 0);
   const route = detectShippingRoute(payload.tags || []);
   let basePrice = null;
+  let basePriceSource = 'quote';
   let baseLanded = 0;
   const landedOverride = payload.landed_cost_override && Number(payload.landed_cost) > 0
     ? Number(payload.landed_cost)
     : 0;
+
+  // Always compute baseLanded — feeds inventoryItem.cost regardless of price source
   if (landedOverride > 0) {
     baseLanded = landedOverride;
   } else if (costCny > 0 && store) {
     baseLanded = landedFromSupplier(costCny, store, { domesticCny, weightG: baseWeightG || undefined, route });
-    const quote = quoteFromCogsV2(baseLanded, store);
-    if (quote.price) basePrice = String(quote.price);
   }
-  if (!basePrice && copy.price) basePrice = String(copy.price);
+
+  // (c) Review price: copy.price / copy.sale_price wins over re-quoting
+  const reviewPrice = Number(copy.price || 0) > 0
+    ? Number(copy.price)
+    : Number(copy.sale_price || 0) > 0 ? Number(copy.sale_price) : null;
+  if (reviewPrice) {
+    basePrice = String(reviewPrice);
+    basePriceSource = 'copy';
+  } else if (baseLanded > 0) {
+    // (d) Fall back to live quote when no Review price
+    const quote = quoteFromCogsV2(baseLanded, store);
+    if (quote.price) { basePrice = String(quote.price); basePriceSource = 'quote'; }
+  }
   // If still no price, fail — never push a placeholder.
 
   const variantInputs = variants.length
@@ -598,8 +657,12 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
           }
         } else if (!editedSale && !landedOverride && v.costCny > 0 && store) {
           vLandedCost = landedFromSupplier(v.costCny, store, { domesticCny, weightG: (v.weightG || baseWeightG) || undefined, route });
-          const vQuote = quoteFromCogsV2(vLandedCost, store);
-          if (vQuote.price) price = String(vQuote.price);
+          // Per-variant cost quote only overrides price when copy.price is NOT set;
+          // when reviewPrice exists it's already in basePrice and must not be overridden.
+          if (!reviewPrice) {
+            const vQuote = quoteFromCogsV2(vLandedCost, store);
+            if (vQuote.price) price = String(vQuote.price);
+          }
         } else if (!editedSale && v.price != null) {
           price = String(v.price);
         }
@@ -704,7 +767,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
   }
 
-  return { input, variantInputs, singleColour: dropColour };
+  return { input, variantInputs, singleColour: dropColour, basePriceSource };
 }
 
 const TAXONOMY_UPDATE_MUTATION = `
@@ -1098,7 +1161,7 @@ async function readProductBack(db, store, productId, fetchImpl) {
         seo { title }
         variants(first: 100, after: $cursor) {
           pageInfo { hasNextPage endCursor }
-          nodes { id sku inventoryItem { sku } }
+          nodes { id sku price inventoryItem { sku } selectedOptions { name value } media(first: 1) { nodes { id } } }
         }
         media(first: 50) { nodes { id mediaContentType } }
         collections(first: 25) { nodes { id title } }
@@ -1142,7 +1205,7 @@ async function reorderMedia(db, store, productId, moves, fetchImpl) {
  * Returns { verified, verifyErrors, mediaTokensToDelete }.
  * Caller must delete tokens ONLY on verified===true.
  */
-async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia, expectFiles = 0 }, fetchImpl) {
+async function verifyProduct(db, store, productId, { copy, variantInputs, uploadedMedia, expectFiles = 0, jobId = null, colourToMediaId = null, colorLabel = 'Color' }, fetchImpl) {
   const verifyErrors = [];
 
   const product = await readProductBack(db, store, productId, fetchImpl);
@@ -1187,6 +1250,34 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
     }
   }
 
+  // Price readback: non-fatal warning on mismatch — does not affect verified flag
+  if (jobId) {
+    const variantNodes = product.variants?.nodes || [];
+    for (const vinput of variantInputs) {
+      const returned = variantNodes.find((n) => n.inventoryItem?.sku === vinput.sku || n.sku === vinput.sku);
+      if (returned?.price !== undefined) {
+        const expected = Number(vinput.price).toFixed(2);
+        const actual = Number(returned.price).toFixed(2);
+        if (expected !== actual) {
+          recordPushWarning(db, jobId, `Price mismatch sku ${vinput.sku}: pushed ${expected}, Shopify returned ${actual}`);
+        }
+      }
+    }
+  }
+
+  // Variant image check: soft warning when a colour that had a planned photo has no thumbnail
+  if (colourToMediaId && Object.keys(colourToMediaId).length) {
+    for (const v of product.variants?.nodes || []) {
+      const colorOpt = (v.selectedOptions || []).find((o) => o.name === colorLabel);
+      const colour = colorOpt?.value;
+      if (!colour) continue;
+      if (!colourToMediaId[normColourKey(colour)]) continue;
+      if (!v.media?.nodes?.[0]?.id) {
+        if (jobId) recordPushWarning(db, jobId, `Variant image missing: ${colour}`);
+      }
+    }
+  }
+
   return { verified: verifyErrors.length === 0, verifyErrors, mediaTokensToDelete };
 }
 
@@ -1217,7 +1308,8 @@ async function fixAndVerify(db, storeRow, {
   const sizeLabel = storeRules.size_option_label || 'Size';
 
   const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-  const { input: baseInput, variantInputs, singleColour } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  console.log(`[push] price job=${jobId} store=${storeSlug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
   // Use productSet with the existing product id to fix any mismatches
   try {
@@ -1230,32 +1322,50 @@ async function fixAndVerify(db, storeRow, {
   }
 
   let linkedMedia = uploadedMedia || [];
-  try {
-    if (!linkedMedia.length) {
-      const queue = buildReviewMediaQueue(payload, jobId);
-      linkedMedia = queue.length
-        ? await uploadReviewMediaSequential(db, storeRow, productId, queue, dataDir, fetchImpl)
-        : [];
+  let colourToMediaId = {};
+  if (!linkedMedia.length) {
+    const queue = buildReviewMediaQueue(payload, jobId);
+    linkedMedia = queue.length
+      ? await uploadReviewMediaSequential(db, storeRow, productId, queue, dataDir, fetchImpl)
+      : [];
+  }
+  const storeLang = storeForPricing._lang || 'en';
+
+  // Poll READY before linking — Shopify rejects productVariantAppendMedia for non-ready media
+  if (linkedMedia.length > 0) {
+    const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
+    if (!allReady) {
+      const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
+      recordPushWarning(db, jobId, reason);
+      console.warn(`[shopifyPush] fixAndVerify ${reason} for product ${productId}`);
     }
-    if (singleColour) {
-      const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+  }
+
+  if (singleColour) {
+    const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+    try {
       await linkFirstMediaToVariants(db, storeRow, productId, nodes, linkedMedia.find((m) => m.mediaId)?.mediaId, fetchImpl);
-    } else {
-      const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, linkedMedia, dataDir, fetchImpl);
-      for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
-      const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
-      await linkVariantColourMedia(
-        db, storeRow, productId, nodes, colorLabel,
-        buildColourToMediaMap(linkedMedia, payload._colourRenames || {}, payload),
-        fetchImpl,
-      );
+    } catch (linkErr) {
+      const msg = `First image link failed: ${safeErr(linkErr.message)}`;
+      recordPushWarning(db, jobId, msg);
+      console.warn(`[shopifyPush] fixAndVerify ${msg}`);
     }
-  } catch (linkErr) {
-    recordPushWarning(db, jobId, `Variant images were not linked: ${safeErr(linkErr.message)}`);
+  } else {
+    const variantWarnings = await uploadMissingVariantMedia(db, storeRow, productId, payload, linkedMedia, dataDir, fetchImpl);
+    for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
+    const nodes = await readVariantNodes(db, storeRow, productId, fetchImpl);
+    colourToMediaId = buildColourToMediaMap(linkedMedia, payload._colourRenames || {}, payload, storeLang);
+    try {
+      await linkVariantColourMedia(db, storeRow, productId, nodes, colorLabel, colourToMediaId, fetchImpl);
+    } catch (linkErr) {
+      const msg = `Variant colour link failed: ${safeErr(linkErr.message)}`;
+      recordPushWarning(db, jobId, msg);
+      console.warn(`[shopifyPush] fixAndVerify ${msg}`);
+    }
   }
 
   const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
-    db, storeRow, productId, { copy, variantInputs, uploadedMedia }, fetchImpl,
+    db, storeRow, productId, { copy, variantInputs, uploadedMedia: linkedMedia, colourToMediaId, colorLabel, jobId }, fetchImpl,
   );
 
   const domain = normalizeDomain(storeRow);
@@ -1423,11 +1533,12 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload
     const useSupplierFiles = !hasReviewMedia;
-    const { input: productSetInput, variantInputs, singleColour } = buildProductSetInput(
+    const { input: productSetInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
         withFiles: useSupplierFiles,
       },
     );
+    console.log(`[push] price job=${jobId} store=${job.store_slug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
     if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
       await ensureSourceUrlMetafieldDefinition(db, storeRow, fetchImpl);
@@ -1497,39 +1608,45 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     const colourRenames = payload._colourRenames || {};
     const variantNodes = created.variants?.nodes || [];
+    const storeLang = storeForPricing._lang || 'en';
+
+    // Poll READY before linking — Shopify rejects productVariantAppendMedia for non-ready media
+    if (uploadedMedia.length > 0) {
+      const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
+      if (!allReady) {
+        const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
+        recordPushWarning(db, jobId, reason);
+        console.warn(`[shopifyPush] ${reason} for product ${productId}`);
+      }
+    }
+
     if (singleColour) {
       try {
         await linkFirstMediaToVariants(db, storeRow, productId, variantNodes, orderedIds[0], fetchImpl);
       } catch (linkErr) {
-        console.warn(`[shopifyPush] first image link: ${safeErr(linkErr.message)}`);
+        const msg = `First image link failed: ${safeErr(linkErr.message)}`;
+        recordPushWarning(db, jobId, msg);
+        console.warn(`[shopifyPush] ${msg}`);
       }
     }
     const variantWarnings = singleColour
       ? []
       : await uploadMissingVariantMedia(db, storeRow, productId, payload, uploadedMedia, dataDir, fetchImpl);
     for (const warning of variantWarnings) recordPushWarning(db, jobId, warning);
-    const colourToMediaId = singleColour ? {} : buildColourToMediaMap(uploadedMedia, colourRenames, payload);
+    const colourToMediaId = singleColour ? {} : buildColourToMediaMap(uploadedMedia, colourRenames, payload, storeLang);
     if (colourToMediaId && Object.keys(colourToMediaId).length && variantNodes.length) {
       try {
         await linkVariantColourMedia(db, storeRow, productId, variantNodes, colorLabel, colourToMediaId, fetchImpl);
       } catch (linkErr) {
-        console.warn(`[shopifyPush] variant media link: ${safeErr(linkErr.message)}`);
+        const msg = `Variant colour link failed: ${safeErr(linkErr.message)}`;
+        recordPushWarning(db, jobId, msg);
+        console.warn(`[shopifyPush] ${msg}`);
       }
     }
 
-    // §1.5 Media READY: poll until all media are READY before verifying
-    if (uploadedMedia.length > 0) {
-      const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
-      if (!allReady) {
-        const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
-        // Flag but don't fail the push entirely — verify will catch it
-        console.warn(`[shopifyPush] ${reason} for product ${productId}`);
-      }
-    }
-
-    // Verify (status, SEO title, SKUs, image order by actual IDs)
+    // Verify (status, SEO title, SKUs, image order, variant thumbnails)
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
-      db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length }, fetchImpl,
+      db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length, colourToMediaId, colorLabel, jobId }, fetchImpl,
     );
 
     // Write DB — lane=done ONLY when verified, else lane=failed; always save product_id for retry
