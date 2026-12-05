@@ -320,11 +320,14 @@ export function SettingsPage() {
   const [tokenName, setTokenName] = useState('');
   const [freshToken, setFreshToken] = useState('');
   const [requoteResults, setRequoteResults] = useState({});
+  const [fxStatus, setFxStatus] = useState(null);
+  const [costRefresh, setCostRefresh] = useState({});
 
   async function load() {
     const [settingsData, storeData] = await Promise.all([api('/api/settings'), api('/api/stores')]);
     setSettings(settingsData.settings);
     setStores(storeData.stores);
+    api('/api/fx-rates').then(setFxStatus).catch(() => {});
     setDefaults(storeData.market_defaults);
     setDrafts(Object.fromEntries(storeData.stores.map((store) => [store.slug, storeDraft(store)])));
     setModel(settingsData.settings.gemini_model);
@@ -432,6 +435,34 @@ export function SettingsPage() {
     try {
       const rq = await api(`/api/stores/${slug}/requote`, { method: 'POST', body: {} });
       if (rq.requote) setRequoteResults((r) => ({ ...r, [slug]: rq.requote }));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function refreshFxRate() {
+    setBusy('fx-refresh');
+    setError('');
+    try {
+      const status = await api('/api/fx-rates/refresh', { method: 'POST', body: {} });
+      setFxStatus(status);
+      setNotice('FX rate refreshed.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function runCostRefresh(slug, dry) {
+    setBusy(`cost-refresh-${slug}`);
+    setError('');
+    setCostRefresh((r) => ({ ...r, [slug]: null }));
+    try {
+      const result = await api(`/api/stores/${slug}/refresh-shopify-costs`, { method: 'POST', body: { dry_run: dry } });
+      setCostRefresh((r) => ({ ...r, [slug]: result }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -589,6 +620,20 @@ export function SettingsPage() {
             <pre className="log">{`curl -s ${origin}/bot/v1/stores \\
   -H "Authorization: Bearer ${curlKey}"`}</pre>
             <p className="muted"><a href="/docs">Full bot API</a> · <a href="/openapi.json">OpenAPI</a></p>
+          </section>
+
+          <section className="panel">
+            <h2>Live FX rates</h2>
+            <p className="muted">30-day average USD→GBP and USD→EUR from the ECB via Frankfurter. Used for all import landed cost and profit calculations. Refreshed daily.</p>
+            {fxStatus ? (
+              <div className="sheet-grid">
+                <label>USD→GBP avg<input readOnly value={fxStatus.usd_to_gbp_avg ? `${fxStatus.usd_to_gbp_avg.toFixed(4)} (1 GBP = $${fxStatus.gbp_usd_per})` : 'fallback'} /></label>
+                <label>USD→EUR avg<input readOnly value={fxStatus.usd_to_eur_avg ? `${fxStatus.usd_to_eur_avg.toFixed(4)} (1 EUR = $${fxStatus.eur_usd_per})` : 'fallback'} /></label>
+                <label>Days<input readOnly value={fxStatus.days ? `${fxStatus.days} days to ${fxStatus.window_to}` : '—'} /></label>
+                <label>Updated<input readOnly value={fxStatus.fetched_at ? new Date(fxStatus.fetched_at).toLocaleString() : '—'} /></label>
+              </div>
+            ) : <p className="muted">Loading…</p>}
+            <button className="btn ghost" type="button" disabled={busy === 'fx-refresh'} onClick={refreshFxRate}>Refresh rate</button>
           </section>
 
           <form className="panel" onSubmit={saveKeys}>
@@ -772,10 +817,30 @@ export function SettingsPage() {
                   </button>
                   <button className="btn" type="submit" disabled={busy === store.slug}>Save {store.name}</button>
                   <button className="btn ghost" type="button" disabled={!!busy} onClick={() => runRequote(store.slug)}>Re-price Review now</button>
+                  <button className="btn ghost" type="button" disabled={!!busy} onClick={() => runCostRefresh(store.slug, true)}>Refresh Shopify cost per item</button>
                 </div>
                 {requoteResults[store.slug] && (
                   <p className="muted" style={{ fontSize: '12px', margin: '6px 0 0' }}>{requoteNotice(requoteResults[store.slug])}</p>
                 )}
+                {costRefresh[store.slug] && (() => {
+                  const cr = costRefresh[store.slug];
+                  return (
+                    <div style={{ fontSize: '12px', margin: '6px 0 0' }}>
+                      <p className="muted">{cr.message}</p>
+                      {cr.dry_run && cr.examples?.length > 0 && (
+                        <>
+                          <p className="muted">Examples (old → new cost):</p>
+                          <ul className="muted" style={{ margin: '2px 0', paddingLeft: '16px' }}>
+                            {cr.examples.map((ex, i) => (
+                              <li key={i}>{ex.sku}: {ex.old_cost ?? '—'} → {ex.new_cost}</li>
+                            ))}
+                          </ul>
+                          <button className="btn" type="button" disabled={!!busy} onClick={() => runCostRefresh(store.slug, false)}>Confirm — apply to Shopify</button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </form>
             );
           })}
