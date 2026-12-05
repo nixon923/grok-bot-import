@@ -83,7 +83,7 @@ export function computeDayFields(d, cogsPct, cfg) {
 
   return {
     ...d,
-    shop: { ...shop, net_revenue: netRevenue, qty },
+    shop: { ...shop, net_revenue: netRevenue, qty, orders: shop.orders ?? null },
     spend_store: spendStore,
     mb_fee: mbFee,
     cogs_est: cogsEst,
@@ -141,6 +141,7 @@ export function computeRollup(days, dates) {
   const shopRefunds = sumField('refunds', 'shop');
   const shopNetRevenue = sumField('net_revenue', 'shop');
   const shopQty = sumField('qty', 'shop');
+  const shopOrders = sumField('orders', 'shop');
   const smOrdersPaid = sumField('orders_paid', 'server_matched');
   const smOrdersWithClick = sumField('orders_with_click', 'server_matched');
   const smValue = sumField('value', 'server_matched');
@@ -183,6 +184,7 @@ export function computeRollup(days, dates) {
       shop_refunds: shopRefunds,
       shop_net_revenue: shopNetRevenue,
       shop_qty: shopQty,
+      shop_orders: shopOrders,
       server_matched_orders_paid: smOrdersPaid,
       server_matched_orders_with_click: smOrdersWithClick,
       server_matched_value: smValue,

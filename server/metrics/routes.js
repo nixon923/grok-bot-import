@@ -255,8 +255,12 @@ export function mountMetrics(app, db, deps = {}) {
     }
 
     // ── Load shop data ────────────────────────────────────────────────────────
-    const { shopByDay, warnings: shopWarnings } = loadShopData(db, store, fromDate, toDate);
+    const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, fromDate, toDate, {
+      deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl },
+      storeCfg: cfg,
+    });
     if (shopWarnings.length) warnings.push(...shopWarnings);
+    if (shopSourceStatus) sourceStatus.shop = shopSourceStatus;
 
     // ── Load server-matched ───────────────────────────────────────────────────
     const serverMatchedByDay = loadServerMatched(db, store, fromDate, toDate, tz);
@@ -289,7 +293,7 @@ export function mountMetrics(app, db, deps = {}) {
         }
       }
 
-      const shop = shopByDay.get(date) || { gross: null, refunds: null, qty: null };
+      const shop = shopByDay.get(date) || { gross: null, refunds: null, qty: null, orders: null };
       const serverMatched = serverMatchedByDay.get(date) || {
         orders_paid: 0, orders_with_click: 0, value: 0, refunded_orders: 0, capture_rate_pct: 0, by_status: {},
       };
@@ -322,7 +326,7 @@ export function mountMetrics(app, db, deps = {}) {
         purchases,
         purchases_by_purchase_date: purchasesByPdEntry,
         server_matched: serverMatched,
-        shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null },
+        shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
         fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
         true_profit: trueProfit,
         sources: {

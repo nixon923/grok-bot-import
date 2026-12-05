@@ -236,6 +236,71 @@ export function ensureTrackingSchema(db) {
   try { db.exec(`CREATE UNIQUE INDEX idx_tracking_queue_conversion ON tracking_upload_queue(store_slug, order_id) WHERE event_type = 'conversion'`); } catch { /* already exists */ }
   try { db.exec(`CREATE UNIQUE INDEX idx_tracking_queue_refund ON tracking_upload_queue(store_slug, refund_id, event_type) WHERE refund_id != ''`); } catch { /* already exists */ }
 
+  // R57: metrics_shop_daily cache for live Shopify reads
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_shop_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      online_net REAL,
+      returns REAL,
+      orders INTEGER,
+      source TEXT NOT NULL DEFAULT '',
+      fetched_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, date)
+    );
+  `);
+
+  // R57: tracking_refund_log — refunds/cancels for server ROAS
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_refund_log (
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      refund_id TEXT NOT NULL,
+      refunded_at TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'refund',
+      PRIMARY KEY(store_slug, order_id, refund_id)
+    );
+  `);
+
+  // R57: tracking_recon_daily — daily reconciliation results
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_recon_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      shopify_orders INTEGER NOT NULL DEFAULT 0,
+      tracker_orders INTEGER NOT NULL DEFAULT 0,
+      missing_from_tracker INTEGER NOT NULL DEFAULT 0,
+      missing_order_names_json TEXT NOT NULL DEFAULT '[]',
+      with_click INTEGER NOT NULL DEFAULT 0,
+      paid_likely INTEGER NOT NULL DEFAULT 0,
+      paid_likely_with_click INTEGER NOT NULL DEFAULT 0,
+      capture_pct REAL,
+      accepted INTEGER NOT NULL DEFAULT 0,
+      uploaded_pending INTEGER NOT NULL DEFAULT 0,
+      rejected INTEGER NOT NULL DEFAULT 0,
+      no_consent INTEGER NOT NULL DEFAULT 0,
+      no_click_id INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'ok',
+      error TEXT NOT NULL DEFAULT '',
+      refunds_synced_through TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, date)
+    );
+  `);
+
+  // R57: queue columns for cart_data + customer_type
+  addColumnIfMissing('tracking_upload_queue', 'cart_json', "TEXT DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'new_customer', "INTEGER");
+
+  // R57: tracking_config columns for cart_data + customer_type + merchant
+  addColumnIfMissing('tracking_config', 'merchant_id', "TEXT DEFAULT ''");
+  addColumnIfMissing('tracking_config', 'feed_country_code', "TEXT DEFAULT ''");
+  addColumnIfMissing('tracking_config', 'feed_language_code', "TEXT DEFAULT 'en'");
+  addColumnIfMissing('tracking_config', 'merchant_item_id_format', "TEXT DEFAULT 'shopify_{country}_{product_id}_{variant_id}'");
+  addColumnIfMissing('tracking_config', 'send_cart_data', "INTEGER DEFAULT 1");
+  addColumnIfMissing('tracking_config', 'send_customer_type', "INTEGER DEFAULT 1");
+
   // Seed per-store rows so the UI can show config without an insert dance.
   for (const slug of ['adler-house', 'adler-bay']) {
     const existing = db.prepare('SELECT 1 FROM tracking_config WHERE store_slug = ?').get(slug);
