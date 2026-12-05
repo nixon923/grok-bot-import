@@ -50,7 +50,7 @@ test('Bay with no pnl_runs + fake graphql returning zero → day is 0 not null',
                 { name: 'net_sales', dataType: 'number' },
                 { name: 'orders', dataType: 'number' },
               ],
-              rowData: [['Online Store', 0, 0, 0, 0]],
+              rows: [['Online Store', 0, 0, 0, 0]],
             },
           },
         };

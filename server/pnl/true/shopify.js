@@ -262,31 +262,32 @@ export async function fetchTrueDay(graphql, db, cfg, date, timezone, opts = {}) 
       `query TruePnlQL($q: String!) {
         shopifyqlQuery(query: $q) {
           parseErrors
-          tableData { columns { name } rowData }
+          tableData { columns { name } rows }
         }
       }`,
       { q: SHOPIFY_QL_TRUE(date) },
     );
     const ql = qlData.shopifyqlQuery;
     const cols = (ql.tableData?.columns || []).map((c) => c.name);
-    const rows = ql.tableData?.rowData || [];
+    const rows = ql.tableData?.rows || [];
     // parseErrors is a scalar (String) in API 2026-07; normalise to array for compat
     const rawPe = ql.parseErrors;
     const peArr = Array.isArray(rawPe) ? rawPe : (rawPe ? [rawPe] : []);
     if (peArr.length) {
       warnings.push(`ShopifyQL parse errors: ${JSON.stringify(peArr)}`);
     }
-    // Sum all channels
+    // Sum all channels — rows may be arrays (index) or objects (column name)
     const iGross = cols.indexOf('gross_sales');
     const iDisc = cols.indexOf('discounts');
     const iRet = cols.indexOf('returns');
     const iNet = cols.indexOf('net_sales');
+    const getCell = (row, i, name) => Array.isArray(row) ? row[i] : row[name];
     let gross = 0, disc = 0, ret = 0, net = 0;
     for (const row of rows) {
-      gross += parseFloat(row[iGross] ?? 0) || 0;
-      disc += Math.abs(parseFloat(row[iDisc] ?? 0) || 0);
-      ret += Math.abs(parseFloat(row[iRet] ?? 0) || 0);
-      net += parseFloat(row[iNet] ?? 0) || 0;
+      gross += parseFloat(getCell(row, iGross, 'gross_sales') ?? 0) || 0;
+      disc += Math.abs(parseFloat(getCell(row, iDisc, 'discounts') ?? 0) || 0);
+      ret += Math.abs(parseFloat(getCell(row, iRet, 'returns') ?? 0) || 0);
+      net += parseFloat(getCell(row, iNet, 'net_sales') ?? 0) || 0;
     }
     shopifyQLGross = gross;
     shopifyQLDiscounts = disc;

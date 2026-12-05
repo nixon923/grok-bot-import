@@ -851,7 +851,7 @@ describe('Part 6 — P&L shop sync bug fixes', () => {
         return {
           shopifyqlQuery: {
             parseErrors: '', // scalar string — empty means no errors
-            tableData: { columns: [], rowData: [] },
+            tableData: { columns: [], rows: [] },
           },
         };
       }
@@ -870,7 +870,7 @@ describe('Part 6 — P&L shop sync bug fixes', () => {
         return {
           shopifyqlQuery: {
             parseErrors: 'Invalid token near WHER',
-            tableData: { columns: [], rowData: [] },
+            tableData: { columns: [], rows: [] },
           },
         };
       }
