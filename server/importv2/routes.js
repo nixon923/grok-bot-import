@@ -955,6 +955,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
               srcBuf = Buffer.from(await resp.arrayBuffer());
             }
           } catch (dlErr) {
+            console.warn(`[routes] add_from_tray download failed job=${job.id} id=${entryId} url=${String(fetchUrl).slice(0, 160)}: ${dlErr.message}`);
             return res.status(400).json({ error: `Download failed: ${dlErr.message}` });
           }
         }
