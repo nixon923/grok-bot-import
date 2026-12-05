@@ -17,6 +17,10 @@ import { resolveFxRate, seedFxCache } from '../server/pnl/true/fx.js';
 import { ensureTrueSchema } from '../server/pnl/true/schema.js';
 import express from 'express';
 
+// Isolate from the host env: tests must not reach real Composio.
+process.env.COMPOSIO_TRANSPORT = 'rest';
+delete process.env.COMPOSIO_API_KEY;
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function tempDb() {
@@ -137,10 +141,10 @@ test('1d: token never appears in response body', async () => {
 
 // ── Test 2: Day bucketing at Vancouver midnight edge ──────────────────────────
 
-test('2: order at 2026-12-04T07:30Z → Dec 3 Vancouver (not Dec 4)', () => {
+test('2: order at 2026-12-04T06:30Z → Dec 3 Vancouver (not Dec 4)', () => {
   const tz = 'America/Vancouver'; // UTC−8
   // 07:30Z = 23:30 previous day in Vancouver
-  const date = dayInZone('2026-12-04T07:30:00Z', tz);
+  const date = dayInZone('2026-12-04T06:30:00Z', tz); // BC is on permanent UTC-7 from Nov 2026 (ICU tzdata)
   assert.equal(date, '2026-12-03', `Expected 2026-12-03 (Vancouver Dec 3 23:30), got ${date}`);
 });
 
@@ -471,11 +475,13 @@ test('12: purchases_by_purchase_date null + warning when Q3 fails', async () => 
       return {
         ok: true,
         json: async () => ({ successful: false, error: 'UNSUPPORTED_FIELD' }),
+        text: async () => JSON.stringify({ successful: false, error: 'UNSUPPORTED_FIELD' }),
       };
     }
     return {
       ok: true,
       json: async () => ({ successful: true, data: { results: [] } }),
+        text: async () => JSON.stringify({ successful: true, data: { results: [] } }),
     };
   };
 
@@ -550,6 +556,7 @@ test('15: GAQL cache — same params uses cache (no second fetch)', async () => 
     return {
       ok: true,
       json: async () => ({ successful: true, data: { results: [] } }),
+        text: async () => JSON.stringify({ successful: true, data: { results: [] } }),
     };
   };
 
