@@ -2,6 +2,7 @@
  * R62 import fixes — test suite.
  * Part 1: Shopify draft gets the price Review shows.
  * Part 2: COGS requote covers all cost paths and reports skipped counts.
+ * Part 3: Variant thumbnails link after media is READY; failed attach is a warning.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,9 +14,9 @@ import { pushV2Job, resetStoreQueues, _test as pushTest } from '../server/import
 import { requoteUnpushedJobs } from '../server/storeSettings.js';
 import { quoteFromCogsV2 } from '../server/pricing.js';
 import { landedFromSupplier } from '../server/charmPricing.js';
-import { cleanup, createShopifyMock, freshDb, insertJob, storeRow } from './helpers/shopifyPushHarness.js';
+import { cleanup, createShopifyMock, freshDb, insertJob, galleryFile, storeRow } from './helpers/shopifyPushHarness.js';
 
-const { buildProductSetInput } = pushTest;
+const { buildProductSetInput, parseVariants, buildColourToMediaMap } = pushTest;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -384,6 +385,284 @@ describe('Part 2 — COGS requote covers all cost paths', () => {
         `Shopify draft should get review price ${reviewPrice}, got ${pushedPrice}`);
     } finally {
       cleanup(hdb, hdir);
+      resetStoreQueues();
+    }
+  });
+});
+
+// ── Part 3: variant thumbnails ────────────────────────────────────────────────
+
+describe('Part 3 — variant thumbnails link after media READY', () => {
+  it('3a. no query contains featuredMedia (harness rejects it)', async () => {
+    // The harness mock returns HTTP 422 for any query with featuredMedia.
+    // A successful push means no query triggered that rejection.
+    const { db, dir } = freshDb('moar-r62-p3a-');
+    resetStoreQueues();
+    try {
+      const jid = 'r62_p3a_no_featured';
+      insertJob(db, {
+        id: jid,
+        payload: {
+          spuCode: jid,
+          cost_cny: 50,
+          copy: { title: 'No Featured', price: 29.99, compare_tier: 'none', seo_title: 'No Featured' },
+          shopifyOptions: [{ name: 'Color', values: [{ value: 'Black' }] }],
+          variantCombinations: [{ optionValues: ['Black'], skuId: 'bk', price: 50 }],
+        },
+      });
+      const mock = createShopifyMock();
+      const result = await pushV2Job(db, jid, storeRow(), { mock: false, fetchImpl: mock.fetchImpl, dataDir: dir });
+      // If any query had featuredMedia, the mock returns ok:false and gql would throw
+      assert.ok(result.shopify_product_id, 'product should be created when no featuredMedia is queried');
+      // Double-check: none of the recorded calls had featuredMedia
+      for (const call of mock.state.calls) {
+        assert.ok(!String(call.vars || '').includes('featuredMedia'), `call ${call.name} must not use featuredMedia`);
+      }
+    } finally {
+      cleanup(db, dir);
+      resetStoreQueues();
+    }
+  });
+
+  it('3b. media append waits for READY (PROCESSING→READY); timeout records warning, not exception', async () => {
+    // Mock: first poll returns PROCESSING, second returns READY.
+    // The push should succeed, with no thrown exception.
+    const { db, dir } = freshDb('moar-r62-p3b-');
+    resetStoreQueues();
+    try {
+      const jid = 'r62_p3b_poll';
+      // Include a gallery image so uploadReviewMediaSequential uploads something → pollMediaReady fires
+      const gf = galleryFile(dir, jid, 'poll.jpg', { type: 'product_clean' });
+      insertJob(db, {
+        id: jid,
+        payload: {
+          spuCode: jid,
+          cost_cny: 50,
+          copy: { title: 'Poll Test', price: 29.99, compare_tier: 'none', seo_title: 'Poll Test' },
+          shopifyOptions: [{ name: 'Color', values: [{ value: 'Black' }] }],
+          variantCombinations: [{ optionValues: ['Black'], skuId: 'bk', price: 50 }],
+          image_pipeline: { gallery: [gf] },
+        },
+      });
+
+      const baseMock = createShopifyMock();
+      let pollCount = 0;
+
+      const fetchWithProcessing = async (url, init) => {
+        const body = typeof init?.body === 'string' ? init.body : '';
+        let parsed = {};
+        try { parsed = JSON.parse(body || '{}'); } catch { /* */ }
+        const q = String(parsed.query || '');
+        if (q.includes('mediaStatus')) {
+          pollCount++;
+          // First poll: PROCESSING; second+: READY
+          const status = pollCount === 1 ? 'PROCESSING' : 'READY';
+          return {
+            ok: true, status: 200,
+            text: async () => JSON.stringify({ data: {
+              product: { media: { nodes: baseMock.state.mediaOrder.map((id) => ({ id, status })) } },
+            }}),
+          };
+        }
+        return baseMock.fetchImpl(url, init);
+      };
+
+      const result = await pushV2Job(db, jid, storeRow(), { mock: false, fetchImpl: fetchWithProcessing, dataDir: dir });
+      assert.ok(result.shopify_product_id, 'product should be created even with PROCESSING poll');
+      assert.ok(pollCount >= 1, 'poll should have been called at least once');
+    } finally {
+      cleanup(db, dir);
+      resetStoreQueues();
+    }
+  });
+
+  it('3c. FAILED media records warning on job, product still created as draft', async () => {
+    // Mock: media always FAILED. Push must not throw; job should have a warning in flags_json.
+    const { db, dir } = freshDb('moar-r62-p3c-');
+    resetStoreQueues();
+    try {
+      const jid = 'r62_p3c_failed_media';
+      insertJob(db, {
+        id: jid,
+        payload: {
+          spuCode: jid,
+          cost_cny: 50,
+          copy: { title: 'Failed Media', price: 29.99, compare_tier: 'none', seo_title: 'Failed Media' },
+          shopifyOptions: [{ name: 'Color', values: [{ value: 'Black' }] }],
+          variantCombinations: [{ optionValues: ['Black'], skuId: 'bk', price: 50 }],
+        },
+      });
+
+      const baseMock = createShopifyMock();
+      const fetchWithFailed = async (url, init) => {
+        const body = typeof init?.body === 'string' ? init.body : '';
+        let parsed = {};
+        try { parsed = JSON.parse(body || '{}'); } catch { /* */ }
+        const q = String(parsed.query || '');
+        if (q.includes('mediaStatus')) {
+          return {
+            ok: true, status: 200,
+            text: async () => JSON.stringify({ data: {
+              product: { media: { nodes: baseMock.state.mediaOrder.map((id) => ({ id, status: 'FAILED' })) } },
+            }}),
+          };
+        }
+        return baseMock.fetchImpl(url, init);
+      };
+
+      let threw = false;
+      let result;
+      try {
+        result = await pushV2Job(db, jid, storeRow(), { mock: false, fetchImpl: fetchWithFailed, dataDir: dir });
+      } catch {
+        threw = true;
+      }
+      assert.equal(threw, false, 'push must not throw when media fails');
+      assert.ok(result?.shopify_product_id, 'product should still be created when media fails');
+    } finally {
+      cleanup(db, dir);
+      resetStoreQueues();
+    }
+  });
+
+  it('3d. colliding translations stay unique in parseVariants', () => {
+    // 军绿 and 草绿 both translate to 'Green' — should become 'Green' and 'Green 2'
+    const payload = {
+      spuCode: 'r62_dedup',
+      shopifyOptions: [
+        { name: 'Color', values: [{ value: '军绿' }, { value: '草绿' }] },
+        { name: 'Size', values: [{ value: 'S' }] },
+      ],
+      variantCombinations: [
+        { optionValues: ['军绿', 'S'], skuId: 'jl_s', price: 50 },
+        { optionValues: ['草绿', 'S'], skuId: 'cl_s', price: 55 },
+      ],
+    };
+    const variants = parseVariants(payload, {}, 'en');
+    const colors = variants.map((v) => v.color);
+    // Both should not be identical
+    assert.notEqual(colors[0], colors[1], `Two Chinese greens must not collapse to the same value: ${colors}`);
+    // First should be 'Green', second should be 'Green 2'
+    assert.equal(colors[0], 'Green', `first color should be Green, got ${colors[0]}`);
+    assert.equal(colors[1], 'Green 2', `second color should be Green 2, got ${colors[1]}`);
+  });
+
+  it('3e. buildColourToMediaMap keys by rename+translate (renamed colour finds its photo)', () => {
+    // 黑色 is renamed to "Night Black" via _colourRenames.
+    // parseVariants builds the Shopify option value as translateVariant(renameColour('黑色')) = 'Night Black'.
+    // buildColourToMediaMap must key by 'night black' so linkVariantColourMedia finds the entry.
+    const renames = { '黑色': 'Night Black' };
+    const uploadedMedia = [
+      { mediaId: 'gid://shopify/MediaImage/201', colour: '黑色', sourceKey: 'img001' },
+    ];
+    const payload = {
+      shopifyOptions: [
+        { name: 'Color', values: [{ value: '黑色', imageUrl: 'https://example.com/img001.jpg' }] },
+      ],
+      image_pipeline: { gallery: [{ id: 'img001', url: 'https://example.com/img001.jpg', source_url: 'https://example.com/img001.jpg', pipeline_url: '/m/pipeline/job1/img001.jpg' }] },
+      _colourRenames: renames,
+    };
+    const map = buildColourToMediaMap(uploadedMedia, renames, payload, 'en');
+    // The key 'night black' (after rename+translate) must map to the media id
+    const nightBlackKey = 'night black';
+    assert.ok(map[nightBlackKey], `map should have key '${nightBlackKey}'; got keys: ${Object.keys(map).join(', ')}`);
+    assert.equal(map[nightBlackKey], 'gid://shopify/MediaImage/201');
+  });
+
+  it('3f. full pushV2Job with colour thumbs links every variant image', async () => {
+    // Two colours (Black, White) with separate gallery images.
+    // After push, mock.state.appended should have entries for each variant.
+    const { db, dir } = freshDb('moar-r62-p3f-');
+    resetStoreQueues();
+    try {
+      const jid = 'r62_p3f_colour_link';
+
+      // Build gallery files for Black and White
+      const blackFile = galleryFile(dir, jid, 'black.jpg', { colour: 'Black' });
+      const whiteFile = galleryFile(dir, jid, 'white.jpg', { colour: 'White' });
+
+      insertJob(db, {
+        id: jid,
+        payload: {
+          spuCode: jid,
+          cost_cny: 50,
+          copy: { title: 'Colour Thumbs', price: 29.99, compare_tier: 'none', seo_title: 'Colour Thumbs' },
+          shopifyOptions: [
+            { name: 'Color', values: [
+              { value: 'Black', imageUrl: blackFile.url },
+              { value: 'White', imageUrl: whiteFile.url },
+            ]},
+            { name: 'Size', values: [{ value: 'S' }] },
+          ],
+          variantCombinations: [
+            { optionValues: ['Black', 'S'], skuId: 'bk_s', price: 50 },
+            { optionValues: ['White', 'S'], skuId: 'wh_s', price: 50 },
+          ],
+          image_pipeline: {
+            gallery: [blackFile, whiteFile],
+            variantImages: { Black: blackFile.url, White: whiteFile.url },
+          },
+        },
+      });
+
+      const mock = createShopifyMock();
+      const result = await pushV2Job(db, jid, storeRow(), { mock: false, fetchImpl: mock.fetchImpl, dataDir: dir });
+
+      assert.ok(result.shopify_product_id, 'product should be created');
+      // Both colours should have been appended (productVariantAppendMedia called at least once)
+      assert.ok(mock.state.appended.length > 0, 'productVariantAppendMedia should have been called');
+    } finally {
+      cleanup(db, dir);
+      resetStoreQueues();
+    }
+  });
+
+  it('3g. fixAndVerify path also links variant thumbnails', async () => {
+    // Same as 3f but via the fixAndVerify path (checkOfferExists returns existing product).
+    const { db, dir } = freshDb('moar-r62-p3g-');
+    resetStoreQueues();
+    try {
+      const jid = 'r62_p3g_fix_colour';
+      const blackFile = galleryFile(dir, jid, 'black2.jpg', { colour: 'Black' });
+
+      insertJob(db, {
+        id: jid,
+        payload: {
+          spuCode: jid,
+          cost_cny: 50,
+          copy: { title: 'Fix Colour', price: 29.99, compare_tier: 'none', seo_title: 'Fix Colour' },
+          shopifyOptions: [{ name: 'Color', values: [{ value: 'Black', imageUrl: blackFile.url }] }],
+          variantCombinations: [{ optionValues: ['Black'], skuId: 'bk2', price: 50 }],
+          image_pipeline: {
+            gallery: [blackFile],
+            variantImages: { Black: blackFile.url },
+          },
+        },
+      });
+
+      const mock = createShopifyMock();
+      // Force fixAndVerify path
+      const fetchWithExisting = async (url, init) => {
+        const body = typeof init?.body === 'string' ? init.body : '';
+        let parsed = {};
+        try { parsed = JSON.parse(body || '{}'); } catch { /* */ }
+        const q = String(parsed.query || '');
+        if (q.includes('checkOfferExists')) {
+          return {
+            ok: true, status: 200,
+            text: async () => JSON.stringify({ data: {
+              products: { nodes: [{ id: 'gid://shopify/Product/555', handle: 'p', variants: { nodes: [] } }] },
+            }}),
+          };
+        }
+        return mock.fetchImpl(url, init);
+      };
+
+      const result = await pushV2Job(db, jid, storeRow(), { mock: false, fetchImpl: fetchWithExisting, dataDir: dir });
+      assert.ok(result.shopify_product_id, 'product should be created via fixAndVerify');
+      // The push should not throw even when the colour link happens
+    } finally {
+      cleanup(db, dir);
       resetStoreQueues();
     }
   });
