@@ -8,6 +8,12 @@ export const FX_DEFAULT = 6.858;
 export const PLATFORM_RMB = 5.5;
 export const VALUE_ADDED_RMB = 1.5;
 
+// Real processing fee from the CFO's audit of Shopify fee records
+// (3.5% card + 1.5% international card + $0.21 fixed).
+// Applies to every market in USD, before converting to store currency.
+export const PROCESSING_FEE_PCT = 0.05;
+export const PROCESSING_FEE_FIXED_USD = 0.21;
+
 /**
  * Low-landed retail floor, keyed by store currency.
  * Only USD has a floor today; GBP / EUR / others are intentionally empty so one can be added later.
@@ -219,6 +225,22 @@ export function yunexpressCny(weightG, market = 'US', route = 'air_cargo', dims 
   }
 }
 
+/**
+ * Landed cost from a direct USD cost (Spy/AliPrice path).
+ * Applies the same processing fee as landedFromSupplier, then converts to store currency.
+ * Never double-counts the fee — call this once per job.
+ */
+export function landedFromCostUsd(costUsd, store = {}) {
+  const usd = Math.max(0, Number(costUsd) || 0);
+  if (!usd) return 0;
+  const usdWithFee = usd * (1 + PROCESSING_FEE_PCT) + PROCESSING_FEE_FIXED_USD;
+  const currencyRaw = String(store.currency || '').toUpperCase();
+  const marketUp = String(store.market || 'US').toUpperCase();
+  const currency = currencyRaw || (marketUp === 'UK' ? 'GBP' : marketUp === 'DE' ? 'EUR' : 'USD');
+  const fxRate = TO_USD[currency] ?? 1;
+  return Math.round((usdWithFee / fxRate) * 100) / 100;
+}
+
 export function landedFromSupplier(costCny, store = {}, extras = {}) {
   const product = Math.max(0, Number(costCny) || 0);
   const isFree = extras.isFreeShipping || store.isFreeShipping || false;
@@ -235,22 +257,21 @@ export function landedFromSupplier(costCny, store = {}, extras = {}) {
   // CNY → USD uses FX_DEFAULT (6.858). USD → store currency uses TO_USD from fx.js.
   // Always use FX_DEFAULT — not store.cny_per_currency (every store row has a non-null
   // default there, e.g. US=7.2, UK=9.2, DE=7.8; honouring it would silently shift US prices).
-  const converted = totalRmb / FX_DEFAULT; // USD
+  const usd = totalRmb / FX_DEFAULT; // CNY → USD
+  // Apply processing fee in USD before converting to store currency.
+  const usdWithFee = usd * (1 + PROCESSING_FEE_PCT) + PROCESSING_FEE_FIXED_USD;
   // Infer currency from store.currency; fall back to market (UK→GBP, DE→EUR, else USD).
   const currencyRaw = String(store.currency || '').toUpperCase();
   const marketUp = String(store.market || 'US').toUpperCase();
   const currency = currencyRaw || (marketUp === 'UK' ? 'GBP' : marketUp === 'DE' ? 'EUR' : 'USD');
-  // Convert USD → store currency. Only GBP and EUR convert in this release;
-  // CA stores with currency:'CAD' are intentionally not converted until a future batch.
-  const fxRate = TO_USD[currency] ?? 1; // unknown currency → no conversion
-  const local = converted / fxRate; // store-currency landed cost (USD if rate=1)
+  const fxRate = TO_USD[currency] ?? 1;
   let raw;
   if (currency === 'GBP') {
-    raw = local; // UK: no processing fee
+    raw = usdWithFee / fxRate;
   } else if (currency === 'EUR') {
-    raw = local + 3; // DE: flat 3 EUR duty
+    raw = usdWithFee / fxRate + 3; // DE: flat €3 duty added after fee conversion
   } else {
-    raw = converted * 1.03 + 0.3; // US/CA/others: processing fee in USD
+    raw = usdWithFee; // USD/CA/others: already in USD after fee
   }
   return Math.round(raw * 100) / 100;
 }

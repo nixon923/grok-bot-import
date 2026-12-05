@@ -1,11 +1,10 @@
-import { getStore, updateStore } from './db.js';
+import { getStore, updateStore, listStores } from './db.js';
 import { CURRENCIES, MARKET_CODES } from './markets.js';
 import { normalizeShopDomain } from './shopify.js';
 import { buildVariantPricing, preserveManualPrices } from './importv2/variantPricing.js';
 import { resolveCostCny, resolveWeightG } from './importv2/pipelineEconomics.js';
 import { activeCogsPct, quoteFromCogsV2 } from './pricing.js';
-import { landedFromSupplier, detectShippingRoute } from './charmPricing.js';
-import { convertToStoreCurrency } from './spy/fx.js';
+import { landedFromSupplier, landedFromCostUsd, detectShippingRoute } from './charmPricing.js';
 import { compareForTier } from './compareTiers.js';
 
 const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
@@ -187,9 +186,9 @@ function resolveAnyLanded(payload, store) {
       route,
     });
   }
-  // USD cost path (Spy import, AI Picks, 1688 Finds)
+  // USD cost path (Spy import, AI Picks, 1688 Finds) — fee applied once here
   const usd = Number(payload?.cost_usd || 0);
-  if (usd > 0) return convertToStoreCurrency(usd, 'USD', store) || usd;
+  if (usd > 0) return landedFromCostUsd(usd, store) || usd;
   // Manual landed cost override
   if (payload?.landed_cost_override && Number(payload?.landed_cost) > 0) {
     return Number(payload.landed_cost);
@@ -304,4 +303,21 @@ export function patchStoreSettings(db, slug, body) {
   result.requote = requote;
   result.requoted = requote?.requoted ?? 0; // backward compat
   return result;
+}
+
+/**
+ * Re-quote every unpushed job across ALL stores.
+ * Used by fxRates.js when the live rate shifts by more than 0.5%.
+ * Returns the total number of re-priced listings.
+ */
+export function requoteAllUnpushed(db) {
+  const stores = listStores(db);
+  let total = 0;
+  for (const store of stores) {
+    try {
+      const r = requoteUnpushedJobs(db, store.slug);
+      total += r.requoted || 0;
+    } catch { /* non-critical per store */ }
+  }
+  return total;
 }

@@ -1,10 +1,10 @@
 /**
  * Backfill cost/weight and charm pricing on v2 copy before Review.
  */
-import { landedFromSupplier, detectShippingRoute, yunexpressCny, PLATFORM_RMB, VALUE_ADDED_RMB } from '../charmPricing.js';
+import { landedFromSupplier, landedFromCostUsd, detectShippingRoute, yunexpressCny, PLATFORM_RMB, VALUE_ADDED_RMB, PROCESSING_FEE_PCT, PROCESSING_FEE_FIXED_USD } from '../charmPricing.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { compareForTier, takeCompareTier } from '../compareTiers.js';
-import { convertToStoreCurrency } from '../spy/fx.js';
+import { TO_USD } from '../spy/fx.js';
 
 export function medianComboWeightGrams(payload) {
   const combos = payload?.variantCombinations || [];
@@ -64,10 +64,10 @@ export function applyPipelineEconomics(db, store, payload, copyResult, opts = {}
   const isSpyRetail = opts.spyRetailOnly;
   if (isSpyRetail) return copyResult;
 
-  // USD landed cost (from AliPrice) — convert directly to store currency, skip CNY path
+  // USD landed cost (from AliPrice) — apply processing fee then convert to store currency
   const costUsd = Number(payload?.cost_usd || 0);
   if (costUsd > 0 && store) {
-    const landed = convertToStoreCurrency(costUsd, 'USD', store) || costUsd;
+    const landed = landedFromCostUsd(costUsd, store) || costUsd;
     const weightG = resolveWeightG(payload);
     if (weightG > 0) payload.weight_g = weightG;
     const quote = quoteFromCogsV2(landed, store);
@@ -143,8 +143,8 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
 
   const dims = payload?.package_dims || {};
   if (costUsdDirect > 0 && store) {
-    // Direct USD cost — convert to store currency and use as landed cost
-    landedUsd = convertToStoreCurrency(costUsdDirect, 'USD', store) || costUsdDirect;
+    // Direct USD cost — apply processing fee then convert to store currency
+    landedUsd = landedFromCostUsd(costUsdDirect, store) || costUsdDirect;
     landedComputable = true;
     breakdown = { productUsd: costUsdDirect };
   } else if (costCny > 0 && store) {
@@ -176,7 +176,11 @@ export function computeReviewEconomics(payload, copy, priceOverride, store = {})
   }
   if (landedUsd > 0 && price > 0) {
     cogsPct = Math.round((landedUsd / price) * 1000) / 10;
-    const fees = price * 0.029 + 0.3;
+    // Real sale fee: 5% + $0.21 USD, converted to store currency for the fixed part.
+    const storeCurrency = String(store?.currency || 'USD').toUpperCase();
+    const fxRate = TO_USD[storeCurrency] ?? 1;
+    const feeFixed = PROCESSING_FEE_FIXED_USD / fxRate;
+    const fees = price * PROCESSING_FEE_PCT + feeFixed;
     const net = price - fees;
     const profit = net - landedUsd;
     margin = Math.round(profit * 100) / 100;
