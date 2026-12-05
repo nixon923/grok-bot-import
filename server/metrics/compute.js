@@ -1,0 +1,233 @@
+// Pure math for the metrics API — no I/O, no DB.
+// All rollup ratios are computed from sums (never averages of daily ratios).
+
+/** Add two nullable numbers; returns null if either is null. */
+function addN(a, b) {
+  if (a == null || b == null) return null;
+  return a + b;
+}
+
+function r2(n) { return n == null ? null : Math.round(n * 100) / 100; }
+function r4(n) { return n == null ? null : Math.round(n * 10000) / 10000; }
+
+/**
+ * Compute per-day derived fields from raw day data.
+ *
+ * @param {object} d - raw day fields
+ * @param {number} cogsPct - COGS % (0–1)
+ * @param {object} cfg - store config (mbFeePct, feePct, feeFixed, payoutFxFeePct, cogsPctFallback)
+ * @returns {object} computed day fields added to d
+ */
+export function computeDayFields(d, cogsPct, cfg) {
+  const {
+    ads = {},
+    shop = {},
+    server_matched = {},
+    fx = {},
+    purchases = {},
+    true_profit,
+  } = d;
+
+  const fxRate = fx.rate ?? null;
+  const spendCad = ads.spend_cad ?? null;
+  const spendStore = spendCad != null && fxRate != null ? r2(spendCad * fxRate) : null;
+
+  const gross = shop.gross ?? null;
+  const refunds = shop.refunds ?? null;
+  const qty = shop.qty ?? null;
+  const netRevenue = gross != null && refunds != null ? r2(gross - refunds) : null;
+
+  const ordersPaid = server_matched.orders_paid ?? null;
+  const mbFee = spendStore != null ? r2(spendStore * (cfg.mbFeePct ?? 0)) : null;
+  const cogsEst = netRevenue != null ? r2(netRevenue * cogsPct) : null;
+
+  // payout FX fee: on gross (not net), cfg.payoutFxFeePct
+  const payoutFxFeePct = cfg.payoutFxFeePct ?? 0;
+  const payoutFxFee = gross != null ? r2(gross * payoutFxFeePct) : null;
+
+  // Fee estimate vs actual (from true_profit when available)
+  let feesEst = null;
+  let feesSource = 'estimate';
+  if (true_profit?.available && true_profit.row?.spFees != null) {
+    feesEst = r2(true_profit.row.spFees);
+    feesSource = 'actual';
+    // when actual, don't add payoutFxFee on top
+  } else {
+    const feePct = cfg.feePct ?? 0.035;
+    const feeFixed = cfg.feeFixed ?? 0.21;
+    if (netRevenue != null) {
+      const pctFee = netRevenue * feePct;
+      const fixedFee = (ordersPaid ?? 0) * feeFixed;
+      const pfFee = payoutFxFee ?? 0;
+      feesEst = r2(pctFee + fixedFee + pfFee);
+    }
+  }
+
+  // profit_est = net_revenue - cogs_est - fees_est - spend_store - mb_fee
+  let profitEst = null;
+  if (netRevenue != null && cogsEst != null && feesEst != null && spendStore != null && mbFee != null) {
+    profitEst = r2(netRevenue - cogsEst - feesEst - spendStore - mbFee);
+  }
+
+  const profitPct = profitEst != null && netRevenue != null && netRevenue > 0
+    ? r4(profitEst / netRevenue) : null;
+
+  // roas_google = purchases.value_cad / ads.spend_cad (both CAD — fx-free)
+  const purchasesValueCad = purchases.value_cad ?? null;
+  const roasGoogle = purchasesValueCad != null && spendCad != null && spendCad > 0
+    ? r4(purchasesValueCad / spendCad) : null;
+
+  // roas_blended = shop.net_revenue / spend_store
+  const roasBlended = netRevenue != null && spendStore != null && spendStore > 0
+    ? r4(netRevenue / spendStore) : null;
+
+  return {
+    ...d,
+    shop: { ...shop, net_revenue: netRevenue, qty },
+    spend_store: spendStore,
+    mb_fee: mbFee,
+    cogs_est: cogsEst,
+    fees_est: feesEst,
+    fees_source: feesSource,
+    profit_est: profitEst,
+    profit_pct: profitPct,
+    payout_fx_fee: payoutFxFee,
+    roas_google: roasGoogle,
+    roas_blended: roasBlended,
+  };
+}
+
+/**
+ * Compute rollup over a list of day objects.
+ * Returns null for a field if any day in the window has null for that field (never partial sums).
+ *
+ * @param {object[]} days - full days array (from: included window)
+ * @param {string[]} dates - the dates to include in this rollup window
+ * @returns {object} rollup
+ */
+export function computeRollup(days, dates) {
+  if (!dates.length) return null;
+
+  const dayMap = new Map(days.map((d) => [d.date, d]));
+  const included = dates.map((date) => ({ date, day: dayMap.get(date) || null }));
+
+  const missing = included.filter((x) => !x.day).map((x) => x.date);
+  const present = included.filter((x) => x.day).map((x) => x.day);
+  const daysIncluded = dates.length;
+  const daysMissing = missing.length;
+  const provisional = present.some((d) => d.provisional);
+
+  // Helper: sum a field, returning null if any included date has null for it
+  function sumField(key, nested) {
+    for (const { date, day } of included) {
+      if (!day) return null; // missing day = null rollup
+      const val = nested ? day[nested]?.[key] : day[key];
+      if (val == null) return null;
+    }
+    let total = 0;
+    for (const { day } of included) {
+      const val = nested ? day[nested]?.[key] : day[key];
+      total += val;
+    }
+    return r2(total);
+  }
+
+  const spendCad = sumField('spend_cad', 'ads');
+  const clicks = sumField('clicks', 'ads');
+  const impressions = sumField('impressions', 'ads');
+  const purchasesConv = sumField('conversions', 'purchases');
+  const purchasesValueCad = sumField('value_cad', 'purchases');
+  const shopGross = sumField('gross', 'shop');
+  const shopRefunds = sumField('refunds', 'shop');
+  const shopNetRevenue = sumField('net_revenue', 'shop');
+  const shopQty = sumField('qty', 'shop');
+  const smOrdersPaid = sumField('orders_paid', 'server_matched');
+  const smOrdersWithClick = sumField('orders_with_click', 'server_matched');
+  const smValue = sumField('value', 'server_matched');
+  const smRefundedOrders = sumField('refunded_orders', 'server_matched');
+  const spendStore = sumField('spend_store');
+  const mbFee = sumField('mb_fee');
+  const cogsEst = sumField('cogs_est');
+  const feesEst = sumField('fees_est');
+  const payoutFxFee = sumField('payout_fx_fee');
+  const profitEst = sumField('profit_est');
+
+  // Ratios from sums (not averages of daily ratios)
+  const roasGoogle = purchasesValueCad != null && spendCad != null && spendCad > 0
+    ? r4(purchasesValueCad / spendCad) : null;
+  const roasBlended = shopNetRevenue != null && spendStore != null && spendStore > 0
+    ? r4(shopNetRevenue / spendStore) : null;
+  const cpcCad = clicks != null && spendCad != null && clicks > 0
+    ? r4(spendCad / clicks) : null;
+  const cpcStore = clicks != null && spendStore != null && clicks > 0
+    ? r4(spendStore / clicks) : null;
+  const cpaCad = purchasesConv != null && spendCad != null && purchasesConv > 0
+    ? r4(spendCad / purchasesConv) : null;
+  const convRate = clicks != null && purchasesConv != null && clicks > 0
+    ? r4(purchasesConv / clicks) : null;
+  const profitPct = profitEst != null && shopNetRevenue != null && shopNetRevenue > 0
+    ? r4(profitEst / shopNetRevenue) : null;
+
+  return {
+    days_included: daysIncluded,
+    days_missing: daysMissing,
+    missing_dates: missing.length ? missing : undefined,
+    provisional,
+    sums: {
+      spend_cad: spendCad,
+      clicks,
+      impressions,
+      purchases_conversions: purchasesConv,
+      purchases_value_cad: purchasesValueCad,
+      shop_gross: shopGross,
+      shop_refunds: shopRefunds,
+      shop_net_revenue: shopNetRevenue,
+      shop_qty: shopQty,
+      server_matched_orders_paid: smOrdersPaid,
+      server_matched_orders_with_click: smOrdersWithClick,
+      server_matched_value: smValue,
+      server_matched_refunded_orders: smRefundedOrders,
+      spend_store: spendStore,
+      mb_fee: mbFee,
+      cogs_est: cogsEst,
+      fees_est: feesEst,
+      payout_fx_fee: payoutFxFee,
+      profit_est: profitEst,
+    },
+    ratios: {
+      roas_google: roasGoogle,
+      roas_blended: roasBlended,
+      cpc_cad: cpcCad,
+      cpc_store: cpcStore,
+      cpa_cad: cpaCad,
+      conv_rate: convRate,
+      profit_pct: profitPct,
+    },
+  };
+}
+
+/**
+ * Build rollup windows anchored at `to`.
+ * d1, d3, d7, range: anchored at to.
+ * d3_final, d7_final: anchored at finalThrough.
+ */
+export function buildRollups(days, from, to, finalThrough) {
+  const sortedDates = days.map((d) => d.date).sort();
+
+  function datesInWindow(anchor, nDays) {
+    const anchorDt = new Date(`${anchor}T00:00:00Z`);
+    const start = new Date(anchorDt);
+    start.setUTCDate(start.getUTCDate() - (nDays - 1));
+    const startStr = start.toISOString().slice(0, 10);
+    return sortedDates.filter((d) => d >= startStr && d <= anchor);
+  }
+
+  return {
+    d1: computeRollup(days, datesInWindow(to, 1)),
+    d3: computeRollup(days, datesInWindow(to, 3)),
+    d7: computeRollup(days, datesInWindow(to, 7)),
+    range: computeRollup(days, sortedDates.filter((d) => d >= from && d <= to)),
+    d3_final: finalThrough ? computeRollup(days, datesInWindow(finalThrough, 3)) : null,
+    d7_final: finalThrough ? computeRollup(days, datesInWindow(finalThrough, 7)) : null,
+  };
+}

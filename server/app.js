@@ -113,6 +113,7 @@ import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
+import { mountMetrics } from './metrics/routes.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
@@ -1544,6 +1545,8 @@ export function createApp(db) {
   });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
   mountTrackingWebhooks(app, db);
+  // Metrics API — Bearer token auth, no admin auth, separate from /api router.
+  mountMetrics(app, db, {});
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);
