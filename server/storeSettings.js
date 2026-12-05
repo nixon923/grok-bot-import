@@ -1,6 +1,9 @@
 import { getStore, updateStore } from './db.js';
 import { CURRENCIES, MARKET_CODES } from './markets.js';
 import { normalizeShopDomain } from './shopify.js';
+import { requoteCopyFromSupplier } from './importv2/editItem.js';
+import { buildVariantPricing, preserveManualPrices } from './importv2/variantPricing.js';
+import { resolveCostCny } from './importv2/pipelineEconomics.js';
 
 const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
@@ -164,9 +167,78 @@ export function saveShopifyApp(db, slug, body) {
   return presentShopify(updated);
 }
 
+/**
+ * Re-quote every unpushed Review job for `slug` using the store's current
+ * COGS target (or launch COGS %). Skips jobs with:
+ *   - price_manual on the payload (user typed a price)
+ *   - copy.price_manual (copy-level manual flag)
+ *   - shopify_product_id set (already pushed)
+ *   - lane 'done' or 'pushing'
+ * Returns the number of jobs updated.
+ */
+export function requoteUnpushedJobs(db, slug) {
+  const store = getStore(db, slug);
+  if (!store) return 0;
+
+  const rows = db.prepare(
+    `SELECT id, payload_json FROM intake_jobs
+     WHERE store_slug = ?
+       AND (shopify_product_id IS NULL OR shopify_product_id = '')
+       AND lane NOT IN ('done', 'pushing')`,
+  ).all(slug);
+
+  let count = 0;
+  const stamp = new Date().toISOString();
+
+  for (const row of rows) {
+    let payload;
+    try { payload = JSON.parse(row.payload_json || '{}'); } catch { continue; }
+
+    // Skip if the user typed a price at any level.
+    if (payload.price_manual) continue;
+    const copy = { ...(payload.copy || {}) };
+    if (copy.price_manual) continue;
+
+    // Skip if no supplier cost — requoteCopyFromSupplier already handles that.
+    const cny = resolveCostCny(payload);
+    if (!(cny > 0)) continue;
+
+    const changed = requoteCopyFromSupplier(payload, copy, store);
+    if (!changed) continue;
+
+    payload.copy = copy;
+
+    // Rebuild variant pricing (preserves any per-group manual prices).
+    if (resolveCostCny(payload) > 0) {
+      const prior = payload.variant_pricing;
+      payload.variant_pricing = preserveManualPrices(
+        prior, buildVariantPricing(payload, store, copy), payload, copy, store,
+      );
+    }
+
+    db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(payload), stamp, row.id);
+    count += 1;
+  }
+
+  return count;
+}
+
 export function patchStoreSettings(db, slug, body) {
   const patch = validateStoreSettings(body || {});
   const updated = updateStore(db, slug, patch);
   if (!updated) return null;
-  return publicSettings(updated);
+
+  // Re-quote unpushed jobs when COGS target or launch COGS settings changed.
+  const cogsTouched = patch.cogs_target_pct !== undefined
+    || patch.launch_cogs_pct !== undefined
+    || patch.launch_until !== undefined;
+  let requoted = 0;
+  if (cogsTouched) {
+    try { requoted = requoteUnpushedJobs(db, slug); } catch { /* non-critical */ }
+  }
+
+  const result = publicSettings(updated);
+  result.requoted = requoted;
+  return result;
 }
