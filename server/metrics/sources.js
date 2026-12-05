@@ -428,15 +428,23 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
 
 /**
  * Load server-matched order data bucketed by day in the ads timezone.
+ * B1 fix: only count event_type='conversion' rows (not restatements).
+ * B2 fix: widen SQL window by ±1 day, then filter in JS by dayInZone(order_created_at, adsTz).
  * Returns Map<date, { orders_paid, orders_with_click, value, refunded_orders, capture_rate_pct, by_status }>
  */
 export function loadServerMatched(db, slug, from, to, timezone) {
-  // Fetch conversions in the range
+  const adsTz = timezone || 'UTC';
+
+  // B2 fix: widen SQL window by ±1 day to catch evening orders
+  const wideBefore = new Date(new Date(`${from}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
+  const wideAfter = new Date(new Date(`${to}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+
+  // B1 fix: only fetch conversion rows (not restatement — those double-count orders)
   const rows = db.prepare(
-    `SELECT event_type, value, currency, click_id, click_id_type, status, order_id, order_created_at, conversion_time
-     FROM tracking_upload_queue WHERE store_slug = ? AND event_type IN ('conversion','restatement')
-     AND date(COALESCE(conversion_time, order_created_at)) >= ? AND date(COALESCE(conversion_time, order_created_at)) <= ?`,
-  ).all(slug, from, to);
+    `SELECT value, currency, click_id, click_id_type, status, order_id, order_created_at, conversion_time
+     FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion'
+     AND date(COALESCE(order_created_at, conversion_time)) >= ? AND date(COALESCE(order_created_at, conversion_time)) <= ?`,
+  ).all(slug, wideBefore, wideAfter);
 
   // Also fetch retractions to cancel out
   const retractions = db.prepare(
@@ -451,9 +459,10 @@ export function loadServerMatched(db, slug, from, to, timezone) {
     // Skip retracted orders
     if (retractedOrderIds.has(row.order_id)) continue;
 
-    const ts = row.conversion_time || row.order_created_at;
+    // B2 fix: bucket by order day in ads timezone (prefer order_created_at)
+    const ts = row.order_created_at || row.conversion_time;
     if (!ts) continue;
-    const date = dayInZone(ts, timezone || 'UTC');
+    const date = dayInZone(ts, adsTz);
 
     if (date < from || date > to) continue;
 
@@ -465,7 +474,6 @@ export function loadServerMatched(db, slug, from, to, timezone) {
       by_status: {},
     };
 
-    // For restatements, use the new value (they replace the original)
     const val = parseFloat(row.value ?? 0) || 0;
     existing.orders_paid++;
     existing.value += val;
@@ -481,6 +489,104 @@ export function loadServerMatched(db, slug, from, to, timezone) {
   for (const [date, v] of byDay) {
     const captureRate = v.orders_paid > 0 ? Math.round((v.orders_with_click / v.orders_paid) * 10000) / 100 : 0;
     byDay.set(date, { ...v, value: Math.round(v.value * 100) / 100, capture_rate_pct: captureRate });
+  }
+
+  return byDay;
+}
+
+// ── Server Google ROAS — click-based value from tracker ──────────────────────
+
+/**
+ * server_value for a day = Σ value of conversion rows with click_id != ''
+ * bucketed by order day in ads tz, minus Σ refund-log amount bucketed by refund day.
+ * server_orders = count of those orders.
+ * server_roas = server_value / spend_store.
+ *
+ * Returns Map<date, { orders, value, refunds, net_value, orders_by_status, with_click,
+ *   paid_likely, paid_likely_with_click, capture_pct, email_only_uploaded }>
+ */
+export function loadServerGoogle(db, slug, from, to, timezone) {
+  const adsTz = timezone || 'UTC';
+  const wideBefore = new Date(new Date(`${from}T00:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
+  const wideAfter = new Date(new Date(`${to}T00:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10);
+
+  // All conversion rows (any status — our measurement, not just uploaded)
+  const rows = db.prepare(
+    `SELECT value, click_id, click_source, status, order_id, order_created_at, conversion_time, paid_likely
+     FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion'
+     AND date(COALESCE(order_created_at, conversion_time)) >= ? AND date(COALESCE(order_created_at, conversion_time)) <= ?`,
+  ).all(slug, wideBefore, wideAfter);
+
+  const retractedIds = new Set(
+    db.prepare(`SELECT order_id FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'retraction'`).all(slug).map((r) => r.order_id),
+  );
+
+  const byDay = new Map();
+
+  for (const row of rows) {
+    if (retractedIds.has(row.order_id)) continue;
+    const ts = row.order_created_at || row.conversion_time;
+    if (!ts) continue;
+    const date = dayInZone(ts, adsTz);
+    if (date < from || date > to) continue;
+
+    const existing = byDay.get(date) || {
+      orders: 0, value: 0, refunds: 0, net_value: 0,
+      orders_by_status: {}, with_click: 0,
+      paid_likely: 0, paid_likely_with_click: 0,
+      email_only_uploaded: 0,
+    };
+
+    const hasClick = row.click_id && row.click_id !== '';
+    const isEmailOnly = row.click_source === 'email_only';
+    const val = parseFloat(row.value ?? 0) || 0;
+
+    if (isEmailOnly) {
+      existing.email_only_uploaded++;
+    } else if (hasClick) {
+      // Only click-id orders count toward server ROAS
+      existing.orders++;
+      existing.value += val;
+      existing.with_click++;
+    }
+
+    if (row.paid_likely) existing.paid_likely++;
+    if (row.paid_likely && hasClick) existing.paid_likely_with_click++;
+
+    const st = row.status || 'unknown';
+    existing.orders_by_status[st] = (existing.orders_by_status[st] || 0) + 1;
+
+    byDay.set(date, existing);
+  }
+
+  // Load refund log amounts bucketed by refund day
+  const refundRows = db.prepare(
+    `SELECT refunded_at, amount FROM tracking_refund_log WHERE store_slug = ?
+     AND refunded_at >= ? AND refunded_at <= ?`,
+  ).all(slug, wideBefore + 'T00:00:00Z', wideAfter + 'T23:59:59Z');
+
+  for (const r of refundRows) {
+    if (!r.refunded_at) continue;
+    const date = dayInZone(r.refunded_at, adsTz);
+    if (date < from || date > to) continue;
+    const existing = byDay.get(date) || {
+      orders: 0, value: 0, refunds: 0, net_value: 0,
+      orders_by_status: {}, with_click: 0,
+      paid_likely: 0, paid_likely_with_click: 0,
+      email_only_uploaded: 0,
+    };
+    existing.refunds += parseFloat(r.amount ?? 0) || 0;
+    byDay.set(date, existing);
+  }
+
+  // Compute net_value and capture_pct
+  for (const [date, v] of byDay) {
+    v.value = Math.round(v.value * 100) / 100;
+    v.refunds = Math.round(v.refunds * 100) / 100;
+    v.net_value = Math.round((v.value - v.refunds) * 100) / 100;
+    v.capture_pct = v.paid_likely > 0
+      ? Math.round((v.paid_likely_with_click / v.paid_likely) * 10000) / 100
+      : null;
   }
 
   return byDay;

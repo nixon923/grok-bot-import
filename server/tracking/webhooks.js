@@ -295,12 +295,55 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
   const orderId = String(webhookOrder.id || '').replace(/\D/g, '') || String(webhookOrder.id || '');
   if (!orderId) return 'skipped';
 
-  // Only adjust if we have a successful conversion upload for this order.
+  // Only adjust if we have a conversion upload for this order (any status — for refund log).
   const conversion = db.prepare(
-    `SELECT id, value, status FROM tracking_upload_queue
+    `SELECT id, value, status, click_id FROM tracking_upload_queue
      WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped'; // no conversion to adjust
+
+  // R57: Record refund in tracking_refund_log BEFORE the accepted-only gate.
+  // This ensures server ROAS accounts for all refunds, not just those with accepted uploads.
+  const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
+  if (refundId && conversion.click_id) {
+    try {
+      // Fetch order to compute accurate refund amount
+      let refundAmount = 0;
+      let refundOrder = null;
+      try {
+        refundOrder = await fetchOrderDetail(db, store, orderId, fetchImpl);
+      } catch { /* fallback below */ }
+
+      if (refundOrder) {
+        const taxesIncl = Boolean(refundOrder.taxesIncluded);
+        const refundList = Array.isArray(refundOrder.refunds) ? refundOrder.refunds : (refundOrder.refunds?.nodes ?? []);
+        // Find this specific refund
+        const thisRefund = refundList.find((r) => String(r.id || '').replace(/\D/g, '') === refundId);
+        if (thisRefund) {
+          const lines = thisRefund.refundLineItems?.nodes ?? [];
+          refundAmount = lines.reduce((s, line) => {
+            const sub = parseFloat(line?.subtotalSet?.shopMoney?.amount || 0);
+            const tax = parseFloat(line?.totalTaxSet?.shopMoney?.amount || 0);
+            return s + (taxesIncl ? sub - tax : sub);
+          }, 0);
+        }
+      }
+      if (refundAmount <= 0) {
+        // Fallback: sum refund line items from webhook data
+        const refundLines = refundData?.refund_line_items || [];
+        refundAmount = refundLines.reduce((sum, line) => sum + parseFloat(line?.subtotal || 0), 0);
+      }
+
+      const refundedAt = refundData?.created_at || new Date().toISOString();
+      db.prepare(
+        `INSERT OR IGNORE INTO tracking_refund_log (store_slug, order_id, refund_id, refunded_at, amount, kind)
+         VALUES (?, ?, ?, ?, ?, 'refund')`,
+      ).run(store.slug, orderId, refundId, refundedAt, Math.max(0, refundAmount));
+    } catch (err) {
+      console.warn(`[tracking] refund log write failed for ${store.slug}/${orderId}:`, err?.message);
+    }
+  }
+
   // Skip adjustment if the conversion row is not accepted.
   if (conversion.status !== 'accepted') return 'skipped';
 
@@ -383,9 +426,23 @@ export async function processOrderCancelled(db, store, webhookOrder, webhookRowI
   if (!orderId) return 'skipped';
 
   const conversion = db.prepare(
-    `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
+    `SELECT id, value, status, click_id FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
   ).get(store.slug, orderId);
   if (!conversion) return 'skipped';
+
+  // R57: Record cancel in tracking_refund_log BEFORE the accepted-only gate
+  if (conversion.click_id) {
+    try {
+      const cancelledAt = webhookOrder.cancelled_at || webhookOrder.cancelledAt || new Date().toISOString();
+      db.prepare(
+        `INSERT OR IGNORE INTO tracking_refund_log (store_slug, order_id, refund_id, refunded_at, amount, kind)
+         VALUES (?, ?, ?, ?, ?, 'cancel')`,
+      ).run(store.slug, orderId, `cancel_${orderId}`, cancelledAt, conversion.value || 0);
+    } catch (err) {
+      console.warn(`[tracking] refund log cancel write failed for ${store.slug}/${orderId}:`, err?.message);
+    }
+  }
+
   if (conversion.status !== 'accepted') return 'skipped';
 
   const existing = db.prepare(

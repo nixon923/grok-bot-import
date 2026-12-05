@@ -13,6 +13,7 @@ import {
   fetchFxRates,
   loadShopData,
   loadServerMatched,
+  loadServerGoogle,
   loadTrueProfit,
   listMetricStores,
 } from './sources.js';
@@ -265,6 +266,14 @@ export function mountMetrics(app, db, deps = {}) {
     // ── Load server-matched ───────────────────────────────────────────────────
     const serverMatchedByDay = loadServerMatched(db, store, fromDate, toDate, tz);
 
+    // ── Load server Google (click-based ROAS) ────────────────────────────────
+    const serverGoogleByDay = loadServerGoogle(db, store, fromDate, toDate, tz);
+
+    // Check if refund log has ever been synced for this store
+    const hasRefundLog = db.prepare(
+      `SELECT 1 FROM tracking_recon_daily WHERE store_slug = ? LIMIT 1`,
+    ).get(store);
+
     // ── Load true profit ──────────────────────────────────────────────────────
     const trueProfitByDay = loadTrueProfit(db, store, fromDate, toDate);
 
@@ -318,6 +327,9 @@ export function mountMetrics(app, db, deps = {}) {
         conversions: null, value_cad: null, by_action: [],
       };
 
+      // Server Google data
+      const serverGoogle = serverGoogleByDay.get(date) || null;
+
       const rawDay = {
         date,
         provisional,
@@ -326,6 +338,7 @@ export function mountMetrics(app, db, deps = {}) {
         purchases,
         purchases_by_purchase_date: purchasesByPdEntry,
         server_matched: serverMatched,
+        server: serverGoogle ? { ...serverGoogle } : null,
         shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
         fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
         true_profit: trueProfit,
@@ -345,6 +358,13 @@ export function mountMetrics(app, db, deps = {}) {
         computedDay.ads.cpc_store = Math.round(computedDay.spend_store / computedDay.ads.clicks * 10000) / 10000;
       }
 
+      // server_roas per day
+      if (computedDay.server && computedDay.spend_store != null && computedDay.spend_store > 0) {
+        computedDay.server_roas = Math.round((computedDay.server.net_value / computedDay.spend_store) * 10000) / 10000;
+      } else {
+        computedDay.server_roas = null;
+      }
+
       days.push(computedDay);
     }
 
@@ -359,6 +379,15 @@ export function mountMetrics(app, db, deps = {}) {
     const roas7d = rollups.d7_final?.ratios?.roas_google ?? null;
     const roas3d_provisional = rollups.d3?.ratios?.roas_google ?? null;
     const roas7d_provisional = rollups.d7?.ratios?.roas_google ?? null;
+
+    // Server ROAS (no 48h conversion lag, so anchored at `to`)
+    const serverRoas1d = rollups.d1?.ratios?.server_roas ?? null;
+    const serverRoas3d = rollups.d3?.ratios?.server_roas ?? null;
+    const serverRoas7d = rollups.d7?.ratios?.server_roas ?? null;
+    const today = dayInZone(nowIso, tz);
+    const serverProvisional = toDate >= today || !hasRefundLog;
+
+    if (!hasRefundLog) warnings.push('server_refunds_incomplete');
 
     const complete = !warnings.some((w) => typeof w === 'string' && w.includes('shop_data_from_ads_sync')) &&
       sourceStatus.google_ads?.status === 'ok' &&
@@ -380,6 +409,10 @@ export function mountMetrics(app, db, deps = {}) {
       roas_7d: roas7d,
       roas_3d_provisional: roas3d_provisional,
       roas_7d_provisional: roas7d_provisional,
+      server_roas_1d: serverRoas1d,
+      server_roas_3d: serverRoas3d,
+      server_roas_7d: serverRoas7d,
+      server_provisional: serverProvisional,
       days,
       rollups,
       totals: rollups.range,
