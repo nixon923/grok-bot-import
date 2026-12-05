@@ -741,6 +741,19 @@
         const buildV2Payload = globalThis.AgentPayload?.buildV2DockPayload;
         if (!buildV2Payload) throw new Error('AgentPayload module not loaded');
         const extras = buildPayloadExtras(productData);
+        // Zero-size guard: block import if all size values were excluded.
+        const variantEditsCheck = importDock?.getVariantEdits?.() || extras.variantEdits || null;
+        if (variantEditsCheck) {
+          const opts = productData?.shopifyOptions || [];
+          for (const opt of opts) {
+            if (!/size|尺码|尺寸/i.test(String(opt.name || ''))) continue;
+            const remaining = (opt.values || []).filter((v) => !variantEditsCheck.excludedValueIds?.includes(String(v.id)));
+            const hasCustom = Array.isArray(variantEditsCheck.customShoeSizes) && variantEditsCheck.customShoeSizes.length > 0;
+            if (remaining.length === 0 && !hasCustom) {
+              throw new Error('No sizes selected — pick at least one size before importing.');
+            }
+          }
+        }
         const dockState = {
           stores: selectedStores,
           generate: importSettings.generateImages,
@@ -748,7 +761,8 @@
           uniqueImagesPerStore: importDock?.getUniqueImagesPerStore?.() || false,
           tags: extras.tags || [],
           note: importDock?.getInstructions?.() || '',
-          variantEdits: importDock?.getVariantEdits?.() || extras.variantEdits || null,
+          variantEdits: variantEditsCheck,
+          customShoeSizes: importDock?.getCustomShoeSizes?.() || [],
           sizeChartImageUrl: extras.sizeChartImageUrl || null,
           sizeChartSkipped: extras.sizeChartSkipped || false,
           aspect: importDock?.getImageAspectRatio?.() || importSettings.imageAspectRatio || '',

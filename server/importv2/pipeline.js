@@ -721,14 +721,22 @@ export async function processV2Job(db, jobId, options = {}) {
     // Size sanity
     const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
     if (sizeOpt) {
+      const isShoe = detectShoeListing(payload.tags || payload.stage1?.tags || []);
       const sizes = (sizeOpt.values || []).map((v) => v.name || v.value || '');
-      const { doubts: sizeDoubts, toRemove: sizesToRemove } = checkSizeSanity(sizes, {
+      const { doubts: sizeDoubts, toRemove: sizesToRemoveAll } = checkSizeSanity(sizes, {
         sizeChartSizes: stage1?.size_chart?.sizes || [],
         gender: stage1?.gender,
-        isShoe: detectShoeListing(payload.tags || payload.stage1?.tags || []),
+        isShoe,
       });
       variantCleanupDoubts.push(...sizeDoubts);
-      // For shoe products: actually drop out-of-chart sizes from the payload
+
+      // User-picked custom EU sizes (sent by plugin for messy-label shoes).
+      const customShoeSizes = (Array.isArray(payload.scraped?.customShoeSizes) ? payload.scraped.customShoeSizes : [])
+        .map(Number).filter((n) => Number.isFinite(n) && n >= 33 && n <= 50);
+
+      // Don't remove custom-picked sizes even if they're not in the detected chart.
+      const sizesToRemove = sizesToRemoveAll.filter((sz) => !customShoeSizes.includes(Number(sz)));
+
       if (sizesToRemove.length && sizeOpt) {
         const removeSet = new Set(sizesToRemove);
         sizeOpt.values = (sizeOpt.values || []).filter((v) => !removeSet.has(String(v.name || v.value || '')));
@@ -739,6 +747,72 @@ export async function processV2Job(db, jobId, options = {}) {
             return !removeSet.has(sz);
           });
         }
+      }
+
+      // Build hand-made variant entries for custom EU sizes that have no matching supplier value.
+      if (isShoe && customShoeSizes.length && sizeOpt) {
+        const existingSizeValues = new Set(sizeOpt.values.map((v) => String(v.name || v.value || '').trim()));
+        const missingEuSizes = customShoeSizes.filter((eu) => !existingSizeValues.has(String(eu)));
+        if (missingEuSizes.length) {
+          const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+          const colorValues = colorOpt?.values || [];
+          for (const eu of missingEuSizes) {
+            const syntheticId = `custom_eu_${eu}`;
+            sizeOpt.values.push({ id: syntheticId, name: String(eu), value: String(eu) });
+            variantCleanupDoubts.push({
+              code: 'custom_shoe_size',
+              message: `Size ${eu} was added by hand — check it exists at the supplier`,
+            });
+            // Build combinations: for each colour, copy price/stock from cheapest in-stock same-colour variant.
+            if (Array.isArray(payload.variantCombinations) && colorValues.length) {
+              const sizeOptIdx = (payload.shopifyOptions || []).indexOf(sizeOpt);
+              const colorOptIdx = (payload.shopifyOptions || []).indexOf(colorOpt);
+              for (const cv of colorValues) {
+                const colorLabel = String(cv.value || cv.name || '').trim();
+                // Find cheapest in-stock combo for this colour.
+                const donor = (payload.variantCombinations || [])
+                  .filter((c) => {
+                    const colPart = String((c.optionValues || [])[colorOptIdx] ?? '').trim();
+                    return colPart === colorLabel && c.variant_stock !== false;
+                  })
+                  .sort((a, b) => (Number(a.price) || 9999) - (Number(b.price) || 9999))[0];
+                const newParts = [];
+                const refParts = donor?.optionValues || (colorValues.length > 0 ? Array(payload.shopifyOptions.length).fill('') : []);
+                for (let i = 0; i < (payload.shopifyOptions || []).length; i++) {
+                  if (i === sizeOptIdx) newParts.push(String(eu));
+                  else if (i === colorOptIdx) newParts.push(colorLabel);
+                  else newParts.push(String((refParts[i] || '')));
+                }
+                payload.variantCombinations.push({
+                  ...(donor || {}),
+                  optionValues: newParts,
+                  label: newParts.join(' / '),
+                  id: `${syntheticId}_${colorLabel.replace(/\s+/g, '_')}`,
+                  variant_stock: true,
+                });
+              }
+            } else if (Array.isArray(payload.variantCombinations)) {
+              // No colour axis — just add a simple size entry.
+              const sizeOptIdx = (payload.shopifyOptions || []).indexOf(sizeOpt);
+              const donor = (payload.variantCombinations || [])
+                .sort((a, b) => (Number(a.price) || 9999) - (Number(b.price) || 9999))[0];
+              const newParts = [...((donor?.optionValues || []))];
+              if (sizeOptIdx >= 0) newParts[sizeOptIdx] = String(eu);
+              payload.variantCombinations.push({
+                ...(donor || {}),
+                optionValues: newParts,
+                label: newParts.join(' / '),
+                id: `${syntheticId}`,
+                variant_stock: true,
+              });
+            }
+          }
+        }
+      }
+
+      // After all processing: if zero size values remain, add a no_sizes doubt but never drop the job.
+      if (sizeOpt.values.length === 0) {
+        variantCleanupDoubts.push({ code: 'no_sizes', message: 'No size variants remain after cleanup — check the supplier listing' });
       }
     }
   } catch (err) {

@@ -26,6 +26,8 @@ export function publicSettings(store) {
     compare_at_multiplier: store.compare_at_multiplier || 0,
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
+    pick_daily_new: store.pick_daily_new ?? 30,
+    pick_finds_max: store.pick_finds_max ?? 5,
     pick_departments: store.pick_departments || DEPARTMENTS,
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
@@ -90,8 +92,10 @@ export function validateStoreSettings(body = {}) {
     if (mult > 0 && mult <= 1) throw new Error('Compare-at multiplier must be 0 (off) or greater than 1.');
     patch.compare_at_multiplier = mult;
   }
-  if (body.pick_quota != null) patch.pick_quota = Math.round(num(body.pick_quota, 1, 2000, 'Weekly quota'));
+  if (body.pick_quota != null) patch.pick_quota = Math.round(num(body.pick_quota, 1, 2000, 'Shelf size limit'));
   if (body.pick_lead_weeks != null) patch.pick_lead_weeks = Math.round(num(body.pick_lead_weeks, 0, 52, 'Lead weeks'));
+  if (body.pick_daily_new != null) patch.pick_daily_new = Math.round(num(body.pick_daily_new, 0, 500, 'New picks per day'));
+  if (body.pick_finds_max != null) patch.pick_finds_max = Math.round(num(body.pick_finds_max, 0, 2000, 'Max 1688 Finds'));
   if (body.daily_import_cap != null) patch.daily_import_cap = Math.round(num(body.daily_import_cap, 1, 200, 'Daily import cap'));
   if (body.payment_fee_pct != null) patch.payment_fee_pct = num(body.payment_fee_pct, 0, 40, 'Card fee');
   if (body.payment_fee_fixed != null) patch.payment_fee_fixed = num(body.payment_fee_fixed, 0, 100, 'Card fee fixed');

@@ -2,7 +2,6 @@ import { putCandidate, listStores } from '../db.js';
 import { displayImageUrl } from '../spy/repo.js';
 import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
-import { seasonLabel } from '../spy/signals.js';
 import { isInSeason, seasonWindow, hemisphereOf } from './season.js';
 
 function rows(db, sql, ...params) {
@@ -62,6 +61,8 @@ export function storeProfiles(db) {
     currency_symbol: store.currency_symbol,
     quota: store.pick_quota || 100,
     lead_weeks: store.pick_lead_weeks ?? 12,
+    daily_new: store.pick_daily_new ?? 30,
+    finds_max: store.pick_finds_max ?? 5,
     departments: departmentsOf(store),
     launch_active: Boolean(store.launch_cogs_pct) && String(store.launch_until || '') >= new Date().toISOString().slice(0, 10),
   }));
@@ -109,30 +110,8 @@ function gather(db, now = new Date()) {
   const rankOf = new Map(ranks.map((row) => [row.product_id, row.rank]));
   for (const item of spy) item.best_rank = rankOf.get(item.source_id) || null;
 
-  // Fix 5: only include finds with status = 'new' (not imported or dismissed)
-  const finds = rows(db, `SELECT id, title, offer_url, image_url, price_cny, season, department, created_at FROM spy_finds WHERE status = 'new'`).map((row) => {
-    const created = Date.parse(row.created_at || '');
-    const daysOld = Number.isFinite(created) ? (now.getTime() - created) / 86400000 : null;
-    const is_new = daysOld != null && daysOld >= 0 && daysOld <= 21;
-    const labelResult = seasonLabel(row.title);
-    return {
-      source: 'find',
-      source_id: row.id,
-      title: row.title,
-      product_url: row.offer_url,
-      image_url: row.image_url,
-      season: row.season || 'evergreen',
-      season_source: labelResult.hit ? 'rule' : '',
-      department: row.department || 'misc',
-      first_seen_at: row.created_at,
-      available: 1,
-      best_rank: null,
-      cost_cny: row.price_cny,
-      competitor_store_id: `find-${row.id}`,
-      is_new,
-    };
-  });
-  return [...spy, ...finds].map((item) => ({ ...item, family_key: familyKey(item) }));
+  // 1688 Finds are promoted manually via promote_finds — never auto-filled here.
+  return spy.map((item) => ({ ...item, family_key: familyKey(item) }));
 }
 
 function ownKeys(db) {
@@ -256,12 +235,24 @@ function persistAssigned(db, week, assigned, stamp) {
 
 const SHELF_WEEK = 'shelf';
 
+// Count how many items were opened on a store's shelf today (Vancouver day).
+function openedTodayCount(db, storeSlug, todayVan) {
+  const dayStartUtc = `${todayVan}T08:00:00.000Z`;
+  const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
+  return one(
+    db,
+    `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND status = 'open' AND created_at >= ? AND created_at < ?`,
+    storeSlug, dayStartUtc, dayEndUtc,
+  ).n;
+}
+
 // Rolling shelf: refills each store up to its quota (not overflow—overflow slots
 // are reserved for requestMore with custom filters). Called daily by the scheduler
 // and lazily on first list per store.
 export function ensureShelf(db, now = new Date()) {
   const stamp = now.toISOString();
   const stores = storeProfiles(db);
+  const todayVan = todayVancouver(now);
 
   // Count open items per store
   const openRows = rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE status = 'open' GROUP BY store_slug`);
@@ -293,11 +284,57 @@ export function ensureShelf(db, now = new Date()) {
   }
 
   const own = ownKeys(db); // includes open pick items + catalog (not accepted — handled above)
+
+  // Apply daily_new cap: skip stores that have already hit their new-items-per-day limit.
+  const dailyNewPerStore = new Map();
+  for (const store of stores) {
+    dailyNewPerStore.set(store.slug, openedTodayCount(db, store.slug, todayVan));
+  }
+  const eligibleStores = stores.filter((store) => {
+    const dailyNew = store.daily_new ?? 30;
+    if (dailyNew > 0 && dailyNewPerStore.get(store.slug) >= dailyNew) {
+      console.log(`shelf skip ${store.slug}: daily_new cap reached (${dailyNewPerStore.get(store.slug)}/${dailyNew})`);
+      return false;
+    }
+    const open = openCounts[store.slug] || 0;
+    const quota = store.quota || 100;
+    if (open >= quota) {
+      console.log(`shelf skip ${store.slug}: quota full (${open}/${quota})`);
+      return false;
+    }
+    return true;
+  });
+
+  if (!eligibleStores.length) return SHELF_WEEK;
+
   const counts = Object.fromEntries(stores.map((s) => [s.slug, openCounts[s.slug] || 0]));
 
+  // Build store profiles for allocate with effective quota capped by daily_new remaining.
+  const storesForAllocation = eligibleStores.map((store) => {
+    const open = counts[store.slug] || 0;
+    const dailyNew = store.daily_new ?? 30;
+    const dailyUsed = dailyNewPerStore.get(store.slug) || 0;
+    const quota = store.quota || 100;
+    if (dailyNew > 0) {
+      const dailyRemaining = Math.max(0, dailyNew - dailyUsed);
+      return { ...store, quota: Math.min(quota, open + dailyRemaining) };
+    }
+    return store;
+  });
+
   const ranked = rankCandidates(gather(db, now), { now, leadWeeks: 12 });
+  if (!ranked.length) {
+    console.log('shelf refill: no ranked candidates — spy_products table may be empty');
+  }
   // Pass overflow:{} so allocate caps at quota only (not quota+overflow).
-  const assigned = allocate(ranked, stores, { skips, ownKeys: own, counts, overflow: {} });
+  const assigned = allocate(ranked, storesForAllocation, { skips, ownKeys: own, counts, overflow: {} });
+
+  if (!assigned.length && ranked.length > 0) {
+    for (const store of eligibleStores) {
+      const open = openCounts[store.slug] || 0;
+      console.log(`shelf refill: 0 assigned to ${store.slug} (open=${open}, quota=${store.quota})`);
+    }
+  }
 
   let opened = 0;
   if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp);
@@ -315,6 +352,35 @@ export function ensureShelf(db, now = new Date()) {
   }
 
   return SHELF_WEEK;
+}
+
+// Admin: fill a store up to its quota (or beyond if fillToLimit=false and there is overflow).
+// Returns how many items were added.
+export function refillShelf(db, { store, fillToLimit = false, now = new Date() } = {}) {
+  const profile = storeProfiles(db).find((p) => p.slug === store);
+  if (!profile) throw new Error('Unknown shop.');
+
+  ensureShelf(db, now); // normal fill first
+
+  if (!fillToLimit) return { store, added: 0 };
+
+  // fill_to_limit: ignore daily_new cap and fill right up to quota
+  const stamp = now.toISOString();
+  const skips = skipSet(db);
+  const acceptedSkippedRows = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped')`);
+  for (const row of acceptedSkippedRows) skips.add(`${row.store_slug}|${row.family_key}`);
+
+  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
+  const quota = profile.quota || 100;
+  if (have >= quota) return { store, added: 0, open: have };
+
+  const ranked = rankCandidates(gather(db, now), { now, leadWeeks: profile.lead_weeks });
+  const counts = { [store]: have };
+  const assigned = allocate(ranked, [profile], { skips, ownKeys: ownKeys(db), counts, overflow: {} });
+  let opened = 0;
+  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp);
+  const finalOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
+  return { store, added: opened, open: finalOpen };
 }
 
 function expireOverCap(db, storeSlug, cap) {
@@ -403,6 +469,9 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
 
   const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, chosen);
   const cap = dailyCapInfo(db, chosen, now);
+  const todayVan = todayVancouver(now);
+  const finds_open = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND source = 'find'`, chosen).n;
+  const added_today = openedTodayCount(db, chosen, todayVan);
   return {
     week: SHELF_WEEK,
     scorer_version: SCORER_VERSION,
@@ -419,6 +488,13 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
     season_filter: season,
     current_season,
     hemisphere,
+    settings: {
+      limit: profile?.quota || 100,
+      daily_new: profile?.daily_new ?? 30,
+      finds_max: profile?.finds_max ?? 5,
+      finds_open,
+      added_today,
+    },
     items,
   };
 }
@@ -755,4 +831,59 @@ export function listOwnFeed(db, slug) {
     shops,
     stores: rows(db, `SELECT id, name, domain, own_slug FROM spy_stores WHERE cohort = 'own' AND enabled = 1 ORDER BY name`),
   };
+}
+
+// Add specific 1688 Finds to a store's AI Picks shelf. Respects pick_finds_max.
+// Finds appear on shelf as source='find'; they go through browser/plugin import when accepted.
+export function promoteFinds(db, { store, find_ids }) {
+  if (!store) throw new Error('store is required.');
+  const profile = storeProfiles(db).find((p) => p.slug === store);
+  if (!profile) throw new Error(`Unknown store: ${store}.`);
+  const ids = (Array.isArray(find_ids) ? find_ids : []).map(Number).filter((n) => n > 0);
+  if (!ids.length) throw new Error('find_ids must be a non-empty array of find ids.');
+
+  const findsMax = profile.finds_max ?? 5;
+  const stamp = nowIso();
+
+  const openFinds = one(
+    db,
+    `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND source = 'find'`,
+    store,
+  ).n;
+  const room = findsMax > 0 ? Math.max(0, findsMax - openFinds) : ids.length;
+  if (room === 0) throw new Error(`finds_max (${findsMax}) already reached for ${store}.`);
+
+  const toPromote = ids.slice(0, room);
+  const promoted = [];
+  const errors = [];
+
+  for (const findId of toPromote) {
+    const find = db.prepare(`SELECT * FROM spy_finds WHERE id = ? AND status = 'new'`).get(findId);
+    if (!find) { errors.push({ id: findId, error: 'Find not found or not status=new.' }); continue; }
+    const fk = `find:${find.offer_url || findId}`;
+    try {
+      db.prepare(
+        `INSERT INTO pick_items (
+          week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
+          list_price, list_currency, score, reasons_json, season, department, rank, tags_json, status, candidate_id, created_at
+        ) VALUES ('shelf', ?, 'find', ?, ?, ?, ?, ?, ?, '', '', 0, '[]', ?, ?, 0, '["1688 FIND"]', 'open', '', ?)
+        ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET
+          status = CASE WHEN pick_items.status = 'expired' THEN 'open' ELSE pick_items.status END`,
+      ).run(
+        store, find.id, fk,
+        (find.title || '').slice(0, 300),
+        find.image_url || '',
+        find.offer_url || '',
+        find.price_cny ?? null,
+        find.season || 'evergreen',
+        find.department || 'misc',
+        stamp,
+      );
+      promoted.push(findId);
+    } catch (e) {
+      errors.push({ id: findId, error: e.message });
+    }
+  }
+
+  return { promoted, errors, finds_open: openFinds + promoted.length };
 }

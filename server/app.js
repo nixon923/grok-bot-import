@@ -33,7 +33,9 @@ import {
   listOwnFeed,
   listPicks,
   listShelf,
+  promoteFinds,
   reassignPick,
+  refillShelf,
   requestMore,
   skipPick,
   storeProfiles,
@@ -475,9 +477,27 @@ export function createApp(db) {
   bot.post('/spy/finds', (req, res) => {
     try {
       const body = req.body || {};
-      const many = Array.isArray(body) || Array.isArray(body.finds);
-      const result = addSpyFinds(db, many ? (Array.isArray(body) ? body : body.finds) : body);
-      res.status(201).json(many ? { finds: result.finds } : { find: result.finds[0], finds: result.finds });
+      // Accept top-level array or { finds: [...] } or single find object
+      const findsArray = Array.isArray(body) ? body : (Array.isArray(body.finds) ? body.finds : [body]);
+      if (!findsArray.length) return res.status(400).json({ error: 'Send a find object or finds array.' });
+      if (findsArray.length > 200) return res.status(400).json({ error: 'At most 200 finds per request.' });
+
+      // Auto-create supplier from shop_url or supplier_ref (like plugin route)
+      const shopUrl = body.shop_url || (Array.isArray(body) ? '' : '');
+      const supplierRef = body.supplier_ref || (findsArray[0]?.supplier_ref || '');
+      let host = supplierRef;
+      if (shopUrl) {
+        try { host = new URL(shopUrl).hostname.replace(/^www\./, '').toLowerCase(); } catch {
+          return res.status(400).json({ error: 'shop_url is not a valid URL.' });
+        }
+      } else if (supplierRef && supplierRef.includes('://')) {
+        try { host = new URL(supplierRef).hostname.replace(/^www\./, '').toLowerCase(); } catch { /* use as-is */ }
+      }
+      if (host) addSpySupplier(db, { shop_url: shopUrl || `https://${host}/` });
+
+      const inputs = findsArray.map((f) => ({ ...f, supplier_ref: f.supplier_ref || host || '' }));
+      const result = addSpyFinds(db, inputs);
+      res.status(201).json({ added: result.added, updated: result.updated, finds: result.finds });
     } catch (error) {
       knownError(res, error);
     }
@@ -624,6 +644,24 @@ export function createApp(db) {
       const dismissed = [];
       for (const id of ids) { skipPick(db, id); dismissed.push(id); }
       res.json({ dismissed });
+    } catch (error) { knownError(res, error); }
+  });
+  api.post('/shelf/refill', (req, res) => {
+    try {
+      const store = String(req.body?.store || '');
+      if (!store) return res.status(400).json({ error: 'Send store.' });
+      const fillToLimit = req.body?.fill_to_limit === true || req.body?.fill_to_limit === 'true';
+      const result = refillShelf(db, { store, fillToLimit });
+      res.json(result);
+    } catch (error) { knownError(res, error); }
+  });
+  api.post('/shelf/promote-finds', (req, res) => {
+    try {
+      const store = String(req.body?.store || '');
+      const find_ids = Array.isArray(req.body?.find_ids) ? req.body.find_ids.map(Number).filter((n) => n > 0) : [];
+      if (!store) return res.status(400).json({ error: 'Send store.' });
+      if (!find_ids.length) return res.status(400).json({ error: 'Send find_ids array.' });
+      res.json(promoteFinds(db, { store, find_ids }));
     } catch (error) { knownError(res, error); }
   });
 

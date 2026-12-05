@@ -137,7 +137,7 @@ test('R45: plugin /spy/finds — second POST of same offer; added=0 updated=1', 
   }
 });
 
-test('R45: bot /spy/finds — unsaved supplier still 400', async () => {
+test('R45 (r55 update): bot /spy/finds auto-creates supplier — 201', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'r45-bot-'));
   const db = openDatabase({ dataDir: dir });
   const app = createApp(db);
@@ -146,12 +146,14 @@ test('R45: bot /spy/finds — unsaved supplier still 400', async () => {
   const { getSetting } = await import('../server/db.js');
   const key = getSetting(db, 'bot_api_key');
   try {
+    // r55: supplier is auto-created from supplier_ref hostname
     const r = await call(`${base}/bot/v1/spy/finds`, {
       method: 'POST',
       token: key,
       body: { offer_url: 'https://detail.1688.com/offer/55500000001.html', supplier_ref: 'unknownshop.1688.com', title: 'Coat' },
     });
-    assert.equal(r.status, 400);
+    assert.equal(r.status, 201);
+    assert.ok(r.data.finds?.length > 0, 'find created');
   } finally {
     server.close();
     db.close();

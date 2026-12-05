@@ -159,7 +159,8 @@
 
     const shopifyOptions = sourceOptions
       .map((opt, pos) => {
-        let values = (opt.values || [])
+        const originalValues = opt.values || [];
+        let values = originalValues
           .filter((v) => {
             if (!excluded.has(String(v.id))) return true;
             excludedByPos[pos].add(String(v.name || v.value || v.display || '').trim());
@@ -191,6 +192,14 @@
           }
           for (const v of byId.values()) ordered.push(v);
           values = ordered;
+        }
+
+        // If every value was excluded on a non-colour option (e.g. size), keep
+        // the pre-edit values so the zero-size guard in content.js can fire a
+        // clear error instead of silently dropping the whole option.
+        const isColorOpt = pos === colorOptionIndex;
+        if (!isColorOpt && values.length === 0 && originalValues.length > 0) {
+          return { ...opt, values: originalValues, _allExcluded: true };
         }
 
         return { ...opt, values };
@@ -450,8 +459,11 @@
       sizeShiftDown1: !!(ds.sizeShiftDown1 || pd.sizeShiftDown1),
       sizeShiftDown2: !!(ds.sizeShiftDown2 || pd.sizeShiftDown2),
       sizeShiftDown3: !!(ds.sizeShiftDown3 || pd.sizeShiftDown3),
-      shoeEuMin: ds.shoeEuMin ?? pd.shoeEuMin ?? null,
-      shoeEuMax: ds.shoeEuMax ?? pd.shoeEuMax ?? null,
+      shoeEuMin: ds.shoeEuMin ?? pd.shoeEuMin ?? ds.variantEdits?.shoeEuMin ?? null,
+      shoeEuMax: ds.shoeEuMax ?? pd.shoeEuMax ?? ds.variantEdits?.shoeEuMax ?? null,
+      customShoeSizes: Array.isArray(ds.customShoeSizes) && ds.customShoeSizes.length
+        ? ds.customShoeSizes
+        : (Array.isArray(ds.variantEdits?.customShoeSizes) ? ds.variantEdits.customShoeSizes : []),
       variantImageMap: pd.variantImageMap || null,
       excluded_colours: excludedColours,
     };

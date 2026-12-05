@@ -175,24 +175,24 @@ test('R46 Fix4: items first seen at baseline_at get no NEW tag', (t) => {
   db.close();
 });
 
-// --- Fix 5: dismissed/imported finds do not appear on shelf ---
-test('R46 Fix5: dismissed find is not gathered for shelf', (t) => {
+// --- Fix 5 (updated r55): finds are never auto-filled onto shelf; promote_finds only ---
+test('R46 Fix5: finds never auto-fill shelf (must use promote_finds)', (t) => {
   const db = tmpDb();
   insertStore(db, { slug: 'store-a', quota: 10 });
   insertSpyStore(db, { id: 1 });
 
-  // Insert supplier and a dismissed find
   db.prepare(`INSERT INTO spy_suppliers (id, shop_url, host, created_at) VALUES (1, 'https://shop.1688.com/', '1688.com', datetime('now'))`).run();
   db.prepare(`INSERT INTO spy_finds (id, supplier_id, offer_url, image_url, title, season, department, status, created_at) VALUES (1, 1, 'https://1688.com/offer/1.html', '', 'Nice Blue Coat', 'evergreen', 'women', 'dismissed', datetime('now'))`).run();
   db.prepare(`INSERT INTO spy_finds (id, supplier_id, offer_url, image_url, title, season, department, status, created_at) VALUES (2, 1, 'https://1688.com/offer/2.html', '', 'Red Summer Dress', 'evergreen', 'women', 'new', datetime('now'))`).run();
 
   ensureShelf(db, new Date('2026-12-02T00:00:00Z'));
 
+  // Neither dismissed nor new finds should auto-fill the shelf (r55: promote_finds only)
   const dismissed = db.prepare(`SELECT id FROM pick_items WHERE week='shelf' AND source='find' AND source_id=1`).get();
   assert.ok(!dismissed, 'dismissed find must not appear on shelf');
 
   const active = db.prepare(`SELECT id FROM pick_items WHERE week='shelf' AND source='find' AND source_id=2`).get();
-  assert.ok(active, 'new find must appear on shelf');
+  assert.ok(!active, 'new find must NOT auto-fill shelf — use promote_finds instead');
   db.close();
 });
 
