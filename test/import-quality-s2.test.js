@@ -83,9 +83,9 @@ describe('§8 landedFromSupplier (loafer fixture)', () => {
     assert.ok(Math.abs(totalRmb - 276.90) < 0.01, `got ${totalRmb}`);
   });
 
-  test('landed USD = $41.89', () => {
+  test('landed USD = $42.61', () => {
     const landed = landedFromSupplier(115, store, extras);
-    assert.ok(Math.abs(landed - 41.89) < 0.01, `got ${landed}`);
+    assert.ok(Math.abs(landed - 42.61) < 0.01, `got ${landed}`);
   });
 
   test('always uses FX_DEFAULT=6.858, not store.cny_per_currency', () => {

@@ -42,6 +42,7 @@ import {
   undoAccept,
 } from './picks/repo.js';
 import { patchStoreSettings, readStoreSettings, requoteUnpushedJobs, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
+import { getFxStatus, refreshFxRates } from './fxRates.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
 import { zipDirectory } from './extensionZip.js';
@@ -741,6 +742,30 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
+
+  // R64: live FX rate status + manual refresh
+  api.get('/fx-rates', (_req, res) => {
+    try {
+      res.json(getFxStatus(db));
+    } catch (error) {
+      knownError(res, error);
+    }
+  });
+  api.post('/fx-rates/refresh', asyncRoute(async (_req, res) => {
+    const status = await refreshFxRates(db);
+    res.json(status);
+  }));
+
+  // R64: refresh Shopify inventoryItem.unitCost for already-pushed products
+  api.post('/stores/:slug/refresh-shopify-costs', requireAdmin, asyncRoute(async (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const dryRun = req.body?.dry_run !== false;
+    const { refreshShopifyCosts } = await import('./importv2/shopifyCostRefresh.js');
+    const result = await refreshShopifyCosts(db, store, { dryRun });
+    res.json(result);
+  }));
+
   api.get('/stores', (_req, res) => {
     res.json({ stores: listStores(db).map(toPublicStore), market_defaults: MARKETS });
   });
