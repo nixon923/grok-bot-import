@@ -838,3 +838,90 @@ describe('Part 5 — Review landed cost equals server landed cost', () => {
     assert.equal(field, '');
   });
 });
+
+// ── Part 6: P&L shop sync failures ───────────────────────────────────────────
+
+describe('Part 6 — P&L shop sync bug fixes', () => {
+  it('6a. parseErrors scalar string does not throw in fetchDayRevenue', async () => {
+    const { fetchDayRevenue } = await import('../server/pnl/shopify.js');
+    // Mock graphql that returns parseErrors as a string (scalar) for ShopifyQL
+    // and an empty orders page for the orders query
+    const mockGraphql = async (query) => {
+      if (query.includes('shopifyqlQuery')) {
+        return {
+          shopifyqlQuery: {
+            parseErrors: '', // scalar string — empty means no errors
+            tableData: { columns: [], rowData: [] },
+          },
+        };
+      }
+      // orders query
+      return { orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
+    };
+    // Should not throw
+    const result = await fetchDayRevenue(mockGraphql, '2024-01-15', 'America/Los_Angeles');
+    assert.equal(result.parseErrors.length, 0, 'empty scalar should produce 0 parseErrors');
+  });
+
+  it('6b. parseErrors scalar with error text normalises to array', async () => {
+    const { fetchDayRevenue } = await import('../server/pnl/shopify.js');
+    const mockGraphql = async (query) => {
+      if (query.includes('shopifyqlQuery')) {
+        return {
+          shopifyqlQuery: {
+            parseErrors: 'Invalid token near WHER',
+            tableData: { columns: [], rowData: [] },
+          },
+        };
+      }
+      return { orders: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
+    };
+    const result = await fetchDayRevenue(mockGraphql, '2024-01-15', 'America/Los_Angeles');
+    assert.equal(result.parseErrors.length, 1, 'one error string → array of length 1');
+    assert.equal(result.parseErrors[0], 'Invalid token near WHER');
+  });
+
+  it('6c. assertStore timezone mismatch logs warning and returns live timezone (no throw)', async () => {
+    const { assertStore } = await import('../server/pnl/clients.js');
+    const mockGraphql = async () => ({
+      shop: {
+        myshopifyDomain: 'mijgiu-xs.myshopify.com',
+        ianaTimezone: 'America/Los_Angeles', // different from config
+        currencyCode: 'USD',
+      },
+    });
+    const cfg = {
+      slug: 'adler-house',
+      shopifyDomain: 'mijgiu-xs.myshopify.com',
+      currency: 'USD',
+      timezone: 'America/Vancouver', // config says Vancouver
+    };
+    // Must NOT throw — just warn and use live timezone
+    const result = await assertStore(mockGraphql, cfg);
+    assert.equal(result.shopTimezone, 'America/Los_Angeles', 'should use live timezone on mismatch');
+  });
+
+  it('6d. shop_synced_through fills after a successful pnl_run', async () => {
+    const { listMetricStores } = await import('../server/metrics/sources.js');
+    const { db, dir } = freshDb();
+    try {
+      // Insert a successful pnl_run row
+      db.prepare(`
+        INSERT INTO pnl_runs (store, date, mode, status, row_json, recap_text, error, started_at, finished_at)
+        VALUES ('adler-house', '2024-01-15', 'live', 'ok', '{}', '', '', datetime('now'), datetime('now'))
+      `).run();
+      const { PNL_STORES } = await import('../server/pnl/config.js');
+      const stores = listMetricStores(PNL_STORES, db);
+      const house = stores.find((s) => s.slug === 'adler-house');
+      assert.equal(house.shop_synced_through, '2024-01-15', 'shop_synced_through should equal max ok run date');
+    } finally {
+      cleanup(db, dir);
+    }
+  });
+
+  it('6e. adler-bay timezone is Europe/London in config', async () => {
+    const { PNL_STORES } = await import('../server/pnl/config.js');
+    const bay = PNL_STORES.find((s) => s.slug === 'adler-bay');
+    assert.equal(bay.timezone, 'Europe/London', 'adler-bay timezone must be Europe/London');
+  });
+});

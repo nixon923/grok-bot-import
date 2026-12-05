@@ -99,7 +99,7 @@ async function runShopifyQL(graphql, date) {
   const data = await graphql(
     `query PnlQL($q: String!) {
       shopifyqlQuery(query: $q) {
-        parseErrors { code message queryRef }
+        parseErrors
         tableData {
           columns { name dataType }
           rowData
@@ -110,7 +110,9 @@ async function runShopifyQL(graphql, date) {
   );
 
   const ql = data.shopifyqlQuery;
-  const parseErrors = ql.parseErrors || [];
+  // parseErrors is a scalar (String) in API 2026-07; normalise to array for compat
+  const rawPe = ql.parseErrors;
+  const parseErrors = Array.isArray(rawPe) ? rawPe : (rawPe ? [rawPe] : []);
   if (parseErrors.length) {
     console.warn('[pnl/shopify] ShopifyQL parse errors:', parseErrors);
   }

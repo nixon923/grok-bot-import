@@ -23,7 +23,7 @@ export const PNL_STORES = [
     slug: 'adler-bay',
     shopifyDomain: 'dbsn1p-tm.myshopify.com',
     currency: 'GBP',
-    timezone: null, // TBD — asserted vs shop.ianaTimezone at runtime
+    timezone: 'Europe/London',
     adsCustomerId: '5563750550',
     adsCurrency: 'CAD',
     metaAdAccountId: null, // TBD
