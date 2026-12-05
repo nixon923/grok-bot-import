@@ -120,6 +120,13 @@ function publicConfig(row) {
     enabled: Boolean(row.enabled),
     live: Boolean(row.live),
     kill_switch: Boolean(row.kill_switch),
+    hashed_only_fallback: Boolean(row.hashed_only_fallback),
+    merchant_id: row.merchant_id || '',
+    feed_country_code: row.feed_country_code || '',
+    feed_language_code: row.feed_language_code || 'en',
+    merchant_item_id_format: row.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}',
+    send_cart_data: Boolean(row.send_cart_data),
+    send_customer_type: Boolean(row.send_customer_type),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -313,6 +320,24 @@ export function mountTracking(api, db) {
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
     if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
     if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
+
+    // R57: merchant / cart_data / customer_type config
+    if (body.merchant_id != null) {
+      const mid = String(body.merchant_id).replace(/\D/g, '');
+      if (body.merchant_id && !/^\d*$/.test(mid)) return res.status(400).json({ error: 'merchant_id must be digits only.' });
+      patch.merchant_id = mid;
+    }
+    if (body.feed_country_code != null) patch.feed_country_code = String(body.feed_country_code).toUpperCase().slice(0, 5);
+    if (body.feed_language_code != null) patch.feed_language_code = String(body.feed_language_code).toLowerCase().slice(0, 5);
+    if (body.merchant_item_id_format != null) {
+      const fmt = String(body.merchant_item_id_format).trim();
+      if (fmt && !fmt.includes('{product_id}') && !fmt.includes('{sku}')) {
+        return res.status(400).json({ error: 'merchant_item_id_format must contain {product_id} or {sku}.' });
+      }
+      patch.merchant_item_id_format = fmt;
+    }
+    if (body.send_cart_data != null) patch.send_cart_data = body.send_cart_data ? 1 : 0;
+    if (body.send_customer_type != null) patch.send_customer_type = body.send_customer_type ? 1 : 0;
 
     let loginUpdated = false;
     if (body.login_customer_id != null) {

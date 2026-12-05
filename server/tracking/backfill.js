@@ -2,7 +2,7 @@
 // Does not upload to Google Ads. runQueue later decides validate-only vs live.
 import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
-import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds, hashEmail, isPaidLikely } from './capture.js';
+import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds, hashEmail, isPaidLikely, extractCartItems, extractNewCustomer } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 export const BACKFILL_MAX_DAYS = 90;
@@ -32,8 +32,19 @@ query TrackingBackfill($cursor: String, $filter: String!) {
         firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
         lastVisit  { landingPage occurredAt utmParameters { source medium campaign } }
       }
+      lineItems(first: 50) {
+        nodes {
+          quantity
+          sku
+          discountedTotalSet { shopMoney { amount } }
+          taxLines { priceSet { shopMoney { amount } } }
+          product { legacyResourceId }
+          variant { legacyResourceId }
+        }
+      }
       customer {
         email phone firstName lastName
+        numberOfOrders
         emailMarketingConsent { marketingState }
         smsMarketingConsent   { marketingState }
         defaultAddress { country zip }
@@ -193,8 +204,9 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
         user_data_hash_json, status, webhook_id,
         click_ts, capture_sources, first_click_id, first_click_ts,
         consent_basis, order_created_at, paid_likely, recheck_until,
+        cart_json, new_customer,
         created_at, updated_at)
-     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
+     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?, ?,?)`,
   ).run(
     store.slug, orderId, order.name || '',
     capture.click_id_type, capture.click_id, capture.click_source,
@@ -204,6 +216,8 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     clickTsStr, captureSources, capture.first_click_id || '', capture.first_click_ts ? String(capture.first_click_ts) : '',
     consentBasis, orderCreatedAt, paidLikely,
     (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+    (() => { const items = extractCartItems(order); return items.length ? JSON.stringify(items) : ''; })(),
+    extractNewCustomer(order),
     iso, iso,
   );
 

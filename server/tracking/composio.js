@@ -158,12 +158,49 @@ export function buildConversionPayload(row, config, validateOnly = false) {
     if (consentAdPersonalization !== 'UNSPECIFIED') conversion.consent.ad_personalization = consentAdPersonalization;
   }
 
+  // R57: cart_data — only when merchant_id is set, send_cart_data=1, gclid, and items exist.
+  if (config.merchant_id && config.send_cart_data && row.click_id_type === 'gclid') {
+    const cartItems = JSON.parse(row.cart_json || '[]');
+    if (cartItems.length) {
+      const idFormat = config.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}';
+      const country = (config.feed_country_code || 'US').toUpperCase();
+      conversion.cart_data = {
+        merchant_id: parseInt(config.merchant_id, 10),
+        feed_country_code: country,
+        feed_language_code: config.feed_language_code || 'en',
+        items: cartItems.map((item) => ({
+          product_id: formatItemId(idFormat, item, country),
+          quantity: item.quantity,
+          unit_price: item.unit_price,
+        })),
+      };
+      // local_transaction_cost = conversion_value - sum(item qty * unit_price)
+      const itemsTotal = cartItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
+      const txCost = Math.round((row.value - itemsTotal) * 100) / 100;
+      if (txCost > 0) conversion.cart_data.local_transaction_cost = txCost;
+    }
+  }
+
+  // R57: customer_type — when send_customer_type=1 and new_customer is known.
+  if (config.send_customer_type && row.new_customer != null) {
+    conversion.customer_type = row.new_customer === 1 ? 'NEW' : 'RETURNING';
+  }
+
   return {
     customer_id: customerId,
     conversions: [conversion],
     partial_failure: true,
     validate_only: validateOnly,
   };
+}
+
+// Format a Merchant Center item ID from a template.
+function formatItemId(format, item, country) {
+  return format
+    .replace('{country}', country)
+    .replace('{product_id}', item.product_id || '')
+    .replace('{variant_id}', item.variant_id || '')
+    .replace('{sku}', item.sku || '');
 }
 
 // Build the ConversionAdjustmentUploadService payload.

@@ -464,3 +464,38 @@ export function onlineStoreSkipReason(order) {
 export function isOnlineStoreOrder(order) {
   return onlineStoreSkipReason(order) === null;
 }
+
+// R57: Extract cart items for Google Ads cart_data.
+// Returns array of { product_id, variant_id, sku, quantity, unit_price }.
+// unit_price = (discountedTotal − taxLines if taxesIncluded) / quantity, rounded 2.
+export function extractCartItems(order) {
+  const taxesIncl = Boolean(order?.taxesIncluded);
+  const nodes = order?.lineItems?.nodes ?? [];
+  const items = [];
+  for (const line of nodes) {
+    const productId = String(line?.product?.legacyResourceId || '');
+    const variantId = String(line?.variant?.legacyResourceId || '');
+    const sku = String(line?.sku || '');
+    const quantity = parseInt(line?.quantity, 10) || 0;
+    if (!productId || quantity <= 0) continue;
+    const discountedTotal = parseFloat(line?.discountedTotalSet?.shopMoney?.amount || 0);
+    let taxAmount = 0;
+    if (taxesIncl && Array.isArray(line?.taxLines)) {
+      taxAmount = line.taxLines.reduce((s, t) => s + parseFloat(t?.priceSet?.shopMoney?.amount || 0), 0);
+    }
+    const unitPrice = Math.round(((discountedTotal - taxAmount) / quantity) * 100) / 100;
+    items.push({ product_id: productId, variant_id: variantId, sku, quantity, unit_price: unitPrice });
+  }
+  return items;
+}
+
+// R57: Determine new_customer from customer.numberOfOrders.
+// Returns 1 (new), 0 (returning), or null (unknown).
+export function extractNewCustomer(order) {
+  const numOrders = order?.customer?.numberOfOrders;
+  if (numOrders == null || numOrders === '' || numOrders === undefined) return null;
+  const n = parseInt(numOrders, 10);
+  if (!Number.isFinite(n)) return null;
+  // This order is already counted in numberOfOrders
+  return n <= 1 ? 1 : 0;
+}

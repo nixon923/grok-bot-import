@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
-import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason, hashEmail, isPaidLikely, parseClickIds } from './capture.js';
+import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, orderRestatementValue, onlineStoreSkipReason, hashEmail, isPaidLikely, parseClickIds, extractCartItems, extractNewCustomer } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 
 const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
@@ -47,8 +47,19 @@ query OrderDetail($id: ID!) {
       firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
       lastVisit  { landingPage occurredAt utmParameters { source medium campaign } }
     }
+    lineItems(first: 50) {
+      nodes {
+        quantity
+        sku
+        discountedTotalSet { shopMoney { amount } }
+        taxLines { priceSet { shopMoney { amount } } }
+        product { legacyResourceId }
+        variant { legacyResourceId }
+      }
+    }
     customer {
       email phone firstName lastName
+      numberOfOrders
       emailMarketingConsent { marketingState }
       smsMarketingConsent   { marketingState }
       defaultAddress { country zip }
@@ -240,6 +251,11 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   const firstClickId = capture.first_click_id || '';
   const firstClickTs = capture.first_click_ts ? String(capture.first_click_ts) : '';
 
+  // R57: cart items and customer type
+  const cartItems = extractCartItems(order);
+  const cartJson = cartItems.length ? JSON.stringify(cartItems) : '';
+  const newCustomer = extractNewCustomer(order);
+
   if (existing) {
     db.prepare(
       `UPDATE tracking_upload_queue SET
@@ -247,7 +263,8 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
          value=?, currency=?, consent_ad_user_data=?, consent_ad_personalization=?,
          user_data_hash_json=?, status=?, error='', retries=0, next_retry_at='',
          click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?,
-         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?, updated_at=?
+         consent_basis=?, order_created_at=?, paid_likely=?, recheck_until=?,
+         cart_json=?, new_customer=?, updated_at=?
        WHERE store_slug=? AND order_id=? AND event_type='conversion'`,
     ).run(
       capture.click_id_type, capture.click_id, capture.click_source, conversionTime,
@@ -256,6 +273,7 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       clickTsStr, captureSources, firstClickId, firstClickTs,
       consentBasis, orderCreatedAt, paidLikely,
       (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      cartJson, newCustomer,
       now, store.slug, orderId,
     );
   } else {
@@ -266,8 +284,9 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
           user_data_hash_json, status, webhook_id,
           click_ts, capture_sources, first_click_id, first_click_ts,
           consent_basis, order_created_at, paid_likely, recheck_until,
+          cart_json, new_customer,
           created_at, updated_at)
-       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?)`,
+       VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?, ?,?)`,
     ).run(
       store.slug, orderId, order.name || '',
       capture.click_id_type, capture.click_id, capture.click_source,
@@ -277,6 +296,7 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       clickTsStr, captureSources, firstClickId, firstClickTs,
       consentBasis, orderCreatedAt, paidLikely,
       (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
+      cartJson, newCustomer,
       now, now,
     );
   }
