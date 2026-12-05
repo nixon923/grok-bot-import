@@ -1,9 +1,12 @@
 import { getStore, updateStore } from './db.js';
 import { CURRENCIES, MARKET_CODES } from './markets.js';
 import { normalizeShopDomain } from './shopify.js';
-import { requoteCopyFromSupplier } from './importv2/editItem.js';
 import { buildVariantPricing, preserveManualPrices } from './importv2/variantPricing.js';
-import { resolveCostCny } from './importv2/pipelineEconomics.js';
+import { resolveCostCny, resolveWeightG } from './importv2/pipelineEconomics.js';
+import { activeCogsPct, quoteFromCogsV2 } from './pricing.js';
+import { landedFromSupplier, detectShippingRoute } from './charmPricing.js';
+import { convertToStoreCurrency } from './spy/fx.js';
+import { compareForTier } from './compareTiers.js';
 
 const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
@@ -168,17 +171,61 @@ export function saveShopifyApp(db, slug, body) {
 }
 
 /**
+ * Compute landed cost in store currency from any cost field on the payload.
+ * Handles: CNY supplier cost, USD cost (Spy/Finds/Picks), landed override,
+ * and variantCombinations[].price fallback.
+ * Returns 0 when no cost can be found.
+ */
+function resolveAnyLanded(payload, store) {
+  const cny = resolveCostCny(payload);
+  if (cny > 0) {
+    const route = detectShippingRoute(payload.tags || []);
+    const weightG = resolveWeightG(payload);
+    return landedFromSupplier(cny, store, {
+      domesticCny: Number(payload.domesticShippingRMB || 0),
+      weightG: weightG || undefined,
+      route,
+    });
+  }
+  // USD cost path (Spy import, AI Picks, 1688 Finds)
+  const usd = Number(payload?.cost_usd || 0);
+  if (usd > 0) return convertToStoreCurrency(usd, 'USD', store) || usd;
+  // Manual landed cost override
+  if (payload?.landed_cost_override && Number(payload?.landed_cost) > 0) {
+    return Number(payload.landed_cost);
+  }
+  // variantCombinations[].price fallback (cheapest combo price, treated as CNY)
+  const combos = payload?.variantCombinations || [];
+  const prices = combos.map((c) => Number(c.price || 0)).filter((p) => p > 0);
+  if (prices.length) {
+    const cheapestCny = Math.min(...prices);
+    const route = detectShippingRoute(payload.tags || []);
+    const weightG = resolveWeightG(payload);
+    return landedFromSupplier(cheapestCny, store, {
+      domesticCny: Number(payload.domesticShippingRMB || 0),
+      weightG: weightG || undefined,
+      route,
+    });
+  }
+  return 0;
+}
+
+/**
  * Re-quote every unpushed Review job for `slug` using the store's current
- * COGS target (or launch COGS %). Skips jobs with:
- *   - price_manual on the payload (user typed a price)
- *   - copy.price_manual (copy-level manual flag)
+ * COGS target (or launch COGS %). Handles all cost paths: CNY, USD, landed
+ * override, and variantCombinations[].price. Skips jobs with:
+ *   - price_manual on the payload or copy (user typed a price)
+ *   - no cost field found on the payload
  *   - shopify_product_id set (already pushed)
  *   - lane 'done' or 'pushing'
- * Returns the number of jobs updated.
+ * Returns { requoted, skipped: { manual, no_cost, unchanged, error }, active_pct, launch, launch_until }.
  */
 export function requoteUnpushedJobs(db, slug) {
   const store = getStore(db, slug);
-  if (!store) return 0;
+  const empty = { requoted: 0, skipped: { manual: 0, no_cost: 0, unchanged: 0, error: 0 }, active_pct: 0, launch: false, launch_until: '' };
+  if (!store) return empty;
+
+  const { pct: active_pct, launch, until: launch_until } = activeCogsPct(store);
 
   const rows = db.prepare(
     `SELECT id, payload_json FROM intake_jobs
@@ -187,41 +234,56 @@ export function requoteUnpushedJobs(db, slug) {
        AND lane NOT IN ('done', 'pushing')`,
   ).all(slug);
 
-  let count = 0;
+  let requoted = 0;
+  const skipped = { manual: 0, no_cost: 0, unchanged: 0, error: 0 };
   const stamp = new Date().toISOString();
 
   for (const row of rows) {
     let payload;
-    try { payload = JSON.parse(row.payload_json || '{}'); } catch { continue; }
+    try { payload = JSON.parse(row.payload_json || '{}'); } catch { skipped.error++; continue; }
 
-    // Skip if the user typed a price at any level.
-    if (payload.price_manual) continue;
-    const copy = { ...(payload.copy || {}) };
-    if (copy.price_manual) continue;
+    try {
+      // Skip if the user typed a price at any level.
+      if (payload.price_manual) { skipped.manual++; continue; }
+      const copy = { ...(payload.copy || {}) };
+      if (copy.price_manual) { skipped.manual++; continue; }
 
-    // Skip if no supplier cost — requoteCopyFromSupplier already handles that.
-    const cny = resolveCostCny(payload);
-    if (!(cny > 0)) continue;
+      // Check for any cost field (CNY, USD, landed override, or combo prices)
+      const landed = resolveAnyLanded(payload, store);
+      if (!(landed > 0)) { skipped.no_cost++; continue; }
 
-    const changed = requoteCopyFromSupplier(payload, copy, store);
-    if (!changed) continue;
+      const quote = quoteFromCogsV2(landed, store);
+      if (!quote?.price) { skipped.no_cost++; continue; }
 
-    payload.copy = copy;
+      // Skip if price did not actually change
+      const oldPrice = Number(copy.price || 0);
+      if (Math.abs(oldPrice - quote.price) < 0.005) { skipped.unchanged++; continue; }
 
-    // Rebuild variant pricing (preserves any per-group manual prices).
-    if (resolveCostCny(payload) > 0) {
-      const prior = payload.variant_pricing;
-      payload.variant_pricing = preserveManualPrices(
-        prior, buildVariantPricing(payload, store, copy), payload, copy, store,
-      );
-    }
+      // Apply new price
+      copy.price = quote.price;
+      copy.sale_price = quote.price;
+      const tier = copy.compare_tier || 'none';
+      if (tier && tier !== 'none') {
+        const compare = compareForTier(quote.price, tier);
+        copy.compare_at = compare || '';
+      }
+      payload.copy = copy;
 
-    db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
-      .run(JSON.stringify(payload), stamp, row.id);
-    count += 1;
+      // Rebuild variant pricing for CNY-based jobs (preserves per-group manual prices).
+      if (resolveCostCny(payload) > 0) {
+        const prior = payload.variant_pricing;
+        payload.variant_pricing = preserveManualPrices(
+          prior, buildVariantPricing(payload, store, copy), payload, copy, store,
+        );
+      }
+
+      db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(payload), stamp, row.id);
+      requoted++;
+    } catch { skipped.error++; }
   }
 
-  return count;
+  return { requoted, skipped, active_pct, launch, launch_until: launch ? launch_until : '' };
 }
 
 export function patchStoreSettings(db, slug, body) {
@@ -233,12 +295,13 @@ export function patchStoreSettings(db, slug, body) {
   const cogsTouched = patch.cogs_target_pct !== undefined
     || patch.launch_cogs_pct !== undefined
     || patch.launch_until !== undefined;
-  let requoted = 0;
+  let requote = null;
   if (cogsTouched) {
-    try { requoted = requoteUnpushedJobs(db, slug); } catch { /* non-critical */ }
+    try { requote = requoteUnpushedJobs(db, slug); } catch { /* non-critical */ }
   }
 
   const result = publicSettings(updated);
-  result.requoted = requoted;
+  result.requote = requote;
+  result.requoted = requote?.requoted ?? 0; // backward compat
   return result;
 }

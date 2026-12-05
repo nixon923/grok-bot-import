@@ -1,10 +1,18 @@
 /**
  * R62 import fixes — test suite.
  * Part 1: Shopify draft gets the price Review shows.
+ * Part 2: COGS requote covers all cost paths and reports skipped counts.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDatabase } from '../server/db.js';
 import { pushV2Job, resetStoreQueues, _test as pushTest } from '../server/importv2/shopifyPush.js';
+import { requoteUnpushedJobs } from '../server/storeSettings.js';
+import { quoteFromCogsV2 } from '../server/pricing.js';
+import { landedFromSupplier } from '../server/charmPricing.js';
 import { cleanup, createShopifyMock, freshDb, insertJob, storeRow } from './helpers/shopifyPushHarness.js';
 
 const { buildProductSetInput } = pushTest;
@@ -235,6 +243,147 @@ describe('Part 1 — push price equals Review price', () => {
       assert.equal(sentPrice, typedPrice, `fixAndVerify should send typed price ${typedPrice}, got ${sentPrice}`);
     } finally {
       cleanup(db, dir);
+      resetStoreQueues();
+    }
+  });
+});
+
+// ── Part 2: COGS requote covers all cost paths ────────────────────────────────
+
+describe('Part 2 — COGS requote covers all cost paths', () => {
+  let db;
+  let dir;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-r62-p2-'));
+    db = openDatabase({ dataDir: dir });
+  });
+
+  after(() => {
+    try { if (db) db.close(); } catch {}
+    try { if (dir) fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
+
+  function getStore() {
+    return db.prepare('SELECT * FROM stores WHERE slug = ?').get('adler-house');
+  }
+
+  function insertReviewJob(payload, lane = 'ready') {
+    const id = `job_p2_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    db.prepare(`
+      INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, lane, payload_json, created_at, updated_at)
+      VALUES (?, 'https://test.com', ?, 'adler-house', 'plugin', 'done', ?, ?, datetime('now'), datetime('now'))
+    `).run(id, `key-${id}`, lane, JSON.stringify(payload));
+    return id;
+  }
+
+  it('2a. cost_usd job is re-quoted to current COGS %', () => {
+    const store = getStore();
+    // cost_usd = $5 USD — should be converted to USD landed and re-quoted
+    const jid = insertReviewJob({ cost_usd: 5, copy: { price: 50 } }); // old price, will be re-priced
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.ok(result.requoted >= 1, `expected at least 1 requoted job; got ${JSON.stringify(result)}`);
+    // Check job was actually re-priced
+    const row = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(jid);
+    const payload = JSON.parse(row.payload_json);
+    // Price should now be a charm price (not the old placeholder 50)
+    assert.notEqual(payload.copy.price, 50, 'job with cost_usd should have been re-priced');
+  });
+
+  it('2b. job with price_manual=true is counted in skipped.manual', () => {
+    const store = getStore();
+    const landed = landedFromSupplier(50, store, {});
+    const quote = quoteFromCogsV2(landed, store);
+    insertReviewJob({ cost_cny: 50, price_manual: true, copy: { price: quote.price } });
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.ok(typeof result.skipped?.manual === 'number', 'skipped.manual should be a number');
+    assert.ok(result.skipped.manual >= 1, `expected skipped.manual >= 1; got ${JSON.stringify(result.skipped)}`);
+  });
+
+  it('2c. job with no cost is counted in skipped.no_cost', () => {
+    insertReviewJob({ copy: { price: 29.99 } }); // no cost field
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.ok(result.skipped.no_cost >= 1, `expected skipped.no_cost >= 1; got ${JSON.stringify(result.skipped)}`);
+  });
+
+  it('2d. requoteUnpushedJobs returns rich object with active_pct and launch', () => {
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.ok('requoted' in result, 'should have requoted count');
+    assert.ok('skipped' in result, 'should have skipped breakdown');
+    assert.ok('manual' in (result.skipped || {}), 'skipped should have manual');
+    assert.ok('no_cost' in (result.skipped || {}), 'skipped should have no_cost');
+    assert.ok('unchanged' in (result.skipped || {}), 'skipped should have unchanged');
+    assert.ok('active_pct' in result, 'should have active_pct');
+    assert.ok('launch' in result, 'should have launch flag');
+  });
+
+  it('2e. launch COGS % active is reported in result', () => {
+    // Set launch COGS on the store
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    db.prepare('UPDATE stores SET launch_cogs_pct=40, launch_until=? WHERE slug=?').run(tomorrow, 'adler-house');
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.equal(result.launch, true, 'launch should be true when launch COGS is active');
+    assert.equal(result.active_pct, 40, 'active_pct should be 40 (launch COGS)');
+    // Clean up
+    db.prepare("UPDATE stores SET launch_cogs_pct=NULL, launch_until='' WHERE slug=?").run('adler-house');
+  });
+
+  it('2f. variantCombinations price fallback: cheapest combo is used as CNY cost', () => {
+    // No explicit cost_cny or cost_usd, but combos have prices (CNY from 1688)
+    const jid = insertReviewJob({
+      variantCombinations: [
+        { optionValues: ['Black', 'S'], price: 45, stock: 10 },
+        { optionValues: ['Black', 'M'], price: 50, stock: 10 },
+      ],
+      copy: { price: 999 }, // obviously wrong price — should be re-quoted
+    });
+    const result = requoteUnpushedJobs(db, 'adler-house');
+    assert.ok(result.requoted >= 1, `expected requoted >= 1; got ${JSON.stringify(result)}`);
+    const row = db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(jid);
+    const payload = JSON.parse(row.payload_json);
+    assert.notEqual(payload.copy.price, 999, 'combo-price job should have been re-priced');
+    // Should be a reasonable charm price (not 999)
+    assert.ok(Number(payload.copy.price) < 200, `price ${payload.copy.price} should be realistic`);
+  });
+
+  it('2g. after requote, the Part 1 push price equals the new Review price', async () => {
+    // Uses a fresh harness DB (has Shopify credentials)
+    const { db: hdb, dir: hdir } = freshDb('moar-r62-p2g-');
+    resetStoreQueues();
+    try {
+      // Set 31% COGS target
+      hdb.prepare('UPDATE stores SET cogs_target_pct=31 WHERE slug=?').run('adler-house');
+
+      const jid = 'r62_p2g_push_test';
+      hdb.prepare(`
+        INSERT INTO intake_jobs (id, url, url_key, store_slug, source, stage, group_id, lane, payload_json, created_at, updated_at)
+        VALUES (?, 'https://test.com', ?, 'adler-house', 'plugin', 'processed', 'ig1', 'ready', ?, datetime('now'), datetime('now'))
+      `).run(jid, `key-${jid}`, JSON.stringify({
+        spuCode: jid,
+        cost_cny: 50,
+        shopifyOptions: [{ name: 'Color', values: [{ value: 'Black' }] }],
+        variantCombinations: [{ optionValues: ['Black'], skuId: 'bk', price: 50 }],
+        copy: { title: 'P2G Shirt', price: 99.99, compare_tier: 'none', seo_title: 'P2G Shirt' },
+      }));
+
+      // Requote to 31%
+      requoteUnpushedJobs(hdb, 'adler-house');
+
+      // Get the new price from DB
+      const updatedRow = hdb.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(jid);
+      const updatedPayload = JSON.parse(updatedRow.payload_json);
+      const reviewPrice = updatedPayload.copy?.price;
+      assert.ok(reviewPrice && reviewPrice !== 99.99, `price should have been re-quoted from 99.99; got ${reviewPrice}`);
+
+      // Push to Shopify and verify draft gets the review price
+      const mock = createShopifyMock();
+      await pushV2Job(hdb, jid, storeRow(), { mock: false, fetchImpl: mock.fetchImpl, dataDir: hdir });
+
+      const pushedPrice = mock.state.setInput?.variants?.[0]?.price;
+      assert.equal(String(pushedPrice), String(reviewPrice),
+        `Shopify draft should get review price ${reviewPrice}, got ${pushedPrice}`);
+    } finally {
+      cleanup(hdb, hdir);
       resetStoreQueues();
     }
   });
