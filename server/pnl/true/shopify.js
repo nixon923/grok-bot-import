@@ -93,6 +93,7 @@ const TRANSACTIONS_FRAGMENT = `
       processedAt
       amountSet { shopMoney { amount } }
       fees {
+        type
         flatFee { amount currencyCode }
         rateFee { amount currencyCode }
       }
@@ -170,9 +171,15 @@ async function paginateOrders(graphql, queryStr, queryVars, maxPages = 100) {
  * Sum Shopify Payments transaction fees for successful SALE/CAPTURE transactions
  * processed on `date` (store-local via processedAt).
  * Falls back to transaction.fees flat+rate when balanceTransactions unavailable.
+ *
+ * Returns { total, hasConversionFee, conversionFeeAmount }
+ * hasConversionFee is true when a fee with type PAYOUT_CONVERSION_FEE is found.
  */
 function extractSpFees(order, date, timezone) {
   let total = 0;
+  let conversionFeeAmount = 0;
+  let hasConversionFee = false;
+
   for (const txn of order.transactions?.nodes || []) {
     const kind = (txn.kind || '').toUpperCase();
     const status = (txn.status || '').toUpperCase();
@@ -185,10 +192,16 @@ function extractSpFees(order, date, timezone) {
     for (const fee of fees) {
       const flat = parseFloat(fee.flatFee?.amount ?? 0) || 0;
       const rate = parseFloat(fee.rateFee?.amount ?? 0) || 0;
-      total += flat + rate;
+      const feeTotal = flat + rate;
+      total += feeTotal;
+      const feeType = (fee.type || '').toUpperCase();
+      if (feeType === 'PAYOUT_CONVERSION_FEE' || feeType === 'CURRENCY_CONVERSION') {
+        hasConversionFee = true;
+        conversionFeeAmount += feeTotal;
+      }
     }
   }
-  return total;
+  return { total, hasConversionFee, conversionFeeAmount };
 }
 
 // ── Main day fetch ────────────────────────────────────────────────────────────
@@ -311,7 +324,8 @@ export async function fetchTrueDay(graphql, db, cfg, date, timezone, opts = {}) 
     discounts += disc;
 
     // SP fees for transactions on this date
-    spFeesOnDate += extractSpFees(order, date, timezone);
+    const spFeesResult = extractSpFees(order, date, timezone);
+    spFeesOnDate += spFeesResult.total;
 
     // COGS from line items
     for (const item of order.lineItems?.nodes || []) {

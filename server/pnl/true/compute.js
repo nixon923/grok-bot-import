@@ -1,7 +1,7 @@
 // True-profit row computation.
 // All amounts in store currency (USD for Adler House) unless noted.
 //
-// CM = NetRev − (COGS + SPfees + PPfees + TPfee + disputes)
+// CM = NetRev − (COGS + SPfees + PPfees + TPfee + disputes + payoutFxFee)
 // Ads = Google_USD + Shop + MB
 // StoreProfit = CM − Ads − StoreFixed
 // TrueProfit  = StoreProfit − SharedAlloc
@@ -44,9 +44,11 @@ export function computePaypalFees(ppRev, ppOrders, paypalPct, paypalFixed) {
  * @param {number} p.storeFixed       - Store-specific fixed costs (daily)
  * @param {number} p.sharedAlloc      - Shared allocated fixed costs (daily)
  * @param {number|null} p.googleRev   - Google-attributed revenue (for ROAS_google)
- * @param {number} [p.metaAds]        - Meta ad spend (future; stub 0 in P1)
- * @param {number[]} [p.cm14d]        - Array of [CM, NetRev] pairs for the last 14 days (for rolling CM%)
- * @param {object} [p.settings]       - SETTINGS overrides
+ * @param {number} [p.metaAds]          - Meta ad spend (future; stub 0 in P1)
+ * @param {number[]} [p.cm14d]          - Array of [CM, NetRev] pairs for the last 14 days (for rolling CM%)
+ * @param {object} [p.settings]         - SETTINGS overrides
+ * @param {number} [p.payoutFxFeePct]   - Payout FX conversion fee % on gross captured (default 0)
+ * @param {number} [p.grossCaptured]    - Gross captured revenue for payoutFxFee calc (defaults to netRev when omitted)
  * @returns {TrueRow}
  */
 export function computeTrueRow(p) {
@@ -68,6 +70,8 @@ export function computeTrueRow(p) {
     metaAds = 0,
     cm14d = null,
     settings = {},
+    payoutFxFeePct = 0,
+    grossCaptured,
   } = p;
 
   // Net COGS (reversals reduce COGS)
@@ -77,11 +81,16 @@ export function computeTrueRow(p) {
   const googleUSD =
     googleCAD != null && fxRate != null ? googleCAD * fxRate : null;
 
-  // MB fee = 10% of Google spend in store currency
+  // MB fee = mbFeePct% of Google spend in store currency
   const mbFee = googleUSD != null ? googleUSD * mbFeePct : null;
 
+  // Payout FX conversion fee — applied on gross captured revenue (not net).
+  // refunds do not reduce this fee since the payout processor charges on gross.
+  const grossForFxFee = grossCaptured != null ? grossCaptured : netRev;
+  const payoutFxFee = grossForFxFee * (payoutFxFeePct || 0);
+
   // Contribution margin
-  const cm = netRev - (netCogs + spFees + ppFees + tpFee + disputes);
+  const cm = netRev - (netCogs + spFees + ppFees + tpFee + disputes + payoutFxFee);
   const cmPct = netRev > 0 ? cm / netRev : null;
 
   // Ads total
@@ -133,6 +142,7 @@ export function computeTrueRow(p) {
     ppFees: round2(ppFees),
     tpFee: round2(tpFee),
     disputes: round2(disputes),
+    payoutFxFee: round2(payoutFxFee),
     cm: round2(cm),
     cmPct: cmPct != null ? round4(cmPct) : null,
     googleCAD: googleCAD != null ? round2(googleCAD) : null,

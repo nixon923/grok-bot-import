@@ -1,0 +1,441 @@
+// Data fetchers for the metrics API.
+// All reads are offline-safe with injected fakes; no Shopify writes.
+import { searchGaql } from '../ads/composio.js';
+import { ensureFx, getRates } from '../ads/fx.js';
+import { dayInZone } from '../ads/shopify.js';
+
+// ── GAQL in-memory cache ──────────────────────────────────────────────────────
+
+const gaqlCache = new Map();
+
+function gaqlCacheKey(slug, from, to) {
+  return `${slug}::${from}::${to}`;
+}
+
+function gaqlCacheClear(slug, from, to) {
+  gaqlCache.delete(gaqlCacheKey(slug, from, to));
+}
+
+export { gaqlCacheClear };
+
+const METRICS_CACHE_SECONDS = Number(process.env.METRICS_CACHE_SECONDS) || 300;
+
+function gaqlCacheGet(slug, from, to) {
+  const key = gaqlCacheKey(slug, from, to);
+  const entry = gaqlCache.get(key);
+  if (!entry) return null;
+  const age = (Date.now() - entry.ts) / 1000;
+  if (age > METRICS_CACHE_SECONDS) {
+    gaqlCache.delete(key);
+    return null;
+  }
+  return entry.data;
+}
+
+function gaqlCacheSet(slug, from, to, data) {
+  gaqlCache.set(gaqlCacheKey(slug, from, to), { ts: Date.now(), data });
+}
+
+// ── Google Ads GAQL fetchers ──────────────────────────────────────────────────
+
+/**
+ * Fetch all three GAQL queries for a date range.
+ * Returns { spendByDay, purchasesByDay, purchasesByPurchaseDateByDay, warnings, queryCount }
+ *
+ * @param {object} account  - ads_accounts row
+ * @param {string} from     - 'YYYY-MM-DD' (internal start, may be from−8)
+ * @param {string} to       - 'YYYY-MM-DD'
+ * @param {object} opts
+ * @param {boolean} [opts.nocache]
+ * @param {Function} [opts.fetchImpl]
+ */
+export async function fetchGaql(account, from, to, opts = {}) {
+  const { nocache = false, fetchImpl = fetch } = opts;
+  const slug = account.store_slug;
+
+  if (!nocache) {
+    const cached = gaqlCacheGet(slug, from, to);
+    if (cached) return { ...cached, fromCache: true };
+  }
+
+  const warnings = [];
+  let queryCount = 0;
+
+  // ── Query 1: spend/clicks/impressions ─────────────────────────────────────
+  const q1 = `SELECT segments.date, metrics.cost_micros, metrics.clicks, metrics.impressions ` +
+    `FROM customer WHERE segments.date BETWEEN '${from}' AND '${to}'`;
+
+  let q1Rows = [];
+  try {
+    q1Rows = await searchGaql(q1, account, fetchImpl);
+    queryCount++;
+  } catch (err) {
+    throw Object.assign(new Error(`Google Ads query 1 failed: ${err.message}`), { code: 'ADS_QUERY_FAILED', cause: err });
+  }
+
+  // ── Query 2: purchases by action name/category ────────────────────────────
+  const q2 = `SELECT segments.date, segments.conversion_action_name, segments.conversion_action_category, ` +
+    `metrics.conversions, metrics.conversions_value, metrics.all_conversions, metrics.all_conversions_value ` +
+    `FROM customer WHERE segments.date BETWEEN '${from}' AND '${to}'`;
+
+  let q2Rows = [];
+  try {
+    q2Rows = await searchGaql(q2, account, fetchImpl);
+    queryCount++;
+  } catch (err) {
+    throw Object.assign(new Error(`Google Ads query 2 failed: ${err.message}`), { code: 'ADS_QUERY_FAILED', cause: err });
+  }
+
+  // ── Query 3: conversions by purchase date (optional) ─────────────────────
+  const q3 = `SELECT segments.date, metrics.conversions_by_conversion_date, ` +
+    `metrics.conversions_value_by_conversion_date ` +
+    `FROM customer WHERE segments.date BETWEEN '${from}' AND '${to}'`;
+
+  let q3Rows = null;
+  try {
+    q3Rows = await searchGaql(q3, account, fetchImpl);
+    queryCount++;
+  } catch (err) {
+    warnings.push('purchase_date_metrics_unavailable');
+    q3Rows = null;
+  }
+
+  // ── Parse Q1 → spendByDay ─────────────────────────────────────────────────
+  const spendByDay = new Map();
+  for (const row of q1Rows) {
+    const seg = row.segments || {};
+    const met = row.metrics || {};
+    const date = String(seg.date || seg.segments_date || '');
+    if (!date) continue;
+    const existing = spendByDay.get(date) || { spend_cad: 0, clicks: 0, impressions: 0 };
+    const costMicros = Number(met.costMicros ?? met.cost_micros ?? 0) || 0;
+    existing.spend_cad += costMicros / 1e6;
+    existing.clicks += Number(met.clicks ?? 0) || 0;
+    existing.impressions += Number(met.impressions ?? 0) || 0;
+    spendByDay.set(date, existing);
+  }
+  // Round
+  for (const [date, v] of spendByDay) {
+    spendByDay.set(date, {
+      spend_cad: Math.round(v.spend_cad * 100) / 100,
+      clicks: v.clicks,
+      impressions: v.impressions,
+    });
+  }
+
+  // ── Parse Q2 → purchasesByDay ─────────────────────────────────────────────
+  // Keep only PURCHASE category rows for primary conversions.
+  // by_action includes all actions (using all_conversions).
+  const purchasesByDay = new Map();
+  for (const row of q2Rows) {
+    const seg = row.segments || {};
+    const met = row.metrics || {};
+    const date = String(seg.date || seg.segments_date || '');
+    if (!date) continue;
+    const category = String(seg.conversionActionCategory ?? seg.conversion_action_category ?? '').toUpperCase();
+    const name = String(seg.conversionActionName ?? seg.conversion_action_name ?? '');
+    const conv = Number(met.conversions ?? 0) || 0;
+    const valueCad = Number(met.conversionsValue ?? met.conversions_value ?? 0) || 0;
+    const allConv = Number(met.allConversions ?? met.all_conversions ?? 0) || 0;
+    const allValueCad = Number(met.allConversionsValue ?? met.all_conversions_value ?? 0) || 0;
+
+    const existing = purchasesByDay.get(date) || { conversions: 0, value_cad: 0, by_action: [] };
+
+    // Only PURCHASE category counts toward primary conversions totals
+    if (category === 'PURCHASE') {
+      existing.conversions += conv;
+      existing.value_cad += valueCad;
+    }
+
+    // All actions go in by_action
+    const actionIdx = existing.by_action.findIndex((a) => a.name === name);
+    if (actionIdx >= 0) {
+      existing.by_action[actionIdx].conversions += conv;
+      existing.by_action[actionIdx].value_cad += valueCad;
+      existing.by_action[actionIdx].all_conversions += allConv;
+      existing.by_action[actionIdx].all_value_cad += allValueCad;
+    } else {
+      existing.by_action.push({ name, category, conversions: conv, value_cad: valueCad, all_conversions: allConv, all_value_cad: allValueCad });
+    }
+
+    purchasesByDay.set(date, existing);
+  }
+  // Round
+  for (const [date, v] of purchasesByDay) {
+    purchasesByDay.set(date, {
+      conversions: Math.round(v.conversions * 100) / 100,
+      value_cad: Math.round(v.value_cad * 100) / 100,
+      by_action: v.by_action.map((a) => ({
+        ...a,
+        conversions: Math.round(a.conversions * 100) / 100,
+        value_cad: Math.round(a.value_cad * 100) / 100,
+        all_conversions: Math.round(a.all_conversions * 100) / 100,
+        all_value_cad: Math.round(a.all_value_cad * 100) / 100,
+      })),
+    });
+  }
+
+  // ── Parse Q3 → purchasesByPurchaseDateByDay ───────────────────────────────
+  let purchasesByPurchaseDateByDay = null;
+  if (q3Rows != null) {
+    purchasesByPurchaseDateByDay = new Map();
+    for (const row of q3Rows) {
+      const seg = row.segments || {};
+      const met = row.metrics || {};
+      const date = String(seg.date || seg.segments_date || '');
+      if (!date) continue;
+      const existing = purchasesByPurchaseDateByDay.get(date) || { conversions: 0, value_cad: 0 };
+      existing.conversions += Number(met.conversionsByConversionDate ?? met.conversions_by_conversion_date ?? 0) || 0;
+      existing.value_cad += Number(met.conversionsValueByConversionDate ?? met.conversions_value_by_conversion_date ?? 0) || 0;
+      purchasesByPurchaseDateByDay.set(date, existing);
+    }
+    for (const [date, v] of purchasesByPurchaseDateByDay) {
+      purchasesByPurchaseDateByDay.set(date, {
+        conversions: Math.round(v.conversions * 100) / 100,
+        value_cad: Math.round(v.value_cad * 100) / 100,
+      });
+    }
+  }
+
+  const result = { spendByDay, purchasesByDay, purchasesByPurchaseDateByDay, warnings, queryCount };
+  if (!nocache) {
+    gaqlCacheSet(slug, from, to, result);
+  }
+  return result;
+}
+
+// ── FX fetcher ────────────────────────────────────────────────────────────────
+
+/**
+ * Fetch FX rates for a date range, filling gaps from fx_daily.
+ * Returns Map<date, { rate, source }> for base→quote.
+ */
+export async function fetchFxRates(db, base, quote, from, to, opts = {}) {
+  const { fetchImpl = fetch } = opts;
+
+  if (base === quote) {
+    const map = new Map();
+    const cursor = new Date(`${from}T00:00:00Z`);
+    const end = new Date(`${to}T00:00:00Z`);
+    while (cursor <= end) {
+      const d = cursor.toISOString().slice(0, 10);
+      map.set(d, { rate: 1, source: 'same_currency' });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+    return map;
+  }
+
+  // Try to fill any missing days via ensureFx
+  try {
+    await ensureFx(db, { from, to, base, quote, fetchImpl });
+  } catch {
+    // Best-effort; carry-forward handles gaps below
+  }
+
+  const rows = getRates(db, base, quote, from, to);
+  const map = new Map();
+  const cursor = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  let lastRate = null;
+  let lastSource = 'carry';
+
+  while (cursor <= end) {
+    const d = cursor.toISOString().slice(0, 10);
+    if (rows.has(d)) {
+      lastRate = rows.get(d);
+      lastSource = 'ecb';
+      map.set(d, { rate: lastRate, source: 'ecb' });
+    } else if (lastRate != null) {
+      map.set(d, { rate: lastRate, source: 'carry' });
+    }
+    // else: no rate at all — will be missing from map
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  return map;
+}
+
+// ── Shop data from pnl_runs or ads_shop_daily ─────────────────────────────────
+
+/**
+ * Load shop revenue data for a range of dates.
+ * Prefers pnl_runs.row_json (ShopifyQL Online Store channel only, cancelled excluded).
+ * Falls back to ads_shop_daily with a warning.
+ *
+ * Returns { shopByDay: Map<date, {gross, refunds, qty}>, warnings, sources }
+ * gross = columnCRev + metaRevShopify (Online Store net sales, matches Reed's sheet column C)
+ * refunds = returns (refund date)
+ * qty = onlineOrders
+ */
+export function loadShopData(db, slug, from, to) {
+  const warnings = [];
+  const shopByDay = new Map();
+
+  // Try pnl_runs first (ShopifyQL, Online Store only, cancelled excluded)
+  const pnlRows = db.prepare(
+    `SELECT date, row_json FROM pnl_runs WHERE store = ? AND date >= ? AND date <= ? AND status = 'ok' ORDER BY date`,
+  ).all(slug, from, to);
+
+  const pnlDates = new Set();
+  for (const row of pnlRows) {
+    try {
+      const r = JSON.parse(row.row_json);
+      // columnCRev = Online Store net sales (ShopifyQL column C: gross_sales - discounts - cancelled)
+      // metaRevShopify = Meta-attributed Online Store orders
+      // shop.gross = sum of these two channels (Online Store only)
+      const gross = (r.columnCRev ?? 0) + (r.metaRevShopify ?? 0);
+      const refunds = r.returns ?? 0;
+      const qty = r.onlineOrders ?? 0;
+      shopByDay.set(row.date, { gross, refunds, qty, _source: 'pnl_runs' });
+      pnlDates.add(row.date);
+    } catch {
+      // skip malformed row
+    }
+  }
+
+  // Check which dates are missing from pnl_runs
+  const cursor = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  const missingFromPnl = [];
+  while (cursor <= end) {
+    const d = cursor.toISOString().slice(0, 10);
+    if (!pnlDates.has(d)) missingFromPnl.push(d);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  if (missingFromPnl.length > 0) {
+    // Fall back to ads_shop_daily for missing dates
+    const placeholders = missingFromPnl.map(() => '?').join(',');
+    const adsRows = db.prepare(
+      `SELECT date, SUM(revenue) as gross, SUM(refunds) as refunds, SUM(qty) as qty FROM ads_shop_daily WHERE store_slug = ? AND date IN (${placeholders}) GROUP BY date`,
+    ).all(slug, ...missingFromPnl);
+
+    for (const row of adsRows) {
+      shopByDay.set(row.date, { gross: row.gross ?? 0, refunds: row.refunds ?? 0, qty: row.qty ?? 0, _source: 'ads_shop_daily' });
+    }
+    warnings.push('shop_data_from_ads_sync');
+  }
+
+  return { shopByDay, warnings };
+}
+
+// ── Server-matched orders (tracking_upload_queue) ─────────────────────────────
+
+/**
+ * Load server-matched order data bucketed by day in the ads timezone.
+ * Returns Map<date, { orders_paid, orders_with_click, value, refunded_orders, capture_rate_pct, by_status }>
+ */
+export function loadServerMatched(db, slug, from, to, timezone) {
+  // Fetch conversions in the range
+  const rows = db.prepare(
+    `SELECT event_type, value, currency, click_id, click_id_type, status, order_id, order_created_at, conversion_time
+     FROM tracking_upload_queue WHERE store_slug = ? AND event_type IN ('conversion','restatement')
+     AND date(COALESCE(conversion_time, order_created_at)) >= ? AND date(COALESCE(conversion_time, order_created_at)) <= ?`,
+  ).all(slug, from, to);
+
+  // Also fetch retractions to cancel out
+  const retractions = db.prepare(
+    `SELECT order_id FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'retraction'`,
+  ).all(slug);
+  const retractedOrderIds = new Set(retractions.map((r) => r.order_id));
+
+  // Build per-day map
+  const byDay = new Map();
+
+  for (const row of rows) {
+    // Skip retracted orders
+    if (retractedOrderIds.has(row.order_id)) continue;
+
+    const ts = row.conversion_time || row.order_created_at;
+    if (!ts) continue;
+    const date = dayInZone(ts, timezone || 'UTC');
+
+    if (date < from || date > to) continue;
+
+    const existing = byDay.get(date) || {
+      orders_paid: 0,
+      orders_with_click: 0,
+      value: 0,
+      refunded_orders: 0,
+      by_status: {},
+    };
+
+    // For restatements, use the new value (they replace the original)
+    const val = parseFloat(row.value ?? 0) || 0;
+    existing.orders_paid++;
+    existing.value += val;
+    if (row.click_id && row.click_id !== '') existing.orders_with_click++;
+
+    const status = row.status || 'unknown';
+    existing.by_status[status] = (existing.by_status[status] || 0) + 1;
+
+    byDay.set(date, existing);
+  }
+
+  // Compute capture_rate_pct
+  for (const [date, v] of byDay) {
+    const captureRate = v.orders_paid > 0 ? Math.round((v.orders_with_click / v.orders_paid) * 10000) / 100 : 0;
+    byDay.set(date, { ...v, value: Math.round(v.value * 100) / 100, capture_rate_pct: captureRate });
+  }
+
+  return byDay;
+}
+
+// ── True profit lookup ─────────────────────────────────────────────────────────
+
+/**
+ * Load pnl_true_runs rows for a date range.
+ * Returns Map<date, { available: true, row, source }>
+ */
+export function loadTrueProfit(db, slug, from, to) {
+  // pnl_true_runs is created by the pnl-true layer; it may not exist on all instances
+  const tableExists = db.prepare(
+    `SELECT name FROM sqlite_master WHERE type='table' AND name='pnl_true_runs'`,
+  ).get();
+  if (!tableExists) return new Map();
+
+  const rows = db.prepare(
+    `SELECT date, row_json FROM pnl_true_runs WHERE store = ? AND date >= ? AND date <= ? AND status = 'ok' ORDER BY date`,
+  ).all(slug, from, to);
+
+  const map = new Map();
+  for (const r of rows) {
+    try {
+      const row = JSON.parse(r.row_json);
+      map.set(r.date, { available: true, row, source: 'pnl_true_runs' });
+    } catch {
+      map.set(r.date, { available: false });
+    }
+  }
+  return map;
+}
+
+// ── Stores listing ────────────────────────────────────────────────────────────
+
+/**
+ * Build the /metrics/v1/stores listing.
+ * @param {object[]} pnlStores - PNL_STORES config array
+ * @param {object} db          - SQLite DB
+ */
+export function listMetricStores(pnlStores, db) {
+  return pnlStores.map((cfg) => {
+    const account = db.prepare(
+      `SELECT ads_currency, ads_time_zone, last_synced_through FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`,
+    ).get(cfg.slug);
+
+    // Shop synced through = max date in pnl_runs
+    const pnlRow = db.prepare(
+      `SELECT MAX(date) as d FROM pnl_runs WHERE store = ? AND status = 'ok'`,
+    ).get(cfg.slug);
+
+    return {
+      slug: cfg.slug,
+      store_currency: cfg.currency,
+      ads_currency: account?.ads_currency || cfg.adsCurrency || null,
+      timezone: cfg.timezone,
+      last_ads_sync_through: account?.last_synced_through || null,
+      shop_synced_through: pnlRow?.d || null,
+      payout_currency: cfg.payoutCurrency || null,
+    };
+  });
+}

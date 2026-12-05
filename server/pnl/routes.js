@@ -154,10 +154,18 @@ export function mountPnl(api, db) {
    * GET /api/pnl/daily?store=&from=&to=
    * Returns daily true-profit rows for a date range.
    */
-  api.get('/api/pnl/daily', (req, res) => {
+  api.get('/pnl/daily', (req, res) => {
     const { store, from, to } = req.query;
     if (!store) return res.status(400).json({ error: 'store is required' });
     if (!from || !to) return res.status(400).json({ error: 'from and to are required' });
+
+    // pnl_true_runs is created by the pnl-true layer; return empty array if table missing
+    const tableExists = db.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name='pnl_true_runs'`,
+    ).get();
+    if (!tableExists) {
+      return res.json({ store, from, to, rows: [] });
+    }
 
     const rows = db
       .prepare(

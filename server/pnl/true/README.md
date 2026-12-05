@@ -71,7 +71,8 @@ curl -X POST http://localhost:4317/api/pnl/true/run \
 ## Formula Reference
 
 ```
-CM          = NetRev − (COGS + SPfees + PPfees + TPfee + disputes)
+CM          = NetRev − (COGS + SPfees + PayoutFxFee + PPfees + TPfee + disputes)
+PayoutFxFee = grossCaptured × payoutFxFeePct  (refunds do not reduce grossCaptured)
 Ads         = Google_USD + Shop_ads + MB_fee + Meta_ads(fixture only)
 StoreProfit = CM − Ads − StoreFixed
 TrueProfit  = StoreProfit − SharedAlloc

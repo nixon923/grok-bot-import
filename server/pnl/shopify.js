@@ -154,6 +154,7 @@ const ORDERS_QUERY = `
     orders(first: 50, after: $cursor, query: $q) {
       nodes {
         name
+        createdAt
         cancelledAt
         sourceName
         app { name }
@@ -175,7 +176,14 @@ const ORDERS_QUERY = `
  * Returns { orders, journeyMissing }
  */
 async function fetchOrders(graphql, date, storeTimezone) {
-  const q = `created_at:>='${date}T00:00:00-00:00' created_at:<='${date}T23:59:59-00:00'`;
+  // Widen the query window by one day on each side so that orders whose UTC
+  // timestamp lands on an adjacent calendar day but whose store-local date
+  // matches are still fetched.  The timezone filter below keeps only the
+  // orders that actually fall on `date` in the store timezone.
+  const [y, m, d] = date.split('-').map(Number);
+  const dayBefore = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+  const dayAfter  = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  const q = `created_at:>='${dayBefore}T00:00:00-00:00' created_at:<='${dayAfter}T23:59:59-00:00'`;
   const allOrders = [];
   let cursor = null;
   let journeyMissing = 0;
