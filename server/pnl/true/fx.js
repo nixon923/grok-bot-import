@@ -1,7 +1,14 @@
 // FX rate resolver for true-profit P&L.
 // Modes:
 //   sheet_fixed_rate (default): read the "CAD TO USD" cell from the month tab (C37 or labeled)
-//   boc_daily: fetch BoC Valet API FXUSDCAD for previous business day; cache in pnl_fx
+//   boc_daily: fetch BoC Valet API for previous business day; cache in pnl_fx
+//
+// BoC series used by currency:
+//   USD  → FXUSDCAD  (CAD per USD, e.g. 1.4213)  → CAD→USD = 1/1.4213
+//   GBP  → FXGBPCAD  (CAD per GBP, e.g. 1.8468)  → CAD→GBP = 1/1.8468
+//   EUR  → FXEURCAD  (CAD per EUR)                → CAD→EUR = 1/value
+// All series return CAD per foreign currency (how many CAD for 1 unit of foreign).
+// To get CAD→store we invert: rate = 1 / bocValue.
 
 const BOC_VALET_BASE = 'https://www.bankofcanada.ca/valet';
 
@@ -24,12 +31,14 @@ export async function resolveFxRate(cfg, sheetClient, db, date, opts = {}) {
 
   if (fxMode === 'boc_daily') {
     try {
-      const rate = await getBocRate(db, date, 'FXUSDCAD', fetchImpl);
-      if (rate) {
-        // BoC reports CAD per USD. We want CAD → USD = 1 / (CAD per USD) = USD per CAD.
-        // FXUSDCAD = USD per CAD (how many USD you get for 1 CAD)
-        // Actually BoC FXUSDCAD = how many USD per 1 CAD
-        // So rate is already CAD → USD.
+      const currency = (cfg.currency || 'USD').toUpperCase();
+      const seriesMap = { USD: 'FXUSDCAD', GBP: 'FXGBPCAD', EUR: 'FXEURCAD' };
+      const seriesName = seriesMap[currency] || `FX${currency}CAD`;
+      const bocValue = await getBocRate(db, date, seriesName, fetchImpl);
+      if (bocValue) {
+        // BoC FX series report CAD per foreign currency (e.g. FXUSDCAD = 1.4213 means 1 USD = 1.4213 CAD).
+        // We want CAD → store currency = 1 / bocValue (how many USD you get per 1 CAD).
+        const rate = 1 / bocValue;
         return { rate, source: 'boc_daily' };
       }
     } catch (err) {
@@ -134,7 +143,8 @@ async function getBocRate(db, date, seriesName, fetchImpl) {
     throw new Error(`No BoC observation for ${seriesName} on ${lookupDate}`);
   }
 
-  // BoC reports FXUSDCAD = USD per CAD (value is how many USD you get for 1 CAD)
+  // BoC reports e.g. FXUSDCAD = CAD per USD (e.g. 1.4213 = 1 USD costs 1.4213 CAD).
+  // Caller inverts to get CAD→store: 1 / bocValue.
   const val = obs[obs.length - 1]?.[seriesName]?.v;
   if (!val) throw new Error(`BoC observation missing value for ${seriesName}`);
   const rate = parseFloat(val);

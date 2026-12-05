@@ -11,8 +11,13 @@ export const PNL_STORES = [
     sheetId: '15C0IpVxpunjC5WO2BABjWdc5bB2TMH4_Gaqy2NrnoCs',
     sheetTitle: 'ADLER HOUSE - P/L',
     cogsPctFallback: 0.33,
-    mbFeePct: 0.10,
+    mbFeePct: 0.10, // Adler House has a media buyer (10% of Google spend)
     cadToStoreFxFallback: 0.71, // CAD → USD approximate fallback
+    // Payout currency-conversion fee — owner-confirmed 1.5%; verify per store, see go-live checklist
+    payoutFxFeePct: 0.015, // USD store paid out in CAD domestic — 1.5% conversion fee
+    payoutCurrency: null, // TBD — owner to confirm payout currency
+    feePct: 0.035, // Shopify Payments fee estimate (% of revenue)
+    feeFixed: 0.21, // Shopify Payments fixed fee per paid order
   },
   {
     slug: 'adler-bay',
@@ -25,8 +30,13 @@ export const PNL_STORES = [
     sheetId: null, // TBD
     sheetTitle: null,
     cogsPctFallback: 0.33,
-    mbFeePct: 0.10,
+    mbFeePct: 0, // Adler Bay has no media buyer; MB fee must be 0
     cadToStoreFxFallback: null, // TBD — owner to provide CAD→GBP rate
+    // Payout currency-conversion fee — owner-confirmed 1.5%; verify per store, see go-live checklist
+    payoutFxFeePct: 0.015, // GBP store paid out in CAD domestic — 1.5% conversion fee
+    payoutCurrency: null, // TBD — owner to confirm payout currency
+    feePct: 0.035, // Shopify Payments fee estimate (% of revenue)
+    feeFixed: 0.21, // Shopify Payments fixed fee per paid order
   },
 ];
 
