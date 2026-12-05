@@ -347,9 +347,6 @@ export async function processRefund(db, store, webhookOrder, refundData, webhook
   // Skip adjustment if the conversion row is not accepted.
   if (conversion.status !== 'accepted') return 'skipped';
 
-  // Extract refund GID or numeric ID for idempotency key.
-  const refundId = String(refundData?.id || '').replace(/\D/g, '') || String(refundData?.id || '');
-
   // Fetch full order detail to compute accurate restatement value.
   let order;
   try {

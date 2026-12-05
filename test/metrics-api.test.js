@@ -333,7 +333,7 @@ test('6: ADD_TO_CART excluded from primary; by_action sums equal totals', () => 
 
 // ── Test 7: Refunds land on refund date ───────────────────────────────────────
 
-test('7: refunds attributed to refund date, not order date', () => {
+test('7: refunds attributed to refund date, not order date', async () => {
   const { db } = tempDb();
   seedPnlRun(db, 'adler-house', '2026-12-01', {
     columnCRev: 1000, metaRevShopify: 0, returns: 50, onlineOrders: 10,
@@ -342,7 +342,7 @@ test('7: refunds attributed to refund date, not order date', () => {
     columnCRev: 800, metaRevShopify: 0, returns: 200, onlineOrders: 8,
   });
 
-  const { shopByDay } = loadShopData(db, 'adler-house', '2026-12-01', '2026-12-02');
+  const { shopByDay } = await loadShopData(db, 'adler-house', '2026-12-01', '2026-12-02');
 
   const dec1 = shopByDay.get('2026-12-01');
   const dec2 = shopByDay.get('2026-12-02');
@@ -353,26 +353,30 @@ test('7: refunds attributed to refund date, not order date', () => {
 
 // ── Test 8: server-matched: retraction excluded, restatement uses new value ───
 
-test('8: retraction excluded; restatement uses new value', () => {
+test('8: B1 fix — only conversion rows counted; retraction and restatement excluded', () => {
   const { db } = tempDb();
 
-  // Add a conversion for order-100
+  // Add a conversion for order-100 (will be retracted)
   seedTrackingRow(db, 'adler-house', { orderId: 'order-100', value: 100, clickId: 'gclid_1', conversionTime: '2026-12-03T10:00:00Z' });
 
-  // Add a retraction for the same order
+  // Add a conversion for order-300 (will NOT be retracted — this one counts)
+  seedTrackingRow(db, 'adler-house', { orderId: 'order-300', value: 200, clickId: 'gclid_3', conversionTime: '2026-12-03T11:00:00Z' });
+
+  // Add a retraction for order-100 (order-100 excluded entirely)
   db.prepare(`INSERT INTO tracking_upload_queue (store_slug, event_type, value, currency, click_id, click_id_type, click_source, status, order_id, order_created_at, conversion_time, created_at, updated_at)
     VALUES ('adler-house', 'retraction', 0, 'USD', '', '', '', 'uploaded', 'order-100', '2026-12-03T10:00:00Z', '2026-12-03T10:00:00Z', datetime('now'), datetime('now'))`)
     .run();
 
-  // Add a restatement for a different order
-  seedTrackingRow(db, 'adler-house', { type: 'restatement', orderId: 'order-200', value: 150, clickId: 'gclid_2', conversionTime: '2026-12-03T12:00:00Z' });
+  // Add a restatement for order-300 (B1 fix: restatement rows are NOT counted — only conversion rows matter)
+  seedTrackingRow(db, 'adler-house', { type: 'restatement', orderId: 'order-300', value: 150, clickId: 'gclid_3', conversionTime: '2026-12-03T12:00:00Z' });
 
   const byDay = loadServerMatched(db, 'adler-house', '2026-12-03', '2026-12-03', 'America/Vancouver');
 
   const dec3 = byDay.get('2026-12-03');
   assert.ok(dec3, 'has Dec 3 data');
-  assert.equal(dec3.orders_paid, 1, 'retracted order excluded; only restatement counted');
-  assert.equal(dec3.value, 150, 'restatement value used');
+  // order-100 retracted → excluded; order-300 conversion counted, restatement ignored
+  assert.equal(dec3.orders_paid, 1, 'retracted order excluded; restatement not counted');
+  assert.equal(dec3.value, 200, 'conversion value for order-300 only');
 });
 
 // ── Test 9: USD vs GBP fx; fx=fixed 400 for Adler Bay when null ──────────────

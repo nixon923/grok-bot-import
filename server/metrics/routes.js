@@ -138,6 +138,119 @@ export function mountMetrics(app, db, deps = {}) {
     }
   });
 
+  // GET /metrics/v1/report — declared BEFORE /:store to avoid being caught by the param route
+  app.get('/metrics/v1/report', async (req, res) => {
+    noStore(res);
+    const nowIso = new Date().toISOString();
+    const storesResult = [];
+
+    for (const cfg of PNL_STORES) {
+      try {
+        const account = getAccount(db, cfg.slug);
+        const tz = account?.ads_time_zone || cfg.timezone || 'America/Vancouver';
+        const qDate = req.query.date;
+        const toDate = qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) ? qDate : yesterdayIn(tz);
+        const computeFrom2 = dateAdd(toDate, -8);
+        const internalFrom2 = dateAdd(computeFrom2, -8);
+
+        let gaqlData2 = null;
+        let adsValid2 = true;
+        if (account) {
+          if (account.ads_currency && account.ads_currency !== 'CAD') adsValid2 = false;
+          if (adsValid2) {
+            try { gaqlData2 = await fetchGaql(account, internalFrom2, toDate, { fetchImpl: deps.fetchImpl }); }
+            catch { adsValid2 = false; }
+          }
+        } else { adsValid2 = false; }
+
+        let fxMap2 = new Map();
+        try { fxMap2 = await fetchFxRates(db, 'CAD', cfg.currency, computeFrom2, toDate, { fetchImpl: deps.fetchImpl }); } catch {}
+
+        const { shopByDay: shopByDay2 } = await loadShopData(db, cfg.slug, computeFrom2, toDate, {
+          deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl }, storeCfg: cfg,
+        });
+        const sm2 = loadServerMatched(db, cfg.slug, computeFrom2, toDate, tz);
+        const sg2 = loadServerGoogle(db, cfg.slug, computeFrom2, toDate, tz);
+        const tp2 = loadTrueProfit(db, cfg.slug, computeFrom2, toDate);
+        const hasRefundLog2 = db.prepare('SELECT 1 FROM tracking_recon_daily WHERE store_slug = ? LIMIT 1').get(cfg.slug);
+
+        const cogsPct2 = cfg.cogsPctFallback ?? 0.33;
+        const allDates2 = dateRange(computeFrom2, toDate);
+        const days2 = [];
+        for (const date of allDates2) {
+          const { provisional, reason: pr } = isProvisional(date, nowIso, tz);
+          const fxEntry = fxMap2.get(date);
+          let resolvedFx = fxEntry;
+          if (!resolvedFx) for (let d = 1; d <= 30; d++) { const e = fxMap2.get(dateAdd(date, -d)); if (e) { resolvedFx = { rate: e.rate, source: 'carry' }; break; } }
+          const shop = shopByDay2.get(date) || { gross: null, refunds: null, qty: null, orders: null };
+          const serverMatched = sm2.get(date) || { orders_paid: 0, orders_with_click: 0, value: 0, refunded_orders: 0, capture_rate_pct: 0, by_status: {} };
+          const serverGoogle = sg2.get(date) || null;
+          const trueProfit = tp2.get(date) || { available: false };
+          const spendEntry = gaqlData2?.spendByDay.get(date);
+          const purchasesEntry = gaqlData2?.purchasesByDay.get(date);
+          const ads = adsValid2 && spendEntry ? { spend_cad: spendEntry.spend_cad, clicks: spendEntry.clicks, impressions: spendEntry.impressions } : { spend_cad: null, clicks: null, impressions: null };
+          const purchases = adsValid2 && purchasesEntry ? purchasesEntry : { conversions: null, value_cad: null, by_action: [] };
+
+          const rawDay = {
+            date, provisional, provisional_reason: pr, ads, purchases,
+            server_matched: serverMatched, server: serverGoogle,
+            shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
+            fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
+            true_profit: trueProfit,
+          };
+
+          const computedDay = computeDayFields(rawDay, cogsPct2, cfg);
+          if (computedDay.server && computedDay.spend_store != null && computedDay.spend_store > 0) {
+            computedDay.server_roas = Math.round((computedDay.server.net_value / computedDay.spend_store) * 10000) / 10000;
+          } else { computedDay.server_roas = null; }
+          days2.push(computedDay);
+        }
+
+        const finalThrough2 = [...days2].reverse().find((d) => !d.provisional)?.date || null;
+        const rollups2 = buildRollups(days2, computeFrom2, toDate, finalThrough2);
+        const reportDay2 = days2.find((d) => d.date === toDate);
+        const trackingCfg2 = db.prepare('SELECT enabled, live FROM tracking_config WHERE store_slug = ?').get(cfg.slug);
+        const reconRow2 = db.prepare('SELECT * FROM tracking_recon_daily WHERE store_slug = ? AND date = ?').get(cfg.slug, toDate);
+
+        const flags = [];
+        if (reportDay2?.provisional) flags.push('google_provisional');
+        if (!hasRefundLog2) flags.push('server_refunds_incomplete');
+        const cp = rollups2.d1?.ratios?.server_capture_pct ?? null;
+        if (cp != null && cp < 90) flags.push('low_capture');
+        if (reconRow2 && reconRow2.missing_from_tracker > 0) flags.push('shopify_orders_missing_from_tracker');
+        if (!reportDay2 || reportDay2.shop?.gross == null) flags.push('shop_data_unavailable');
+        if (!adsValid2) flags.push('google_unavailable');
+        if (trackingCfg2 && !trackingCfg2.live) flags.push('live_uploads_off');
+
+        storesResult.push({
+          store: cfg.slug, date: toDate, currency: cfg.currency,
+          revenue_net: reportDay2?.shop?.net_revenue ?? null,
+          returns: reportDay2?.shop?.refunds ?? null,
+          google_roas_1d: rollups2.d1?.ratios?.roas_google ?? null,
+          google_roas_3d: rollups2.d3?.ratios?.roas_google ?? null,
+          google_roas_7d: rollups2.d7?.ratios?.roas_google ?? null,
+          google_roas_3d_settled: rollups2.d3_final?.ratios?.roas_google ?? null,
+          google_roas_7d_settled: rollups2.d7_final?.ratios?.roas_google ?? null,
+          server_roas_1d: rollups2.d1?.ratios?.server_roas ?? null,
+          server_roas_3d: rollups2.d3?.ratios?.server_roas ?? null,
+          server_roas_7d: rollups2.d7?.ratios?.server_roas ?? null,
+          server_orders: rollups2.d1?.sums?.server_orders ?? null,
+          google_conversions: rollups2.d1?.sums?.purchases_conversions ?? null,
+          shopify_orders: reportDay2?.shop?.orders ?? null,
+          capture_pct: cp,
+          recon: reconRow2 ? { status: reconRow2.status, shopify: reconRow2.shopify_orders, tracker: reconRow2.tracker_orders, with_click: reconRow2.with_click, missing: reconRow2.missing_from_tracker } : null,
+          flags,
+        });
+      } catch (err) {
+        storesResult.push({ store: cfg.slug, error: String(err?.message || err).slice(0, 200) });
+      }
+    }
+
+    const defaultTz = 'America/Vancouver';
+    const reportDate = req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : yesterdayIn(defaultTz);
+    res.json({ date: reportDate, generated_at: nowIso, stores: storesResult });
+  });
+
   // GET /metrics/v1/:store
   app.get('/metrics/v1/:store', async (req, res) => {
     noStore(res);
@@ -217,8 +330,10 @@ export function mountMetrics(app, db, deps = {}) {
       warnings.push('shop_timezone_unconfirmed');
     }
 
-    // Internal range: fetch from−8 days for GAQL so 7-day rollups work for first requested day
-    const internalFrom = dateAdd(fromDate, -8);
+    // Internal range: always compute at least to-8…to so d7/d7_final rollups work
+    const computeFrom = fromDate <= dateAdd(toDate, -8) ? fromDate : dateAdd(toDate, -8);
+    // Fetch from−8 more for GAQL so 7-day rollups work for first computed day
+    const internalFrom = dateAdd(computeFrom, -8);
 
     // ── Fetch GAQL ────────────────────────────────────────────────────────────
     let gaqlData = null;
@@ -245,18 +360,18 @@ export function mountMetrics(app, db, deps = {}) {
     try {
       if (fxMode === 'fixed') {
         // All days use the same fixed rate
-        for (const date of dateRange(fromDate, toDate)) {
+        for (const date of dateRange(computeFrom, toDate)) {
           fxMap.set(date, { rate: cfg.cadToStoreFxFallback, source: 'config_fallback' });
         }
       } else {
-        fxMap = await fetchFxRates(db, 'CAD', cfg.currency, fromDate, toDate, { fetchImpl: deps.fetchImpl });
+        fxMap = await fetchFxRates(db, 'CAD', cfg.currency, computeFrom, toDate, { fetchImpl: deps.fetchImpl });
       }
     } catch (err) {
       warnings.push(`fx_fetch_failed: ${err.message}`);
     }
 
     // ── Load shop data ────────────────────────────────────────────────────────
-    const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, fromDate, toDate, {
+    const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, computeFrom, toDate, {
       deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl },
       storeCfg: cfg,
     });
@@ -264,10 +379,10 @@ export function mountMetrics(app, db, deps = {}) {
     if (shopSourceStatus) sourceStatus.shop = shopSourceStatus;
 
     // ── Load server-matched ───────────────────────────────────────────────────
-    const serverMatchedByDay = loadServerMatched(db, store, fromDate, toDate, tz);
+    const serverMatchedByDay = loadServerMatched(db, store, computeFrom, toDate, tz);
 
     // ── Load server Google (click-based ROAS) ────────────────────────────────
-    const serverGoogleByDay = loadServerGoogle(db, store, fromDate, toDate, tz);
+    const serverGoogleByDay = loadServerGoogle(db, store, computeFrom, toDate, tz);
 
     // Check if refund log has ever been synced for this store
     const hasRefundLog = db.prepare(
@@ -275,11 +390,11 @@ export function mountMetrics(app, db, deps = {}) {
     ).get(store);
 
     // ── Load true profit ──────────────────────────────────────────────────────
-    const trueProfitByDay = loadTrueProfit(db, store, fromDate, toDate);
+    const trueProfitByDay = loadTrueProfit(db, store, computeFrom, toDate);
 
     // ── Build per-day objects ─────────────────────────────────────────────────
     const days = [];
-    const allDates = dateRange(fromDate, toDate);
+    const allDates = dateRange(computeFrom, toDate);
 
     for (const date of allDates) {
       const { provisional, reason: provisionalReason } = isProvisional(date, nowIso, tz);
@@ -371,8 +486,11 @@ export function mountMetrics(app, db, deps = {}) {
     // ── Provisional / final_through ───────────────────────────────────────────
     const finalThrough = [...days].reverse().find((d) => !d.provisional)?.date || null;
 
-    // ── Rollups ───────────────────────────────────────────────────────────────
+    // ── Rollups (computed from all days including internal range) ─────────────
     const rollups = buildRollups(days, fromDate, toDate, finalThrough);
+
+    // Only return days in the requested range to the client
+    const requestedDays = days.filter((d) => d.date >= fromDate && d.date <= toDate);
 
     // Top-level ROAS shortcuts (spec: roas_3d / roas_7d = settled rollups)
     const roas3d = rollups.d3_final?.ratios?.roas_google ?? null;
@@ -391,7 +509,51 @@ export function mountMetrics(app, db, deps = {}) {
 
     const complete = !warnings.some((w) => typeof w === 'string' && w.includes('shop_data_from_ads_sync')) &&
       sourceStatus.google_ads?.status === 'ok' &&
-      days.every((d) => d.fx.source !== 'missing');
+      requestedDays.every((d) => d.fx.source !== 'missing');
+
+    // ── Build report (Reed quick-reference) ──────────────────────────────────
+    const reportDate = toDate;
+    const reportDay = requestedDays.find((d) => d.date === reportDate) || days.find((d) => d.date === reportDate);
+    const trackingCfg = db.prepare('SELECT enabled, live FROM tracking_config WHERE store_slug = ?').get(store);
+    const reconRow = db.prepare('SELECT * FROM tracking_recon_daily WHERE store_slug = ? AND date = ? ORDER BY created_at DESC LIMIT 1').get(store, reportDate);
+
+    const reportFlags = [];
+    if (reportDay?.provisional) reportFlags.push('google_provisional');
+    if (!hasRefundLog) reportFlags.push('server_refunds_incomplete');
+    const capPct = rollups.d1?.ratios?.server_capture_pct ?? null;
+    if (capPct != null && capPct < 90) reportFlags.push('low_capture');
+    if (reconRow && reconRow.missing_from_tracker > 0) reportFlags.push('shopify_orders_missing_from_tracker');
+    if (!reportDay || reportDay.shop?.gross == null) reportFlags.push('shop_data_unavailable');
+    if (sourceStatus.google_ads?.status !== 'ok') reportFlags.push('google_unavailable');
+    if (trackingCfg && !trackingCfg.live) reportFlags.push('live_uploads_off');
+
+    const report = {
+      store,
+      date: reportDate,
+      currency: cfg.currency,
+      revenue_net: reportDay?.shop?.net_revenue ?? null,
+      returns: reportDay?.shop?.refunds ?? null,
+      google_roas_1d: rollups.d1?.ratios?.roas_google ?? null,
+      google_roas_3d: roas3d_provisional,
+      google_roas_7d: roas7d_provisional,
+      google_roas_3d_settled: roas3d,
+      google_roas_7d_settled: roas7d,
+      server_roas_1d: serverRoas1d,
+      server_roas_3d: serverRoas3d,
+      server_roas_7d: serverRoas7d,
+      server_orders: rollups.d1?.sums?.server_orders ?? null,
+      google_conversions: rollups.d1?.sums?.purchases_conversions ?? null,
+      shopify_orders: reportDay?.shop?.orders ?? null,
+      capture_pct: capPct,
+      recon: reconRow ? {
+        status: reconRow.status,
+        shopify: reconRow.shopify_orders,
+        tracker: reconRow.tracker_orders,
+        with_click: reconRow.with_click,
+        missing: reconRow.missing_from_tracker,
+      } : null,
+      flags: reportFlags,
+    };
 
     res.json({
       store,
@@ -413,10 +575,12 @@ export function mountMetrics(app, db, deps = {}) {
       server_roas_3d: serverRoas3d,
       server_roas_7d: serverRoas7d,
       server_provisional: serverProvisional,
-      days,
+      report,
+      days: requestedDays,
       rollups,
       totals: rollups.range,
       warnings: [...new Set(warnings)],
     });
   });
+
 }
