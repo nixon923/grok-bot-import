@@ -91,6 +91,11 @@ function colIndex(columns, name) {
   return columns.findIndex((c) => c.name === name);
 }
 
+/** Read a cell from a row that may be an array (index) or object (column name). */
+function cell(row, index, name) {
+  return Array.isArray(row) ? row[index] : row[name];
+}
+
 /**
  * Run ShopifyQL and return totals by channel.
  * Returns { onlineNet, onlineOrders, shopNet, shopOrders, returns, parseErrors }
@@ -102,7 +107,7 @@ async function runShopifyQL(graphql, date) {
         parseErrors
         tableData {
           columns { name dataType }
-          rowData
+          rows
         }
       }
     }`,
@@ -118,7 +123,7 @@ async function runShopifyQL(graphql, date) {
   }
 
   const cols = ql.tableData?.columns || [];
-  const rows = ql.tableData?.rowData || [];
+  const rows = ql.tableData?.rows || [];
   const iChannel = colIndex(cols, 'sales_channel');
   const iGross = colIndex(cols, 'gross_sales');
   const iReturns = colIndex(cols, 'returns');
@@ -132,10 +137,10 @@ async function runShopifyQL(graphql, date) {
   let totalReturns = 0;
 
   for (const row of rows) {
-    const channel = String(row[iChannel] ?? '').toLowerCase();
-    const net = parseFloat(row[iNet] ?? 0) || 0;
-    const returns = parseFloat(row[iReturns] ?? 0) || 0;
-    const orders = parseInt(row[iOrders] ?? 0, 10) || 0;
+    const channel = String(cell(row, iChannel, 'sales_channel') ?? '').toLowerCase();
+    const net = parseFloat(cell(row, iNet, 'net_sales') ?? 0) || 0;
+    const returns = parseFloat(cell(row, iReturns, 'returns') ?? 0) || 0;
+    const orders = parseInt(cell(row, iOrders, 'orders') ?? 0, 10) || 0;
     totalReturns += Math.abs(returns);
     if (channel === 'online store' || channel === 'online_store') {
       onlineNet += net;
