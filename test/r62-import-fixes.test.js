@@ -4,6 +4,7 @@
  * Part 2: COGS requote covers all cost paths and reports skipped counts.
  * Part 3: Variant thumbnails link after media is READY; failed attach is a warning.
  * Part 4: Custom shoe sizes from Chrome plugin appear in the draft as US/UK sizes.
+ * Part 5: Review "Landed Cost" equals the server's landed cost for every market.
  */
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,6 +18,8 @@ import { quoteFromCogsV2 } from '../server/pricing.js';
 import { landedFromSupplier } from '../server/charmPricing.js';
 import { cleanup, createShopifyMock, freshDb, insertJob, galleryFile, storeRow } from './helpers/shopifyPushHarness.js';
 import { _test as pipelineTest } from '../server/importv2/pipeline.js';
+import { landedFieldValue, landedFromField } from '../src/importv2/landed.js';
+import { computeReviewEconomics } from '../server/importv2/pipelineEconomics.js';
 
 const { buildProductSetInput, parseVariants, buildColourToMediaMap } = pushTest;
 const { _injectCustomShoeSizes } = pipelineTest;
@@ -773,5 +776,65 @@ describe('Part 4 — custom shoe sizes from plugin appear as US/UK sizes', () =>
     assert.equal(new Set(skus).size, skus.length, `duplicate SKUs in push input: ${skus}`);
     // 2 original EU sizes (38, 39) + 1 custom (36) = 3 EU sizes × 2 halves × 2 colours = 12 variants
     assert.ok(variantInputs.length >= 8, `expected ≥8 variants; got ${variantInputs.length}`);
+  });
+});
+
+// ── Part 5: Review "Landed Cost" equals the server's landed cost ──────────────
+
+describe('Part 5 — Review landed cost equals server landed cost', () => {
+  const copy = { title: 'Test', price: 49.99, compare_tier: 'none' };
+
+  it('5a. UK store 500g clothing: landedFieldValue matches computeReviewEconomics (£12.03)', () => {
+    const payload = { cost_cny: 50, weight_g: 500, tags: ['TOPS'] };
+    const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
+    const econ = computeReviewEconomics(payload, copy, undefined, store);
+    const field = landedFieldValue(payload, copy, store);
+    assert.equal(field, econ.landedUsd.toFixed(2), `UK 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
+    assert.equal(field, '12.03');
+  });
+
+  it('5b. US store 500g clothing: landedFieldValue matches computeReviewEconomics', () => {
+    const payload = { cost_cny: 50, weight_g: 500, tags: ['TOPS'] };
+    const store = { market: 'US', currency: 'USD', cny_per_currency: 7.2, shipping_local: 0 };
+    const econ = computeReviewEconomics(payload, copy, undefined, store);
+    const field = landedFieldValue(payload, copy, store);
+    assert.equal(field, econ.landedUsd.toFixed(2), `US 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
+  });
+
+  it('5c. DE store 500g clothing: landedFieldValue matches computeReviewEconomics', () => {
+    const payload = { cost_cny: 50, weight_g: 500, tags: ['TOPS'] };
+    const store = { market: 'DE', currency: 'EUR', cny_per_currency: 7.8, shipping_local: 0 };
+    const econ = computeReviewEconomics(payload, copy, undefined, store);
+    const field = landedFieldValue(payload, copy, store);
+    assert.equal(field, econ.landedUsd.toFixed(2), `DE 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
+  });
+
+  it('5d. UK landed changes with weight: 300g→11.04, 500g→12.03, 1000g→14.44', () => {
+    const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
+    const cases = [
+      [300, '11.04'],
+      [500, '12.03'],
+      [1000, '14.44'],
+    ];
+    for (const [weight_g, expected] of cases) {
+      const payload = { cost_cny: 50, weight_g, tags: ['TOPS'] };
+      const field = landedFieldValue(payload, copy, store);
+      assert.equal(field, expected, `UK ${weight_g}g: got ${field}, expected ${expected}`);
+    }
+  });
+
+  it('5e. landedFromField round-trips a typed value', () => {
+    assert.equal(landedFromField('12.03'), 12.03);
+    assert.equal(landedFromField('8.5'), 8.5);
+    assert.equal(landedFromField('0'), null);
+    assert.equal(landedFromField(''), null);
+    assert.equal(landedFromField('abc'), null);
+  });
+
+  it('5f. landedFieldValue returns empty string when no cost', () => {
+    const payload = { weight_g: 500, tags: ['TOPS'] }; // no cost_cny
+    const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
+    const field = landedFieldValue(payload, copy, store);
+    assert.equal(field, '');
   });
 });

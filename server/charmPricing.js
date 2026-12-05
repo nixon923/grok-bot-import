@@ -185,6 +185,8 @@ export function yunexpressCny(weightG, market = 'US', route = 'air_cargo', dims 
 
   const kg = billableG / 1000;
 
+  // UK/DE tiers come from the original app; the source notes say the UK/DE cards were
+  // lightly sampled. Do not change these numbers without real YunExpress invoices.
   if (country === 'UK') {
     if (route === 'clothing') {
       if (rawG <= 300) return 44.1 * kg + 25.96;

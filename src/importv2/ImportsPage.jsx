@@ -13,7 +13,7 @@ import { normalizeSizeChartHtml, sizeChartHtmlForListing } from '../../server/im
 import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
-import { FX_DEFAULT } from '../../server/charmPricing.js';
+import { landedFieldValue, landedFromField } from './landed.js';
 import { deriveSupplierTray, swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
@@ -54,24 +54,6 @@ function reviewEconomics(payload, copy, priceOverride, store) {
     market: 'US',
     cny_per_currency: 6.858,
   });
-}
-
-function fxScale(store) {
-  const rate = Number(store?.cny_per_currency) || FX_DEFAULT;
-  return FX_DEFAULT / rate;
-}
-
-function landedFieldValue(payload, copy, store) {
-  const econ = reviewEconomics(payload, copy, undefined, store);
-  const internal = econ.landedUsd;
-  if (!(internal > 0)) return '';
-  return (internal * fxScale(store)).toFixed(2);
-}
-
-function landedFromField(text, store) {
-  const n = Number(text);
-  if (!(n > 0)) return null;
-  return Math.round((n / fxScale(store)) * 100) / 100;
 }
 
 function stageLabel(job) {
@@ -1313,7 +1295,7 @@ function CostCalculator({ econ, draftLanded, setDraftLanded, draftWeightG, setDr
   }
   function commitLanded() {
     if (!landedEditable) return;
-    const n = landedFromField(draftLanded, store);
+    const n = landedFromField(draftLanded);
     if (n > 0) persistFields({ landed_cost: n });
   }
   function commitDims() {
