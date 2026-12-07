@@ -492,12 +492,13 @@ function parseVariants(payload, stage1, lang = 'en') {
       size = parts[1]?.trim() || '';
     }
 
+    const rawColorFallback = color; // preserve before translation for dedup grouping
     color = color ? translateVariant(renameColour(color), lang) : 'Default';
 
     const sku_id = String(v.sku_id || v.supplier_sku_id || v.variant_id || '').trim();
     const price = v.price != null ? String(v.price) : null;
 
-    return { color, size, sku_id, price, imageUrl: '' };
+    return { color, size, sku_id, price, imageUrl: '', rawColor: rawColorFallback || undefined };
   });
 }
 
@@ -586,6 +587,118 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   }
 
   variants = sortVariantsCanonical(variants, { shoe: shoeListing });
+
+  // ── Deduplicate: enforce unique (colour, size) ────────────────────────────
+  // After canonical sort, before building productOptions and variant inputs.
+  //
+  // Pre-sweep: sync _colourRenames for combos-path pre-pass renames.
+  //   parseVariants already assigns "Green 2" for the 2nd rawColor that maps to "Green"
+  //   but doesn't record it in _colourRenames. Without this, buildColourToMediaMap
+  //   would translate "草绿" → "Green" instead of "Green 2".
+  // Pass 1: rename colour-name collisions from DIFFERENT source colours (fallback path).
+  // Pass 2: drop identical rows (same raw colour + same size) — keep the one with
+  //   salePrice or costCny, record a push warning for each dropped row.
+  // Guard: throw before productSet if any (colour, size) is still duplicated.
+  {
+    // Pre-sweep: combos pre-pass already baked "Green 2" into v.color but
+    // didn't update _colourRenames. Fix that now so buildColourToMediaMap maps correctly.
+    for (const v of variants) {
+      if (!v.rawColor || !v.color || v.color === 'Default') continue;
+      const baseRenames = payload?._colourRenames || {};
+      const straightRaw = baseRenames[v.rawColor] || v.rawColor;
+      const straightTranslated = translateVariant(straightRaw, lang);
+      if (straightTranslated && normColour(straightTranslated) !== normColour(v.color)) {
+        if (!payload._colourRenames) payload._colourRenames = {};
+        payload._colourRenames[v.rawColor] = v.color;
+      }
+    }
+
+    const nc = (s) => normColour(s);
+
+    // Pass 1: build rawColor → finalDisplayName for colour-name collisions.
+    // Groups all variants by rawColor first so every size of the same source colour
+    // gets the same display name ("Green S/M/L" not "Green S / Green 2 M / …").
+    // Different rawColors that translate to the same English name → "Green", "Green 2", etc.
+    const rawToFinal = new Map(); // rawColor → final display name
+    const normColorToFirst = new Map(); // nc(color) → { raw, display }
+    const baseCount = new Map();        // displayName → suffix counter
+
+    for (const v of variants) {
+      if (v.color === 'Default') continue;
+      const nck = nc(v.color);
+      const thisRaw = v.rawColor ?? null;
+      // If this rawColor already has an assigned name, skip
+      if (thisRaw !== null && rawToFinal.has(thisRaw)) continue;
+      if (!normColorToFirst.has(nck)) {
+        normColorToFirst.set(nck, { raw: thisRaw, display: v.color });
+        baseCount.set(v.color, 1);
+        if (thisRaw !== null) rawToFinal.set(thisRaw, v.color);
+      } else {
+        const first = normColorToFirst.get(nck);
+        const diff = thisRaw !== null && first.raw !== null && thisRaw !== first.raw;
+        if (diff) {
+          const baseName = first.display;
+          const n = (baseCount.get(baseName) || 1) + 1;
+          baseCount.set(baseName, n);
+          const newColor = `${baseName} ${n}`;
+          rawToFinal.set(thisRaw, newColor);
+          // Update _colourRenames so buildColourToMediaMap finds the photo
+          if (!payload._colourRenames) payload._colourRenames = {};
+          payload._colourRenames[thisRaw] = newColor;
+          normColorToFirst.set(nc(newColor), { raw: thisRaw, display: newColor });
+        } else if (thisRaw !== null) {
+          // Same rawColor as first → keep same display name
+          rawToFinal.set(thisRaw, first.display);
+        }
+        // thisRaw === null: no rawColor info — leave unchanged, pass 2 dedupes if truly identical
+      }
+    }
+
+    // Apply pass 1 renames
+    variants = variants.map((v) => {
+      if (v.color === 'Default') return v;
+      const thisRaw = v.rawColor ?? null;
+      if (thisRaw !== null) {
+        const finalColor = rawToFinal.get(thisRaw);
+        if (finalColor && finalColor !== v.color) return { ...v, color: finalColor };
+      }
+      return v;
+    });
+
+    // Pass 2: drop identical (colour, size) pairs — keep the row with salePrice/costCny.
+    const seen = new Map(); // key → winning index in deduped
+    const deduped = [];
+    for (const v of variants) {
+      const key = `${nc(v.color)}|${nc(v.size)}`;
+      if (!seen.has(key)) {
+        seen.set(key, deduped.length);
+        deduped.push(v);
+      } else {
+        const wi = seen.get(key);
+        const winner = deduped[wi];
+        const vP = (v.salePrice != null && Number(v.salePrice) > 0) || Number(v.costCny) > 0;
+        const wP = (winner.salePrice != null && Number(winner.salePrice) > 0) || Number(winner.costCny) > 0;
+        if (vP && !wP) deduped[wi] = v;
+        const label = v.size ? `${v.color} / ${v.size}` : v.color;
+        if (opts?.db && opts?.jobId) {
+          recordPushWarning(opts.db, opts.jobId, `Dropped duplicate variant ${label}`);
+        }
+      }
+    }
+
+    // Guard: throw before calling productSet if any duplicate survives
+    const guard = new Set();
+    for (const v of deduped) {
+      const key = `${nc(v.color)}|${nc(v.size)}`;
+      if (guard.has(key)) {
+        throw new Error(`Duplicate variant after dedup: ${v.color}${v.size ? ` / ${v.size}` : ''}`);
+      }
+      guard.add(key);
+    }
+
+    variants = deduped;
+  }
+
   const colorValues = colorOrderFromVariants(variants);
   const sizeValues = sortUniqueSizeValues(variants.map((v) => v.size).filter(Boolean), { shoe: shoeListing });
 
@@ -1308,7 +1421,7 @@ async function fixAndVerify(db, storeRow, {
   const sizeLabel = storeRules.size_option_label || 'Size';
 
   const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
-  const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing);
+  const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { db, jobId });
   console.log(`[push] price job=${jobId} store=${storeSlug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
   // Use productSet with the existing product id to fix any mismatches
@@ -1536,6 +1649,8 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const { input: productSetInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(
       payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, {
         withFiles: useSupplierFiles,
+        db,
+        jobId,
       },
     );
     console.log(`[push] price job=${jobId} store=${job.store_slug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
