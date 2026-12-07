@@ -101,8 +101,25 @@ export function createShopifyMock() {
 
     if (q.includes('checkOfferExists')) return ok({ products: { nodes: [] } });
     if (q.includes('mutation productSet')) {
+      // Reject duplicate option-value combinations, mirroring Shopify's behaviour
+      const inputVariants = vars.input?.variants || [];
+      const optionKeys = new Set();
+      for (let i = 0; i < inputVariants.length; i++) {
+        const v = inputVariants[i];
+        const key = (v.optionValues || []).map((o) => `${o.optionName}:${o.name}`).sort().join('|');
+        if (key && optionKeys.has(key)) {
+          const label = (v.optionValues || []).map((o) => o.name).join(' / ');
+          return ok({
+            productSet: {
+              product: null,
+              userErrors: [{ field: ['input', 'variants', String(i)], message: `The variant '${label}' already exists` }],
+            },
+          });
+        }
+        if (key) optionKeys.add(key);
+      }
       state.setInput = vars.input;
-      state.variants = (vars.input?.variants || []).map((v, i) => ({
+      state.variants = inputVariants.map((v, i) => ({
         id: `gid://shopify/ProductVariant/${i + 1}`,
         sku: v.sku,
         selectedOptions: (v.optionValues || []).map((o) => ({ name: o.optionName, value: o.name })),
