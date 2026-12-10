@@ -65,11 +65,75 @@ curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
 
 **Flags**: `google_provisional`, `server_refunds_incomplete`, `low_capture`, `shopify_orders_missing_from_tracker`, `shop_data_unavailable`, `google_unavailable`, `live_uploads_off`.
 
+## Timezone semantics (R67)
+
+Shop timezone and Ads timezone are **separate** and may differ:
+
+| Store | Shop tz | Ads tz |
+|---|---|---|
+| adler-house | `America/Los_Angeles` | `America/Vancouver` (Google Ads account) |
+| adler-bay | `Europe/London` | `America/Vancouver` (Google Ads account) |
+
+- **Shop data** (revenue, refunds, orders) is bucketed by **shop timezone** (Shopify store tz).
+- **Ads data** (spend, conversions, ROAS) is bucketed by **ads account timezone** (from Google Ads).
+- These are intentionally different; `shop_day_tz` and `ads_day_tz` are both returned in the response.
+- Adler Bay: `fx=daily` required; `fx=fixed` returns 400 (no CAD→GBP fallback configured).
+
+## Shop data timing (R67)
+
+- **Source priority**: pnl_runs (ShopifyQL, finished) → metrics_shop_daily cache → live Admin API read → null
+- **Live Admin read**: real-time (no ShopifyQL lag); used when pnl_runs is missing for recent days (≤ 8 days).
+  - Cap: 8 live reads per request (up from 3).
+  - Cached 5 min in `metrics_shop_daily`.
+- **P&L midnight schedule**: provisional run at +5 min, stable run at +60 min after local midnight (R67: was +30 min).
+- **shop_data_unavailable**: flag set when no data source can provide shop data for a date.
+
+## Refund accounting (R67)
+
+- `shop.refunds` = **Online Store refunds only** (bucketed by refund `createdAt` in shop timezone).
+- Shop channel (Shop app) refunds are **excluded** from `shop.refunds` and from `shop.net_revenue`.
+- `shop.gross` = onlineNet + onlineReturns (before returns; gross_sales from ShopifyQL).
+- `shop.net_revenue` = gross − refunds = Online Store net_sales ✓
+
+## Disputes / chargebacks (R67)
+
+Top-level `disputes` field (best-effort; never fails the response):
+
+```json
+{
+  "count": 2,
+  "amounts_available": true,
+  "open_amount": 185.99,
+  "lost_amount": 0,
+  "won_amount": 0,
+  "fees": 15.00,
+  "missing_scope": false,
+  "list": [
+    {
+      "dispute_id": "...",
+      "order_name": "#AH1284",
+      "status": "UNDER_REVIEW",
+      "type": "CHARGEBACK",
+      "amount": 59.99,
+      "fee": 15.00,
+      "initiated_at": "2026-11-01T...",
+      "evidence_due_by": "...",
+      "finalized_on": null
+    }
+  ]
+}
+```
+
+- Requires `read_shopify_payments_disputes` scope. If missing: `amounts_available: false`, `missing_scope: true`, amounts are null, order/status still listed via `order.disputes`.
+- Disputes are **never** included in `shop.refunds`.
+- `profit_est` has chargebacks subtracted (see `profit_est_before_disputes`, `chargeback_loss`).
+- Config flag `disputesAffect: 'profit'` (default) or `'none'` to disable the profit impact.
+
 ## Per-day fields
 
 | Field | Meaning |
 |---|---|
-| `date` | Calendar day in Ads account timezone (America/Vancouver) |
+| `date` | Calendar day in **ads account timezone** (see `ads_day_tz`) |
 | `provisional` | true if conversion data is still growing (today = not ended; < 48h = lag) |
 | `ads.spend_cad` | Google Ads spend in CAD (account currency) |
 | `ads.clicks` | Clicks for the day |
@@ -86,16 +150,19 @@ curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
 | `server.orders` | Server-tracked orders with accepted/uploaded conversions |
 | `server.net_value` | Net conversion value (uploaded − adjustments) |
 | `server_roas` | Server ROAS = server.net_value / spend_store |
-| `shop.gross` | Online Store net sales (column C rule: Shop channel excluded, cancelled excluded) |
-| `shop.refunds` | Refunds processed on this date (by refund date, not order date) |
-| `shop.net_revenue` | gross − refunds |
+| `shop.gross` | Online Store gross (before returns; Shop channel excluded, cancelled excluded) |
+| `shop.refunds` | Online Store refunds on this date (by refund date, not order date; Shop app excluded) |
+| `shop.net_revenue` | gross − refunds = ShopifyQL Online Store net_sales |
 | `fx.rate` | CAD → store currency for this day |
 | `spend_store` | Google spend converted to store currency |
 | `mb_fee` | Media buyer fee (10% of spend_store; Adler House only) |
 | `cogs_est` | Estimated COGS = net_revenue × cogs_pct |
 | `fees_est` | Payment processing fees (actual from true-profit layer when available, else estimate) |
 | `payout_fx_fee` | Payout conversion fee = gross × 1.5% (owner-confirmed; on gross not net) |
-| `profit_est` | net_revenue − cogs_est − fees_est − spend_store − mb_fee |
+| `profit_est` | net_revenue − cogs_est − fees_est − spend_store − mb_fee − chargeback_loss |
+| `profit_est_before_disputes` | profit_est before chargeback deduction (only set when different) |
+| `chargeback_loss` | lost_amount + open_amount + fees from disputes (only set when > 0) |
+| `open_disputes` | true when disputes.count > 0 (only set when true) |
 | `roas_google` | purchases.value_cad / ads.spend_cad (both CAD; fx-free) |
 | `roas_blended` | shop.net_revenue / spend_store |
 | `true_profit` | Exact P&L row from pnl_true_runs when available |
@@ -104,12 +171,16 @@ curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
 
 | Field | Meaning |
 |---|---|
+| `timezone` | Ads account timezone (used for GAQL day alignment) |
+| `shop_day_tz` | Shopify store timezone (used for shop data bucketing) |
+| `ads_day_tz` | Google Ads account timezone (same as `timezone`) |
 | `roas_3d` / `roas_7d` | Settled (non-provisional) 3d / 7d ROAS for budget decisions |
 | `roas_3d_provisional` / `roas_7d_provisional` | Same windows including provisional days |
 | `final_through` | Last date that is no longer provisional |
 | `complete` | true if all data sources succeeded |
 | `rollups` | d1, d3, d7, range, d3_final, d7_final — sums and ratios over each window |
 | `report` | Reed's quick-reference object (same shape as /report per-store entry) |
+| `disputes` | Top-level dispute summary (chargebacks; best-effort) |
 
 ## Tracking config fields (PUT /api/tracking/config/:slug)
 

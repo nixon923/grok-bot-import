@@ -255,21 +255,27 @@ export async function fetchFxRates(db, base, quote, from, to, opts = {}) {
   return map;
 }
 
-// ── Shop data from pnl_runs → metrics_shop_daily cache → live Shopify → ads_shop_daily ──
+// ── Shop data from pnl_runs → metrics_shop_daily cache → live Admin API ───────
 
 /**
  * Load shop revenue data for a range of dates.
  * Source priority per day:
- *   (a) pnl_runs ok row (unchanged)
+ *   (a) pnl_runs ok row (ShopifyQL, Online Store only)
  *   (b) metrics_shop_daily cache (re-read when fetched_at > 1h for days within 8 of now)
- *   (c) live read-only fetchDayRevenue — max 3 per request, then cache
- *   (d) ads_shop_daily fallback (zero when ads sync covers the day, else null)
+ *   (c) live Admin API read (fetchDayRevenueAdmin) — real-time, no ShopifyQL lag, max 8/request
+ *   (d) null (shop_data_unavailable) — ads_shop_daily fallback removed (R67: had channel bugs)
+ *
+ * R67 fixes:
+ *   - gross = onlineNet + onlineReturns (before returns), so net = gross - refunds = onlineNet ✓
+ *   - refunds = onlineReturns (Online Store only, NOT all channels)
+ *   - live read uses Admin API (fetchDayRevenueAdmin) for real-time data
+ *   - cap increased from 3 to 8 live reads per request
  *
  * Returns { shopByDay: Map<date, {gross, refunds, qty, orders}>, warnings, source_status }
- * gross = columnCRev + metaRevShopify (Online Store net sales)
- * refunds = returns (refund date)
- * qty = onlineOrders (units for ads_shop_daily, orders for pnl)
- * orders = paid Online Store orders
+ * gross = onlineNet + onlineReturns (Online Store, before returns)
+ * refunds = onlineReturns (Online Store refund date bucketed)
+ * qty = onlineOrders
+ * orders = onlineOrders
  */
 export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = null } = {}) {
   const warnings = [];
@@ -277,19 +283,28 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
   let sourceStatus = null;
 
   // (a) pnl_runs first (ShopifyQL, Online Store only, cancelled excluded)
+  // R67: select finished_at for provisional detection
   const pnlRows = db.prepare(
-    `SELECT date, row_json FROM pnl_runs WHERE store = ? AND date >= ? AND date <= ? AND status = 'ok' ORDER BY date`,
+    `SELECT date, row_json, finished_at FROM pnl_runs WHERE store = ? AND date >= ? AND date <= ? AND status = 'ok' ORDER BY date`,
   ).all(slug, from, to);
 
   const pnlDates = new Set();
   for (const row of pnlRows) {
     try {
       const r = JSON.parse(row.row_json);
-      const gross = (r.columnCRev ?? 0) + (r.metaRevShopify ?? 0);
-      const refunds = r.returns ?? 0;
+      // R67 fix: gross = onlineNet + onlineReturns (before returns), so net = onlineNet ✓
+      const columnCRev = r.columnCRev ?? 0;
+      const metaRev = r.metaRevShopify ?? 0;
+      const onlineReturns = r.onlineReturns ?? r.returns ?? 0; // R67: prefer per-channel
+      const gross = columnCRev + metaRev + onlineReturns;
+      const refunds = onlineReturns;
       const qty = r.onlineOrders ?? 0;
       const orders = r.onlineOrders ?? 0;
-      shopByDay.set(row.date, { gross, refunds, qty, orders, _source: 'pnl_runs' });
+      shopByDay.set(row.date, {
+        gross, refunds, qty, orders, _source: 'pnl_runs',
+        shop_provisional: Boolean(r.shop_provisional),
+        fetched_at: row.finished_at || null,
+      });
       pnlDates.add(row.date);
     } catch {
       // skip malformed row
@@ -316,20 +331,28 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
   const stillMissing = []; // dates not covered by cache
 
   for (const date of missingFromPnl) {
+    // R67: also read online_gross from cache
     const cached = db.prepare(
-      `SELECT online_net, returns, orders, source, fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?`,
+      `SELECT online_net, online_gross, returns, orders, source, fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?`,
     ).get(slug, date);
 
     if (cached) {
-      const isOld = date > eightDaysAgo; // recent day — may need refresh
+      const isRecent = date > eightDaysAgo; // recent day — may need refresh
       const fetchedAge = cached.fetched_at ? nowMs - new Date(cached.fetched_at).getTime() : Infinity;
-      if (isOld && fetchedAge > ONE_HOUR_MS) {
+      if (isRecent && fetchedAge > ONE_HOUR_MS) {
         needLiveRead.push(date);
       } else {
+        // R67 fix: reconstruct gross = onlineNet + returns (online_gross preferred if stored)
+        const onlineNet = cached.online_net ?? 0;
+        const returns = cached.returns ?? 0;
+        const onlineGross = cached.online_gross ?? (onlineNet + returns);
         shopByDay.set(date, {
-          gross: cached.online_net ?? 0, refunds: cached.returns ?? 0,
-          qty: cached.orders ?? 0, orders: cached.orders ?? 0,
+          gross: onlineGross,
+          refunds: returns,
+          qty: cached.orders ?? 0,
+          orders: cached.orders ?? 0,
           _source: 'metrics_shop_daily',
+          fetched_at: cached.fetched_at || null,
         });
       }
     } else {
@@ -337,14 +360,14 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
     }
   }
 
-  // (c) live Shopify reads — max 3 per request
+  // (c) live Admin API reads — R67: increased cap from 3 to 8
   let liveReads = 0;
   const liveReadMissing = [];
   if (needLiveRead.length > 0 && deps.makeGraphql) {
     // Sort so we read the most recent days first
     needLiveRead.sort((a, b) => b.localeCompare(a));
     for (const date of needLiveRead) {
-      if (liveReads >= 3) {
+      if (liveReads >= 8) {
         liveReadMissing.push(date);
         continue;
       }
@@ -353,24 +376,33 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
         const storeRow = getStoreFn(db, slug);
         if (!storeRow) throw new Error('Store not connected');
         const graphql = deps.makeGraphql(db, storeRow, { fetchImpl: deps.fetchImpl });
-        const shopTz = storeCfg?.timezone || storeRow?.timezone || 'UTC';
-        const { fetchDayRevenue: fetchDayRevenueFn } = await import('../pnl/shopify.js');
-        const rev = await fetchDayRevenueFn(graphql, date, shopTz);
-        const gross = rev.onlineNet ?? 0;
-        const refunds = rev.returns ?? 0;
+        // R67: use shopTz from storeCfg (cfg.timezone = shop tz, separate from ads tz)
+        const shopTz = storeCfg?.shopTz || storeCfg?.timezone || storeRow?.timezone || 'UTC';
+        // R67: use Admin API (real-time) instead of fetchDayRevenue (ShopifyQL, lags ~1h)
+        const { fetchDayRevenueAdmin } = await import('../pnl/shopify.js');
+        const rev = await fetchDayRevenueAdmin(graphql, date, shopTz);
+
+        // R67 fix: gross = onlineNet + onlineReturns (before returns); net = gross - refunds = onlineNet ✓
+        const onlineReturns = rev.onlineReturns ?? 0;
+        const gross = (rev.onlineNet ?? 0) + onlineReturns;
+        const refunds = onlineReturns;
         const orders = rev.onlineOrders ?? 0;
 
-        // Cache it
+        // Cache it — store both online_net and online_gross
         const fetchedAt = new Date().toISOString();
         db.prepare(
-          `INSERT OR REPLACE INTO metrics_shop_daily (store_slug, date, online_net, returns, orders, source, fetched_at)
-           VALUES (?, ?, ?, ?, ?, 'shopify_live', ?)`,
-        ).run(slug, date, gross, refunds, orders, fetchedAt);
+          `INSERT OR REPLACE INTO metrics_shop_daily (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'shopify_admin_live', ?)`,
+        ).run(slug, date, rev.onlineNet, rev.onlineGross, refunds, orders, fetchedAt);
 
-        shopByDay.set(date, { gross, refunds, qty: orders, orders, _source: 'shopify_live' });
+        shopByDay.set(date, {
+          gross, refunds, qty: orders, orders,
+          _source: 'shopify_admin_live',
+          fetched_at: fetchedAt,
+        });
         liveReads++;
       } catch (err) {
-        // Live read failed — this date falls through to ads_shop_daily
+        // Live read failed — this date gets no data (shop_data_unavailable)
         liveReadMissing.push(date);
         const errMsg = String(err?.message || err).slice(0, 100);
         if (!warnings.includes('shop_live_read_failed')) warnings.push('shop_live_read_failed');
@@ -381,44 +413,18 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
     liveReadMissing.push(...needLiveRead);
   }
 
-  if (liveReadMissing.length > 0 && liveReads >= 3) {
+  if (liveReadMissing.length > 0 && liveReads >= 8) {
     sourceStatus = { status: 'partial', missing: liveReadMissing };
   }
 
-  // (d) ads_shop_daily fallback for still-missing dates
-  const adsFallbackDates = liveReadMissing.filter((d) => !shopByDay.has(d));
-  if (adsFallbackDates.length > 0) {
-    const placeholders = adsFallbackDates.map(() => '?').join(',');
-    const adsRows = db.prepare(
-      `SELECT date, SUM(revenue) as gross, SUM(refunds) as refunds, SUM(qty) as qty FROM ads_shop_daily WHERE store_slug = ? AND date IN (${placeholders}) GROUP BY date`,
-    ).all(slug, ...adsFallbackDates);
-    const adsDatesFound = new Set(adsRows.map((r) => r.date));
-
-    for (const row of adsRows) {
-      shopByDay.set(row.date, { gross: row.gross ?? 0, refunds: row.refunds ?? 0, qty: row.qty ?? 0, orders: row.qty ?? 0, _source: 'ads_shop_daily' });
+  // (d) R67: NO ads_shop_daily fallback for revenue (had channel bugs — Shop included, refunds wrong)
+  // Dates still missing → shop_data_unavailable
+  const stillMissingDates = liveReadMissing.filter((d) => !shopByDay.has(d));
+  if (stillMissingDates.length > 0) {
+    if (!sourceStatus) {
+      sourceStatus = { status: 'error', error: 'Shopify data unavailable', missing: stillMissingDates };
     }
-
-    // Check ads sync coverage for dates with no ads rows
-    const adsAccount = db.prepare(
-      `SELECT last_synced_through FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`,
-    ).get(slug);
-    const lastSynced = adsAccount?.last_synced_through || '';
-
-    for (const date of adsFallbackDates) {
-      if (adsDatesFound.has(date)) continue;
-      if (lastSynced && lastSynced >= date) {
-        // Ads sync covered this day but no rows → genuine zero-sales day
-        shopByDay.set(date, { gross: 0, refunds: 0, qty: 0, orders: 0, _source: 'ads_zero' });
-        if (!warnings.includes('shop_data_from_ads_sync')) warnings.push('shop_data_from_ads_sync');
-      } else {
-        // Ads sync didn't cover this day → null
-        if (!sourceStatus) sourceStatus = { status: 'error', error: 'Shopify data unavailable and ads sync does not cover the date' };
-      }
-    }
-
-    if (adsFallbackDates.some((d) => adsDatesFound.has(d))) {
-      if (!warnings.includes('shop_data_from_ads_sync')) warnings.push('shop_data_from_ads_sync');
-    }
+    if (!warnings.includes('shop_data_unavailable')) warnings.push('shop_data_unavailable');
   }
 
   return { shopByDay, warnings, source_status: sourceStatus };
@@ -621,6 +627,156 @@ export function loadTrueProfit(db, slug, from, to) {
   return map;
 }
 
+// ── Disputes (chargebacks) loader ─────────────────────────────────────────────
+
+/**
+ * Load disputes for a store from the Shopify Payments disputes API.
+ * Falls back to order-level disputes if the payments scope is missing.
+ * Caches in store_disputes for 5 minutes.
+ *
+ * Returns { disputes: [...], amounts_available: bool, missing_scope: bool, warning?: string }
+ * or null if the store is not connected / no graphql available.
+ */
+export async function loadDisputesForStore(db, slug, deps = {}) {
+  if (!deps.makeGraphql) return null;
+
+  // Check cache (5 min)
+  const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+  const cached = db.prepare(
+    `SELECT dispute_id, order_name, status, type, amount, fee, initiated_at, evidence_due_by, finalized_on, amounts_available
+     FROM store_disputes WHERE store_slug = ? AND fetched_at > ?`,
+  ).all(slug, fiveMinAgo);
+
+  if (cached.length > 0) {
+    return {
+      disputes: cached,
+      amounts_available: cached[0].amounts_available === 1,
+      from_cache: true,
+    };
+  }
+
+  try {
+    const { getStore: getStoreFn } = await import('../db.js');
+    const storeRow = getStoreFn(db, slug);
+    if (!storeRow) return null;
+
+    const { makeGraphqlWithErrors } = await import('../ads/shopify.js');
+    const graphqlWithErrors = makeGraphqlWithErrors(db, storeRow, { fetchImpl: deps.fetchImpl });
+
+    // Try shopifyPaymentsAccount.disputes (needs read_shopify_payments_disputes)
+    const PAYMENTS_DISPUTES_QUERY = `query {
+      shopifyPaymentsAccount {
+        disputes(first: 100) {
+          nodes {
+            id
+            status
+            initiatedAs
+            issuedAt
+            evidenceDueBy
+            finalizedOn
+            amount { amount currencyCode }
+            disputeFee { amount currencyCode }
+            order { name }
+          }
+        }
+      }
+    }`;
+
+    const { data: pData, errors: pErrors } = await graphqlWithErrors(PAYMENTS_DISPUTES_QUERY);
+
+    const scopeMissing = pErrors?.some(
+      (e) => /read_shopify_payments/i.test(e?.message || '') ||
+             /Access denied/i.test(e?.message || ''),
+    );
+
+    let disputes = [];
+    let amountsAvailable = false;
+    let missingScopeFlag = false;
+    let warningMsg = null;
+
+    if (!scopeMissing && pData?.shopifyPaymentsAccount?.disputes?.nodes) {
+      amountsAvailable = true;
+      disputes = pData.shopifyPaymentsAccount.disputes.nodes.map((d) => ({
+        dispute_id: String(d.id).replace('gid://shopify/ShopifyPaymentsDispute/', ''),
+        order_name: d.order?.name || null,
+        status: d.status || null,
+        type: d.initiatedAs || null,
+        amount: parseFloat(d.amount?.amount ?? 0) || null,
+        fee: parseFloat(d.disputeFee?.amount ?? 0) || null,
+        initiated_at: d.issuedAt || null,
+        evidence_due_by: d.evidenceDueBy || null,
+        finalized_on: d.finalizedOn || null,
+      }));
+    } else {
+      // Fall back to order-level disputes (no amounts)
+      missingScopeFlag = true;
+      warningMsg = 'missing_scope: read_shopify_payments_disputes — amounts unavailable';
+
+      const graphql = deps.makeGraphql(db, storeRow, { fetchImpl: deps.fetchImpl });
+      const ORDERS_DISPUTES_QUERY = `
+        query OrderDisputes($cursor: String) {
+          orders(first: 50, after: $cursor, query: "status:any") {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              name
+              disputes { status initiatedAs }
+            }
+          }
+        }`;
+
+      let cursor = null;
+      let page = 0;
+      do {
+        page++;
+        if (page > 20) break;
+        const data = await graphql(ORDERS_DISPUTES_QUERY, { cursor });
+        const conn = data.orders;
+        for (const order of conn.nodes || []) {
+          for (const dispute of order.disputes || []) {
+            disputes.push({
+              dispute_id: `order_${order.name}_${dispute.status}`,
+              order_name: order.name,
+              status: dispute.status || null,
+              type: dispute.initiatedAs || null,
+              amount: null,
+              fee: null,
+              initiated_at: null,
+              evidence_due_by: null,
+              finalized_on: null,
+            });
+          }
+        }
+        cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+      } while (cursor);
+    }
+
+    // Cache results
+    const fetchedAt = new Date().toISOString();
+    const upsert = db.prepare(
+      `INSERT OR REPLACE INTO store_disputes
+       (store_slug, dispute_id, order_name, status, type, amount, fee, initiated_at, evidence_due_by, finalized_on, amounts_available, fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const d of disputes) {
+      upsert.run(
+        slug, d.dispute_id, d.order_name, d.status, d.type,
+        d.amount, d.fee, d.initiated_at, d.evidence_due_by, d.finalized_on,
+        amountsAvailable ? 1 : 0, fetchedAt,
+      );
+    }
+
+    return {
+      disputes,
+      amounts_available: amountsAvailable,
+      missing_scope: missingScopeFlag,
+      warning: warningMsg,
+    };
+  } catch (err) {
+    console.warn(`[metrics/sources] loadDisputesForStore ${slug}:`, err?.message || err);
+    return null;
+  }
+}
+
 // ── Stores listing ────────────────────────────────────────────────────────────
 
 /**
@@ -634,9 +790,9 @@ export function listMetricStores(pnlStores, db) {
       `SELECT ads_currency, ads_time_zone, last_synced_through FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`,
     ).get(cfg.slug);
 
-    // Shop synced through = max date in pnl_runs
+    // Shop synced through = max date in pnl_runs; also include the timestamp
     const pnlRow = db.prepare(
-      `SELECT MAX(date) as d FROM pnl_runs WHERE store = ? AND status = 'ok'`,
+      `SELECT MAX(date) as d, MAX(finished_at) as synced_at FROM pnl_runs WHERE store = ? AND status = 'ok'`,
     ).get(cfg.slug);
 
     return {
@@ -646,6 +802,7 @@ export function listMetricStores(pnlStores, db) {
       timezone: cfg.timezone,
       last_ads_sync_through: account?.last_synced_through || null,
       shop_synced_through: pnlRow?.d || null,
+      shop_synced_at: pnlRow?.synced_at || null, // R67: add timestamp
       payout_currency: cfg.payoutCurrency || null,
     };
   });

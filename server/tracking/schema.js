@@ -250,6 +250,29 @@ export function ensureTrackingSchema(db) {
     );
   `);
 
+  // R67: add online_gross and shop_provisional columns (migration-safe)
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN online_gross REAL`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN shop_provisional INTEGER NOT NULL DEFAULT 0`); } catch { /* already exists */ }
+
+  // R67: store_disputes — chargebacks/disputes per store
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS store_disputes (
+      store_slug TEXT NOT NULL,
+      dispute_id TEXT NOT NULL,
+      order_name TEXT,
+      status TEXT,
+      type TEXT,
+      amount REAL,
+      fee REAL,
+      initiated_at TEXT,
+      evidence_due_by TEXT,
+      finalized_on TEXT,
+      amounts_available INTEGER NOT NULL DEFAULT 0,
+      fetched_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, dispute_id)
+    );
+  `);
+
   // R57: tracking_refund_log — refunds/cancels for server ROAS
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_refund_log (

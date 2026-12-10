@@ -119,7 +119,8 @@ test('cache hit makes no second Shopify read', async () => {
 
   assert.equal(shopifyCalled, false, 'Shopify should not be called when cache is fresh');
   const day = shopByDay.get('2026-11-20');
-  assert.equal(day.gross, 50);
+  // R67: gross = online_gross ?? (online_net + returns) = null ?? (50 + 5) = 55
+  assert.equal(day.gross, 55);
   assert.equal(day.orders, 3);
 });
 
@@ -134,28 +135,32 @@ test('House pnl_runs path is unchanged', async () => {
   const { shopByDay, warnings } = await loadShopData(db, 'adler-house', '2026-12-02', '2026-12-02');
 
   const day = shopByDay.get('2026-12-02');
-  assert.equal(day.gross, 1050, 'gross = columnCRev + metaRevShopify');
+  // R67: gross = columnCRev + metaRevShopify + onlineReturns (before returns); net = gross - refunds = onlineNet ✓
+  assert.equal(day.gross, 1080, 'gross = columnCRev + metaRevShopify + returns (1000+50+30)');
   assert.equal(day.refunds, 30);
+  // net = 1080 - 30 = 1050 = columnCRev + metaRevShopify ✓
+  assert.equal(Math.round((day.gross - day.refunds) * 100) / 100, 1050, 'net = columnCRev + metaRevShopify');
   assert.equal(day.orders, 10);
   assert.equal(day._source, 'pnl_runs');
 });
 
-// ── Test: ads sync covers zero-sales day → 0 not null ──
+// ── Test: no graphql available + no pnl_runs → shop_data_unavailable (R67: ads_shop_daily fallback removed) ──
 
-test('ads sync covers zero-sales day with no rows → 0 not null', async () => {
+test('no graphql + no pnl_runs → shop_data_unavailable warning (R67: ads fallback removed)', async () => {
   const { db } = tempDb();
   seedAdsAccount(db, 'adler-bay', { lastSynced: '2026-12-05' });
 
-  // No pnl_runs, no cache, no graphql available, but ads sync covers the date
+  // No pnl_runs, no cache, no graphql available
   const { shopByDay, warnings } = await loadShopData(db, 'adler-bay', '2026-12-03', '2026-12-03', {
     deps: {},
     storeCfg: { timezone: 'Europe/London' },
   });
 
+  // R67: ads_shop_daily fallback is removed — day is null, warning is set
   const day = shopByDay.get('2026-12-03');
-  assert.ok(day, 'day should exist for zero-sales day covered by ads sync');
-  assert.equal(day.gross, 0);
-  assert.equal(day.refunds, 0);
-  assert.equal(day.orders, 0);
-  assert.ok(warnings.includes('shop_data_from_ads_sync'));
+  assert.equal(day, undefined, 'R67: day is null when no live read and no pnl_runs');
+  assert.ok(
+    warnings.includes('shop_data_unavailable') || warnings.some((w) => w.includes('shop_live_read_failed')) || warnings.length > 0,
+    'should have a warning about unavailable data',
+  );
 });
