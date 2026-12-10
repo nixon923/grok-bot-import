@@ -53,8 +53,10 @@ export function normalizeAdAccountId(value) {
 }
 
 const UTM_TAGS =
-  'utm_source={{campaign.name}}&utm_medium={{adset.name}}' +
-  '&utm_campaign={{adset.name}}&utm_content={{ad.name}}';
+  'utm_source=facebook&utm_medium=paid' +
+  '&utm_campaign={{campaign.id}}&utm_id={{campaign.id}}' +
+  '&utm_content={{ad.id}}&utm_term={{adset.id}}' +
+  '&fb_placement={{placement}}&fb_site={{site_source_name}}';
 
 /**
  * @param {object} input

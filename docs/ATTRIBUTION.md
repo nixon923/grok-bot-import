@@ -1,0 +1,62 @@
+# Attribution
+
+Every order gets exactly one `last_click_channel` and one `last_paid_channel`. Google and Meta are never blended.
+
+## Channel classification rules (in order; first match wins)
+
+1. **Click ID**: `gclid`/`gbraid`/`wbraid` → google; `fbclid` → meta
+2. **UTM source + medium**: `google`/`adwords`/`youtube` with paid medium → google; `facebook`/`fb`/`instagram`/`ig`/`meta` with paid medium → meta; `klaviyo`/`shopify_email`/`omnisend`/`mailchimp` → email
+3. **UTM source only** (no paid medium): google sources → google (organic); meta sources → meta (organic)
+4. **Referrer host**: search engines (google, bing, etc.) → organic; social (facebook, instagram) → meta (organic)
+5. **Shop app / POS / draft orders**: `shop_app` channel (excluded from Google and Meta ROAS)
+6. **No signal**: `direct`
+
+## Two models
+
+- **Last click**: the channel of the last touchpoint before the order, regardless of paid status.
+- **Last paid click**: within the attribution window (default 7 days, configurable 1–30), the last touchpoint that was a paid click (google or meta). If none, falls back to last click.
+
+## Returning-customer credit
+
+When a customer visits directly but has an earlier paid click (found via identity resolution — shared client_id, customer_id, email_hash, or phone_hash), the `last_paid_channel` is credited to that earlier paid source. The Google upload queue gets the stored gclid with `click_source: identity`.
+
+## Google upload scope
+
+- `any_google_click` (default): any order with a Google click ID is uploaded, regardless of attribution.
+- `attributed_only`: only orders where `last_paid_channel = google` are uploaded. Orders attributed to Meta get status `other_channel`.
+
+## Consent
+
+- UK/EU: default `DENIED` (no Meta send, no Google upload without explicit consent).
+- US: default `UNSPECIFIED` (sent to both).
+- Pixel consent overrides: if the pixel reports `GRANTED` or `DENIED`, that takes precedence.
+
+## Meta CAPI
+
+All paid orders get a Meta CAPI event (not just Meta-attributed ones), because Meta needs the full funnel for optimization. Meta deduplicates by `event_id` = order ID. See `docs/META_CAPI_SETUP.md`.
+
+## UTM templates
+
+IDs are used on purpose. Names change and break joins; the app maps IDs to names from the ad APIs.
+
+### Google Ads
+
+Admin → Account settings → Tracking → **Final URL suffix**. Keep **auto-tagging ON** so the gclid is still captured.
+
+```
+utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_id={campaignid}&utm_content={creative}&utm_term={keyword}&gadid={adgroupid}&gnet={network}&gdev={device}
+```
+
+### Meta Ads
+
+Set at ad level, under **URL parameters**. Also add it to existing ads — the launcher sets it on new ones automatically.
+
+```
+utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.id}}&utm_id={{campaign.id}}&utm_content={{ad.id}}&utm_term={{adset.id}}&fb_placement={{placement}}&fb_site={{site_source_name}}
+```
+
+### Email / Klaviyo
+
+```
+utm_source=klaviyo&utm_medium=email&utm_campaign=<flow-or-campaign>
+```

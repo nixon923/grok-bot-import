@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { MetaCapiSection } from './MetaCapiSection.jsx';
+import { AttributionSection } from './AttributionSection.jsx';
 
 const STORES = ['adler-house', 'adler-bay'];
 const STORE_LABELS = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
@@ -716,7 +718,7 @@ export function TrackingPage() {
 
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
-        {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon']].map(([id, label]) => (
+        {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon'], ['meta', 'Meta CAPI'], ['attribution', 'Attribution']].map(([id, label]) => (
           <button
             key={id}
             className={tab === id ? 'btn btn-sm active' : 'btn btn-sm'}
@@ -1052,6 +1054,12 @@ export function TrackingPage() {
           )}
         </div>
       )}
+
+      {/* Meta CAPI tab */}
+      {tab === 'meta' && <MetaCapiSection store={store} />}
+
+      {/* Attribution tab */}
+      {tab === 'attribution' && <AttributionSection store={store} />}
     </div>
   );
 }

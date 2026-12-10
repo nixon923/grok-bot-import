@@ -1,5 +1,5 @@
 {% comment %}
-  MOAR Click Capture — cart attribute snippet for Google Ads click tracking.
+  MOAR Click Capture — cart attribute snippet for Google + Meta click tracking.
   Install steps:
   1. Shopify admin > Online Store > Themes > ⋯ > Edit code
   2. Snippets > Add new snippet > name it "moar-click-capture" > paste this > Save
@@ -11,6 +11,7 @@
   try {
     var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
     var GCL_MAP = { '_gcl_aw': 'gclid', '_gcl_dc': 'gclid', '_gcl_gb': 'gbraid', '_gcl_ag': 'wbraid', '_gcl_wb': 'wbraid' };
+    var UTM_PARAMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id'];
     var SENT_KEY = 'moar_cart_sent';
 
     function parseGcl(val) {
@@ -35,7 +36,7 @@
       var params = new URLSearchParams(location.search);
       var best = null, bestType = '';
 
-      // URL params
+      // URL params (Google click IDs)
       for (var i = 0; i < CLICK_PARAMS.length; i++) {
         var v = params.get(CLICK_PARAMS[i]);
         if (v) { best = { id: v, ts: Date.now() }; bestType = CLICK_PARAMS[i]; break; }
@@ -53,18 +54,41 @@
         }
       }
 
-      if (!best || !best.id) return;
+      // fbclid from URL
+      var fbclidVal = params.get('fbclid') || '';
 
-      var sentVal = bestType + ':' + best.id;
+      // UTM params
+      var utmAttrs = {};
+      for (var u = 0; u < UTM_PARAMS.length; u++) {
+        var uv = params.get(UTM_PARAMS[u]);
+        if (uv) utmAttrs['_' + UTM_PARAMS[u]] = uv;
+      }
+
+      // Need either a click ID, fbclid, or UTMs to send
+      var hasAnything = (best && best.id) || fbclidVal || Object.keys(utmAttrs).length > 0;
+      if (!hasAnything) return;
+
+      var sentVal = (bestType || 'fb') + ':' + (best ? best.id : fbclidVal);
       try { if (localStorage.getItem(SENT_KEY) === sentVal) return; } catch (e) {}
 
       var attrs = {};
-      // Set the found id; clear the other two
+      // Set the found Google click id; clear the other two
       for (var j = 0; j < CLICK_PARAMS.length; j++) {
-        attrs['_' + CLICK_PARAMS[j]] = CLICK_PARAMS[j] === bestType ? best.id : '';
+        attrs['_' + CLICK_PARAMS[j]] = (best && CLICK_PARAMS[j] === bestType) ? best.id : '';
       }
-      attrs['_moar_click_ts'] = String(best.ts);
+      if (best && best.ts) attrs['_moar_click_ts'] = String(best.ts);
       attrs['_moar_landing'] = location.pathname;
+
+      // fbclid
+      if (fbclidVal) {
+        attrs['_fbclid'] = fbclidVal;
+        attrs['_fbclid_ts'] = String(Date.now());
+      }
+
+      // UTMs
+      for (var uk in utmAttrs) {
+        if (utmAttrs.hasOwnProperty(uk)) attrs[uk] = utmAttrs[uk];
+      }
 
       fetch('/cart/update.js', {
         method: 'POST',

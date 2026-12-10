@@ -36,3 +36,20 @@ When capture drops below 90% or orders are missing, a webhook alert is posted. T
 ## Server Google ROAS (R57 §2)
 
 Server ROAS is computed from actually-uploaded conversion values divided by ad spend. Unlike Google's reported ROAS (which uses click-date attribution), server ROAS uses the order date. This gives a more accurate same-day picture. The `server` object in daily metrics includes `orders`, `net_value` (uploads minus adjustments), and `server_roas` = net_value / spend_store.
+
+## Multi-channel attribution (R68)
+
+Every order gets one `last_click_channel` and one `last_paid_channel` via `server/tracking/attribution.js`. Channel classification uses click IDs, UTMs, referrer, and identity resolution (see `docs/ATTRIBUTION.md`). The two models:
+
+- **Last click**: channel of the last touchpoint before order
+- **Last paid click**: within a configurable window (1–30d, default 7), the last paid touchpoint; falls back to last click
+
+Identity resolution links client_ids, customer_ids, email_hashes and phone_hashes to credit returning customers to their original paid click. Tables: `tracking_touchpoints`, `tracking_identity`, `tracking_order_attribution`.
+
+## Meta Conversions API (R68)
+
+Server-side Purchase events to Meta via `server/tracking/metaCapi.js`. All paid orders are ingested (not just Meta-attributed), deduped by `event_id` = order ID. User data is SHA-256 hashed per Meta normalization. Gated by per-store `tracking_meta_config` (live=0 by default) and global `META_CAPI_DISABLED=1`. See `docs/META_CAPI_SETUP.md`.
+
+## Per-channel metrics (R68)
+
+The metrics feed includes a `channels` key with per-channel order counts, revenue, and ROAS for both attribution models. Google and Meta ROAS are computed separately — never blended. Meta ad spend is fetched from the Insights API and cached in `metrics_meta_spend_daily`.

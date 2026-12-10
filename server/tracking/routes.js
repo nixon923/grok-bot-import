@@ -12,6 +12,10 @@ import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
+import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
+import { runMetaBackfill } from './metaBackfill.js';
+import { attributionSummary } from '../metrics/channels.js';
+import { attributeAndStore } from './attribution.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -127,6 +131,8 @@ function publicConfig(row) {
     merchant_item_id_format: row.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}',
     send_cart_data: Boolean(row.send_cart_data),
     send_customer_type: Boolean(row.send_customer_type),
+    attribution_window_days: row.attribution_window_days || 7,
+    google_upload_scope: row.google_upload_scope || 'any_google_click',
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -338,6 +344,18 @@ export function mountTracking(api, db) {
     }
     if (body.send_cart_data != null) patch.send_cart_data = body.send_cart_data ? 1 : 0;
     if (body.send_customer_type != null) patch.send_customer_type = body.send_customer_type ? 1 : 0;
+
+    // R68: attribution config
+    if (body.attribution_window_days != null) {
+      const w = Math.min(30, Math.max(1, parseInt(body.attribution_window_days, 10) || 7));
+      patch.attribution_window_days = w;
+    }
+    if (body.google_upload_scope != null) {
+      if (!['any_google_click', 'attributed_only'].includes(body.google_upload_scope)) {
+        return res.status(400).json({ error: 'google_upload_scope must be any_google_click or attributed_only.' });
+      }
+      patch.google_upload_scope = body.google_upload_scope;
+    }
 
     let loginUpdated = false;
     if (body.login_customer_id != null) {
@@ -658,5 +676,176 @@ export function mountTracking(api, db) {
 
     const result = await runRecon(db, slug, date);
     res.json({ ok: true, result });
+  }));
+
+  // ── R68: Meta CAPI admin routes ────────────────────────────────────────────
+
+  api.get('/tracking/meta-config/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const settings = resolveMetaSettings(db, slug);
+    const status = metaStatus(db, slug);
+    res.json({ settings, status });
+  });
+
+  api.put('/tracking/meta-config/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const body = req.body || {};
+    const now = new Date().toISOString();
+    const existing = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
+    if (!existing) {
+      db.prepare('INSERT INTO tracking_meta_config (store_slug, updated_at) VALUES (?,?)').run(slug, now);
+    }
+
+    const allowed = ['pixel_id', 'dataset_id', 'test_event_code'];
+    const patch = {};
+    for (const k of allowed) {
+      if (body[k] != null) patch[k] = String(body[k]).trim();
+    }
+    if (body.enabled != null) patch.enabled = body.enabled ? 1 : 0;
+    if (body.live != null) patch.live = body.live ? 1 : 0;
+
+    if (Object.keys(patch).length) {
+      const fields = Object.keys(patch).map(k => `${k} = ?`).join(', ');
+      db.prepare(`UPDATE tracking_meta_config SET ${fields}, updated_at = ? WHERE store_slug = ?`)
+        .run(...Object.values(patch), now, slug);
+    }
+
+    const updated = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
+    res.json({ config: updated });
+  });
+
+  api.post('/tracking/meta-test-event/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+      const result = await sendMetaTestEvent(db, slug);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.post('/tracking/meta-go-live/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const on = req.body?.on !== false;
+    try {
+      metaGoLive(db, slug, on);
+      res.json({ ok: true, live: on });
+    } catch (err) {
+      res.status(400).json({ error: String(err?.message || err) });
+    }
+  });
+
+  api.post('/tracking/run-meta-queue/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+      const result = await runMetaQueue(db, slug);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.post('/tracking/meta-backfill/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = Math.min(7, Math.max(1, parseInt(req.body?.days || '3', 10)));
+    try {
+      const result = await runMetaBackfill(db, slug, { days });
+      res.json(result);
+    } catch (err) {
+      const status = err?.code === 'NO_SHOP' ? 400 : 500;
+      res.status(status).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.get('/tracking/meta-status/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json(metaStatus(db, slug));
+  });
+
+  // ── R68: Attribution endpoint ──────────────────────────────────────────────
+
+  api.get('/tracking/attribution/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days || '7', 10)));
+    try {
+      const summary = attributionSummary(db, slug, days);
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  });
+
+  // Attribution backfill: recompute attribution for existing queue rows.
+  // Never uploads or sends anything.
+  api.post('/tracking/attribution/backfill/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = Math.min(90, Math.max(1, parseInt(req.body?.days || '30', 10)));
+    const sinceTs = Date.now() - days * 86_400_000;
+
+    // Fetch orders from queue that have webhook/backfill data
+    const rows = db.prepare(
+      `SELECT order_id, order_name, order_created_at FROM tracking_upload_queue
+       WHERE store_slug = ? AND event_type = 'conversion' AND created_at >= ?
+       ORDER BY created_at ASC`,
+    ).all(slug, new Date(sinceTs).toISOString());
+
+    const counts = { total: rows.length, attributed: 0, skipped: 0, by_channel: {} };
+    for (const row of rows) {
+      try {
+        // Build a minimal order object for attributeAndStore
+        const existing = db.prepare(
+          'SELECT * FROM tracking_order_attribution WHERE store_slug = ? AND order_id = ?',
+        ).get(slug, row.order_id);
+
+        // Find pixel row if any
+        const pixelRow = db.prepare(
+          'SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?',
+        ).get(slug, row.order_id) || null;
+
+        // Build minimal order for attribution
+        const orderTs = row.order_created_at ? new Date(row.order_created_at).getTime() : sinceTs;
+        const minOrder = {
+          id: `gid://shopify/Order/${row.order_id}`,
+          name: row.order_name || '',
+          processedAt: row.order_created_at || new Date(sinceTs).toISOString(),
+          sourceName: existing?.source_name || 'web',
+          currentSubtotalPriceSet: { shopMoney: { amount: String(existing?.value || 0), currencyCode: existing?.currency || 'USD' } },
+          currentTotalTaxSet: { shopMoney: { amount: '0' } },
+          customer: {},
+        };
+
+        const result = attributeAndStore(db, store, minOrder, { pixelRow });
+        if (result) {
+          counts.attributed++;
+          const ch = result.last_paid_channel || 'direct';
+          counts.by_channel[ch] = (counts.by_channel[ch] || 0) + 1;
+        } else {
+          counts.skipped++;
+        }
+      } catch {
+        counts.skipped++;
+      }
+    }
+
+    res.json({ ok: true, days, ...counts });
   }));
 }

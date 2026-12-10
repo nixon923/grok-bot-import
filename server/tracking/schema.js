@@ -316,6 +316,22 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_upload_queue', 'cart_json', "TEXT DEFAULT ''");
   addColumnIfMissing('tracking_upload_queue', 'new_customer', "INTEGER");
 
+  // R68: pixel event columns for Meta/UTM/attribution
+  addColumnIfMissing('tracking_pixel_events', 'fbp', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'fbc', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'fbclid', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'fbclid_at', "INTEGER DEFAULT 0");
+  addColumnIfMissing('tracking_pixel_events', 'client_ip', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'client_user_agent', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'source_url', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'customer_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'first_touch_json', "TEXT NOT NULL DEFAULT '{}'");
+  addColumnIfMissing('tracking_pixel_events', 'last_touch_json', "TEXT NOT NULL DEFAULT '{}'");
+
+  // R68: tracking_config columns for attribution
+  addColumnIfMissing('tracking_config', 'attribution_window_days', "INTEGER DEFAULT 7");
+  addColumnIfMissing('tracking_config', 'google_upload_scope', "TEXT DEFAULT 'any_google_click'");
+
   // R57: tracking_config columns for cart_data + customer_type + merchant
   addColumnIfMissing('tracking_config', 'merchant_id', "TEXT DEFAULT ''");
   addColumnIfMissing('tracking_config', 'feed_country_code', "TEXT DEFAULT ''");
@@ -323,6 +339,137 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_config', 'merchant_item_id_format', "TEXT DEFAULT 'shopify_{country}_{product_id}_{variant_id}'");
   addColumnIfMissing('tracking_config', 'send_cart_data', "INTEGER DEFAULT 1");
   addColumnIfMissing('tracking_config', 'send_customer_type', "INTEGER DEFAULT 1");
+
+  // R68: Touchpoint log for attribution
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_touchpoints (
+      id INTEGER PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      client_id TEXT NOT NULL DEFAULT '',
+      ts INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL DEFAULT 'visit',
+      channel TEXT NOT NULL DEFAULT '',
+      click_type TEXT NOT NULL DEFAULT '',
+      click_id TEXT NOT NULL DEFAULT '',
+      utm_source TEXT NOT NULL DEFAULT '',
+      utm_medium TEXT NOT NULL DEFAULT '',
+      utm_campaign TEXT NOT NULL DEFAULT '',
+      utm_content TEXT NOT NULL DEFAULT '',
+      utm_term TEXT NOT NULL DEFAULT '',
+      utm_id TEXT NOT NULL DEFAULT '',
+      referrer_host TEXT NOT NULL DEFAULT '',
+      landing_path TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  try { db.exec(`CREATE INDEX idx_touchpoints_client ON tracking_touchpoints(store_slug, client_id, ts)`); } catch { /* exists */ }
+  try { db.exec(`CREATE UNIQUE INDEX idx_touchpoints_dedup ON tracking_touchpoints(store_slug, client_id, ts, click_id)`); } catch { /* exists */ }
+
+  // R68: Identity graph for cross-device attribution
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_identity (
+      store_slug TEXT NOT NULL DEFAULT '',
+      client_id TEXT NOT NULL DEFAULT '',
+      customer_id TEXT NOT NULL DEFAULT '',
+      email_hash TEXT NOT NULL DEFAULT '',
+      phone_hash TEXT NOT NULL DEFAULT '',
+      first_seen TEXT NOT NULL DEFAULT '',
+      last_seen TEXT NOT NULL DEFAULT '',
+      UNIQUE(store_slug, client_id, customer_id, email_hash, phone_hash)
+    );
+  `);
+  try { db.exec(`CREATE INDEX idx_identity_customer ON tracking_identity(customer_id) WHERE customer_id != ''`); } catch { /* exists */ }
+  try { db.exec(`CREATE INDEX idx_identity_email ON tracking_identity(email_hash) WHERE email_hash != ''`); } catch { /* exists */ }
+  try { db.exec(`CREATE INDEX idx_identity_phone ON tracking_identity(phone_hash) WHERE phone_hash != ''`); } catch { /* exists */ }
+
+  // R68: Order attribution (one row per order)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_order_attribution (
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      order_name TEXT NOT NULL DEFAULT '',
+      order_ts INTEGER NOT NULL DEFAULT 0,
+      source_name TEXT NOT NULL DEFAULT '',
+      value REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      is_returning INTEGER NOT NULL DEFAULT 0,
+      last_click_channel TEXT NOT NULL DEFAULT '',
+      last_paid_channel TEXT NOT NULL DEFAULT '',
+      last_paid_click_type TEXT NOT NULL DEFAULT '',
+      last_paid_click_id TEXT NOT NULL DEFAULT '',
+      last_paid_ts INTEGER NOT NULL DEFAULT 0,
+      window_days INTEGER NOT NULL DEFAULT 7,
+      path_json TEXT NOT NULL DEFAULT '[]',
+      identity_json TEXT NOT NULL DEFAULT '{}',
+      first_touch_json TEXT NOT NULL DEFAULT '{}',
+      last_touch_json TEXT NOT NULL DEFAULT '{}',
+      rule TEXT NOT NULL DEFAULT '',
+      computed_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, order_id)
+    );
+  `);
+
+  // R68: Meta CAPI config per store
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_meta_config (
+      store_slug TEXT PRIMARY KEY,
+      dataset_id TEXT NOT NULL DEFAULT '',
+      test_event_code TEXT NOT NULL DEFAULT '',
+      live INTEGER NOT NULL DEFAULT 0,
+      last_test_ok_at TEXT NOT NULL DEFAULT '',
+      live_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  // Seed meta config rows
+  for (const slug of ['adler-house', 'adler-bay']) {
+    try {
+      db.prepare(`INSERT OR IGNORE INTO tracking_meta_config (store_slug, updated_at) VALUES (?, ?)`).run(slug, new Date().toISOString());
+    } catch { /* exists */ }
+  }
+
+  // R68: Meta CAPI event log
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_meta_events (
+      id INTEGER PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL DEFAULT '',
+      order_name TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'order',
+      event_time INTEGER NOT NULL DEFAULT 0,
+      value REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      user_data_json TEXT NOT NULL DEFAULT '{}',
+      custom_data_json TEXT NOT NULL DEFAULT '{}',
+      event_source_url TEXT NOT NULL DEFAULT '',
+      fields_present TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'queued',
+      retries INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT NOT NULL DEFAULT '',
+      error TEXT NOT NULL DEFAULT '',
+      events_received INTEGER,
+      fbtrace_id TEXT NOT NULL DEFAULT '',
+      sent_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  try { db.exec(`CREATE UNIQUE INDEX idx_meta_events_order ON tracking_meta_events(store_slug, order_id) WHERE kind = 'order'`); } catch { /* exists */ }
+  try { db.exec(`CREATE INDEX idx_meta_events_status ON tracking_meta_events(store_slug, status, next_retry_at)`); } catch { /* exists */ }
+
+  // R68: Meta daily spend cache
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_meta_spend_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      spend REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      impressions INTEGER NOT NULL DEFAULT 0,
+      fetched_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, date)
+    );
+  `);
 
   // Seed per-store rows so the UI can show config without an insert dance.
   for (const slug of ['adler-house', 'adler-bay']) {
