@@ -12,6 +12,9 @@ import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
+import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
+import { runMetaBackfill } from './metaBackfill.js';
+import { attributionSummary } from '../metrics/channels.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -659,4 +662,118 @@ export function mountTracking(api, db) {
     const result = await runRecon(db, slug, date);
     res.json({ ok: true, result });
   }));
+
+  // ── R68: Meta CAPI admin routes ────────────────────────────────────────────
+
+  api.get('/tracking/meta-config/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const settings = resolveMetaSettings(db, slug);
+    const status = metaStatus(db, slug);
+    res.json({ settings, status });
+  });
+
+  api.put('/tracking/meta-config/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+
+    const body = req.body || {};
+    const now = new Date().toISOString();
+    const existing = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
+    if (!existing) {
+      db.prepare('INSERT INTO tracking_meta_config (store_slug, created_at, updated_at) VALUES (?,?,?)').run(slug, now, now);
+    }
+
+    const allowed = ['pixel_id', 'dataset_id', 'test_event_code'];
+    const patch = {};
+    for (const k of allowed) {
+      if (body[k] != null) patch[k] = String(body[k]).trim();
+    }
+    if (body.enabled != null) patch.enabled = body.enabled ? 1 : 0;
+    if (body.live != null) patch.live = body.live ? 1 : 0;
+
+    if (Object.keys(patch).length) {
+      const fields = Object.keys(patch).map(k => `${k} = ?`).join(', ');
+      db.prepare(`UPDATE tracking_meta_config SET ${fields}, updated_at = ? WHERE store_slug = ?`)
+        .run(...Object.values(patch), now, slug);
+    }
+
+    const updated = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
+    res.json({ config: updated });
+  });
+
+  api.post('/tracking/meta-test-event/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+      const result = await sendMetaTestEvent(db, slug);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.post('/tracking/meta-go-live/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const on = req.body?.on !== false;
+    try {
+      metaGoLive(db, slug, on);
+      res.json({ ok: true, live: on });
+    } catch (err) {
+      res.status(400).json({ error: String(err?.message || err) });
+    }
+  });
+
+  api.post('/tracking/run-meta-queue/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+      const result = await runMetaQueue(db, slug);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.post('/tracking/meta-backfill/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = Math.min(7, Math.max(1, parseInt(req.body?.days || '3', 10)));
+    try {
+      const result = await runMetaBackfill(db, slug, { days });
+      res.json(result);
+    } catch (err) {
+      const status = err?.code === 'NO_SHOP' ? 400 : 500;
+      res.status(status).json({ error: String(err?.message || err) });
+    }
+  }));
+
+  api.get('/tracking/meta-status/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    res.json(metaStatus(db, slug));
+  });
+
+  // ── R68: Attribution endpoint ──────────────────────────────────────────────
+
+  api.get('/tracking/attribution/:slug', (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days || '7', 10)));
+    try {
+      const summary = attributionSummary(db, slug, days);
+      res.json(summary);
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err) });
+    }
+  });
 }

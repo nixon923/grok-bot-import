@@ -19,6 +19,7 @@ import {
   loadDisputesForStore,
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
+import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend } from './channels.js';
 
 const METRICS_PROVISIONAL_HOURS = Number(process.env.METRICS_PROVISIONAL_HOURS) || 48;
 
@@ -529,6 +530,27 @@ export function mountMetrics(app, db, deps = {}) {
 
     if (!hasRefundLog) warnings.push('server_refunds_incomplete');
 
+    // ── R68: Per-channel attribution rollups ────────────────────────────────
+    let channels = null;
+    try {
+      const channelData = channelRollups(db, store, fromDate, toDate, tz);
+      // Google spend from GAQL (sum over requested range)
+      let googleSpendStore = 0;
+      for (const d of days) {
+        if (d.date >= fromDate && d.date <= toDate && d.spend_store != null) {
+          googleSpendStore += d.spend_store;
+        }
+      }
+      // Meta spend from cache
+      const metaRows = loadMetaSpend(db, store, fromDate, toDate);
+      let metaSpendStore = 0;
+      for (const mr of metaRows) {
+        metaSpendStore += mr.spend || 0;
+      }
+      const roas = channelRoas(channelData, googleSpendStore, metaSpendStore);
+      channels = { ...channelData, roas, google_spend: Math.round(googleSpendStore * 100) / 100, meta_spend: Math.round(metaSpendStore * 100) / 100 };
+    } catch { /* attribution not available — channels stays null */ }
+
     const complete = !warnings.some((w) => typeof w === 'string' && w.includes('shop_data_from_ads_sync')) &&
       sourceStatus.google_ads?.status === 'ok' &&
       requestedDays.every((d) => d.fx.source !== 'missing');
@@ -626,6 +648,7 @@ export function mountMetrics(app, db, deps = {}) {
       server_roas_7d: serverRoas7d,
       server_provisional: serverProvisional,
       disputes: disputesSummary,  // R67: chargebacks/disputes field
+      channels,  // R68: per-channel attribution rollups
       report,
       days: requestedDays,
       rollups,
