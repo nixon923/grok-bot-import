@@ -7,6 +7,10 @@ import { hashEmail, hashPhone } from './capture.js';
 
 const NINETY_DAYS_MS = 90 * 86_400_000;
 
+// R68: lazy reference to classifyTouch from attribution.js (set at startup to avoid circular import)
+let _classifyTouch = null;
+export function setClassifyTouch(fn) { _classifyTouch = fn; }
+
 // ── Browser JS body ──────────────────────────────────────────────────────────
 // Runs inside Shopify's Customer Events sandbox.
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
@@ -20,7 +24,7 @@ var STORAGE_KEY = 'moar_click';
 var COOKIE_KEY = 'moar_click';
 var TTL = 90 * 86400 * 1000;
 var SESSION_MS = 30 * 60 * 1000;
-var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid', 'fbclid'];
 var GCL_COOKIES = ['_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ag', '_gcl_wb'];
 
 // ── Helpers ──
@@ -97,6 +101,69 @@ function gclCookieType(name) {
   if (n === '_gcl_gb') return 'gbraid';
   if (n === '_gcl_ag' || n === '_gcl_wb') return 'wbraid';
   return null;
+}
+
+// ── Meta cookies ──
+var _fbp = '', _fbc = '', _fbclid = '', _fbclid_at = 0;
+
+function readMetaCookies() {
+  try {
+    browser.cookie.get('_fbp').then(function (v) { if (v) _fbp = String(v); }).catch(function () {});
+  } catch (e) {}
+  try {
+    browser.cookie.get('_fbc').then(function (v) { if (v) _fbc = String(v); }).catch(function () {});
+  } catch (e) {}
+}
+readMetaCookies();
+
+// ── First/last touch ──
+var FIRST_TOUCH_KEY = 'moar_first_touch';
+var LAST_TOUCH_KEY = 'moar_last_touch';
+var _firstTouch = null, _lastTouch = null;
+
+function loadTouches() {
+  try {
+    browser.localStorage.getItem(FIRST_TOUCH_KEY).then(function (raw) {
+      if (raw) _firstTouch = JSON.parse(raw);
+    }).catch(function () {});
+    browser.localStorage.getItem(LAST_TOUCH_KEY).then(function (raw) {
+      if (raw) _lastTouch = JSON.parse(raw);
+    }).catch(function () {});
+  } catch (e) {}
+}
+loadTouches();
+
+function buildTouch(event, capture) {
+  var href = hrefOf(event);
+  var params = parseParams(href);
+  var clickType = '';
+  var clickId = '';
+  if (capture.last && capture.last.id) { clickType = capture.last.type || ''; clickId = capture.last.id; }
+  try { var loc = new URL(href); var lp = loc.pathname; } catch (e) { var lp = ''; }
+  return {
+    ts: Date.now(),
+    utm: { source: params.utm_source || '', medium: params.utm_medium || '', campaign: params.utm_campaign || '', content: params.utm_content || '', term: params.utm_term || '', id: params.utm_id || '' },
+    click_type: clickType,
+    click_id: clickId,
+    referrer_host: referrerHost(event),
+    landing_path: lp,
+  };
+}
+
+function hasSignal(touch) {
+  if (!touch) return false;
+  if (touch.click_id) return true;
+  if (touch.utm && (touch.utm.source || touch.utm.medium || touch.utm.campaign)) return true;
+  if (touch.referrer_host) return true;
+  return false;
+}
+
+function saveTouches(consentOk) {
+  if (!consentOk) return;
+  try {
+    if (_firstTouch) browser.localStorage.setItem(FIRST_TOUCH_KEY, JSON.stringify(_firstTouch)).catch(function () {});
+    if (_lastTouch) browser.localStorage.setItem(LAST_TOUCH_KEY, JSON.stringify(_lastTouch)).catch(function () {});
+  } catch (e) {}
 }
 
 // ── Storage ──
@@ -238,6 +305,14 @@ async function captureClicks(event) {
     }
   }
 
+  // fbclid capture
+  var href2 = hrefOf(event);
+  var params2 = parseParams(href2);
+  if (params2.fbclid && !_fbclid) {
+    _fbclid = params2.fbclid;
+    _fbclid_at = Date.now();
+  }
+
   var consentOk = isConsentGranted();
   await saveState(consentOk);
 
@@ -258,6 +333,14 @@ function readCheckoutAttrs(event) {
         if (ts > 0 && ts < 1e12) ts = ts * 1000;
         return { type: CLICK_PARAMS[i], id: found.value, ts: ts || 0, source: 'checkout_attr' };
       }
+    }
+    // Also check for fbclid from theme snippet
+    var fbclidAttr = attrs.find(function(a) { return a.key === '_fbclid'; });
+    if (fbclidAttr && fbclidAttr.value) {
+      var fbclidTsAttr = attrs.find(function(a) { return a.key === '_fbclid_ts'; });
+      var fbTs = fbclidTsAttr ? Number(fbclidTsAttr.value) : 0;
+      if (fbTs > 0 && fbTs < 1e12) fbTs = fbTs * 1000;
+      return { type: 'fbclid', id: fbclidAttr.value, ts: fbTs || 0, source: 'checkout_attr' };
     }
   } catch (e) {}
   return null;
@@ -289,6 +372,17 @@ async function postEvent(eventName, event, capture) {
     var last = capture.last || {};
     var first = capture.first || {};
     var href = hrefOf(event);
+    var hrefParams = parseParams(href);
+    var landingPath = '';
+    var sourceUrl = '';
+    try { var loc = new URL(href); landingPath = loc.pathname; sourceUrl = loc.origin + loc.pathname; } catch (e) {}
+    // customer_id from checkout or init
+    var customer_id = '';
+    try {
+      var chk = data && data.checkout;
+      if (chk && chk.customerId) customer_id = String(chk.customerId);
+      else if (init && init.data && init.data.customer && init.data.customer.id) customer_id = String(init.data.customer.id).replace(/\\D/g, '');
+    } catch (e) {}
     var body = {
       shop: shop,
       event: eventName,
@@ -302,11 +396,12 @@ async function postEvent(eventName, event, capture) {
       first_click_type: first.type || '',
       first_click_ts: String(first.ts || ''),
       utm_json: JSON.stringify({
-        source: parseParams(href).utm_source || '',
-        medium: parseParams(href).utm_medium || '',
-        campaign: parseParams(href).utm_campaign || '',
-        content: parseParams(href).utm_content || '',
-        term: parseParams(href).utm_term || '',
+        source: hrefParams.utm_source || '',
+        medium: hrefParams.utm_medium || '',
+        campaign: hrefParams.utm_campaign || '',
+        content: hrefParams.utm_content || '',
+        term: hrefParams.utm_term || '',
+        id: hrefParams.utm_id || '',
       }),
       hashed_email: hashed_email,
       hashed_phone: hashed_phone,
@@ -320,6 +415,15 @@ async function postEvent(eventName, event, capture) {
       cart_id: cartId,
       cookie_seen: (capture.cookiesSeen || []).join(','),
       page_url_has_click: capture.urlHasClick ? 1 : 0,
+      fbp: _fbp,
+      fbc: _fbc,
+      fbclid: _fbclid,
+      fbclid_at: _fbclid_at,
+      landing_path: landingPath,
+      source_url: sourceUrl,
+      customer_id: customer_id,
+      first_touch_json: JSON.stringify(_firstTouch || {}),
+      last_touch_json: JSON.stringify(_lastTouch || {}),
     };
     fetch(POST_URL, {
       method: 'POST', keepalive: true,
@@ -342,6 +446,11 @@ loadState();
 analytics.subscribe('page_viewed', async function (event) {
   try {
     var capture = await captureClicks(event);
+    // Update first/last touch
+    var touch = buildTouch(event, capture);
+    if (!_firstTouch) _firstTouch = touch;
+    if (hasSignal(touch)) _lastTouch = touch;
+    saveTouches(isConsentGranted());
     // Throttle: only post when click differs from last posted or first event of 30-min session
     var now = Date.now();
     var clickChanged = capture.last && capture.last.id && (!_lastPostedClick || _lastPostedClick !== capture.last.id);
@@ -502,6 +611,19 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const cookieSeen = String(body.cookie_seen || '').slice(0, 200);
   const pageUrlHasClick = body.page_url_has_click ? 1 : 0;
 
+  // R68: Meta / UTM / attribution fields
+  const fbp = String(body.fbp || '').slice(0, 200);
+  const fbc = String(body.fbc || '').slice(0, 200);
+  const fbclid = String(body.fbclid || '').slice(0, 200);
+  const fbclidAt = Number(body.fbclid_at) || 0;
+  const clientIp = String(req.ip || req.socket?.remoteAddress || '').slice(0, 100);
+  const clientUserAgent = String(body.user_agent || '').slice(0, 500);
+  const sourceUrl = String(body.source_url || '').slice(0, 500);
+  const customerId = String(body.customer_id || '').replace(/\D/g, '').slice(0, 50);
+  const landingPath = String(body.landing_path || '').slice(0, 500);
+  const firstTouchJson = String(body.first_touch_json || '{}').slice(0, 2000);
+  const lastTouchJson = String(body.last_touch_json || '{}').slice(0, 2000);
+
   const now = new Date().toISOString();
   const incoming = {
     orderId, checkoutToken, clientId, clickId, clickIdType, clickTs,
@@ -510,6 +632,8 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     consentAdUserData, consentAdPersonalization,
     consentMarketing, consentAnalytics,
     landingParams, referrerHost, cartId, cookieSeen, pageUrlHasClick,
+    fbp, fbc, fbclid, fbclidAt, clientIp, clientUserAgent, sourceUrl,
+    customerId, landingPath, firstTouchJson, lastTouchJson,
     now, eventName,
   };
 
@@ -528,6 +652,17 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
         if (!existingRow) throw err;
         updatePixelEvent(db, existingRow, incoming);
       }
+    }
+    // R68: Insert touchpoint + identity (non-blocking, reuse rate limiter)
+    try {
+      insertTouchpointIfVisit(db, store, incoming);
+    } catch (tpErr) {
+      // touchpoint insert failure must never block the pixel response
+    }
+    try {
+      upsertIdentity(db, store.slug, incoming);
+    } catch (idErr) {
+      // identity upsert failure must never block the pixel response
     }
     res.json({ ok: true });
   } catch (err) {
@@ -597,6 +732,16 @@ function updatePixelEvent(db, existingRow, incoming) {
        cart_id = CASE WHEN cart_id = '' THEN ? ELSE cart_id END,
        cookie_seen = CASE WHEN ? != '' THEN ? ELSE cookie_seen END,
        page_url_has_click = CASE WHEN ? = 1 THEN 1 ELSE page_url_has_click END,
+       fbp = CASE WHEN fbp = '' THEN ? ELSE fbp END,
+       fbc = CASE WHEN fbc = '' THEN ? ELSE fbc END,
+       fbclid = CASE WHEN fbclid = '' THEN ? ELSE fbclid END,
+       fbclid_at = CASE WHEN fbclid_at = 0 AND ? > 0 THEN ? ELSE fbclid_at END,
+       client_ip = CASE WHEN client_ip = '' THEN ? ELSE client_ip END,
+       client_user_agent = CASE WHEN client_user_agent = '' THEN ? ELSE client_user_agent END,
+       source_url = CASE WHEN source_url = '' THEN ? ELSE source_url END,
+       customer_id = CASE WHEN customer_id = '' THEN ? ELSE customer_id END,
+       first_touch_json = CASE WHEN first_touch_json = '{}' OR first_touch_json = '' THEN ? ELSE first_touch_json END,
+       last_touch_json = CASE WHEN ? != '{}' AND ? != '' THEN ? ELSE last_touch_json END,
        received_at = ?
      WHERE id = ?`,
   ).run(
@@ -611,6 +756,12 @@ function updatePixelEvent(db, existingRow, incoming) {
     incoming.landingParams, incoming.referrerHost, incoming.cartId,
     incoming.cookieSeen, incoming.cookieSeen,
     incoming.pageUrlHasClick,
+    incoming.fbp, incoming.fbc, incoming.fbclid,
+    incoming.fbclidAt, incoming.fbclidAt,
+    incoming.clientIp, incoming.clientUserAgent,
+    incoming.sourceUrl, incoming.customerId,
+    incoming.firstTouchJson,
+    incoming.lastTouchJson, incoming.lastTouchJson, incoming.lastTouchJson,
     incoming.now, existingRow.id,
   );
 }
@@ -627,8 +778,10 @@ function insertPixelEvent(db, slug, incoming) {
         consent_marketing, consent_analytics,
         landing_params, referrer_host, cart_id,
         cookie_seen, page_url_has_click,
+        fbp, fbc, fbclid, fbclid_at, client_ip, client_user_agent,
+        source_url, customer_id, first_touch_json, last_touch_json,
         received_at, joined_at)
-     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?)`,
+     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?,?,?,?,?, ?,?,?,?, ?,?)`,
   ).run(
     slug, incoming.orderId, incoming.checkoutToken, incoming.clientId,
     incoming.clickIdType, incoming.clickId, incoming.clickTs,
@@ -639,6 +792,10 @@ function insertPixelEvent(db, slug, incoming) {
     incoming.consentMarketing, incoming.consentAnalytics,
     incoming.landingParams, incoming.referrerHost, incoming.cartId,
     incoming.cookieSeen, incoming.pageUrlHasClick,
+    incoming.fbp, incoming.fbc, incoming.fbclid, incoming.fbclidAt,
+    incoming.clientIp, incoming.clientUserAgent,
+    incoming.sourceUrl, incoming.customerId,
+    incoming.firstTouchJson, incoming.lastTouchJson,
     incoming.now, '',
   );
 }
@@ -751,6 +908,95 @@ export function mergePixelClick(db, store, order, capture, { hashedEmail = '' } 
   }
 
   return { pixelRow, pixelConsent, candidates: pixelCandidates };
+}
+
+// ── R68: Touchpoint + Identity inserts ──────────────────────────────────────
+
+// A visit is a POST that carries a click ID, any UTM, or an external referrer_host,
+// OR comes more than 30 minutes after that client's previous touch.
+const THIRTY_MIN_MS = 30 * 60 * 1000;
+const STORE_DOMAINS = new Set(); // populated lazily
+
+function isExternalReferrer(host, store) {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  if (h === 'checkout.shopify.com') return false;
+  if (store?.shopify_domain && h === store.shopify_domain.toLowerCase()) return false;
+  if (store?.feed_domain && h === store.feed_domain.toLowerCase()) return false;
+  return true;
+}
+
+function insertTouchpointIfVisit(db, store, incoming) {
+  if (!incoming.clientId) return;
+  const nowMs = Date.now();
+  let utm = {};
+  try { utm = JSON.parse(incoming.utmJson || '{}'); } catch { /* ignore */ }
+  const hasClickId = !!(incoming.clickId || incoming.fbclid);
+  const hasUtm = !!(utm.source || utm.medium || utm.campaign || utm.content || utm.term || utm.id);
+  const hasExternalRef = isExternalReferrer(incoming.referrerHost, store);
+
+  if (!hasClickId && !hasUtm && !hasExternalRef) {
+    // Check 30-min gap
+    const lastTouch = db.prepare(
+      `SELECT ts FROM tracking_touchpoints WHERE store_slug = ? AND client_id = ? ORDER BY ts DESC LIMIT 1`,
+    ).get(store.slug, incoming.clientId);
+    if (lastTouch && (nowMs - lastTouch.ts) < THIRTY_MIN_MS) return;
+  }
+
+  // Classify channel — use _classifyTouch if loaded, else inline fallback
+  let channel = '';
+  if (_classifyTouch) {
+    channel = _classifyTouch({
+      click_type: incoming.clickIdType || (incoming.fbclid ? 'fbclid' : ''),
+      click_id: incoming.clickId || incoming.fbclid || '',
+      utm_source: utm.source || '',
+      utm_medium: utm.medium || '',
+      referrer_host: incoming.referrerHost || '',
+    });
+  } else {
+    if (incoming.clickId && ['gclid', 'gbraid', 'wbraid'].includes(incoming.clickIdType)) channel = 'google';
+    else if (incoming.fbclid) channel = 'meta';
+    else channel = 'direct';
+  }
+
+  try {
+    db.prepare(
+      `INSERT OR IGNORE INTO tracking_touchpoints
+        (store_slug, client_id, ts, kind, channel, click_type, click_id,
+         utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_id,
+         referrer_host, landing_path, created_at)
+       VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?)`,
+    ).run(
+      store.slug, incoming.clientId, nowMs, 'visit', channel,
+      incoming.clickIdType || (incoming.fbclid ? 'fbclid' : ''),
+      incoming.clickId || incoming.fbclid || '',
+      utm.source || '', utm.medium || '', utm.campaign || '',
+      utm.content || '', utm.term || '', utm.id || '',
+      incoming.referrerHost || '', incoming.landingPath || '',
+      incoming.now,
+    );
+  } catch (err) {
+    // UNIQUE constraint = idempotent, fine
+    if (!String(err?.message || '').includes('UNIQUE')) throw err;
+  }
+}
+
+function upsertIdentity(db, slug, incoming) {
+  if (!incoming.clientId) return;
+  const custId = incoming.customerId || '';
+  const emailHash = incoming.hashedEmail || '';
+  const phoneHash = incoming.hashedPhone || '';
+  if (!custId && !emailHash && !phoneHash) return;
+  const now = incoming.now;
+  try {
+    db.prepare(
+      `INSERT INTO tracking_identity (store_slug, client_id, customer_id, email_hash, phone_hash, first_seen, last_seen)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(store_slug, client_id, customer_id, email_hash, phone_hash) DO UPDATE SET last_seen = ?`,
+    ).run(slug, incoming.clientId, custId, emailHash, phoneHash, now, now, now);
+  } catch {
+    // constraint violation — ignore
+  }
 }
 
 // Merge pixel hashes into an existing user_data_hash_json string.

@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 
 const CLICK_ID_PARAMS = ['gclid', 'gbraid', 'wbraid'];
+const ALL_CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid', 'fbclid'];
 const NINETY_DAYS_MS = 90 * 86_400_000;
 const FIVE_MIN_MS = 5 * 60_000;
 const VALID_CLICK_RE = /^[A-Za-z0-9_-]+$/;
@@ -225,6 +226,21 @@ export function buildOrderCandidates(order) {
     if (hit) {
       candidates.push({ type: hit.type, id: hit.id, ts: 0, source: 'landing_site' });
     }
+  }
+
+  // 5. fbclid from cart attributes (R68)
+  const fbclidAttr = attrs.find((a) => (a.key || a.name) === '_fbclid');
+  if (fbclidAttr?.value?.trim()) {
+    let fbTs = 0;
+    const fbTsAttr = attrs.find((a) => (a.key || a.name) === '_fbclid_ts');
+    if (fbTsAttr?.value) {
+      let raw = Number(fbTsAttr.value);
+      if (Number.isFinite(raw) && raw > 0) {
+        if (raw < 1e12) raw *= 1000;
+        fbTs = raw;
+      }
+    }
+    candidates.push({ type: 'fbclid', id: fbclidAttr.value.trim(), ts: fbTs, source: 'cart_attr' });
   }
 
   return candidates;
