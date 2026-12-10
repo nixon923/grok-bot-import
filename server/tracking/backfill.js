@@ -4,6 +4,7 @@ import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
 import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds, hashEmail, isPaidLikely, extractCartItems, extractNewCustomer } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
+import { attributeAndStore } from './attribution.js';
 
 export const BACKFILL_MAX_DAYS = 90;
 export const BACKFILL_DEFAULT_DAYS = 7;
@@ -227,6 +228,11 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     extractNewCustomer(order),
     iso, iso,
   );
+
+  // R68: Attribution (try/catch — never blocks backfill)
+  try {
+    attributeAndStore(db, store, order, { pixelRow: pixelMerge?.pixelRow || null });
+  } catch { /* attribution failure must not block backfill */ }
 
   return status;
 }

@@ -47,6 +47,35 @@ export function recheckRow(db, row, store) {
   }
 
   if (!candidates.length) {
+    // R68: Try identity-based recovery from attribution
+    try {
+      const attr = db.prepare(
+        `SELECT last_paid_channel, last_paid_click_type, last_paid_click_id, last_paid_ts
+         FROM tracking_order_attribution WHERE store_slug = ? AND order_id = ?`,
+      ).get(store.slug, row.order_id);
+      if (attr && attr.last_paid_channel === 'google' && attr.last_paid_click_id) {
+        const googleTypes = new Set(['gclid', 'gbraid', 'wbraid']);
+        if (googleTypes.has(attr.last_paid_click_type)) {
+          const clickAge = attr.last_paid_ts ? (Date.now() - attr.last_paid_ts) : 0;
+          if (clickAge < 90 * 86_400_000) {
+            const now = new Date().toISOString();
+            db.prepare(
+              `UPDATE tracking_upload_queue SET
+                 click_id_type=?, click_id=?, click_source='identity', click_ts=?,
+                 capture_sources=?, status='queued', error='', retries=0, next_retry_at='', updated_at=?
+               WHERE id=?`,
+            ).run(
+              attr.last_paid_click_type, attr.last_paid_click_id,
+              attr.last_paid_ts ? String(attr.last_paid_ts) : '',
+              JSON.stringify(['identity']),
+              now, row.id,
+            );
+            return true;
+          }
+        }
+      }
+    } catch { /* attribution lookup failure — fall through */ }
+
     // R57 §6: hashed_only_fallback — promote no_click_id rows with user hashes
     if (row.status === 'no_click_id' && row.user_data_hash_json && row.user_data_hash_json !== '{}') {
       const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);

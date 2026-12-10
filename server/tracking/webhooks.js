@@ -324,6 +324,61 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
     );
   }
 
+  // R68: Attribution (try/catch — never blocks Google path)
+  let attrResult = null;
+  try {
+    const { attributeAndStore } = await import('./attribution.js');
+    const pixelMergeRow = pixelMerge?.pixelRow || null;
+    attrResult = attributeAndStore(db, store, order, { pixelRow: pixelMergeRow });
+  } catch (attrErr) {
+    console.warn(`[tracking] attribution failed ${store?.slug}/${orderId}:`, attrErr?.message);
+  }
+
+  // R68 D1: Returning-customer recovery via identity
+  if (attrResult && !capture.click_id && attrResult.last_paid_channel === 'google' && attrResult.last_paid_click_id) {
+    const googleTypes = new Set(['gclid', 'gbraid', 'wbraid']);
+    if (googleTypes.has(attrResult.last_paid_click_type)) {
+      // Check click is not too old
+      const { isClickTooOld } = await import('./backfill.js');
+      const fakeCapture = { click_source: 'identity' };
+      const fakeOrder = { processedAt: order.processedAt || '', createdAt: order.createdAt || '' };
+      // Use the click timestamp for age check
+      const clickAge = attrResult.last_paid_ts ? (Date.now() - attrResult.last_paid_ts) : 0;
+      if (clickAge < 90 * 86_400_000) {
+        // Consent still applies
+        const isEea2 = market === 'UK' || market === 'DE' || market === 'EU';
+        if (!(isEea2 && consent.consent_basis === 'none')) {
+          const recoveryNow = new Date().toISOString();
+          const recoveryClickTs = attrResult.last_paid_ts ? String(attrResult.last_paid_ts) : '';
+          const newSources = JSON.stringify([...(capture.sources_agreeing || []), 'identity']);
+          db.prepare(
+            `UPDATE tracking_upload_queue SET
+               click_id_type=?, click_id=?, click_source=?, click_ts=?,
+               capture_sources=?, status='queued', error='', retries=0, next_retry_at='',
+               updated_at=?
+             WHERE store_slug=? AND order_id=? AND event_type='conversion'
+               AND status IN ('no_click_id')`,
+          ).run(
+            attrResult.last_paid_click_type, attrResult.last_paid_click_id, 'identity', recoveryClickTs,
+            newSources, recoveryNow, store.slug, orderId,
+          );
+        }
+      }
+    }
+  }
+
+  // R68 D2: Google upload scope — attributed_only
+  if (attrResult && capture.click_id && status === 'queued') {
+    const trackingCfg2 = db.prepare('SELECT google_upload_scope FROM tracking_config WHERE store_slug = ?').get(store.slug);
+    if (trackingCfg2?.google_upload_scope === 'attributed_only' && attrResult.last_paid_channel === 'meta') {
+      db.prepare(
+        `UPDATE tracking_upload_queue SET status='other_channel', updated_at=?
+         WHERE store_slug=? AND order_id=? AND event_type='conversion' AND status='queued'`,
+      ).run(new Date().toISOString(), store.slug, orderId);
+      status = 'other_channel';
+    }
+  }
+
   if (webhookRowId) {
     db.prepare('UPDATE tracking_webhooks SET processed = 1 WHERE id = ?').run(webhookRowId);
   }
