@@ -698,7 +698,7 @@ export function mountTracking(api, db) {
     const now = new Date().toISOString();
     const existing = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
     if (!existing) {
-      db.prepare('INSERT INTO tracking_meta_config (store_slug, created_at, updated_at) VALUES (?,?,?)').run(slug, now, now);
+      db.prepare('INSERT INTO tracking_meta_config (store_slug, updated_at) VALUES (?,?)').run(slug, now);
     }
 
     const allowed = ['pixel_id', 'dataset_id', 'test_event_code'];
