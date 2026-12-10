@@ -91,6 +91,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   };
 
   if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {
+    warnRejected(row, 'Missing ads_customer_id or conversion_action_id in tracking config.');
     db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
       .run('Missing ads_customer_id or conversion_action_id in tracking config.', now, row.id);
     return 'rejected';
@@ -114,8 +115,10 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     // Check for partial_failure_error in validation response.
     const pfOutcome = checkPartialFailure(validateResult);
     if (pfOutcome === 'rejected') {
+      const pfErrMsg = `partial_failure_error in validate: ${String(JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError) || '').slice(0, 400)}`;
+      warnRejected(row, pfErrMsg);
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-        .run(`partial_failure_error in validate: ${String(JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError) || '').slice(0, 400)}`, now, row.id);
+        .run(pfErrMsg, now, row.id);
       return 'rejected';
     }
     if (pfOutcome === 'retrying') {
@@ -138,8 +141,10 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         const retryResult = asObject(await executeTracking(uploadSlug, retryArgs, composioConfig, fetchImpl));
         const retryPf = checkPartialFailure(retryResult);
         if (retryPf === 'rejected') {
+          const strippedPfMsg = `partial_failure (stripped): ${JSON.stringify(retryResult?.partial_failure_error || '').slice(0, 400)}`;
+          warnRejected(row, strippedPfMsg);
           db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-            .run(`partial_failure (stripped): ${JSON.stringify(retryResult?.partial_failure_error || '').slice(0, 400)}`, now, row.id);
+            .run(strippedPfMsg, now, row.id);
           return 'rejected';
         }
         db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='optional_fields_dropped', updated_at=? WHERE id=?`).run(now, row.id);
@@ -147,6 +152,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         composioConfig._stripped = true;
       } catch (retryErr) {
         const retryMsg = String(retryErr?.message || retryErr);
+        warnRejected(row, `validate_only failed (stripped): ${retryMsg.slice(0, 200)}`);
         db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
           .run(`validate_only failed (stripped): ${retryMsg.slice(0, 400)}`, now, row.id);
         return 'rejected';
@@ -156,6 +162,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       const retries = (row.retries || 0) + 1;
 
       if (isPermanent || retries > MAX_RETRIES) {
+        warnRejected(row, `validate_only failed: ${msg.slice(0, 200)}`);
         db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
           .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, now, row.id);
         return 'rejected';
@@ -189,6 +196,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     }
     if (pfOutcome === 'rejected') {
       const pfMsg = String(JSON.stringify(result?.partial_failure_error || result?.partialFailureError) || '').slice(0, 400);
+      warnRejected(row, `partial_failure_error: ${pfMsg.slice(0, 200)}`);
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
         .run(`partial_failure_error: ${pfMsg}`, row.retries || 0, now, row.id);
       return 'rejected';
@@ -217,6 +225,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     const retries = (row.retries || 0) + 1;
 
     if (isPermanent || retries > MAX_RETRIES) {
+      warnRejected(row, msg.slice(0, 200));
       db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
         .run(msg.slice(0, 400), retries, now, row.id);
       return 'rejected';
@@ -225,6 +234,10 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       .run(msg.slice(0, 400), retries, nextRetryAt(retries), now, row.id);
     return 'retrying';
   }
+}
+
+function warnRejected(row, error) {
+  console.warn(`[tracking] rejected ${row.store_slug}/${row.order_id}: ${String(error).slice(0, 200)}`);
 }
 
 // Is this error type a permanent failure (don't retry)?
@@ -245,12 +258,19 @@ export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
     return { processed: 0, skipped: config?.kill_switch ? 1 : 0, reason: config?.kill_switch ? 'kill_switch' : 'disabled' };
   }
 
+  const liveMode = config.live === 1 && config.kill_switch !== 1;
   const now = new Date().toISOString();
-  const rows = db.prepare(
-    `SELECT * FROM tracking_upload_queue
-     WHERE store_slug = ? AND status IN ('queued', 'retrying') AND (next_retry_at = '' OR next_retry_at <= ?)
-     ORDER BY created_at ASC LIMIT ?`,
-  ).all(slug, now, limit);
+  const rows = liveMode
+    ? db.prepare(
+        `SELECT * FROM tracking_upload_queue
+         WHERE store_slug = ? AND status IN ('queued', 'retrying', 'validated') AND (next_retry_at = '' OR next_retry_at <= ?)
+         ORDER BY created_at ASC LIMIT ?`,
+      ).all(slug, now, limit)
+    : db.prepare(
+        `SELECT * FROM tracking_upload_queue
+         WHERE store_slug = ? AND status IN ('queued', 'retrying') AND (next_retry_at = '' OR next_retry_at <= ?)
+         ORDER BY created_at ASC LIMIT ?`,
+      ).all(slug, now, limit);
 
   const results = { processed: 0, accepted: 0, validated: 0, retrying: 0, rejected: 0, expired: 0 };
   for (const row of rows) {
@@ -266,6 +286,10 @@ export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
       results.processed += 1;
       results.retrying = (results.retrying || 0) + 1;
     }
+  }
+
+  if (results.processed > 0) {
+    console.log(`[tracking] queue ${slug}: processed=${results.processed} accepted=${results.accepted} validated=${results.validated} retrying=${results.retrying} rejected=${results.rejected} expired=${results.expired}`);
   }
 
   return results;
