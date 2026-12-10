@@ -8,8 +8,8 @@ function daysAgoIn(n, timezone) {
   return dayInZone(d.toISOString(), timezone || 'UTC');
 }
 
-/** True if current local time in timezone is past 00:30 (the day has safely ended). */
-function isPastMidnight30(timezone) {
+/** True if current local time in timezone is past 00:05 (early provisional pass). */
+function isPastMidnight5(timezone) {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone,
@@ -19,20 +19,30 @@ function isPastMidnight30(timezone) {
     }).formatToParts(new Date());
     const h = parseInt(parts.find((p) => p.type === 'hour')?.value ?? 0, 10);
     const m = parseInt(parts.find((p) => p.type === 'minute')?.value ?? 0, 10);
-    return h > 0 || (h === 0 && m >= 30);
+    return h > 0 || (h === 0 && m >= 5);
   } catch {
     return true;
   }
 }
 
-/** Check if a live-ok run already exists for (store, date). */
-function hasLiveOkRun(db, store, date) {
+/**
+ * Check if a stable (non-provisional) live-ok run already exists for (store, date).
+ * A run is provisional if it was done within 65 min of midnight (i.e., within 70 min from now
+ * we consider it stable).
+ * R67: allow overwrite of provisional runs (< 65 min after midnight).
+ */
+function hasStableOkRun(db, store, date) {
   const row = db
     .prepare(
-      `SELECT id FROM pnl_runs WHERE store = ? AND date = ? AND mode = 'live' AND status = 'ok' LIMIT 1`,
+      `SELECT id, finished_at FROM pnl_runs WHERE store = ? AND date = ? AND mode = 'live' AND status = 'ok' ORDER BY finished_at DESC LIMIT 1`,
     )
     .get(store, date);
-  return Boolean(row);
+  if (!row) return false;
+  if (!row.finished_at) return true;
+  // If the run finished within the last 70 min, treat it as provisional — allow re-run
+  // (Gives the 00:05 provisional run a chance to be overwritten at 01:00)
+  const finishedMs = new Date(row.finished_at).getTime();
+  return (Date.now() - finishedMs) > 70 * 60 * 1000;
 }
 
 async function tick(db) {
@@ -46,8 +56,10 @@ async function tick(db) {
     // Try yesterday + 2 days back (to catch any missed runs)
     for (let n = 1; n <= 3; n++) {
       const date = daysAgoIn(n, timezone);
-      if (hasLiveOkRun(db, cfg.slug, date)) continue;
-      if (n === 1 && !isPastMidnight30(timezone)) continue;
+      // R67: skip only if a stable (non-provisional) run exists
+      if (hasStableOkRun(db, cfg.slug, date)) continue;
+      // R67: allow after 00:05 (was 00:30) for the first provisional pass
+      if (n === 1 && !isPastMidnight5(timezone)) continue;
 
       try {
         await runDay(db, cfg.slug, date, { dryRun: false });

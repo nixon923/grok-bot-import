@@ -69,6 +69,22 @@ export function computeDayFields(d, cogsPct, cfg) {
     profitEst = r2(netRevenue - cogsEst - feesEst - spendStore - mbFee);
   }
 
+  // R67: dispute impact on profit_est
+  // disputesAffect: 'profit' (default) | 'none'
+  // Subtract lost_amount + open_amount + fees from profit_est on dispute initiated date
+  const disputesAffect = cfg.disputesAffect ?? 'profit';
+  const disputes = d.disputes || null;
+  const profitEstBeforeDisputes = profitEst;
+  let chargebackLoss = 0;
+  if (disputes && disputesAffect !== 'none' && profitEst != null) {
+    chargebackLoss = r2(
+      (disputes.lost_amount || 0) + (disputes.open_amount || 0) + (disputes.fees || 0),
+    );
+    if (chargebackLoss > 0) {
+      profitEst = r2(profitEst - chargebackLoss);
+    }
+  }
+
   const profitPct = profitEst != null && netRevenue != null && netRevenue > 0
     ? r4(profitEst / netRevenue) : null;
 
@@ -90,6 +106,11 @@ export function computeDayFields(d, cogsPct, cfg) {
     fees_est: feesEst,
     fees_source: feesSource,
     profit_est: profitEst,
+    // R67: dispute fields (only set when different from base profit_est)
+    profit_est_before_disputes: (chargebackLoss > 0 && profitEstBeforeDisputes !== profitEst)
+      ? profitEstBeforeDisputes : undefined,
+    chargeback_loss: chargebackLoss > 0 ? chargebackLoss : undefined,
+    open_disputes: (disputes?.count > 0) ? true : undefined,
     profit_pct: profitPct,
     payout_fx_fee: payoutFxFee,
     roas_google: roasGoogle,

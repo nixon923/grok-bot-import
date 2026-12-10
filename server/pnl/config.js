@@ -4,7 +4,7 @@ export const PNL_STORES = [
     slug: 'adler-house',
     shopifyDomain: 'mijgiu-xs.myshopify.com',
     currency: 'USD',
-    timezone: 'America/Vancouver',
+    timezone: 'America/Los_Angeles',
     adsCustomerId: '5957841942',
     adsCurrency: 'CAD',
     metaAdAccountId: null, // TBD — owner to provide

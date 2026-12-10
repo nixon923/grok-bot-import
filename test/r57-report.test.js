@@ -129,8 +129,9 @@ test('report fields present and correctly typed in /:store response', async () =
     assert.ok('recon' in report, 'recon present');
     assert.ok(Array.isArray(report.flags), 'flags is array');
 
-    // revenue_net from pnl: 1000 - 50 = 950
-    assert.equal(report.revenue_net, 950);
+    // R67 fix: revenue_net = columnCRev + metaRevShopify = onlineNet (gross - refunds = 1050 - 50 = 1000)
+    // Old (wrong): gross = columnCRev = 1000, net = 1000 - 50 = 950
+    assert.equal(report.revenue_net, 1000);
     assert.equal(report.returns, 50);
   } finally {
     server.close();

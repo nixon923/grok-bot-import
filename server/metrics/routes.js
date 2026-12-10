@@ -16,6 +16,7 @@ import {
   loadServerGoogle,
   loadTrueProfit,
   listMetricStores,
+  loadDisputesForStore,
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
 
@@ -278,7 +279,13 @@ export function mountMetrics(app, db, deps = {}) {
 
     // Get account
     const account = getAccount(db, store);
-    const tz = account?.ads_time_zone || cfg.timezone || 'America/Vancouver';
+
+    // R67: keep shop tz and ads tz separate
+    // shopTz = Shopify store timezone (used for shop data bucketing)
+    // adsTz / tz = Google Ads account tz (used for GAQL day alignment)
+    const shopTz = cfg.timezone || 'UTC';
+    const adsTz = account?.ads_time_zone || shopTz || 'America/Vancouver';
+    const tz = adsTz; // alias: used throughout for GAQL / provisional / server-matched bucketing
 
     // Default dates
     const yesterday = yesterdayIn(tz);
@@ -320,9 +327,11 @@ export function mountMetrics(app, db, deps = {}) {
         warnings.push(`ads_currency_mismatch: expected CAD, got ${account.ads_currency}`);
         adsValid = false;
       }
+      // R67: Do NOT set adsValid=false for tz mismatch (Bay shop=Europe/London, ads=America/Vancouver)
+      // The ads tz is already correctly used for GAQL day alignment; shop tz used for Shopify reads
       if (cfg.timezone && account.ads_time_zone && account.ads_time_zone !== cfg.timezone) {
-        warnings.push(`ads_timezone_mismatch: expected ${cfg.timezone}, got ${account.ads_time_zone}`);
-        adsValid = false;
+        warnings.push(`ads_timezone_note: shop_tz=${cfg.timezone}, ads_tz=${account.ads_time_zone}`);
+        // Don't set adsValid = false here
       }
     }
 
@@ -371,9 +380,10 @@ export function mountMetrics(app, db, deps = {}) {
     }
 
     // ── Load shop data ────────────────────────────────────────────────────────
+    // R67: pass shopTz separately so live reads use the correct Shopify store timezone
     const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, computeFrom, toDate, {
       deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl },
-      storeCfg: cfg,
+      storeCfg: { ...cfg, shopTz },
     });
     if (shopWarnings.length) warnings.push(...shopWarnings);
     if (shopSourceStatus) sourceStatus.shop = shopSourceStatus;
@@ -483,6 +493,18 @@ export function mountMetrics(app, db, deps = {}) {
       days.push(computedDay);
     }
 
+    // ── Load disputes (chargebacks) ───────────────────────────────────────────
+    // R67: best-effort; never fails the whole response
+    let disputesResult = null;
+    try {
+      disputesResult = await loadDisputesForStore(db, store, {
+        makeGraphql: deps.makeGraphql,
+        fetchImpl: deps.fetchImpl,
+      });
+    } catch {
+      // non-fatal
+    }
+
     // ── Provisional / final_through ───────────────────────────────────────────
     const finalThrough = [...days].reverse().find((d) => !d.provisional)?.date || null;
 
@@ -555,11 +577,39 @@ export function mountMetrics(app, db, deps = {}) {
       flags: reportFlags,
     };
 
+    // Build disputes summary for top-level field (R67)
+    let disputesSummary = null;
+    if (disputesResult) {
+      const list = disputesResult.disputes || [];
+      const openStatuses = new Set(['UNDER_REVIEW', 'NEEDS_RESPONSE', 'CHARGE_REFUNDED']);
+      const lostStatuses = new Set(['LOST', 'ACCEPTED']);
+      let openAmount = 0, lostAmount = 0, wonAmount = 0, fees = 0;
+      for (const d of list) {
+        fees += d.fee ?? 0;
+        if (openStatuses.has(d.status)) openAmount += d.amount ?? 0;
+        else if (lostStatuses.has(d.status)) lostAmount += d.amount ?? 0;
+        else if (d.status === 'WON') wonAmount += d.amount ?? 0;
+      }
+      disputesSummary = {
+        count: list.length,
+        amounts_available: disputesResult.amounts_available,
+        open_amount: Math.round(openAmount * 100) / 100,
+        lost_amount: Math.round(lostAmount * 100) / 100,
+        won_amount: Math.round(wonAmount * 100) / 100,
+        fees: Math.round(fees * 100) / 100,
+        missing_scope: disputesResult.missing_scope || false,
+        list,
+      };
+      if (disputesResult.warning) warnings.push(disputesResult.warning);
+    }
+
     res.json({
       store,
       store_currency: cfg.currency,
       ads_currency: account?.ads_currency || 'CAD',
       timezone: tz,
+      shop_day_tz: shopTz,   // R67: explicit shop timezone
+      ads_day_tz: adsTz,     // R67: explicit ads timezone
       from: fromDate,
       to: toDate,
       generated_at: nowIso,
@@ -575,6 +625,7 @@ export function mountMetrics(app, db, deps = {}) {
       server_roas_3d: serverRoas3d,
       server_roas_7d: serverRoas7d,
       server_provisional: serverProvisional,
+      disputes: disputesSummary,  // R67: chargebacks/disputes field
       report,
       days: requestedDays,
       rollups,

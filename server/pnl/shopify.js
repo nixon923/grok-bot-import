@@ -82,8 +82,9 @@ function isOnlineStore(sourceName, appName) {
 
 // ── ShopifyQL revenue query ───────────────────────────────────────────────────
 
+// R67: added gross_sales to split returns per channel
 const SHOPIFY_QL_QUERY = (date) =>
-  `FROM sales SHOW gross_sales, returns, net_sales, orders ` +
+  `FROM sales SHOW gross_sales, discounts, returns, net_sales, orders ` +
   `GROUP BY sales_channel SINCE ${date} UNTIL ${date}`;
 
 /** Map ShopifyQL column names to indices. */
@@ -98,7 +99,9 @@ function cell(row, index, name) {
 
 /**
  * Run ShopifyQL and return totals by channel.
- * Returns { onlineNet, onlineOrders, shopNet, shopOrders, returns, parseErrors }
+ * R67: Returns separate onlineReturns and shopReturns (channel-split).
+ * Returns { onlineGross, onlineNet, onlineOrders, onlineReturns,
+ *           shopGross, shopNet, shopOrders, shopReturns, parseErrors }
  */
 async function runShopifyQL(graphql, date) {
   const data = await graphql(
@@ -130,28 +133,36 @@ async function runShopifyQL(graphql, date) {
   const iNet = colIndex(cols, 'net_sales');
   const iOrders = colIndex(cols, 'orders');
 
+  let onlineGross = 0;
   let onlineNet = 0;
   let onlineOrders = 0;
+  let onlineReturns = 0; // R67: Online Store returns only
+  let shopGross = 0;
   let shopNet = 0;
   let shopOrders = 0;
-  let totalReturns = 0;
+  let shopReturns = 0; // R67: Shop channel returns only
 
   for (const row of rows) {
     const channel = String(cell(row, iChannel, 'sales_channel') ?? '').toLowerCase();
+    const gross = parseFloat(cell(row, iGross, 'gross_sales') ?? 0) || 0;
     const net = parseFloat(cell(row, iNet, 'net_sales') ?? 0) || 0;
     const returns = parseFloat(cell(row, iReturns, 'returns') ?? 0) || 0;
     const orders = parseInt(cell(row, iOrders, 'orders') ?? 0, 10) || 0;
-    totalReturns += Math.abs(returns);
+
     if (channel === 'online store' || channel === 'online_store') {
+      onlineGross += gross;
       onlineNet += net;
       onlineOrders += orders;
+      onlineReturns += Math.abs(returns); // R67: Online-only returns
     } else if (channel === 'shop' || channel === 'shop app') {
+      shopGross += gross;
       shopNet += net;
       shopOrders += orders;
+      shopReturns += Math.abs(returns); // R67: Shop-only returns (excluded from online net)
     }
   }
 
-  return { onlineNet, onlineOrders, shopNet, shopOrders, returns: totalReturns, parseErrors };
+  return { onlineGross, onlineNet, onlineOrders, onlineReturns, shopGross, shopNet, shopOrders, shopReturns, parseErrors };
 }
 
 // ── Per-order fetch (for channel classification + cancellation) ───────────────
@@ -167,7 +178,10 @@ const ORDERS_QUERY = `
         app { name }
         subtotalPriceSet { shopMoney { amount } }
         currentSubtotalPriceSet { shopMoney { amount } }
-        refunds { totalRefundedSet { shopMoney { amount } } }
+        refunds {
+          createdAt
+          totalRefundedSet { shopMoney { amount } }
+        }
         customerJourneySummary {
           firstVisit { landingPage referrerUrl source utmParameters { source medium campaign } }
           lastVisit { landingPage referrerUrl source utmParameters { source medium campaign } }
@@ -226,8 +240,11 @@ async function fetchOrders(graphql, date, storeTimezone) {
  *
  * Returns:
  *   onlineNet, onlineOrders   — Online Store channel (ShopifyQL, after cancellation)
+ *   onlineGross               — Online Store gross_sales (before returns)
+ *   onlineReturns             — Online Store returns only (R67: channel-split)
  *   shopNet, shopOrders       — Shop channel
- *   returns                   — total returns/refunds amount (absolute)
+ *   shopReturns               — Shop channel returns
+ *   returns                   — SAME AS onlineReturns (R67 fix: was all-channel)
  *   metaRev, metaOrders       — Online Store orders attributed to Meta
  *   googleRev, googleOrders   — Online Store orders attributed to Google
  *   journeyMissing            — count of orders missing customerJourneySummary
@@ -299,10 +316,13 @@ export async function fetchDayRevenue(graphql, date, storeTimezone) {
 
   return {
     onlineNet,
+    onlineGross: ql.onlineGross,     // R67: gross before returns
     onlineOrders,
+    onlineReturns: ql.onlineReturns, // R67: Online Store returns only
     shopNet: ql.shopNet,
     shopOrders: ql.shopOrders,
-    returns: ql.returns,
+    shopReturns: ql.shopReturns,     // R67: Shop channel returns
+    returns: ql.onlineReturns,       // R67 FIX: was ql.returns (all channels) — now Online Store only
     metaRev,
     metaOrders,
     googleRev,
@@ -311,5 +331,104 @@ export async function fetchDayRevenue(graphql, date, storeTimezone) {
     cancelledSubtracted,
     reconciliationWarn,
     parseErrors: ql.parseErrors,
+  };
+}
+
+// ── Admin API live read (real-time, no ShopifyQL lag) ─────────────────────────
+
+const ADMIN_ORDERS_QUERY = `
+query AdminOrdersDay($cursor: String, $q: String!) {
+  orders(first: 50, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      name createdAt cancelledAt sourceName
+      app { name }
+      currentSubtotalPriceSet { shopMoney { amount } }
+      refunds {
+        createdAt
+        totalRefundedSet { shopMoney { amount } }
+      }
+    }
+  }
+}`;
+
+/**
+ * Live Admin API read for a single day — real-time, no ShopifyQL lag.
+ * Used by metrics sources.js when pnl_runs data is missing for recent days.
+ *
+ * Returns { onlineGross, onlineNet, onlineOrders, onlineReturns,
+ *           shopGross, shopOrders, shopReturns, source: 'admin_live' }
+ */
+export async function fetchDayRevenueAdmin(graphql, date, storeTimezone) {
+  const [y, m, d] = date.split('-').map(Number);
+  const dayBefore = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+  const dayAfter = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+
+  let onlineGross = 0;
+  let onlineOrders = 0;
+  let shopGross = 0;
+  let shopOrders = 0;
+
+  // Pass 1: orders created on date (revenue) — wide window filtered by store tz
+  const q1 = `created_at:>='${dayBefore}T00:00:00Z' created_at:<='${dayAfter}T23:59:59Z'`;
+  let cursor = null;
+  let page = 0;
+  do {
+    page++;
+    if (page > 40) {
+      console.warn('[pnl/shopify] fetchDayRevenueAdmin pass1: 40-page limit');
+      break;
+    }
+    const data = await graphql(ADMIN_ORDERS_QUERY, { cursor, q: q1 });
+    const conn = data.orders;
+    for (const order of conn.nodes) {
+      const orderDay = dayInZone(order.createdAt, storeTimezone);
+      if (orderDay !== date) continue;
+      if (order.cancelledAt) continue;
+      const current = parseFloat(order.currentSubtotalPriceSet?.shopMoney?.amount ?? 0) || 0;
+      const online = isOnlineStore(order.sourceName, order.app?.name);
+      if (online) { onlineGross += current; onlineOrders++; }
+      else { shopGross += current; shopOrders++; }
+    }
+    cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  } while (cursor);
+
+  // Pass 2: refunds processed on date — use updated_at window to find orders with refunds on date
+  let onlineReturns = 0;
+  let shopReturns = 0;
+  const q2 = `updated_at:>='${dayBefore}T00:00:00Z' updated_at:<='${dayAfter}T23:59:59Z'`;
+  cursor = null;
+  page = 0;
+  do {
+    page++;
+    if (page > 40) {
+      console.warn('[pnl/shopify] fetchDayRevenueAdmin pass2: 40-page limit');
+      break;
+    }
+    const data = await graphql(ADMIN_ORDERS_QUERY, { cursor, q: q2 });
+    const conn = data.orders;
+    for (const order of conn.nodes) {
+      const online = isOnlineStore(order.sourceName, order.app?.name);
+      for (const refund of order.refunds || []) {
+        const refundDay = dayInZone(refund.createdAt, storeTimezone);
+        if (refundDay !== date) continue;
+        const amount = parseFloat(refund.totalRefundedSet?.shopMoney?.amount ?? 0) || 0;
+        if (online) onlineReturns += amount;
+        else shopReturns += amount;
+      }
+    }
+    cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
+  } while (cursor);
+
+  const onlineNet = Math.max(0, onlineGross - onlineReturns);
+  return {
+    onlineGross,
+    onlineNet,
+    onlineOrders,
+    onlineReturns,
+    shopGross,
+    shopOrders,
+    shopReturns,
+    source: 'admin_live',
   };
 }
