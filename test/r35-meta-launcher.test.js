@@ -286,9 +286,11 @@ describe('buildLaunchPlan: UTM and URL', () => {
   it('url_tags uses Meta macros', () => {
     const { creativeTemplates } = buildLaunchPlan(sampleInput());
     for (const ct of creativeTemplates) {
-      assert.ok(ct.url_tags.includes('{{campaign.name}}'), `url_tags: ${ct.url_tags}`);
-      assert.ok(ct.url_tags.includes('{{adset.name}}'), `url_tags: ${ct.url_tags}`);
-      assert.ok(ct.url_tags.includes('{{ad.name}}'), `url_tags: ${ct.url_tags}`);
+      assert.ok(ct.url_tags.includes('{{campaign.id}}'), `url_tags: ${ct.url_tags}`);
+      assert.ok(ct.url_tags.includes('{{ad.id}}'), `url_tags: ${ct.url_tags}`);
+      assert.ok(ct.url_tags.includes('{{adset.id}}'), `url_tags: ${ct.url_tags}`);
+      assert.ok(ct.url_tags.includes('utm_source=facebook'), `url_tags: ${ct.url_tags}`);
+      assert.ok(ct.url_tags.includes('utm_medium=paid'), `url_tags: ${ct.url_tags}`);
     }
   });
 
