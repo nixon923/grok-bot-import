@@ -25,6 +25,13 @@ export function startTrackingQueueScheduler(db) {
       } catch (err) {
         console.error(`[tracking-cron] queue run failed for ${slug}:`, err?.message || err);
       }
+      // R68: Meta CAPI queue (own try/catch — never blocks Google)
+      try {
+        const { runMetaQueue } = await import('./metaCapi.js');
+        await runMetaQueue(db, slug);
+      } catch (metaErr) {
+        console.error(`[tracking-cron] meta queue failed for ${slug}:`, metaErr?.message || metaErr);
+      }
     }
   }
 

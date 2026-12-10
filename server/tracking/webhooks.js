@@ -140,6 +140,22 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
     return 'skipped';
   }
 
+  // R68: Meta CAPI — ingest before Google idempotency check (each in try/catch)
+  try {
+    const { ingestMetaOrder } = await import('./metaCapi.js');
+    const { findPixelEvent } = await import('./pixel.js');
+    const pixelRow = findPixelEvent(db, store.slug, '', orderId);
+    ingestMetaOrder(db, store, webhookOrder, { pixelRow, source: 'webhook' });
+  } catch (metaErr) {
+    console.warn(`[tracking] meta ingest failed ${store?.slug}/${orderId}:`, metaErr?.message);
+  }
+  try {
+    const { runMetaQueue } = await import('./metaCapi.js');
+    await runMetaQueue(db, store.slug, { fetchImpl });
+  } catch (metaQErr) {
+    console.warn(`[tracking] meta queue failed ${store?.slug}:`, metaQErr?.message);
+  }
+
   // Check idempotency: already queued this conversion?
   const existing = db.prepare(
     `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
