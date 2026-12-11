@@ -728,15 +728,11 @@ const CACHE_EMPTY_MARKER = '_cache_empty_';
  * Never returns null — always returns a valid object with at least count/list.
  */
 export async function loadDisputesForStore(db, slug, deps = {}) {
-  if (!deps.makeGraphql) {
-    return { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
-  }
-
   // Check cache (5 min) — including empty marker
   const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const cached = db.prepare(
     `SELECT dispute_id, order_name, status, type, amount, fee, initiated_at, evidence_due_by, finalized_on,
-            amounts_available, currency, order_total, order_currency
+            amounts_available, currency, order_total, order_currency, order_refunded_amount
      FROM store_disputes WHERE store_slug = ? AND fetched_at > ?`,
   ).all(slug, fiveMinAgo);
 
@@ -773,10 +769,20 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
       disputeFeeEstimate = cfg.disputeFee ?? 15;
     } catch { /* unknown store — use default */ }
 
-    // Use injected makeGraphql when provided (testing), otherwise use real Shopify client
+    // R73: always use a {data, errors} client for the disputes query.
+    // Prefer deps.makeGraphqlWithErrors, fall back to deps.makeGraphql (wrapped defensively),
+    // then import makeGraphqlWithErrors directly.
     let graphqlWithErrors;
-    if (deps.makeGraphql) {
-      graphqlWithErrors = deps.makeGraphql(db, storeRow, { fetchImpl: deps.fetchImpl });
+    if (deps.makeGraphqlWithErrors) {
+      graphqlWithErrors = deps.makeGraphqlWithErrors(db, storeRow, { fetchImpl: deps.fetchImpl });
+    } else if (deps.makeGraphql) {
+      // Backward compat: wrap plain-data client so { data, errors } destructuring works.
+      const rawFn = deps.makeGraphql(db, storeRow, { fetchImpl: deps.fetchImpl });
+      graphqlWithErrors = async (q, v) => {
+        const result = await rawFn(q, v);
+        if (result && ('data' in result || 'errors' in result)) return result;
+        return { data: result, errors: undefined };
+      };
     } else {
       const { makeGraphqlWithErrors } = await import('../ads/shopify.js');
       graphqlWithErrors = makeGraphqlWithErrors(db, storeRow, { fetchImpl: deps.fetchImpl });
@@ -795,6 +801,7 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
             evidenceDueBy
             finalizedOn
             order {
+              id
               name
               totalPriceSet { shopMoney { amount currencyCode } }
             }
@@ -826,6 +833,7 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
         const dispCurrency = d.amount?.currencyCode || null;
         return {
           dispute_id: String(d.id).replace('gid://shopify/ShopifyPaymentsDispute/', ''),
+          order_id: d.order?.id || null,              // R73: needed for totalRefundedSet fetch
           order_name: d.order?.name || null,
           status: d.status || null,
           type: d.type || null,
@@ -838,6 +846,7 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
           initiated_at: d.initiatedAt || null,
           evidence_due_by: d.evidenceDueBy || null,
           finalized_on: d.finalizedOn || null,
+          order_refunded_amount: null,                // R73: filled below by order refund fetch
         };
       });
       // R71: warn on currency mismatch per dispute
@@ -849,6 +858,21 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
             if (!warningMsg) warningMsg = `dispute_currency_mismatch:${disp.order_name || disp.dispute_id}`;
           }
         }
+      }
+
+      // R73: fetch each order's total refunded amount independently (not range-limited).
+      // This fixes the bug where a Nov 29 refund is invisible when querying Dec 9 only.
+      const ORD_REFUND_QUERY = `query OrderRefund($id: ID!) {
+        order(id: $id) { totalRefundedSet { shopMoney { amount currencyCode } } }
+      }`;
+      for (const disp of disputes) {
+        if (!disp.order_id) continue;
+        try {
+          const refResult = await graphqlWithErrors(ORD_REFUND_QUERY, { id: disp.order_id });
+          const refData = refResult?.data ?? (refResult && !('errors' in refResult) ? refResult : null);
+          const refAmt = parseFloat(refData?.order?.totalRefundedSet?.shopMoney?.amount ?? 0) || 0;
+          disp.order_refunded_amount = refAmt;
+        } catch { /* best-effort — null means fallback to range-limited refunds */ }
       }
     } else if (isAccessDenied) {
       // Missing scope — fall back to order-level disputes (no amounts)
@@ -902,19 +926,22 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
       console.warn(`[metrics/sources] loadDisputesForStore ${slug}: graphql errors`, pErrors);
     }
 
+    // R73: only cache successful responses — do not cache a failed query as "no disputes"
+    const cacheSuccess = warningMsg !== 'disputes_query_failed';
+    if (cacheSuccess) {
     // Cache results — write marker if empty
     const fetchedAt = new Date().toISOString();
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO store_disputes
        (store_slug, dispute_id, order_name, status, type, amount, fee,
         initiated_at, evidence_due_by, finalized_on, amounts_available, fetched_at,
-        currency, order_total, order_currency)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        currency, order_total, order_currency, order_refunded_amount)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
 
     if (disputes.length === 0) {
       upsert.run(slug, CACHE_EMPTY_MARKER, null, null, null, null, null, null, null, null,
-        amountsAvailable ? 1 : 0, fetchedAt, null, null, null);
+        amountsAvailable ? 1 : 0, fetchedAt, null, null, null, null);
     } else {
       for (const d of disputes) {
         upsert.run(
@@ -922,9 +949,11 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
           d.amount, d.fee, d.initiated_at, d.evidence_due_by, d.finalized_on,
           amountsAvailable ? 1 : 0, fetchedAt,
           d.currency ?? null, d.order_total ?? null, d.order_currency ?? null,
+          d.order_refunded_amount ?? null,
         );
       }
     }
+    } // end cacheSuccess
 
     return {
       list: disputes,

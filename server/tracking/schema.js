@@ -299,6 +299,9 @@ export function ensureTrackingSchema(db) {
   try { db.exec(`ALTER TABLE store_disputes ADD COLUMN order_total REAL`); } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE store_disputes ADD COLUMN order_currency TEXT`); } catch { /* already exists */ }
 
+  // R73: order total refunded amount (independent of query date range) for partial-chargeback offset
+  try { db.exec(`ALTER TABLE store_disputes ADD COLUMN order_refunded_amount REAL`); } catch { /* already exists */ }
+
   // R57: tracking_refund_log — refunds/cancels for server ROAS
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_refund_log (
