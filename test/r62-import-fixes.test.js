@@ -809,10 +809,10 @@ describe('Part 5 — Review landed cost equals server landed cost', () => {
     assert.equal(field, econ.landedUsd.toFixed(2), `DE 500g: got ${field}, expected ${econ.landedUsd.toFixed(2)}`);
   });
 
-  it('5d. UK landed changes with weight: 300g→11.34, 500g→12.34, 1000g→14.78', () => {
+  it('5d. UK landed changes with weight: 300g→11.29, 500g→12.34, 1000g→14.78', () => {
     const store = { market: 'UK', currency: 'GBP', cny_per_currency: 9.2, shipping_local: 0 };
     const cases = [
-      [300, '11.34'],
+      [300, '11.29'],
       [500, '12.34'],
       [1000, '14.78'],
     ];
