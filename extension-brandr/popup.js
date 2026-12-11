@@ -135,8 +135,11 @@ document.addEventListener('DOMContentLoaded', function () {
     const nextLocal = C.cleanBase(localUrl.value, C.DEFAULTS.localBaseUrl);
     const target = cfg.mode === 'hub' ? nextHub : nextLocal;
     const granted = await ensureOrigin(target);
+    const newToken = tokenInput.value.trim();
     await chrome.storage.local.set({
-      pluginToken: tokenInput.value.trim(),
+      pluginToken: newToken,
+      // Write the mode-specific key too so an older saved token can't override this one.
+      [cfg.mode === 'local' ? 'localPluginToken' : 'hubPluginToken']: newToken,
       hubBaseUrl: nextHub,
       localBaseUrl: nextLocal
     });

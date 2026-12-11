@@ -8,7 +8,7 @@
  * 5. Size fixes: applyVariantEdits rename, isSizeProp, duplicate detection, Fill in order
  * 6. Payload: buildV2DockPayload renames + offer_id from URL
  * 7. Custom shoe sizes: non-shoe doubt, half-size rounding doubt
- * 8. Version assertions updated to 1.9.0
+ * 8. Version assertions updated to 1.9.1
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -613,10 +613,10 @@ describe('7. Custom shoe sizes', () => {
 
 // ── 8. Version assertions ─────────────────────────────────────────────────────
 
-describe('8. Version is 1.9.0', () => {
+describe('8. Version is 1.9.1', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 
-  it('manifest version is 1.9.0', () => {
-    assert.equal(manifest.version, '1.9.0');
+  it('manifest version is 1.9.1', () => {
+    assert.equal(manifest.version, '1.9.1');
   });
 });
