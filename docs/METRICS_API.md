@@ -79,34 +79,44 @@ Shop timezone and Ads timezone are **separate** and may differ:
 - These are intentionally different; `shop_day_tz` and `ads_day_tz` are both returned in the response.
 - Adler Bay: `fx=daily` required; `fx=fixed` returns 400 (no CAD→GBP fallback configured).
 
-## Shop data timing (R67)
+## Shop data timing (R67/R70)
 
-- **Source priority**: pnl_runs (ShopifyQL, finished) → metrics_shop_daily cache → live Admin API read → null
-- **Live Admin read**: real-time (no ShopifyQL lag); used when pnl_runs is missing for recent days (≤ 8 days).
-  - Cap: 8 live reads per request (up from 3).
-  - Cached 5 min in `metrics_shop_daily`.
-- **P&L midnight schedule**: provisional run at +5 min, stable run at +60 min after local midnight (R67: was +30 min).
-- **shop_data_unavailable**: flag set when no data source can provide shop data for a date.
+- **Source priority per day** (R70):
+  1. `metrics_shop_daily` with `schema_v=2` and `finalized=1` (ShopifyQL settled, immutable)
+  2. `metrics_shop_daily` with `schema_v=2` and `shop_provisional=1` and `fetched_at` fresh (< 10 min)
+  3. `pnl_runs` ok row **only** if its JSON has `onlineReturns` defined (legacy rows without channel-split refunds are skipped)
+  4. Live Admin API read (real-time, no ShopifyQL lag) — cap 8 per request
+  5. null (`shop_data_unavailable`)
+- **Final vs Provisional mode** (R70): A day is `final` when day+1 midnight in shopTz occurred ≥ 60 min ago. Final rows are written with `finalized=1` and never recomputed unless `force=true`.
+- **Live mode**: rows written with `shop_provisional=1`, refreshed on each request if `fetched_at` is stale.
+- **P&L midnight schedule**: provisional run at +5 min, stable run at +60 min after local midnight.
+- **Backfill job** (R70): runs 120 s after boot (once only, gated by `metrics_backfill_state.key='shop_v2'`). Env `METRICS_SHOP_BACKFILL=0` disables; `=force` re-runs.
 
-## Refund accounting (R67)
+## Refund accounting (R67/R70)
 
 - `shop.refunds` = **Online Store refunds only** (bucketed by refund `createdAt` in shop timezone).
 - Shop channel (Shop app) refunds are **excluded** from `shop.refunds` and from `shop.net_revenue`.
-- `shop.gross` = onlineNet + onlineReturns (before returns; gross_sales from ShopifyQL).
-- `shop.net_revenue` = gross − refunds = Online Store net_sales ✓
+- `shop.gross` = Online Store gross_sales (before returns, ShopifyQL `gross_sales` column).
+- `shop.net_revenue` = gross − refunds = Online Store `net_sales` ✓
+- `shop.discounts` = discounts applied (available in `schema_v=2` rows).
+- `shop.shop_app.*` = Shop channel gross/refunds/net/orders (R70, excluded from online totals).
+- `shop.refund_list` = per-refund detail `[{order, refund_created_at, amount, channel, note}]` (R70, final mode only).
+- `shop.source` = data source: `shopifyql_final` | `admin_live` | `pnl_runs` | `metrics_shop_daily`.
+- **Admin API fix (R70)**: gross uses `subtotalPriceSet` (before refunds), includes cancelled orders with outstanding deduction, skips test orders.
 
-## Disputes / chargebacks (R67)
+## Disputes / chargebacks (R70)
 
-Top-level `disputes` field (best-effort; never fails the response):
+Top-level `disputes` field — **never null** (always present, even on error):
 
 ```json
 {
   "count": 2,
   "amounts_available": true,
+  "amount": 185.99,
   "open_amount": 185.99,
   "lost_amount": 0,
   "won_amount": 0,
-  "fees": 15.00,
+  "fees": 30.00,
   "missing_scope": false,
   "list": [
     {
@@ -115,7 +125,7 @@ Top-level `disputes` field (best-effort; never fails the response):
       "status": "UNDER_REVIEW",
       "type": "CHARGEBACK",
       "amount": 59.99,
-      "fee": 15.00,
+      "fee": 15,
       "initiated_at": "2026-11-01T...",
       "evidence_due_by": "...",
       "finalized_on": null
@@ -124,10 +134,42 @@ Top-level `disputes` field (best-effort; never fails the response):
 }
 ```
 
-- Requires `read_shopify_payments_disputes` scope. If missing: `amounts_available: false`, `missing_scope: true`, amounts are null, order/status still listed via `order.disputes`.
+- **Valid GraphQL fields** (R70 fix): `id, status, type, amount{amount currencyCode}, initiatedAt, evidenceDueBy, finalizedOn, order{name}`. Fields `initiatedAs`, `issuedAt`, `disputeFee` were invalid and have been removed.
+- **Fee estimate**: `cfg.disputeFee` (default 15) per dispute item — `disputeFee` field not available via GraphQL.
+- **Scope detection** (R70 fix): `missing_scope: true` only when error code is `ACCESS_DENIED` or message matches `/access denied|read_shopify_payments/i`. Other errors → `warning: 'disputes_query_failed'`, fall through to empty list (not `missing_scope`).
+- **Fallback query** (when scope missing): uses `chargeback_status:...` filter on orders. Provides order name and status; `amounts_available: false`, amounts are null.
+- **Cache** (R70 fix): empty results are cached via `_cache_empty_` marker so repeated requests don't re-query. Cache TTL = 5 min.
+- **Per-day disputes map**: disputes are grouped by `initiated_at` day in shopTz. Each `days[i]` has:
+  - `disputes: {count, open_amount, lost_amount, fees}` — only when `amounts_available: true`
+  - `chargeback_loss_unknown: true` — when disputes exist but `amounts_available: false`
 - Disputes are **never** included in `shop.refunds`.
-- `profit_est` has chargebacks subtracted (see `profit_est_before_disputes`, `chargeback_loss`).
-- Config flag `disputesAffect: 'profit'` (default) or `'none'` to disable the profit impact.
+- `profit_est` subtracts `lost_amount + open_amount + fees` from disputes on that day.
+- On error: `{ count: null, amounts_available: false, error: 'disputes_unavailable', list: [] }`.
+
+## Response honesty (R70)
+
+- **`source_status.shop`** (always present): `{ status: 'ok'|'partial'|'error', missing: [...], provisional_days: [...] }`.
+  - `status: error` = one or more requested dates have no shop data.
+  - `status: partial` = all requested dates have data, but some are provisional.
+  - `status: ok` = all requested dates have final shop data.
+- **Lookback gaps** (days before `from` fetched for rollup): go into `source_status.shop_lookback_missing: [dates]` (informational only). Never cause `source_status.shop = error`.
+- **`complete`** (R70 fix): `true` when google_ads=ok AND all requested days have FX AND shop=ok AND no disputes error.
+
+## Backfill routes (R70)
+
+Requires admin password (`X-Admin-Password` header).
+
+### POST /api/metrics/shop-backfill
+
+```json
+{ "store": "adler-house", "from": "2026-11-01", "to": "2026-12-09", "force": false }
+```
+
+All fields optional. Defaults: all stores, `from=2026-11-01`, `to=yesterday`. Responds immediately (async).
+
+### GET /api/metrics/shop-backfill
+
+Returns `{ state: [{key, done_at, detail}], stores: [{slug, days_final, days_provisional}] }`.
 
 ## Per-day fields
 

@@ -84,7 +84,7 @@ test('report fields present and correctly typed in /:store response', async () =
     // won't run — we seed just Dec 3 below
   }
   seedPnlRun(db, 'adler-house', '2026-12-03', {
-    columnCRev: 1000, metaRevShopify: 0, returns: 50, onlineOrders: 10,
+    columnCRev: 1000, metaRevShopify: 0, onlineReturns: 50, returns: 50, onlineOrders: 10,
   });
   // Seed FX for a range so rollups work
   for (let d = 20; d <= 31; d++) {

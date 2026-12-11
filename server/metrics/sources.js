@@ -292,10 +292,16 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
   for (const row of pnlRows) {
     try {
       const r = JSON.parse(row.row_json);
+      // R70 fix (F4): skip legacy rows without channel-split onlineReturns
+      // (r.returns includes shop channel — wrong for online-only net)
+      if (r.onlineReturns == null) {
+        // Legacy row without channel-split refunds — skip, let shopDay handle it
+        continue;
+      }
       // R67 fix: gross = onlineNet + onlineReturns (before returns), so net = onlineNet ✓
       const columnCRev = r.columnCRev ?? 0;
       const metaRev = r.metaRevShopify ?? 0;
-      const onlineReturns = r.onlineReturns ?? r.returns ?? 0; // R67: prefer per-channel
+      const onlineReturns = r.onlineReturns; // R70: no r.returns fallback (F4)
       const gross = columnCRev + metaRev + onlineReturns;
       const refunds = onlineReturns;
       const qty = r.onlineOrders ?? 0;
@@ -629,18 +635,24 @@ export function loadTrueProfit(db, slug, from, to) {
 
 // ── Disputes (chargebacks) loader ─────────────────────────────────────────────
 
+import { getStoreConfig } from '../pnl/config.js';
+
+const CACHE_EMPTY_MARKER = '_cache_empty_';
+
 /**
  * Load disputes for a store from the Shopify Payments disputes API.
  * Falls back to order-level disputes if the payments scope is missing.
- * Caches in store_disputes for 5 minutes.
+ * Caches in store_disputes for 5 minutes (including empty results via marker).
  *
- * Returns { disputes: [...], amounts_available: bool, missing_scope: bool, warning?: string }
- * or null if the store is not connected / no graphql available.
+ * Returns { list: [...], amounts_available: bool, missing_scope: bool, warning?: string, count: number }
+ * Never returns null — always returns a valid object with at least count/list.
  */
 export async function loadDisputesForStore(db, slug, deps = {}) {
-  if (!deps.makeGraphql) return null;
+  if (!deps.makeGraphql) {
+    return { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
+  }
 
-  // Check cache (5 min)
+  // Check cache (5 min) — including empty marker
   const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const cached = db.prepare(
     `SELECT dispute_id, order_name, status, type, amount, fee, initiated_at, evidence_due_by, finalized_on, amounts_available
@@ -648,34 +660,48 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
   ).all(slug, fiveMinAgo);
 
   if (cached.length > 0) {
-    return {
-      disputes: cached,
-      amounts_available: cached[0].amounts_available === 1,
-      from_cache: true,
-    };
+    // Filter out the empty marker
+    const realCached = cached.filter((r) => r.dispute_id !== CACHE_EMPTY_MARKER);
+    if (realCached.length > 0 || cached.some((r) => r.dispute_id === CACHE_EMPTY_MARKER)) {
+      return {
+        list: realCached,
+        amounts_available: realCached[0]?.amounts_available === 1,
+        missing_scope: realCached[0]?.amounts_available !== 1,
+        from_cache: true,
+        count: realCached.length,
+      };
+    }
   }
 
   try {
     const { getStore: getStoreFn } = await import('../db.js');
     const storeRow = getStoreFn(db, slug);
-    if (!storeRow) return null;
+    if (!storeRow) {
+      return { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
+    }
+
+    // Get store config for fee estimate
+    let disputeFeeEstimate = 15;
+    try {
+      const cfg = getStoreConfig(slug);
+      disputeFeeEstimate = cfg.disputeFee ?? 15;
+    } catch { /* unknown store — use default */ }
 
     const { makeGraphqlWithErrors } = await import('../ads/shopify.js');
     const graphqlWithErrors = makeGraphqlWithErrors(db, storeRow, { fetchImpl: deps.fetchImpl });
 
-    // Try shopifyPaymentsAccount.disputes (needs read_shopify_payments_disputes)
+    // F2: Fixed query with valid fields only
     const PAYMENTS_DISPUTES_QUERY = `query {
       shopifyPaymentsAccount {
         disputes(first: 100) {
           nodes {
             id
             status
-            initiatedAs
-            issuedAt
+            type
+            amount { amount currencyCode }
+            initiatedAt
             evidenceDueBy
             finalizedOn
-            amount { amount currencyCode }
-            disputeFee { amount currencyCode }
             order { name }
           }
         }
@@ -684,41 +710,45 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
 
     const { data: pData, errors: pErrors } = await graphqlWithErrors(PAYMENTS_DISPUTES_QUERY);
 
-    const scopeMissing = pErrors?.some(
-      (e) => /read_shopify_payments/i.test(e?.message || '') ||
-             /Access denied/i.test(e?.message || ''),
+    // F7: Only flag missing_scope for ACCESS_DENIED or specific message match
+    const isAccessDenied = pErrors?.some(
+      (e) => e?.extensions?.code === 'ACCESS_DENIED' ||
+             /access denied|read_shopify_payments/i.test(e?.message || ''),
     );
+    const hasOtherErrors = pErrors?.length > 0 && !isAccessDenied;
 
     let disputes = [];
     let amountsAvailable = false;
     let missingScopeFlag = false;
     let warningMsg = null;
 
-    if (!scopeMissing && pData?.shopifyPaymentsAccount?.disputes?.nodes) {
+    if (!isAccessDenied && !hasOtherErrors && pData?.shopifyPaymentsAccount?.disputes?.nodes) {
       amountsAvailable = true;
       disputes = pData.shopifyPaymentsAccount.disputes.nodes.map((d) => ({
         dispute_id: String(d.id).replace('gid://shopify/ShopifyPaymentsDispute/', ''),
         order_name: d.order?.name || null,
         status: d.status || null,
-        type: d.initiatedAs || null,
+        type: d.type || null,          // F2: was initiatedAs (invalid field)
         amount: parseFloat(d.amount?.amount ?? 0) || null,
-        fee: parseFloat(d.disputeFee?.amount ?? 0) || null,
-        initiated_at: d.issuedAt || null,
+        fee: disputeFeeEstimate,       // F2: estimate (disputeFee field removed)
+        initiated_at: d.initiatedAt || null,  // F2: was issuedAt (invalid field)
         evidence_due_by: d.evidenceDueBy || null,
         finalized_on: d.finalizedOn || null,
       }));
-    } else {
-      // Fall back to order-level disputes (no amounts)
+    } else if (isAccessDenied) {
+      // Missing scope — fall back to order-level disputes (no amounts)
       missingScopeFlag = true;
       warningMsg = 'missing_scope: read_shopify_payments_disputes — amounts unavailable';
 
       const graphql = deps.makeGraphql(db, storeRow, { fetchImpl: deps.fetchImpl });
       const ORDERS_DISPUTES_QUERY = `
         query OrderDisputes($cursor: String) {
-          orders(first: 50, after: $cursor, query: "status:any") {
+          orders(first: 50, after: $cursor, query: "chargeback_status:needs_response OR chargeback_status:under_review OR chargeback_status:accepted OR chargeback_status:lost OR chargeback_status:won OR chargeback_status:charge_refunded", sortKey: CREATED_AT, reverse: true) {
             pageInfo { hasNextPage endCursor }
             nodes {
               name
+              createdAt
+              totalPriceSet { shopMoney { amount } }
               disputes { status initiatedAs }
             }
           }
@@ -738,42 +768,56 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
               order_name: order.name,
               status: dispute.status || null,
               type: dispute.initiatedAs || null,
-              amount: null,
-              fee: null,
-              initiated_at: null,
+              amount: null,       // amounts_available: false
+              fee: disputeFeeEstimate,
+              initiated_at: null, // no per-dispute initiated_at from orders API
               evidence_due_by: null,
               finalized_on: null,
+              order_total: parseFloat(order.totalPriceSet?.shopMoney?.amount ?? 0) || null,
+              order_created_at: order.createdAt || null,
+              amounts_available: 0,
             });
           }
         }
         cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
       } while (cursor);
+    } else {
+      // Other errors — log warning, fall through with empty list
+      warningMsg = 'disputes_query_failed';
+      console.warn(`[metrics/sources] loadDisputesForStore ${slug}: graphql errors`, pErrors);
     }
 
-    // Cache results
+    // Cache results — write marker if empty
     const fetchedAt = new Date().toISOString();
     const upsert = db.prepare(
       `INSERT OR REPLACE INTO store_disputes
        (store_slug, dispute_id, order_name, status, type, amount, fee, initiated_at, evidence_due_by, finalized_on, amounts_available, fetched_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    for (const d of disputes) {
-      upsert.run(
-        slug, d.dispute_id, d.order_name, d.status, d.type,
-        d.amount, d.fee, d.initiated_at, d.evidence_due_by, d.finalized_on,
-        amountsAvailable ? 1 : 0, fetchedAt,
-      );
+
+    if (disputes.length === 0) {
+      // Write empty marker so cache hit returns empty immediately
+      upsert.run(slug, CACHE_EMPTY_MARKER, null, null, null, null, null, null, null, null, amountsAvailable ? 1 : 0, fetchedAt);
+    } else {
+      for (const d of disputes) {
+        upsert.run(
+          slug, d.dispute_id, d.order_name, d.status, d.type,
+          d.amount, d.fee, d.initiated_at, d.evidence_due_by, d.finalized_on,
+          amountsAvailable ? 1 : 0, fetchedAt,
+        );
+      }
     }
 
     return {
-      disputes,
+      list: disputes,
       amounts_available: amountsAvailable,
       missing_scope: missingScopeFlag,
       warning: warningMsg,
+      count: disputes.length,
     };
   } catch (err) {
     console.warn(`[metrics/sources] loadDisputesForStore ${slug}:`, err?.message || err);
-    return null;
+    return { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
   }
 }
 

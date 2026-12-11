@@ -18,6 +18,7 @@ export const PNL_STORES = [
     payoutCurrency: null, // TBD — owner to confirm payout currency
     feePct: 0.035, // Shopify Payments fee estimate (% of revenue)
     feeFixed: 0.21, // Shopify Payments fixed fee per paid order
+    disputeFee: 15, // Dispute/chargeback fee estimate per dispute
   },
   {
     slug: 'adler-bay',
@@ -37,6 +38,7 @@ export const PNL_STORES = [
     payoutCurrency: null, // TBD — owner to confirm payout currency
     feePct: 0.035, // Shopify Payments fee estimate (% of revenue)
     feeFixed: 0.21, // Shopify Payments fixed fee per paid order
+    disputeFee: 15, // Dispute/chargeback fee estimate per dispute
   },
 ];
 

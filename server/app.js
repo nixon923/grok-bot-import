@@ -116,7 +116,8 @@ import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
-import { mountMetrics } from './metrics/routes.js';
+import { mountMetrics, buildMetricsDeps } from './metrics/routes.js';
+import { mountMetricsAdmin } from './metrics/shopDay.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
@@ -166,7 +167,7 @@ function knownError(res, error) {
   return res.status(400).json({ error: message });
 }
 
-export function createApp(db) {
+export function createApp(db, opts = {}) {
   runIntakeMigrations(db);
   const app = express();
   app.disable('x-powered-by');
@@ -1510,6 +1511,7 @@ export function createApp(db) {
   mountLookup(api, db);
   mountMetaLaunch(api, db);
   mountPnl(api, db);
+  mountMetricsAdmin(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
@@ -1635,7 +1637,7 @@ export function createApp(db) {
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
   mountTrackingWebhooks(app, db);
   // Metrics API — Bearer token auth, no admin auth, separate from /api router.
-  mountMetrics(app, db, {});
+  mountMetrics(app, db, buildMetricsDeps(opts.metricsDeps ?? {}));
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
   app.use('/api', api);

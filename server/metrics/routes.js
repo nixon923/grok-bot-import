@@ -7,7 +7,7 @@
 import { keysMatch } from '../crypto.js';
 import { PNL_STORES, getStoreConfig } from '../pnl/config.js';
 import { getAccount, yesterdayIn } from '../ads/sync.js';
-import { dayInZone } from '../ads/shopify.js';
+import { dayInZone, makeGraphql } from '../ads/shopify.js';
 import {
   fetchGaql,
   fetchFxRates,
@@ -20,6 +20,14 @@ import {
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
 import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend } from './channels.js';
+
+/**
+ * Build the deps object for mountMetrics with real implementations.
+ * Pass overrides to inject test fakes.
+ */
+export function buildMetricsDeps(overrides = {}) {
+  return { makeGraphql, ...overrides };
+}
 
 const METRICS_PROVISIONAL_HOURS = Number(process.env.METRICS_PROVISIONAL_HOURS) || 48;
 
@@ -387,7 +395,39 @@ export function mountMetrics(app, db, deps = {}) {
       storeCfg: { ...cfg, shopTz },
     });
     if (shopWarnings.length) warnings.push(...shopWarnings);
-    if (shopSourceStatus) sourceStatus.shop = shopSourceStatus;
+
+    // ── Load disputes BEFORE building days (needed for per-day dispute map) ──
+    let disputesResult = null;
+    try {
+      disputesResult = await loadDisputesForStore(db, store, {
+        makeGraphql: deps.makeGraphql,
+        fetchImpl: deps.fetchImpl,
+      });
+    } catch {
+      // non-fatal
+    }
+    // Always ensure disputesResult is at least a minimal object (never null in response)
+    if (!disputesResult || disputesResult.error) {
+      disputesResult = disputesResult || { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
+    }
+
+    // Build per-day dispute map (by initiated_at in shop tz)
+    const disputesByDay = new Map();
+    const _disputeList = disputesResult?.list || disputesResult?.disputes || [];
+    if (_disputeList.length > 0) {
+      for (const disp of _disputeList) {
+        if (!disp.initiated_at) continue;
+        const day = dayInZone(disp.initiated_at, shopTz);
+        const existing = disputesByDay.get(day) || { count: 0, open_amount: 0, lost_amount: 0, fees: 0 };
+        existing.count++;
+        existing.fees += disp.fee ?? 0;
+        const openStatuses = new Set(['UNDER_REVIEW', 'NEEDS_RESPONSE', 'CHARGE_REFUNDED']);
+        const lostStatuses = new Set(['LOST', 'ACCEPTED']);
+        if (openStatuses.has(disp.status)) existing.open_amount += disp.amount ?? 0;
+        else if (lostStatuses.has(disp.status)) existing.lost_amount += disp.amount ?? 0;
+        disputesByDay.set(day, existing);
+      }
+    }
 
     // ── Load server-matched ───────────────────────────────────────────────────
     const serverMatchedByDay = loadServerMatched(db, store, computeFrom, toDate, tz);
@@ -456,6 +496,10 @@ export function mountMetrics(app, db, deps = {}) {
       // Server Google data
       const serverGoogle = serverGoogleByDay.get(date) || null;
 
+      // Per-day disputes
+      const dayDisputes = disputesByDay.get(date) || null;
+      const disputesAmountsAvailable = disputesResult?.amounts_available === true;
+
       const rawDay = {
         date,
         provisional,
@@ -468,6 +512,13 @@ export function mountMetrics(app, db, deps = {}) {
         shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
         fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
         true_profit: trueProfit,
+        disputes: dayDisputes && disputesAmountsAvailable ? {
+          count: dayDisputes.count,
+          open_amount: Math.round(dayDisputes.open_amount * 100) / 100,
+          lost_amount: Math.round(dayDisputes.lost_amount * 100) / 100,
+          fees: Math.round(dayDisputes.fees * 100) / 100,
+        } : null,
+        chargeback_loss_unknown: (dayDisputes && !disputesAmountsAvailable) ? true : undefined,
         sources: {
           ads: adsValid ? 'google_ads_gaql' : null,
           shop: shop._source || (shopByDay.has(date) ? 'unknown' : null),
@@ -492,18 +543,6 @@ export function mountMetrics(app, db, deps = {}) {
       }
 
       days.push(computedDay);
-    }
-
-    // ── Load disputes (chargebacks) ───────────────────────────────────────────
-    // R67: best-effort; never fails the whole response
-    let disputesResult = null;
-    try {
-      disputesResult = await loadDisputesForStore(db, store, {
-        makeGraphql: deps.makeGraphql,
-        fetchImpl: deps.fetchImpl,
-      });
-    } catch {
-      // non-fatal
     }
 
     // ── Provisional / final_through ───────────────────────────────────────────
@@ -551,9 +590,34 @@ export function mountMetrics(app, db, deps = {}) {
       channels = { ...channelData, roas, google_spend: Math.round(googleSpendStore * 100) / 100, meta_spend: Math.round(metaSpendStore * 100) / 100 };
     } catch { /* attribution not available — channels stays null */ }
 
-    const complete = !warnings.some((w) => typeof w === 'string' && w.includes('shop_data_from_ads_sync')) &&
-      sourceStatus.google_ads?.status === 'ok' &&
-      requestedDays.every((d) => d.fx.source !== 'missing');
+    // ── Part D: Response honesty — source_status.shop based on requested days only ──
+    {
+      const requestedDates = dateRange(fromDate, toDate);
+      const missingRequestedShopDates = requestedDates.filter(
+        (d) => !shopByDay.has(d) || shopByDay.get(d).gross === null,
+      );
+      const missingLookbackDates = dateRange(computeFrom, dateAdd(fromDate, -1)).filter(
+        (d) => !shopByDay.has(d),
+      );
+      const provisionalDays = requestedDays.filter((d) => d.shop_provisional).map((d) => d.date);
+      if (missingRequestedShopDates.length > 0) {
+        sourceStatus.shop = { status: 'error', missing: missingRequestedShopDates, provisional_days: provisionalDays };
+      } else if (provisionalDays.length > 0) {
+        sourceStatus.shop = { status: 'partial', missing: [], provisional_days: provisionalDays };
+      } else {
+        sourceStatus.shop = { status: 'ok', missing: [], provisional_days: provisionalDays };
+      }
+      if (missingLookbackDates.length > 0) {
+        // Lookback gaps are informational only — not errors
+        sourceStatus.shop_lookback_missing = missingLookbackDates;
+      }
+    }
+
+    // F9: complete = all requested days have FX + shop ok + ads ok + no disputes error
+    const complete = sourceStatus.google_ads?.status === 'ok' &&
+      requestedDays.every((d) => d.fx.source !== 'missing') &&
+      (sourceStatus.shop?.status === 'ok' || !sourceStatus.shop) &&
+      !disputesResult?.error;
 
     // ── Build report (Reed quick-reference) ──────────────────────────────────
     const reportDate = toDate;
@@ -599,31 +663,49 @@ export function mountMetrics(app, db, deps = {}) {
       flags: reportFlags,
     };
 
-    // Build disputes summary for top-level field (R67)
-    let disputesSummary = null;
-    if (disputesResult) {
-      const list = disputesResult.disputes || [];
+    // Build disputes summary for top-level field (R67/R70) — never null
+    const _dList = disputesResult?.list || disputesResult?.disputes || [];
+    {
       const openStatuses = new Set(['UNDER_REVIEW', 'NEEDS_RESPONSE', 'CHARGE_REFUNDED']);
       const lostStatuses = new Set(['LOST', 'ACCEPTED']);
-      let openAmount = 0, lostAmount = 0, wonAmount = 0, fees = 0;
-      for (const d of list) {
+      let openAmount = 0, lostAmount = 0, wonAmount = 0, fees = 0, totalAmount = 0;
+      for (const d of _dList) {
         fees += d.fee ?? 0;
-        if (openStatuses.has(d.status)) openAmount += d.amount ?? 0;
-        else if (lostStatuses.has(d.status)) lostAmount += d.amount ?? 0;
-        else if (d.status === 'WON') wonAmount += d.amount ?? 0;
+        const amt = d.amount ?? 0;
+        totalAmount += amt;
+        if (openStatuses.has(d.status)) openAmount += amt;
+        else if (lostStatuses.has(d.status)) lostAmount += amt;
+        else if (d.status === 'WON') wonAmount += amt;
       }
-      disputesSummary = {
-        count: list.length,
-        amounts_available: disputesResult.amounts_available,
+      if (disputesResult?.warning) warnings.push(disputesResult.warning);
+    }
+    // Rebuild summary from list
+    const _buildDisputesSummary = () => {
+      const openStatuses = new Set(['UNDER_REVIEW', 'NEEDS_RESPONSE', 'CHARGE_REFUNDED']);
+      const lostStatuses = new Set(['LOST', 'ACCEPTED']);
+      let openAmount = 0, lostAmount = 0, wonAmount = 0, fees = 0, totalAmount = 0;
+      for (const d of _dList) {
+        fees += d.fee ?? 0;
+        const amt = d.amount ?? 0;
+        totalAmount += amt;
+        if (openStatuses.has(d.status)) openAmount += amt;
+        else if (lostStatuses.has(d.status)) lostAmount += amt;
+        else if (d.status === 'WON') wonAmount += amt;
+      }
+      return {
+        count: disputesResult?.count ?? (disputesResult?.error ? null : _dList.length),
+        amounts_available: disputesResult?.amounts_available ?? false,
+        amount: Math.round(totalAmount * 100) / 100,
         open_amount: Math.round(openAmount * 100) / 100,
         lost_amount: Math.round(lostAmount * 100) / 100,
         won_amount: Math.round(wonAmount * 100) / 100,
         fees: Math.round(fees * 100) / 100,
-        missing_scope: disputesResult.missing_scope || false,
-        list,
+        missing_scope: disputesResult?.missing_scope || false,
+        ...(disputesResult?.error ? { error: disputesResult.error } : {}),
+        list: _dList,
       };
-      if (disputesResult.warning) warnings.push(disputesResult.warning);
-    }
+    };
+    const disputesSummary = _buildDisputesSummary();
 
     res.json({
       store,
