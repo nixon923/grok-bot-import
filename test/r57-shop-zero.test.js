@@ -129,7 +129,7 @@ test('cache hit makes no second Shopify read', async () => {
 test('House pnl_runs path is unchanged', async () => {
   const { db } = tempDb();
   seedPnlRun(db, 'adler-house', '2026-12-02', {
-    columnCRev: 1000, metaRevShopify: 50, returns: 30, onlineOrders: 10,
+    columnCRev: 1000, metaRevShopify: 50, onlineReturns: 30, returns: 30, onlineOrders: 10,
   });
 
   const { shopByDay, warnings } = await loadShopData(db, 'adler-house', '2026-12-02', '2026-12-02');

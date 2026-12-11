@@ -254,6 +254,24 @@ export function ensureTrackingSchema(db) {
   try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN online_gross REAL`); } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN shop_provisional INTEGER NOT NULL DEFAULT 0`); } catch { /* already exists */ }
 
+  // R70: new columns for schema_v2 shop day data
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN schema_v INTEGER DEFAULT 1`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN discounts REAL`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN shop_gross REAL`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN shop_refunds REAL`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN shop_orders INTEGER`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN refund_list_json TEXT`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN finalized INTEGER DEFAULT 0`); } catch { /* already exists */ }
+
+  // R70: backfill state table
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_backfill_state (
+      key TEXT PRIMARY KEY,
+      done_at TEXT,
+      detail TEXT
+    );
+  `);
+
   // R67: store_disputes — chargebacks/disputes per store
   db.exec(`
     CREATE TABLE IF NOT EXISTS store_disputes (

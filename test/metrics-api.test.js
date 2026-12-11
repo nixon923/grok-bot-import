@@ -334,12 +334,14 @@ test('6: ADD_TO_CART excluded from primary; by_action sums equal totals', () => 
 // ── Test 7: Refunds land on refund date ───────────────────────────────────────
 
 test('7: refunds attributed to refund date, not order date', async () => {
+  // R70 fix: pnl_runs rows must have onlineReturns for channel-split accuracy.
+  // Use onlineReturns (not returns) to match R70 requirement.
   const { db } = tempDb();
   seedPnlRun(db, 'adler-house', '2026-12-01', {
-    columnCRev: 1000, metaRevShopify: 0, returns: 50, onlineOrders: 10,
+    columnCRev: 1000, metaRevShopify: 0, onlineReturns: 50, returns: 50, onlineOrders: 10,
   });
   seedPnlRun(db, 'adler-house', '2026-12-02', {
-    columnCRev: 800, metaRevShopify: 0, returns: 200, onlineOrders: 8,
+    columnCRev: 800, metaRevShopify: 0, onlineReturns: 200, returns: 200, onlineOrders: 8,
   });
 
   const { shopByDay } = await loadShopData(db, 'adler-house', '2026-12-01', '2026-12-02');

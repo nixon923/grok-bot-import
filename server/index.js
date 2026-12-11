@@ -8,6 +8,7 @@ import { startAdsScheduler } from './ads/schedule.js';
 import { startCsScheduler } from './cs/schedule.js';
 import { startTrackingQueueScheduler, startTrackingReconScheduler } from './tracking/schedule.js';
 import { startPnlScheduler } from './pnl/schedule.js';
+import { startShopBackfillJob } from './metrics/shopDay.js';
 import { initFxRates } from './fxRates.js';
 import { requoteAllUnpushed } from './storeSettings.js';
 
@@ -42,6 +43,7 @@ const csSchedule = startCsScheduler(db);
 const trackingQueueSchedule = startTrackingQueueScheduler(db);
 const trackingReconSchedule = startTrackingReconScheduler(db);
 const pnlSchedule = startPnlScheduler(db);
+startShopBackfillJob(db);
 const port = Number(process.env.PORT) || 4317;
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`MOAR Import API  http://127.0.0.1:${port}`);

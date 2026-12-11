@@ -103,7 +103,7 @@ function cell(row, index, name) {
  * Returns { onlineGross, onlineNet, onlineOrders, onlineReturns,
  *           shopGross, shopNet, shopOrders, shopReturns, parseErrors }
  */
-async function runShopifyQL(graphql, date) {
+export async function runShopifyQL(graphql, date) {
   const data = await graphql(
     `query PnlQL($q: String!) {
       shopifyqlQuery(query: $q) {
@@ -343,7 +343,7 @@ query AdminOrdersDay($cursor: String, $q: String!) {
     nodes {
       name createdAt cancelledAt sourceName
       app { name }
-      currentSubtotalPriceSet { shopMoney { amount } }
+      subtotalPriceSet { shopMoney { amount } }
       refunds {
         createdAt
         totalRefundedSet { shopMoney { amount } }
@@ -355,6 +355,11 @@ query AdminOrdersDay($cursor: String, $q: String!) {
 /**
  * Live Admin API read for a single day — real-time, no ShopifyQL lag.
  * Used by metrics sources.js when pnl_runs data is missing for recent days.
+ *
+ * F5 fixes:
+ *   - Uses subtotalPriceSet (before refunds) instead of currentSubtotalPriceSet (after)
+ *   - Includes cancelled orders in pass 1 (gross), then deducts unrefunded outstanding
+ *   - Skips test orders (test:false in query)
  *
  * Returns { onlineGross, onlineNet, onlineOrders, onlineReturns,
  *           shopGross, shopOrders, shopReturns, source: 'admin_live' }
@@ -368,9 +373,12 @@ export async function fetchDayRevenueAdmin(graphql, date, storeTimezone) {
   let onlineOrders = 0;
   let shopGross = 0;
   let shopOrders = 0;
+  let cancelledOutstandingOnline = 0;
+  let cancelledOutstandingShop = 0;
 
   // Pass 1: orders created on date (revenue) — wide window filtered by store tz
-  const q1 = `created_at:>='${dayBefore}T00:00:00Z' created_at:<='${dayAfter}T23:59:59Z'`;
+  // Include cancelled orders; use subtotalPriceSet (before refunds); skip test orders
+  const q1 = `created_at:>='${dayBefore}T00:00:00Z' created_at:<='${dayAfter}T23:59:59Z' test:false`;
   let cursor = null;
   let page = 0;
   do {
@@ -384,19 +392,41 @@ export async function fetchDayRevenueAdmin(graphql, date, storeTimezone) {
     for (const order of conn.nodes) {
       const orderDay = dayInZone(order.createdAt, storeTimezone);
       if (orderDay !== date) continue;
-      if (order.cancelledAt) continue;
-      const current = parseFloat(order.currentSubtotalPriceSet?.shopMoney?.amount ?? 0) || 0;
       const online = isOnlineStore(order.sourceName, order.app?.name);
-      if (online) { onlineGross += current; onlineOrders++; }
-      else { shopGross += current; shopOrders++; }
+      const subtotal = parseFloat(order.subtotalPriceSet?.shopMoney?.amount ?? 0) || 0;
+
+      if (order.cancelledAt) {
+        // Track already-refunded on this order (all refunds, any date)
+        const alreadyRefunded = (order.refunds || []).reduce(
+          (s, r) => s + (parseFloat(r.totalRefundedSet?.shopMoney?.amount ?? 0) || 0), 0,
+        );
+        const outstanding = Math.max(0, subtotal - alreadyRefunded);
+        // Add full subtotal to gross, then track outstanding to deduct later
+        if (online) {
+          onlineGross += subtotal;
+          cancelledOutstandingOnline += outstanding;
+          // Don't count cancelled orders in onlineOrders
+        } else {
+          shopGross += subtotal;
+          cancelledOutstandingShop += outstanding;
+        }
+        continue;
+      }
+
+      if (online) { onlineGross += subtotal; onlineOrders++; }
+      else { shopGross += subtotal; shopOrders++; }
     }
     cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
   } while (cursor);
 
+  // Apply cancelled outstanding deductions
+  onlineGross = Math.max(0, onlineGross - cancelledOutstandingOnline);
+  shopGross = Math.max(0, shopGross - cancelledOutstandingShop);
+
   // Pass 2: refunds processed on date — use updated_at window to find orders with refunds on date
   let onlineReturns = 0;
   let shopReturns = 0;
-  const q2 = `updated_at:>='${dayBefore}T00:00:00Z' updated_at:<='${dayAfter}T23:59:59Z'`;
+  const q2 = `updated_at:>='${dayBefore}T00:00:00Z' updated_at:<='${dayAfter}T23:59:59Z' test:false`;
   cursor = null;
   page = 0;
   do {

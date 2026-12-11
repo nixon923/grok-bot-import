@@ -67,6 +67,16 @@ async function tick(db) {
       } catch (err) {
         console.error(`[pnl/schedule] ${cfg.slug} ${date} failed:`, err?.message || err);
       }
+
+      // R70: refresh metrics_shop_daily (schema_v=2) for yesterday and 2 days back
+      if (n === 1 || n === 2) {
+        try {
+          const { refreshShopDays } = await import('../metrics/shopDay.js');
+          await refreshShopDays(db, { slug: cfg.slug, from: date, to: date, force: false });
+        } catch (err) {
+          console.error(`[pnl/schedule] refreshShopDay ${cfg.slug} ${date} failed:`, err?.message || err);
+        }
+      }
     }
   }
 }
