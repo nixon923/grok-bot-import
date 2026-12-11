@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
-const root = path.resolve(new URL('..', import.meta.url).pathname);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
 
 test('r75: 1688 content scripts load brandr-config.js before content.js', () => {
@@ -31,6 +32,6 @@ test('r75: popup save writes the mode-specific token key', () => {
   assert.match(src, /localPluginToken/);
 });
 
-test('r75: extension version is 1.9.1', () => {
-  assert.equal(manifest.version, '1.9.1');
+test('r75: extension version is 1.9.2', () => {
+  assert.equal(manifest.version, '1.9.2');
 });

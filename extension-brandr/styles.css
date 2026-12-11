@@ -2164,6 +2164,15 @@ input.agent-import-tag-slot {
 .agent-import-pushed-badge { display: block; font-size: 9px; color: #30d158; }
 .bx-dock .agent-import-size-body > .agent-import-variant-chip-row:only-child .agent-import-variant-chip-label { display: none; }
 
+/* R76: per-store status list */
+.bx-dock .bx-store-status-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0 2px; }
+.bx-dock .bx-store-status-row { display: flex; align-items: center; gap: 5px; font-size: 11px; line-height: 1.4; }
+.bx-dock .bx-store-status-icon { width: 12px; text-align: center; flex-shrink: 0; font-size: 10px; }
+.bx-dock .bx-store-status-name { color: var(--bx-text-2); }
+.bx-dock .bx-store-status-green .bx-store-status-icon { color: #30d158; }
+.bx-dock .bx-store-status-grey .bx-store-status-icon { color: var(--bx-text-3, #6e6e73); }
+.bx-dock .bx-store-status-red .bx-store-status-icon { color: #ff453a; }
+
 /* S4: click-to-select category chips */
 .agent-import-cat-chips { display: flex; flex-direction: column; gap: 6px; }
 .agent-import-cat-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

@@ -489,7 +489,9 @@
       invalidateKnownImportCache(queuedStoreId, spuCode);
       await refreshKnownImportPill(queuedStoreId, { spuCode });
       if (!stillQueuedStore()) return;
-      if (!importDock?.pill || importDock.pill.dataset.mode !== 'known-imported') {
+      const pillMode = importDock?.pill?.dataset.mode;
+      // Don't revert a fresh "imported" or "known-imported" state to idle
+      if (!importDock?.pill || (pillMode !== 'known-imported' && pillMode !== 'imported')) {
         setPillIdleMode(wrap, pill);
       }
     }, 4000);
@@ -506,12 +508,17 @@
   function readImportSettings() {
     return new Promise((resolve) => {
       try {
-        chrome.storage.local.get(['storeId', 'generateImages', 'googleMode', 'storesCache'], (r) => {
-          const stores = Array.isArray(r?.storesCache) ? r.storesCache : [];
+        chrome.storage.local.get(['storeId', 'generateImages', 'googleMode', 'importMode', 'storesCache', 'storesCacheHub'], (r) => {
+          // Use the right cache for the current mode (hub default)
+          const isHub = r?.importMode !== 'local';
+          const stores = isHub
+            ? (Array.isArray(r?.storesCacheHub) ? r.storesCacheHub : [])
+            : (Array.isArray(r?.storesCache) ? r.storesCache : []);
           const fallback = stores[0]?.id || 'adler-house';
           const saved = r?.storeId;
+          // Accept both id and slug (hub stores have id === slug)
           const storeId =
-            saved && stores.some((s) => String(s.id) === String(saved))
+            saved && stores.some((s) => String(s.id) === String(saved) || String(s.slug) === String(saved))
               ? String(saved)
               : stores.length
                 ? fallback
@@ -756,7 +763,7 @@
             }
           }
         }
-        const dockState = {
+        const dockStatePayload = {
           stores: selectedStores,
           generate: importSettings.generateImages,
           backgrounds: importDock?.getBackgrounds?.() || [],
@@ -771,8 +778,56 @@
           shape: importDock?.getPhotoShape?.() || null,
           shapeLocked: false,
         };
-        const v2Payload = buildV2Payload(productData, currentUrl, platform, dockState);
-        await queueV2Import(v2Payload);
+        const v2Payload = buildV2Payload(productData, currentUrl, platform, dockStatePayload);
+
+        // 45 s timeout: on expiry, check import-check once before giving up.
+        let v2Result;
+        try {
+          v2Result = await Promise.race([
+            queueV2Import(v2Payload),
+            new Promise((_, rej) => setTimeout(
+              () => rej(Object.assign(new Error('v2-timeout'), { isV2Timeout: true })),
+              45000
+            ))
+          ]);
+        } catch (e) {
+          if (e.isV2Timeout) {
+            const spuCode = spuCodeFromPageUrl();
+            if (spuCode) {
+              try {
+                const params = new URLSearchParams({ offerId: spuCode, spuCode });
+                const checkRes = await globalThis.BrandrApi.hubFetch(`/plugin/v1/import-check?${params}`);
+                if (checkRes.ok) {
+                  const cd = await checkRes.json();
+                  if (Array.isArray(cd.stores)) importDock?.setOfferStatus?.(cd.stores);
+                  if ((cd.stores || []).some((s) => selectedStores.includes(s.storeId) && s.imported)) {
+                    resetBgExtract();
+                    importDock?.setPillImportedMode?.();
+                    return;
+                  }
+                }
+              } catch (_) {}
+            }
+            throw new Error('Import not confirmed — check the app, then retry.');
+          }
+          throw e;
+        }
+
+        // Empty reply → failure
+        if (!v2Result.group_id || !v2Result.jobs || !v2Result.jobs.length) {
+          throw new Error(v2Result.error || 'Hub returned empty import — check the app.');
+        }
+
+        // Success: show Imported ✓ immediately (copy + images keep running in the app)
+        resetBgExtract();
+        importDock?.setPillImportedMode?.();
+
+        // Refresh per-store status after a brief delay so the server can record the job
+        const spuCode = spuCodeFromPageUrl();
+        if (spuCode) {
+          invalidateKnownImportCache(queuedStoreId, spuCode);
+          setTimeout(() => void checkKnownImportStatus(queuedStoreId, { spuCode }), 1500);
+        }
       } else {
         const buildPayload = globalThis.AgentPayload?.buildAgentImportPayload;
         if (!buildPayload) throw new Error('AgentPayload module not loaded');
@@ -784,21 +839,26 @@
           buildPayloadExtras(productData)
         );
         await queueSpeedImport(queuePayload);
+        resetBgExtract();
+        finishDockImport(wrap, pill, queuedStoreId);
       }
-      resetBgExtract();
-      finishDockImport(wrap, pill, queuedStoreId);
     } catch (e) {
       showNotification('Import failed: ' + (e.message || e), 'error');
-      const currentStoreId = importDock?.getStoreId?.() || '';
-      if (!queuedStoreId || !currentStoreId || currentStoreId === queuedStoreId) {
-        setPillState(wrap, pill, 'error');
-        setPillIdleMode(wrap, pill);
-        setTimeout(() => setPillState(wrap, pill, null), 2000);
+      setPillState(wrap, pill, 'error');
+      setPillIdleMode(wrap, pill);
+      setTimeout(() => setPillState(wrap, pill, null), 2000);
+    } finally {
+      // Always clear the loading state — no exit path should leave "Finishing…" showing.
+      if (wrap?.classList.contains('is-loading')) {
+        const mode = importDock?.pill?.dataset.mode;
+        if (mode !== 'imported' && mode !== 'known-imported') {
+          setPillIdleMode(wrap, pill);
+        }
       }
-    }
-    if (extractingStoreId === queuedStoreId) {
-      isExtracting = false;
-      extractingStoreId = '';
+      if (extractingStoreId === queuedStoreId) {
+        isExtracting = false;
+        extractingStoreId = '';
+      }
     }
   }
 

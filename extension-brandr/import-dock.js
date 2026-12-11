@@ -476,6 +476,35 @@
     const storeChipsHost = document.createElement('div');
     storeChipsHost.className = 'agent-import-store-chips';
 
+    const storeStatusListEl = document.createElement('div');
+    storeStatusListEl.className = 'bx-store-status-list';
+    storeStatusListEl.hidden = true;
+
+    function renderStoreStatusList(rows) {
+      if (!rows || !rows.length) {
+        storeStatusListEl.hidden = true;
+        storeStatusListEl.replaceChildren();
+        return;
+      }
+      storeStatusListEl.hidden = false;
+      storeStatusListEl.replaceChildren();
+      rows.forEach((row) => {
+        const line = document.createElement('div');
+        line.className = `bx-store-status-row bx-store-status-${row.tone}`;
+        if (row.tooltip) line.title = row.tooltip;
+        const icon = document.createElement('span');
+        icon.className = 'bx-store-status-icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.textContent = row.icon === 'check' ? '✓' : row.icon === 'x' ? '✗' : '–';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'bx-store-status-name';
+        nameEl.textContent = row.name;
+        line.appendChild(icon);
+        line.appendChild(nameEl);
+        storeStatusListEl.appendChild(line);
+      });
+    }
+
     // Legacy select kept hidden for compat with existing code that reads storeSelect.value
     const storeSelect = document.createElement('select');
     storeSelect.className = 'agent-import-store-select';
@@ -764,6 +793,9 @@
       dockState.allStoreStatuses = stores || [];
       dockState.pushedStores = (stores || []).filter((row) => row.pushed || row.shopifyProductId);
       paintStorePushBadges();
+      if (global.ImportStatus?.deriveStoreListRows) {
+        renderStoreStatusList(global.ImportStatus.deriveStoreListRows(stores || []));
+      }
       const names = dockState.pushedStores.map((row) => row.storeName || row.name).filter(Boolean);
       if (names.length) setPillKnownImportedMode(names.join(', '));
     }
@@ -1172,7 +1204,7 @@
     [toggleRow, shapeRow].forEach((n) => optionsCard.appendChild(n));
 
     uniqueImagesRow.removeAttribute('style');
-    const storeSec = makeSection('store', 'Store', [storeChipsHost, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
+    const storeSec = makeSection('store', 'Store', [storeChipsHost, storeStatusListEl, storeSelect, storeStatus, storeMarket, uniqueImagesRow], false);
     const tagsSec = makeSection('tags', 'Tags', [tagsSlotHost], false);
     keywordsHeader.hidden = true;
     const keywordsSec = makeSection('keywords', 'Keywords', [keywordsSection], false);
