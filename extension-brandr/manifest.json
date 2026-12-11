@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI PRODUCT IMPORT",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "Import products from 1688, AliExpress and Temu to the MOAR hub (moarbrands.com) or your local import app.",
   "permissions": [
     "activeTab",
@@ -51,6 +51,7 @@
         "extension-image-src.js",
         "import-dock-variants.js",
         "import-supplier-warnings.js",
+        "import-status.js",
         "import-dock.js",
         "content.js"
       ],

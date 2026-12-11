@@ -254,9 +254,9 @@ test('R45: plugin /spy/finds — 400 if over 200 finds', async () => {
   }
 });
 
-test('R45: static — manifest 1.8.1, shop-scan.js listed, FindsPage has Import N / Dismiss N / Select all, no old import path', () => {
+test('R45: static — manifest 1.9.0, shop-scan.js listed, FindsPage has Import N / Dismiss N / Select all, no old import path', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '1.8.1');
+  assert.equal(manifest.version, '1.9.0');
   assert.ok(
     manifest.content_scripts.some((cs) => cs.js && cs.js.includes('shop-scan.js')),
     'shop-scan.js must be in content_scripts',

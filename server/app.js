@@ -1580,15 +1580,17 @@ export function createApp(db) {
       knownError(res, error);
     }
   });
-  // IMPORTED badge check — plugin sends offerId or spuCode to see if already imported.
+  // IMPORTED badge check — plugin sends offerId, spuCode, or url to see if already imported.
   app.get('/plugin/v1/import-check', intakeAuth, async (req, res) => {
-    const { storeId, offerId, spuCode, offerIds } = req.query;
+    const { storeId, offerId, spuCode, offerIds, url } = req.query;
+    const { lookupAllOfferStores } = await import('./importv2/importRegistry.js');
+    const { extractOfferId } = await import('./lookup/sync.js');
+    const { getSyncState } = await import('./lookup/sync.js');
 
     // Batch mode
     if (offerIds) {
       const ids = String(offerIds).split(',').map(s => s.trim()).filter(Boolean).slice(0, 50);
       if (!ids.length) return res.json({ results: {} });
-      const { lookupAllOfferStores } = await import('./importv2/importRegistry.js');
       const results = {};
       for (const id of ids) {
         const stores = lookupAllOfferStores(db, id);
@@ -1597,14 +1599,26 @@ export function createApp(db) {
       return res.json({ results });
     }
 
-    // Single mode (existing shape, extended)
-    const code = String(spuCode || offerId || '');
-    if (!code) return res.json({ imported: false, stores: [] });
-    const { lookupAllOfferStores } = await import('./importv2/importRegistry.js');
-    const found = lookupAllOfferStores(db, code);
+    // Single mode: resolve the offer ID from url if not directly provided
+    let resolvedOfferId = String(spuCode || offerId || '').trim();
+    if (!resolvedOfferId && url) {
+      resolvedOfferId = extractOfferId(String(url));
+    }
+    if (!resolvedOfferId) return res.json({ imported: false, stores: [], offerId: '' });
+
+    const found = lookupAllOfferStores(db, resolvedOfferId);
     const slug = String(storeId || '');
     const one = slug ? found.find(row => row.storeId === slug) : null;
     const pushedNames = found.filter(row => row.pushed).map(row => row.storeName);
+
+    // Build per-store lookup info (syncedAt + productCount from lookup_sync_state)
+    const lookupInfo = found.map(row => {
+      try {
+        const state = getSyncState(db, row.storeId) || {};
+        return { storeId: row.storeId, syncedAt: state.last_sync_at || '', productCount: state.product_count || 0 };
+      } catch { return { storeId: row.storeId, syncedAt: '', productCount: 0 }; }
+    });
+
     return res.json({
       imported: one ? one.imported : found.some(s => s.imported),
       status: one?.status || '',
@@ -1614,6 +1628,8 @@ export function createApp(db) {
       importedTo: one?.storeName || pushedNames[0] || '',
       stores: found,
       pushed: pushedNames,
+      offerId: resolvedOfferId,
+      lookup: lookupInfo,
     });
   });
   // Tracking webhooks and pixel endpoint — raw app, no admin auth, before API router.
@@ -1655,7 +1671,51 @@ export function createApp(db) {
     res.status(500).json({ error: 'Internal error.' });
   });
 
+  // A1: Auto-sync lookup index on startup (after 60 s) and every 6 h.
+  // Kill switch: LOOKUP_AUTOSYNC=0
+  if (String(process.env.LOOKUP_AUTOSYNC ?? '1') !== '0') {
+    scheduleAutoSync(db);
+  }
+
   return app;
+}
+
+/** A1: Kick off lookup sync for every Shopify-connected store. Never overlaps. */
+function scheduleAutoSync(db) {
+  const SIX_HOURS = 6 * 60 * 60 * 1000;
+  let running = false;
+
+  async function runAutoSync() {
+    if (running) return;
+    running = true;
+    try {
+      const { triggerSyncBackground } = await import('./lookup/sync.js');
+      const { listStores } = await import('./db.js');
+      const { shopifyConfigured } = await import('./shopify.js');
+      const stores = listStores(db);
+      for (const store of stores) {
+        if (!store.shopify_domain || !shopifyConfigured(store)) continue;
+        try {
+          triggerSyncBackground(db, store.slug);
+        } catch (err) {
+          console.warn(`[autosync] failed to trigger sync for ${store.slug}:`, err.message);
+        }
+      }
+    } catch (err) {
+      console.warn('[autosync] auto-sync error:', err.message);
+    } finally {
+      running = false;
+    }
+  }
+
+  // First run after 60 s, then every 6 h.
+  // unref() so the timers don't prevent test-process exit.
+  const startTimer = setTimeout(() => {
+    void runAutoSync();
+    const repeatTimer = setInterval(() => { void runAutoSync(); }, SIX_HOURS);
+    if (repeatTimer?.unref) repeatTimer.unref();
+  }, 60 * 1000);
+  if (startTimer?.unref) startTimer.unref();
 }
 
 function requireBot(db, req, res, next) {

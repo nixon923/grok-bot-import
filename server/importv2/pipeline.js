@@ -174,7 +174,11 @@ function _injectCustomShoeSizes(payload, store) {
   try {
     const tags = payload.tags || [];
     const category = [payload.category, payload.category_path].filter(Boolean).join(' ');
-    if (!detectShoeListing(tags) && !/SHOES|FOOTWEAR/i.test(category)) return;
+    // E: when listing is not detected as shoes, record a doubt instead of silently returning
+    if (!detectShoeListing(tags) && !/SHOES|FOOTWEAR/i.test(category)) {
+      doubts.push({ code: 'custom_shoe_size_ignored', message: 'customShoeSizes were provided but this listing was not detected as shoes — sizes ignored' });
+      return;
+    }
 
     const opts = payload.shopifyOptions || [];
     const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
@@ -202,6 +206,7 @@ function _injectCustomShoeSizes(payload, store) {
 
     for (const eu of customEuSizes) {
       const roundedEu = Math.round(eu);
+      const isHalf = eu !== roundedEu;
       if (!chart[roundedEu]) {
         doubts.push({ code: 'custom_shoe_size_unmapped', message: `Custom size EU ${eu} is not on the ${market} ${gender} shoe chart` });
         continue;
@@ -211,6 +216,11 @@ function _injectCustomShoeSizes(payload, store) {
         continue;
       }
       existingEuKeys.add(roundedEu);
+
+      // E: half-size rounding doubt — eu isn't on the chart but Math.round(eu) is
+      if (isHalf) {
+        doubts.push({ code: 'custom_shoe_size_half_rounded', message: `EU ${eu} is a half size; rounded to EU ${roundedEu} for the ${market} ${gender} chart` });
+      }
 
       // Add EU size value (applyMarketShoeSizes will convert it to US/UK)
       sizeOpt.values.push({ id: `ceu${eu}`, name: String(eu), value: String(eu) });
@@ -334,7 +344,6 @@ export function oncePerGroup(groupId, run) {
 export function createImportGroup(db, params) {
   const {
     url = '',
-    offer_id = '',
     source = 'plugin',
     stores = [],
     settings = {},
@@ -344,6 +353,16 @@ export function createImportGroup(db, params) {
     dataDir = dataDirectory(),
     existing_group_id,
   } = params;
+
+  // A1: resolve offer_id from URL for 1688 offers if not explicitly provided.
+  let offer_id = params.offer_id || '';
+  if (!offer_id && url) {
+    // Same regex as lookup/sync.js:extractOfferId
+    const s = String(url).trim();
+    const m = s.match(/\/offer\/(\d+)/);
+    if (m) offer_id = m[1];
+    else if (/^\d{6,}$/.test(s)) offer_id = s;
+  }
 
   if (!stores.length) throw new Error('At least one store is required.');
 
