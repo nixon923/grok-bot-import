@@ -95,16 +95,21 @@ export async function computeShopDay(graphql, date, shopTz, opts = {}) {
       console.warn(`[metrics/shopDay] refund list fetch failed ${date}:`, err?.message || err);
     }
 
+    // R71 fix (F1): store online_gross = after-discount gross (= net + refunds).
+    // gross_sales_pre_discount = ShopifyQL gross_sales (before discounts).
+    // discounts = ShopifyQL discounts value (normally negative).
     return {
       online: {
-        gross_sales: ql.onlineGross,
-        discounts: null, // ShopifyQL doesn't split discounts in current query
+        gross_sales: ql.onlineNet + ql.onlineReturns, // after-discount gross (before refunds)
+        gross_sales_pre_discount: ql.onlineGross,     // ShopifyQL gross_sales (pre-discount)
+        discounts: ql.onlineDiscounts,                // ShopifyQL sign (normally negative)
         refunds: ql.onlineReturns,
         net: ql.onlineNet,
         orders: ql.onlineOrders,
       },
       shop_app: {
         gross_sales: ql.shopGross,
+        discounts: ql.shopDiscounts,
         refunds: ql.shopReturns,
         net: ql.shopNet,
         orders: ql.shopOrders,
@@ -243,13 +248,13 @@ export async function refreshShopDays(db, { slug, from, to, force = false }) {
         `INSERT OR REPLACE INTO metrics_shop_daily
          (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at,
           schema_v, discounts, shop_gross, shop_refunds, shop_orders, refund_list_json,
-          finalized, shop_provisional)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?)`,
+          finalized, shop_provisional, gross_sales_pre_discount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         slug,
         date,
         result.online.net,
-        result.online.gross_sales,
+        result.online.gross_sales,       // R71: after-discount gross (= net + refunds)
         result.online.refunds,
         result.online.orders,
         result.source,
@@ -261,6 +266,7 @@ export async function refreshShopDays(db, { slug, from, to, force = false }) {
         JSON.stringify(result.refund_list || []),
         isFinal ? 1 : 0,
         isFinal ? 0 : 1,
+        result.online.gross_sales_pre_discount ?? null, // R71: ShopifyQL gross_sales
       );
 
       console.log(`[metrics/backfill] ${slug} ${date} ${mode} ok (online_net=${result.online.net?.toFixed(2)})`);

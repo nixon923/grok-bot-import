@@ -184,7 +184,7 @@ describe('R67 A: Shop data non-null at midnight (live Admin read)', () => {
       assert.ok(shopByDay.has(dec9), 'Dec 9 shop data should be present');
       const day = shopByDay.get(dec9);
       assert.ok(day.gross >= 0, 'gross must be non-null');
-      assert.equal(day._source, 'shopify_admin_live');
+      assert.equal(day._source, 'admin_live');
     }
   });
 

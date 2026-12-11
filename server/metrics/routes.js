@@ -204,7 +204,13 @@ export function mountMetrics(app, db, deps = {}) {
           const rawDay = {
             date, provisional, provisional_reason: pr, ads, purchases,
             server_matched: serverMatched, server: serverGoogle,
-            shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
+            shop: {
+              gross: shop.gross ?? null, refunds: shop.refunds ?? null,
+              qty: shop.qty ?? null, orders: shop.orders ?? null,
+              online: shop.online ?? null, shop_app: shop.shop_app ?? null,
+              refund_list: shop.refund_list ?? [], fetched_at: shop.fetched_at ?? null,
+              source: shop._source ?? null, shop_provisional: shop.shop_provisional ?? false,
+            },
             fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
             true_profit: trueProfit,
           };
@@ -411,7 +417,7 @@ export function mountMetrics(app, db, deps = {}) {
       disputesResult = disputesResult || { count: null, amounts_available: false, error: 'disputes_unavailable', list: [], missing_scope: false };
     }
 
-    // Build per-day dispute map (by initiated_at in shop tz)
+    // Build per-day dispute map (by initiated_at in shop tz) — for per-day disputes field
     const disputesByDay = new Map();
     const _disputeList = disputesResult?.list || disputesResult?.disputes || [];
     if (_disputeList.length > 0) {
@@ -426,6 +432,81 @@ export function mountMetrics(app, db, deps = {}) {
         if (openStatuses.has(disp.status)) existing.open_amount += disp.amount ?? 0;
         else if (lostStatuses.has(disp.status)) existing.lost_amount += disp.amount ?? 0;
         disputesByDay.set(day, existing);
+      }
+    }
+
+    // ── Part E: Pre-compute chargeback revenue impact per day ─────────────────
+    // 'revenue' mode: dispute amounts reduce net_revenue (via increased refunds).
+    // 'profit' mode: handled downstream in computeDayFields (unchanged).
+    const chargebackImpactByDay = new Map();
+    const effectiveDisputesAffect = cfg.disputesAffect ?? 'revenue';
+    if (effectiveDisputesAffect === 'revenue' && disputesResult?.amounts_available === true) {
+      // Build order → total_refunded from all shopByDay.refund_list entries
+      const orderRefundTotals = new Map();
+      for (const [, dayData] of shopByDay) {
+        for (const entry of dayData.refund_list || []) {
+          if (!entry.order) continue;
+          const prev = orderRefundTotals.get(entry.order) || 0;
+          orderRefundTotals.set(entry.order, prev + (entry.amount || 0));
+        }
+      }
+
+      for (const disp of _disputeList) {
+        if (!disp.initiated_at || disp.amount == null) continue;
+
+        const openDate = dayInZone(disp.initiated_at, shopTz);
+        const orderRefunded = orderRefundTotals.get(disp.order_name) || 0;
+        const netSubtract = Math.max(0, disp.amount - orderRefunded);
+
+        let subtractedOnOpen = 0;
+
+        if (netSubtract > 0) {
+          const existing = chargebackImpactByDay.get(openDate) || { revenue_subtract: 0, fees: 0, entries: [] };
+          existing.revenue_subtract += netSubtract;
+          existing.entries.push({
+            order: disp.order_name, amount: netSubtract, type: 'chargeback',
+            currency: disp.currency || null, dispute_status: disp.status, reason: disp.type || null,
+          });
+          chargebackImpactByDay.set(openDate, existing);
+          subtractedOnOpen = netSubtract;
+        }
+
+        // Fees always go to this day's profit impact (not revenue)
+        if (disp.fee > 0) {
+          const existing = chargebackImpactByDay.get(openDate) || { revenue_subtract: 0, fees: 0, entries: [] };
+          existing.fees += disp.fee;
+          chargebackImpactByDay.set(openDate, existing);
+        }
+
+        // LOST on a refunded order: subtract remainder on finalizedOn date
+        // finalized_on is a YYYY-MM-DD date in the store's timezone (Shopify Date scalar) — no conversion needed
+        const isLost = disp.status === 'LOST' || disp.status === 'ACCEPTED';
+        if (isLost && disp.finalized_on && orderRefunded > 0) {
+          const lostDate = disp.finalized_on.length === 10 ? disp.finalized_on : dayInZone(disp.finalized_on, shopTz);
+          const lostSubtract = Math.max(0, disp.amount - subtractedOnOpen);
+          if (lostSubtract > 0) {
+            const existing = chargebackImpactByDay.get(lostDate) || { revenue_subtract: 0, fees: 0, entries: [] };
+            existing.revenue_subtract += lostSubtract;
+            existing.entries.push({
+              order: disp.order_name, amount: lostSubtract, type: 'chargeback_lost',
+              currency: disp.currency || null, dispute_status: disp.status, reason: disp.type || null,
+            });
+            chargebackImpactByDay.set(lostDate, existing);
+          }
+        }
+
+        // WON: add back the amount that was subtracted
+        // finalized_on is a YYYY-MM-DD date in the store's timezone (Shopify Date scalar) — no conversion needed
+        if (disp.status === 'WON' && disp.finalized_on && subtractedOnOpen > 0) {
+          const wonDate = disp.finalized_on.length === 10 ? disp.finalized_on : dayInZone(disp.finalized_on, shopTz);
+          const existing = chargebackImpactByDay.get(wonDate) || { revenue_subtract: 0, fees: 0, entries: [] };
+          existing.revenue_subtract -= subtractedOnOpen; // negative = add back
+          existing.entries.push({
+            order: disp.order_name, amount: -subtractedOnOpen, type: 'chargeback_won',
+            currency: disp.currency || null, dispute_status: disp.status, reason: disp.type || null,
+          });
+          chargebackImpactByDay.set(wonDate, existing);
+        }
       }
     }
 
@@ -500,16 +581,40 @@ export function mountMetrics(app, db, deps = {}) {
       const dayDisputes = disputesByDay.get(date) || null;
       const disputesAmountsAvailable = disputesResult?.amounts_available === true;
 
+      // R71 Part E: apply chargeback revenue impact to shop refunds
+      const cbImpact = chargebackImpactByDay.get(date) || null;
+      let shopForDay = shop;
+      if (cbImpact && cbImpact.revenue_subtract !== 0) {
+        shopForDay = {
+          ...shop,
+          refunds: (shop.refunds ?? 0) + cbImpact.revenue_subtract,
+          refund_list: [...(shop.refund_list || []), ...(cbImpact.entries || [])],
+        };
+      }
+
       const rawDay = {
         date,
         provisional,
         provisional_reason: provisionalReason,
+        shop_provisional: shopForDay.shop_provisional ?? false, // R71 Part B
         ads,
         purchases,
         purchases_by_purchase_date: purchasesByPdEntry,
         server_matched: serverMatched,
         server: serverGoogle ? { ...serverGoogle } : null,
-        shop: { gross: shop.gross ?? null, refunds: shop.refunds ?? null, qty: shop.qty ?? null, orders: shop.orders ?? null },
+        // R71 Part B: emit all shop fields
+        shop: {
+          gross: shopForDay.gross ?? null,
+          refunds: shopForDay.refunds ?? null,
+          qty: shopForDay.qty ?? null,
+          orders: shopForDay.orders ?? null,
+          online: shopForDay.online ?? null,
+          shop_app: shopForDay.shop_app ?? null,
+          refund_list: shopForDay.refund_list ?? [],
+          fetched_at: shopForDay.fetched_at ?? null,
+          source: shopForDay._source ?? null,     // R71 F5: stored source
+          shop_provisional: shopForDay.shop_provisional ?? false,
+        },
         fx: resolvedFx ? { rate: resolvedFx.rate, source: resolvedFx.source } : { rate: null, source: 'missing' },
         true_profit: trueProfit,
         disputes: dayDisputes && disputesAmountsAvailable ? {
@@ -519,9 +624,10 @@ export function mountMetrics(app, db, deps = {}) {
           fees: Math.round(dayDisputes.fees * 100) / 100,
         } : null,
         chargeback_loss_unknown: (dayDisputes && !disputesAmountsAvailable) ? true : undefined,
+        chargeback_impact: cbImpact, // R71 Part E: passed to computeDayFields
         sources: {
           ads: adsValid ? 'google_ads_gaql' : null,
-          shop: shop._source || (shopByDay.has(date) ? 'unknown' : null),
+          shop: shopForDay._source || (shopByDay.has(date) ? 'unknown' : null), // R71 F5
           fx: resolvedFx?.source || 'missing',
           server_matched: 'tracking_upload_queue',
           true_profit: trueProfit.available ? 'pnl_true_runs' : null,
@@ -692,9 +798,11 @@ export function mountMetrics(app, db, deps = {}) {
         else if (lostStatuses.has(d.status)) lostAmount += amt;
         else if (d.status === 'WON') wonAmount += amt;
       }
+      const amtsAvail = disputesResult?.amounts_available ?? false;
       return {
         count: disputesResult?.count ?? (disputesResult?.error ? null : _dList.length),
-        amounts_available: disputesResult?.amounts_available ?? false,
+        amounts_available: amtsAvail,
+        amounts_source: disputesResult?.amounts_source ?? (amtsAvail ? 'shopify_payments_disputes' : 'unavailable'), // R71
         amount: Math.round(totalAmount * 100) / 100,
         open_amount: Math.round(openAmount * 100) / 100,
         lost_amount: Math.round(lostAmount * 100) / 100,

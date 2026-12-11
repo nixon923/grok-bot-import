@@ -79,32 +79,36 @@ Shop timezone and Ads timezone are **separate** and may differ:
 - These are intentionally different; `shop_day_tz` and `ads_day_tz` are both returned in the response.
 - Adler Bay: `fx=daily` required; `fx=fixed` returns 400 (no CAD→GBP fallback configured).
 
-## Shop data timing (R67/R70)
+## Shop data timing (R67/R70/R71)
 
-- **Source priority per day** (R70):
-  1. `metrics_shop_daily` with `schema_v=2` and `finalized=1` (ShopifyQL settled, immutable)
-  2. `metrics_shop_daily` with `schema_v=2` and `shop_provisional=1` and `fetched_at` fresh (< 10 min)
-  3. `pnl_runs` ok row **only** if its JSON has `onlineReturns` defined (legacy rows without channel-split refunds are skipped)
-  4. Live Admin API read (real-time, no ShopifyQL lag) — cap 8 per request
+- **Source priority per day** (R71):
+  1. `metrics_shop_daily` with `schema_v=2` (ShopifyQL data — both final and provisional are preferred over pnl_runs)
+  2. `pnl_runs` ok row **only** if its JSON has `onlineReturns` defined (legacy rows without channel-split refunds are skipped)
+  3. `metrics_shop_daily` non-v2 cache (older schema without full channel split)
+  4. Live Admin API read (real-time, no ShopifyQL lag) — cap 8 per request; written with ON CONFLICT preserving `schema_v=2`
   5. null (`shop_data_unavailable`)
 - **Final vs Provisional mode** (R70): A day is `final` when day+1 midnight in shopTz occurred ≥ 60 min ago. Final rows are written with `finalized=1` and never recomputed unless `force=true`.
 - **Live mode**: rows written with `shop_provisional=1`, refreshed on each request if `fetched_at` is stale.
 - **P&L midnight schedule**: provisional run at +5 min, stable run at +60 min after local midnight.
 - **Backfill job** (R70): runs 120 s after boot (once only, gated by `metrics_backfill_state.key='shop_v2'`). Env `METRICS_SHOP_BACKFILL=0` disables; `=force` re-runs.
 
-## Refund accounting (R67/R70)
+## Refund accounting (R67/R70/R71)
 
-- `shop.refunds` = **Online Store refunds only** (bucketed by refund `createdAt` in shop timezone).
+- `shop.refunds` = **Online Store refunds only** (bucketed by refund `createdAt` in shop timezone). **R71**: includes chargeback amounts (injected as synthetic refunds when `disputesAffect='revenue'`).
 - Shop channel (Shop app) refunds are **excluded** from `shop.refunds` and from `shop.net_revenue`.
-- `shop.gross` = Online Store gross_sales (before returns, ShopifyQL `gross_sales` column).
-- `shop.net_revenue` = gross − refunds = Online Store `net_sales` ✓
-- `shop.discounts` = discounts applied (available in `schema_v=2` rows).
+- `shop.gross` = Online Store gross **after discounts, before refunds** = `online_net + online_returns` (R71 fix: ShopifyQL `gross_sales` is pre-discount; `online_net + returns` is post-discount).
+- `shop.online.gross_sales_pre_discount` = raw ShopifyQL `gross_sales` (pre-discount) — stored for auditing.
+- `shop.online.discounts` = ShopifyQL discounts (negative number; available in `schema_v=2` rows).
+- `shop.net_revenue` = gross − refunds = Online Store net_sales ✓
+- `shop.online.*` = Online Store channel sub-object: `{gross_sales, gross_sales_pre_discount, discounts, refunds, net, orders}`.
 - `shop.shop_app.*` = Shop channel gross/refunds/net/orders (R70, excluded from online totals).
-- `shop.refund_list` = per-refund detail `[{order, refund_created_at, amount, channel, note}]` (R70, final mode only).
+- `shop.refund_list` = per-refund detail `[{order, refund_created_at, amount, channel, note}]` plus **R71** chargeback entries `{order, amount, type: 'chargeback'|'chargeback_lost'|'chargeback_won', dispute_status, reason}`.
+- `shop.fetched_at` = ISO timestamp when this day's data was fetched.
 - `shop.source` = data source: `shopifyql_final` | `admin_live` | `pnl_runs` | `metrics_shop_daily`.
+- `shop.shop_provisional` = true when this day's shop data is provisional (not settled).
 - **Admin API fix (R70)**: gross uses `subtotalPriceSet` (before refunds), includes cancelled orders with outstanding deduction, skips test orders.
 
-## Disputes / chargebacks (R70)
+## Disputes / chargebacks (R70/R71)
 
 Top-level `disputes` field — **never null** (always present, even on error):
 
@@ -112,6 +116,7 @@ Top-level `disputes` field — **never null** (always present, even on error):
 {
   "count": 2,
   "amounts_available": true,
+  "amounts_source": "shopify_payments_disputes",
   "amount": 185.99,
   "open_amount": 185.99,
   "lost_amount": 0,
@@ -125,6 +130,10 @@ Top-level `disputes` field — **never null** (always present, even on error):
       "status": "UNDER_REVIEW",
       "type": "CHARGEBACK",
       "amount": 59.99,
+      "currency": "USD",
+      "order_total": 59.99,
+      "order_currency": "USD",
+      "partial": false,
       "fee": 15,
       "initiated_at": "2026-11-01T...",
       "evidence_due_by": "...",
@@ -134,17 +143,49 @@ Top-level `disputes` field — **never null** (always present, even on error):
 }
 ```
 
-- **Valid GraphQL fields** (R70 fix): `id, status, type, amount{amount currencyCode}, initiatedAt, evidenceDueBy, finalizedOn, order{name}`. Fields `initiatedAs`, `issuedAt`, `disputeFee` were invalid and have been removed.
+- **R71 new fields**:
+  - `amounts_source`: `'shopify_payments_disputes'` when amounts available; `'unavailable'` otherwise.
+  - `currency`: dispute currency code from Shopify Payments.
+  - `order_total`: order total at time of dispute (from `totalPriceSet.shopMoney`).
+  - `order_currency`: currency of the order total.
+  - `partial`: `true` when `amount < order_total − 0.005` (partial chargeback).
+- **Valid GraphQL fields** (R70 fix): `id, status, type, amount{amount currencyCode}, initiatedAt, evidenceDueBy, finalizedOn, order{name, totalPriceSet{shopMoney{amount currencyCode}}}`.
 - **Fee estimate**: `cfg.disputeFee` (default 15) per dispute item — `disputeFee` field not available via GraphQL.
-- **Scope detection** (R70 fix): `missing_scope: true` only when error code is `ACCESS_DENIED` or message matches `/access denied|read_shopify_payments/i`. Other errors → `warning: 'disputes_query_failed'`, fall through to empty list (not `missing_scope`).
+- **Scope detection** (R70 fix): `missing_scope: true` only when error code is `ACCESS_DENIED` or message matches `/access denied|read_shopify_payments/i`. Other errors → `warning: 'disputes_query_failed'`.
 - **Fallback query** (when scope missing): uses `chargeback_status:...` filter on orders. Provides order name and status; `amounts_available: false`, amounts are null.
-- **Cache** (R70 fix): empty results are cached via `_cache_empty_` marker so repeated requests don't re-query. Cache TTL = 5 min.
-- **Per-day disputes map**: disputes are grouped by `initiated_at` day in shopTz. Each `days[i]` has:
+- **Cache**: empty results cached via `_cache_empty_` marker. Cache TTL = 5 min. R71: new columns `currency`, `order_total`, `order_currency` cached too.
+- **Per-day disputes map**: disputes grouped by `initiated_at` day in shopTz. Each `days[i]` has:
   - `disputes: {count, open_amount, lost_amount, fees}` — only when `amounts_available: true`
   - `chargeback_loss_unknown: true` — when disputes exist but `amounts_available: false`
-- Disputes are **never** included in `shop.refunds`.
-- `profit_est` subtracts `lost_amount + open_amount + fees` from disputes on that day.
 - On error: `{ count: null, amounts_available: false, error: 'disputes_unavailable', list: [] }`.
+
+## Chargeback revenue mode (R71)
+
+Chargebacks default to **revenue mode** (`disputesAffect: 'revenue'` in store config). Profit mode is a legacy opt-in.
+
+### Revenue mode (default)
+
+Pre-computed in `routes.js` before the per-day loop. For each dispute:
+
+1. **Open date** (`initiated_at` day in shopTz): `netSubtract = max(0, amount − already_refunded_for_order)`. Added to `shop.refunds` and `shop.refund_list` as a `chargeback` entry. Already-refunded orders (e.g. #AH1224 refunded $126 before $67.50 dispute) get no revenue impact at open.
+2. **Fees**: always hit `profit_est` directly (not revenue) on the open date.
+3. **LOST on refunded order**: on `finalizedOn` date, subtract the full dispute amount (minus what was already subtracted at open) as a `chargeback_lost` entry.
+4. **WON reversal**: on `finalizedOn` date, reverse the open-date subtraction via a negative `chargeback_won` entry (effectively adds back to revenue).
+
+`chargeback_loss` (display field on day) = `revenue_subtract + fees`. `profit_est_before_disputes` is set when different.
+
+`finalized_on` from Shopify is a YYYY-MM-DD date in the store's timezone (Shopify `Date` scalar) and is used as-is.
+
+### Profit mode (legacy, `disputesAffect: 'profit'`)
+
+Revenue is unchanged. `lost_amount + open_amount + fees` from disputes subtracted from `profit_est` directly.
+
+### `/stores` response (R71)
+
+Each store entry now includes:
+```json
+{ "shop_backfill": { "done_at": "...", "days_final": 42, "days_provisional": 3 } }
+```
 
 ## Response honesty (R70)
 
@@ -203,7 +244,7 @@ Returns `{ state: [{key, done_at, detail}], stores: [{slug, days_final, days_pro
 | `payout_fx_fee` | Payout conversion fee = gross × 1.5% (owner-confirmed; on gross not net) |
 | `profit_est` | net_revenue − cogs_est − fees_est − spend_store − mb_fee − chargeback_loss |
 | `profit_est_before_disputes` | profit_est before chargeback deduction (only set when different) |
-| `chargeback_loss` | lost_amount + open_amount + fees from disputes (only set when > 0) |
+| `chargeback_loss` | Display: revenue_subtract + fees (revenue mode) or lost+open+fees (profit mode); only set when > 0 |
 | `open_disputes` | true when disputes.count > 0 (only set when true) |
 | `roas_google` | purchases.value_cad / ads.spend_cad (both CAD; fx-free) |
 | `roas_blended` | shop.net_revenue / spend_store |

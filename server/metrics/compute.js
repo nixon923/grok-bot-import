@@ -69,14 +69,28 @@ export function computeDayFields(d, cogsPct, cfg) {
     profitEst = r2(netRevenue - cogsEst - feesEst - spendStore - mbFee);
   }
 
-  // R67: dispute impact on profit_est
-  // disputesAffect: 'profit' (default) | 'none'
-  // Subtract lost_amount + open_amount + fees from profit_est on dispute initiated date
-  const disputesAffect = cfg.disputesAffect ?? 'profit';
+  // R71: dispute impact on profit_est
+  // disputesAffect: 'revenue' (default R71) | 'profit' | 'none'
+  // 'revenue': dispute amounts already baked into net_revenue via shop.refunds (routes.js Part E).
+  //            Only fees are subtracted from profit here. chargebackLoss = revenue_impact + fees.
+  // 'profit':  old behavior — subtract lost_amount + open_amount + fees from profit (revenue unchanged).
+  const disputesAffect = cfg.disputesAffect ?? 'revenue';
   const disputes = d.disputes || null;
+  const cbImpact = d.chargeback_impact || null; // R71: pre-computed revenue impact
   const profitEstBeforeDisputes = profitEst;
   let chargebackLoss = 0;
-  if (disputes && disputesAffect !== 'none' && profitEst != null) {
+
+  if (disputesAffect === 'revenue' && cbImpact) {
+    // Revenue impact already in net_revenue via adjusted shop.refunds (injected by routes.js)
+    // Only subtract fees from profit_est
+    const feesOnly = r2(cbImpact.fees || 0);
+    const revenueImpact = r2(cbImpact.revenue_subtract || 0);
+    chargebackLoss = r2(revenueImpact + feesOnly); // for display (both affected profit)
+    if (feesOnly > 0 && profitEst != null) {
+      profitEst = r2(profitEst - feesOnly);
+    }
+  } else if (disputes && disputesAffect === 'profit' && profitEst != null) {
+    // Old behavior: subtract amounts + fees from profit (revenue unchanged)
     chargebackLoss = r2(
       (disputes.lost_amount || 0) + (disputes.open_amount || 0) + (disputes.fees || 0),
     );
