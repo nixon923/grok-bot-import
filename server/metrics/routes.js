@@ -7,7 +7,7 @@
 import { keysMatch } from '../crypto.js';
 import { PNL_STORES, getStoreConfig } from '../pnl/config.js';
 import { getAccount, yesterdayIn } from '../ads/sync.js';
-import { dayInZone, makeGraphql } from '../ads/shopify.js';
+import { dayInZone, makeGraphql, makeGraphqlWithErrors } from '../ads/shopify.js';
 import {
   fetchGaql,
   fetchFxRates,
@@ -26,7 +26,14 @@ import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend } from './ch
  * Pass overrides to inject test fakes.
  */
 export function buildMetricsDeps(overrides = {}) {
-  return { makeGraphql, ...overrides };
+  // Include the real makeGraphqlWithErrors only when makeGraphql is not overridden.
+  // If makeGraphql is mocked (test injection), callers that need makeGraphqlWithErrors
+  // should inject it explicitly; otherwise loadDisputesForStore falls back to the
+  // defensive makeGraphql wrapper or the direct import.
+  const base = overrides.makeGraphql
+    ? { makeGraphql }
+    : { makeGraphql, makeGraphqlWithErrors };
+  return { ...base, ...overrides };
 }
 
 const METRICS_PROVISIONAL_HOURS = Number(process.env.METRICS_PROVISIONAL_HOURS) || 48;
@@ -407,6 +414,7 @@ export function mountMetrics(app, db, deps = {}) {
     try {
       disputesResult = await loadDisputesForStore(db, store, {
         makeGraphql: deps.makeGraphql,
+        makeGraphqlWithErrors: deps.makeGraphqlWithErrors,
         fetchImpl: deps.fetchImpl,
       });
     } catch {
@@ -455,7 +463,8 @@ export function mountMetrics(app, db, deps = {}) {
         if (!disp.initiated_at || disp.amount == null) continue;
 
         const openDate = dayInZone(disp.initiated_at, shopTz);
-        const orderRefunded = orderRefundTotals.get(disp.order_name) || 0;
+        // R73: prefer order_refunded_amount (fetched independently of date range) over range-limited refund list
+        const orderRefunded = disp.order_refunded_amount ?? orderRefundTotals.get(disp.order_name) ?? 0;
         const netSubtract = Math.max(0, disp.amount - orderRefunded);
 
         let subtractedOnOpen = 0;

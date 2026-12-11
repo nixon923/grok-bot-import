@@ -149,11 +149,13 @@ Top-level `disputes` field — **never null** (always present, even on error):
   - `order_total`: order total at time of dispute (from `totalPriceSet.shopMoney`).
   - `order_currency`: currency of the order total.
   - `partial`: `true` when `amount < order_total − 0.005` (partial chargeback).
-- **Valid GraphQL fields** (R70 fix): `id, status, type, amount{amount currencyCode}, initiatedAt, evidenceDueBy, finalizedOn, order{name, totalPriceSet{shopMoney{amount currencyCode}}}`.
+- **Valid GraphQL fields** (R70 fix, R73 updated): `id, status, type, amount{amount currencyCode}, initiatedAt, evidenceDueBy, finalizedOn, order{id, name, totalPriceSet{shopMoney{amount currencyCode}}}`. `order.id` added in R73 for order refund fetch.
 - **Fee estimate**: `cfg.disputeFee` (default 15) per dispute item — `disputeFee` field not available via GraphQL.
-- **Scope detection** (R70 fix): `missing_scope: true` only when error code is `ACCESS_DENIED` or message matches `/access denied|read_shopify_payments/i`. Other errors → `warning: 'disputes_query_failed'`.
+- **Scope detection** (R70 fix): `missing_scope: true` only when error code is `ACCESS_DENIED` or message matches `/access denied|read_shopify_payments/i`. Other errors → `warning: 'disputes_query_failed'` (R73: not cached when query failed).
 - **Fallback query** (when scope missing): uses `chargeback_status:...` filter on orders. Provides order name and status; `amounts_available: false`, amounts are null.
-- **Cache**: empty results cached via `_cache_empty_` marker. Cache TTL = 5 min. R71: new columns `currency`, `order_total`, `order_currency` cached too.
+- **Cache**: successful results cached via `_cache_empty_` marker or per-row. Cache TTL = 5 min. R71: `currency`, `order_total`, `order_currency`. R73: `order_refunded_amount`. **R73 bug fix**: failed queries (`disputes_query_failed`) are NOT cached — next request retries immediately.
+- **R73 bug fix**: disputes API now uses `makeGraphqlWithErrors` (returns `{data, errors}`) instead of `makeGraphql` (returns plain `json.data`). The old code destructured `{data, errors}` from plain data, getting `undefined` for both → all disputes were silently dropped. Fixed.
+- **`order_refunded_amount`**: each dispute row now caches the order's total refunded amount fetched independently (not range-limited). Used by the revenue-mode chargeback calculator so out-of-range refunds (e.g. Nov 29 refund on a Dec 9 query) correctly block the revenue deduction.
 - **Per-day disputes map**: disputes grouped by `initiated_at` day in shopTz. Each `days[i]` has:
   - `disputes: {count, open_amount, lost_amount, fees}` — only when `amounts_available: true`
   - `chargeback_loss_unknown: true` — when disputes exist but `amounts_available: false`
@@ -167,7 +169,7 @@ Chargebacks default to **revenue mode** (`disputesAffect: 'revenue'` in store co
 
 Pre-computed in `routes.js` before the per-day loop. For each dispute:
 
-1. **Open date** (`initiated_at` day in shopTz): `netSubtract = max(0, amount − already_refunded_for_order)`. Added to `shop.refunds` and `shop.refund_list` as a `chargeback` entry. Already-refunded orders (e.g. #AH1224 refunded $126 before $67.50 dispute) get no revenue impact at open.
+1. **Open date** (`initiated_at` day in shopTz): `netSubtract = max(0, amount − already_refunded_for_order)`. Added to `shop.refunds` and `shop.refund_list` as a `chargeback` entry. Already-refunded orders (e.g. #AH1224 refunded $126 before $67.50 dispute) get no revenue impact at open. **R73**: `already_refunded_for_order` = `order_refunded_amount` (fetched independently from Shopify, not range-limited) falling back to range-visible refunds.
 2. **Fees**: always hit `profit_est` directly (not revenue) on the open date.
 3. **LOST on refunded order**: on `finalizedOn` date, subtract the full dispute amount (minus what was already subtracted at open) as a `chargeback_lost` entry.
 4. **WON reversal**: on `finalizedOn` date, reverse the open-date subtraction via a negative `chargeback_won` entry (effectively adds back to revenue).
@@ -206,7 +208,7 @@ Requires admin password (`X-Admin-Password` header).
 { "store": "adler-house", "from": "2026-11-01", "to": "2026-12-09", "force": false }
 ```
 
-All fields optional. Defaults: all stores, `from=2026-11-01`, `to=yesterday`. Responds immediately (async).
+All fields optional. Defaults: all stores, `from=2026-11-01`, `to=yesterday`. Responds immediately (async). Pass `{"force": true}` to recompute all days including finalized ones — this fills `shop.online.discounts` and `gross_sales_pre_discount` on rows backfilled before R71.
 
 ### GET /api/metrics/shop-backfill
 
