@@ -2030,13 +2030,13 @@ function VariantChips({ job, payload, onRefresh }) {
     }
   }
 
-  async function regenColours(list) {
-    setRegen(list.length ? list[0] : '*');
+  async function regenColours(list, { onlyMissing = false } = {}) {
+    setRegen(list.length ? list[0] : (onlyMissing ? 'missing' : '*'));
     setVariantError('');
     try {
       const res = await api(`/api/v2/jobs/${job.id}/images`, {
         method: 'POST',
-        body: { action: 'regen_colour_images', colours: list },
+        body: { action: 'regen_colour_images', colours: list, only_missing: onlyMissing || undefined },
       });
       if (res?.errors?.length) setVariantError(res.errors[0]);
       onRefresh?.();
@@ -2229,6 +2229,15 @@ function VariantChips({ job, payload, onRefresh }) {
                   title="Regenerate every colour's AI photo from its thumbnail"
                   onClick={() => regenColours([])}
                 >{regen === '*' ? '…' : '↻ All'}</button>
+                {(payload.generated_images || []).length > 0 ? (
+                  <button
+                    type="button"
+                    className="iv2-regen-btn iv2-regen-missing-btn"
+                    disabled={!!regen}
+                    title="Regenerate only colours whose AI image file is missing"
+                    onClick={() => regenColours([], { onlyMissing: true })}
+                  >{regen === 'missing' ? '…' : '↻ Missing'}</button>
+                ) : null}
               </span>
               <div className="iv2-variant-chips">
                 {colours.map((name) => {
@@ -2500,6 +2509,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
   const [picked, setPicked] = useState(() => new Set());
   const [bulkShape, setBulkShape] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [missingTiles, setMissingTiles] = useState(() => new Set()); // ids of generated tiles whose file is missing
   const [dragKey, setDragKey] = useState(null);     // stable key of the tile being dragged
   const [previewKeys, setPreviewKeys] = useState(null); // live order while dragging
   const gridRef = useRef(null);
@@ -2833,12 +2843,18 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
   }
 
   async function cropAll() {
-    const imageIds = (gallery || []).map((img) => img.id).filter(Boolean);
+    const panelIds = (panelImages || []).map((img) => mediaKey(img)).filter(Boolean);
+    const trayIds = (supplierTray || []).map((img) => mediaKey(img)).filter(Boolean);
+    const imageIds = [...new Set([...panelIds, ...trayIds])];
     if (!imageIds.length) return;
     const shape = currentShape || '1:1';
     setBusy(true);
     try {
       const res = await api(`/api/v2/jobs/${jobId}/images`, { method: 'POST', body: { action: 'crop_many', imageIds, shape } });
+      if (res?.skipped?.length) {
+        const missing = res.skipped.filter((s) => s.reason?.includes('missing'));
+        if (missing.length) console.info(`[crop all] skipped ${missing.length} missing image(s) — use Regenerate`);
+      }
       onCropped?.(croppedPairs(res, imageIds));
       onRefresh?.();
     } catch {}
@@ -2870,7 +2886,33 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
                   else setShot(i);
                 }}
               >
-                <img src={displayImageUrl(img.url || '')} alt="" loading="lazy" draggable={false} onError={(e) => swapToFallbackImage(e, galleryImg || img)} />
+                {missingTiles.has(pickId || img.url) ? (
+                  <div className="iv2-ai-missing-tile">
+                    <span className="iv2-ai-missing-label">AI image missing</span>
+                    <button
+                      type="button"
+                      className="iv2-ai-missing-regen"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const colour = img.colour || galleryImg?.colour || null;
+                        setBusy(true);
+                        api(`/api/v2/jobs/${jobId}/images`, {
+                          method: 'POST',
+                          body: { action: 'regen_colour_images', colours: colour ? [colour] : [] },
+                        }).then(() => onRefresh?.()).catch(() => {}).finally(() => setBusy(false));
+                      }}
+                    >↻ Regenerate</button>
+                  </div>
+                ) : (
+                <img src={displayImageUrl(img.url || '')} alt="" loading="lazy" draggable={false} onError={(e) => {
+                  if (img.type === 'generated' || galleryImg?.type === 'generated') {
+                    setMissingTiles((prev) => { const next = new Set(prev); next.add(pickId || img.url); return next; });
+                  } else {
+                    swapToFallbackImage(e, galleryImg || img);
+                  }
+                }} />
+                )}
                 {isPicked ? <span className="iv2-pick-badge" aria-hidden="true">✓</span> : null}
                 {!cropMode ? (
                   <button
@@ -2977,7 +3019,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
         >
           Crop
         </button>
-        <button type="button" className="iv2-shape-pill" disabled={busy || !gallery.length} onClick={cropAll}>Crop all</button>
+        <button type="button" className="iv2-shape-pill" disabled={busy || !(panelImages?.length || supplierTray.length)} onClick={cropAll}>Crop all</button>
       </div> : null}
 
       {/* Supplier tray — collapsed by default */}
