@@ -86,5 +86,32 @@
     return `Imported in ${imported} of ${total} stores`;
   }
 
-  global.ImportStatus = { derivePillLabel, deriveStoreRow, deriveStoreBlockHeader };
+  /**
+   * Build a compact per-store status row list for the Store section.
+   * Returns one entry per store from the import-check response.
+   *
+   * @param {Array} stores  — array from /plugin/v1/import-check response .stores
+   * @returns {Array<{storeId, name, icon: 'check'|'dash'|'x', tone: 'green'|'grey'|'red', tooltip: string}>}
+   */
+  function deriveStoreListRows(stores) {
+    if (!Array.isArray(stores)) return [];
+    return stores.map((s) => {
+      const name = s.storeName || s.name || String(s.storeId || '');
+      if (s.failed) {
+        return { storeId: s.storeId, name, icon: 'x', tone: 'red', tooltip: s.failReason || 'Failed' };
+      }
+      if (s.imported) {
+        return {
+          storeId: s.storeId,
+          name,
+          icon: 'check',
+          tone: 'green',
+          tooltip: (s.pushed || s.status === 'pushed') ? 'Pushed to Shopify' : 'In review'
+        };
+      }
+      return { storeId: s.storeId, name, icon: 'dash', tone: 'grey', tooltip: '' };
+    });
+  }
+
+  global.ImportStatus = { derivePillLabel, deriveStoreRow, deriveStoreBlockHeader, deriveStoreListRows };
 })(typeof window !== 'undefined' ? window : global);

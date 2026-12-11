@@ -124,7 +124,7 @@ export function lookupAllOfferStores(db, offerId) {
   const key = `offer:${code}`;
   // Source 1: intake_jobs
   const jobs = db.prepare(`
-    SELECT store_slug, lane, shopify_product_id FROM intake_jobs WHERE url_key = ?
+    SELECT store_slug, lane, shopify_product_id, flags_json FROM intake_jobs WHERE url_key = ?
   `).all(key);
   // Source 2: import_registry
   const regs = db.prepare(`
@@ -149,11 +149,21 @@ export function lookupAllOfferStores(db, offerId) {
     if (!row.store_slug) continue;
     const prev = hitMap.get(row.store_slug);
     const spid = row.shopify_product_id || prev?.shopify_product_id || '';
+    const isFailed = row.lane === 'failed';
+    let failReason = '';
+    if (isFailed && row.flags_json) {
+      try {
+        const flags = JSON.parse(row.flags_json);
+        failReason = Array.isArray(flags) && flags[0]?.message ? String(flags[0].message) : '';
+      } catch (_) {}
+    }
     hitMap.set(row.store_slug, {
       lane: row.lane || prev?.lane || (spid ? 'done' : ''),
       shopify_product_id: spid,
       source: 'job',
       status: row.lane === 'done' || spid ? 'pushed' : (row.lane || 'imported'),
+      failed: isFailed || prev?.failed || false,
+      failReason: failReason || prev?.failReason || '',
     });
   }
   for (const row of regs) {
@@ -214,6 +224,8 @@ export function lookupAllOfferStores(db, offerId) {
       status: pushed ? 'pushed' : (hit.lane || hit.status || 'imported'),
       shopifyProductId: hit.shopify_product_id || null,
       source: hit.source,
+      failed: hit.failed || false,
+      failReason: hit.failReason || '',
     };
   });
 }
