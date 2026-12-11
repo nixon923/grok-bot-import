@@ -191,20 +191,22 @@ export function yunexpressCny(weightG, market = 'US', route = 'air_cargo', dims 
 
   const kg = billableG / 1000;
 
-  // UK/DE tiers come from the original app; the source notes say the UK/DE cards were
-  // lightly sampled. Do not change these numbers without real YunExpress invoices.
   if (country === 'UK') {
+    // Shipping ¥ = (billable kg × rate) + ¥26.80 in every UK band. Volumetric weight is off.
+    // TODO: UK air_cargo volumetric is disabled because the quote is flat above 3,000cm³. If a real bulky UK order shows "Volume weight" charged, enable a ÷8 divisor for GB air_cargo via per-country volumetric config.
+    const base = 26.8;
     if (route === 'clothing') {
-      if (rawG <= 300) return 44.1 * kg + 25.96;
-      if (rawG <= 1000) return 42 * kg + 26.8;
-      return 44.1 * kg + 26.8;
-    } else {
-      if (rawG <= 300) return 45.15 * kg + 25.96;
-      if (rawG <= 1000) return 43.05 * kg + 26.8;
-      return 45.15 * kg + 26.8;
+      if (rawG <= 300) return 39.9 * kg + base;
+      if (rawG <= 1000) return 42 * kg + base;
+      return 44.1 * kg + base;
     }
+    if (rawG <= 300) return 40.95 * kg + base;
+    if (rawG <= 1000) return 43.05 * kg + base;
+    return 45.15 * kg + base;
   }
 
+  // DE tiers come from the original app; the source notes say the DE cards were
+  // lightly sampled. Do not change these numbers without real YunExpress invoices.
   if (country === 'DE') {
     if (route === 'clothing') {
       if (rawG <= 300) return 71.2 * kg + 33.1;

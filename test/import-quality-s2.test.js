@@ -73,6 +73,29 @@ describe('§8 yunexpressCny', () => {
   });
 });
 
+describe('UK (GB) YunExpress weight quotes', () => {
+  // ¥ quotes, tolerance 0.05. clothing / air_cargo. No volume assertions.
+  const cases = [
+    [200, 34.78, 34.99],
+    [400, 43.60, 44.02],
+    [600, 52.00, 52.63],
+    [800, 60.40, 61.24],
+    [1000, 68.80, 69.85],
+    [1500, 92.95, 94.53],
+    [2000, 115.00, 117.10],
+  ];
+  for (const [grams, clothing, airCargo] of cases) {
+    test(`${grams}g clothing = ${clothing}`, () => {
+      const f = yunexpressCny(grams, 'UK', 'clothing', {});
+      assert.ok(Math.abs(f - clothing) < 0.05, `got ${f}`);
+    });
+    test(`${grams}g air_cargo = ${airCargo}`, () => {
+      const f = yunexpressCny(grams, 'UK', 'air_cargo', {});
+      assert.ok(Math.abs(f - airCargo) < 0.05, `got ${f}`);
+    });
+  }
+});
+
 describe('§8 landedFromSupplier (loafer fixture)', () => {
   const store = { market: 'US' };
   const extras = { weightG: 1200, isFreeShipping: true, route: 'air_cargo' };
