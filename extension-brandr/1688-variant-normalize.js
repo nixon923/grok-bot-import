@@ -50,7 +50,8 @@
   }
 
   function isSizeProp(propName) {
-    return /^(尺码|尺寸|size)$/i.test(String(propName || '').trim());
+    // D4: match option names that contain size-related terms (not exact only)
+    return /size|尺码|尺寸|码数|身高|体重/i.test(String(propName || ''));
   }
 
   function normalizeColor(raw) {

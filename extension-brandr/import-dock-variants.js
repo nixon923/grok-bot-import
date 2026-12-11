@@ -26,7 +26,8 @@
 
   function isSizeOptionName(name) {
     if (global.VariantNormalize1688?.isSizeProp?.(name)) return true;
-    return /^(尺码|尺寸|size)$/i.test(String(name || '').trim());
+    // D4: match option names that contain size-related terms (not exact only)
+    return /size|尺码|尺寸|码数|身高|体重/i.test(String(name || ''));
   }
 
   /** Apparel ladder for “2 down” remaps (M→XS … 5XL→3XL). */
@@ -139,10 +140,14 @@
     if (!s) return s;
     // Strip fullwidth parenthetical blocks e.g. （建议体重60-70kg）
     s = s.replace(/\s*（[^）]*）/g, '');
+    // D5: strip "recommended <value> lbs/lb/pounds/cm/height/身高"-style annotations
+    s = s.replace(/\s*recommended\s+[\d.,\s\-–—~/～lbspcmheight身高体重千克斤]+/gi, '');
     // Strip "recommended weight <numbers>kg/jin/…"
     s = s.replace(/\s*recommended\s+weight\s+[\d.,\s\-–—~/～kgjin斤千克]+/gi, '');
+    // Strip weight/height annotations: "155 lbs", "170cm", etc.
+    s = s.replace(/\s*[\d.,]+\s*(lbs?|pounds?|cm|height|身高|体重)\b/gi, '');
     // Strip weight ranges with units: " 35-50kg", "60-70kg"
-    s = s.replace(/\s*[\d.,]+\s*[-–—~/～至]\s*[\d.,]+\s*(kg|jin|斤|千克|g)\b/gi, '');
+    s = s.replace(/\s*[\d.,]+\s*[-–—~/～至]\s*[\d.,]+\s*(kg|jin|斤|千克|g|lbs?|cm)\b/gi, '');
     // Strip lone weight values: " 50kg"
     s = s.replace(/\s*[\d.,]+\s*(kg|jin|斤|千克)\b/gi, '');
     // Strip Chinese characters (CJK ranges)
@@ -1459,7 +1464,9 @@
         state.shoeSupplierEuMap = null;
         for (const opt of state.options) {
           for (const v of opt.values) {
-            if (v.suspect && canExclude(opt, v.id)) state.excluded.add(v.id);
+            // D3: auto-exclude suspect values for colours only; keep suspect sizes included (flagged ⚠)
+            const isSizeOpt = isSizeOptionName(opt.name);
+            if (v.suspect && !isSizeOpt && canExclude(opt, v.id)) state.excluded.add(v.id);
           }
         }
       }
@@ -1514,9 +1521,10 @@
       const imageOverrides = {};
       for (const opt of state.options) {
         for (const v of opt.values) {
-          // Cleaned display name differs from the raw extracted value →
-          // treat as a rename so the payload carries the clean name.
-          const name = shownName(v);
+          // D2: take names from state (state.renames then cleaned value), not from DOM text.
+          // If a user rename exists, use it; otherwise use cleaned v.value.
+          // Only emit a rename if it differs from the original raw value.
+          const name = state.renames.get(v.id) || v.value;
           if (name && name !== v.original) renames[v.id] = name;
           const url = state.imageOverrides.get(v.id);
           if (url) imageOverrides[v.id] = url;

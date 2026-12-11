@@ -175,7 +175,8 @@
             const newName = cleanString(String(renames[String(v.id)] || '').trim());
             if (newName && newName !== v.value) {
               renameByPos[pos][String(v.value || '').trim()] = newName;
-              next = { ...next, value: newName };
+              // D1: on rename set value, name AND clear display so the new name propagates
+              next = { ...next, value: newName, name: newName, display: '' };
             }
             return next;
           });
@@ -468,9 +469,16 @@
       excluded_colours: excludedColours,
     };
 
+    // F: offer_id fallback — extract from URL when spuCode is empty
+    let resolvedOfferId = scraped.spuCode || '';
+    if (!resolvedOfferId && url) {
+      const m = String(url).match(/\/offer\/(\d+)/);
+      if (m) resolvedOfferId = m[1];
+    }
+
     return {
       url: url || pd.url || '',
-      offer_id: scraped.spuCode || '',
+      offer_id: resolvedOfferId,
       source: 'plugin',
       stores,
       settings: {

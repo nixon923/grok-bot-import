@@ -731,8 +731,10 @@
       const mode = await globalThis.BrandrApi.getMode();
       const selectedStores = importDock?.getSelectedStores?.();
       if (mode === 'hub') {
-        const { pluginToken = '' } = await chrome.storage.local.get(['pluginToken']);
-        if (!String(pluginToken).trim()) {
+        // F: use BrandrConfig.read() to get hubPluginToken || pluginToken
+        const cfg = await (globalThis.BrandrConfig?.read?.() || Promise.resolve({ token: '' }));
+        const pluginToken = cfg.token || '';
+        if (!pluginToken.trim()) {
           throw new Error('Add your plugin token in the extension settings (click the BRANDR icon in the toolbar).');
         }
         if (!Array.isArray(selectedStores) || !selectedStores.length) {
