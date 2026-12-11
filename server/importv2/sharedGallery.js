@@ -6,7 +6,7 @@
  *      and applies it to all unpushed siblings (same listing_source_key OR
  *      same group_id), including stores imported later.
  */
-import { adoptPipelineFiles } from './sharedFiles.js';
+import { adoptPipelineFiles, adoptGeneratedImages } from './sharedFiles.js';
 import { normalizeIntakeUrl } from '../intake/normalize.js';
 
 /**
@@ -147,8 +147,9 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
     });
   }
 
-  if (Array.isArray(srcPayload.generated_images)) {
+  if (Array.isArray(srcPayload.generated_images) && srcPayload.generated_images.length) {
     dstPayload.generated_images = srcPayload.generated_images.map((img) => ({ ...img }));
+    adoptGeneratedImages(dstPayload, targetJobId, dataDir);
   }
 
   const adoptedPipeline = adoptPipelineFiles(dstPayload, dstPayload.image_pipeline, targetJobId, dataDir);
@@ -209,6 +210,7 @@ export function applySnapshotToPayload(payload, snapshot, jobId, dataDir) {
   // paths get rewritten to this job's folder (same as applyGalleryToJob).
   if (Array.isArray(snapshot.generated_images) && snapshot.generated_images.length) {
     payload.generated_images = snapshot.generated_images.map((img) => ({ ...img }));
+    adoptGeneratedImages(payload, jobId, dataDir);
   }
 
   if (Array.isArray(snapshot.colour_thumbs) && snapshot.colour_thumbs.length) {
@@ -272,15 +274,29 @@ export function syncGalleryFromJob(db, jobId, dataDir) {
 
   const pipeline = payload.image_pipeline || {};
 
-  // Build snapshot from current job state
+  // Build snapshot from current job state.
+  // For generated_images: preserve the existing snapshot's value when the current job has none,
+  // so a non-AI-generating sync (e.g. a gallery reorder on the second store) never wipes the
+  // AI images that the first store created.
   const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const freshGenerated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+  let existingGenerated = [];
+  if (!freshGenerated.length) {
+    try {
+      const existingSnap = db.prepare('SELECT gallery_json FROM source_galleries WHERE listing_source_key = ?').get(srcKey);
+      if (existingSnap) {
+        const parsed = JSON.parse(existingSnap.gallery_json || '{}');
+        existingGenerated = Array.isArray(parsed.generated_images) ? parsed.generated_images : [];
+      }
+    } catch { /* ignore */ }
+  }
   const snapshot = {
     gallery: pipeline.gallery || [],
     dropped: pipeline.dropped || [],
     supplier_tray: pipeline.supplier_tray || [],
     image_order: pipeline.image_order || null,
     variantImages: pipeline.variantImages || null,
-    generated_images: payload.generated_images || [],
+    generated_images: freshGenerated.length ? freshGenerated : existingGenerated,
     colour_thumbs: colourOpt
       ? (colourOpt.values || [])
           .filter((v) => v.imageUrl)

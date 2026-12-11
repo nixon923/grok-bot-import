@@ -9,6 +9,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { dataDirectory } from '../media.js';
 
 const PIPELINE_URL = /\/m\/pipeline\/([^/"\\?#]+)\//g;
@@ -67,9 +68,20 @@ export function liveReferences(db, jobId, tokens = []) {
       .all(...needles.map((n) => `%${n}%`));
   } catch { /* table may not exist in very old DBs */ }
 
+  // Also scan import_groups: generated_images_json and images_json may reference tokens
+  // that have not yet been copied per-job (e.g. the second store's job hasn't processed yet).
+  let groupRows = [];
+  try {
+    const where3 = needles.map(() => '(images_json LIKE ? OR generated_images_json LIKE ?)').join(' OR ');
+    const params = needles.flatMap((n) => [`%${n}%`, `%${n}%`]);
+    groupRows = db.prepare(`SELECT images_json, generated_images_json FROM import_groups WHERE (${where3})`)
+      .all(...params);
+  } catch { /* table may not exist */ }
+
   const allTexts = [
     ...rows.map((r) => r.payload_json),
     ...galRows.map((r) => r.gallery_json),
+    ...groupRows.flatMap((r) => [r.images_json, r.generated_images_json].filter(Boolean)),
   ];
   for (const text of allTexts) {
     const refs = referencesInText(text);
@@ -186,6 +198,119 @@ export function adoptPipelineFiles(payload, pipeline, jobId, dataDir) {
     }
   }
   return next;
+}
+
+/**
+ * Give each job its own copy of its AI-generated images so deleting one job
+ * never breaks another. Copies `data/media/<token>.jpg` to a new unique token
+ * and rewrites all references in-place on the payload.
+ *
+ * Also copies the cropped version if it exists in another job's pipeline folder.
+ *
+ * Safe to call multiple times: entries that already reference a fresh token
+ * (i.e. NOT referenced by any other job's payload) are left alone.
+ *
+ * @param {object} payload  — mutated in-place
+ * @param {string} jobId
+ * @param {string} [dataDir]
+ */
+export function adoptGeneratedImages(payload, jobId, dataDir) {
+  if (!payload || !jobId) return;
+  const generated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+  if (!generated.length) return;
+
+  const dir = dataDir || dataDirectory();
+  const mediaRoot = path.resolve(dir, 'media');
+  const pipeRoot = pipelineRoot(dir);
+  const ownId = safeId(jobId);
+
+  // Build a URL-rewrite map: old token URL → new token URL
+  const rewriteMap = new Map(); // old /m/<token> → new /m/<newToken>
+
+  for (const entry of generated) {
+    const oldUrl = String(entry.url || '').split('?')[0];
+    const token = oldUrl.match(/\/m\/([a-f0-9]{20,64})$/i)?.[1];
+    if (!token) continue; // pipeline or external URL — skip
+    if (rewriteMap.has(oldUrl)) continue; // already rewriting this token
+
+    const srcFile = path.join(mediaRoot, `${token}.jpg`);
+    if (!fs.existsSync(srcFile)) {
+      // File is gone — keep entry but mark missing so the UI can show Regenerate
+      entry.missing = true;
+      continue;
+    }
+
+    // Copy to a fresh token
+    const newToken = randomBytes(18).toString('hex');
+    const destFile = path.join(mediaRoot, `${newToken}.jpg`);
+    try {
+      fs.copyFileSync(srcFile, destFile);
+      rewriteMap.set(oldUrl, `/m/${newToken}`);
+    } catch { /* leave as-is; file still exists so the original token is usable */ }
+
+    // If a crop of this token lives in another job's pipeline folder, copy it too.
+    // Look for pipeline-images/<otherJob>/*-crop.jpg that references the same token.
+    if (entry.pipeline_url) {
+      const pipeMatch = String(entry.pipeline_url).split('?')[0]
+        .match(/\/m\/pipeline\/([^/]+)\/([^/]+)$/);
+      if (pipeMatch) {
+        const srcDir = pipeMatch[1];
+        const srcFile2 = path.join(pipeRoot, pipeMatch[1], pipeMatch[2]);
+        if (srcDir !== ownId && fs.existsSync(srcFile2)) {
+          const ownPipeDir = path.join(pipeRoot, ownId);
+          try {
+            fs.mkdirSync(ownPipeDir, { recursive: true });
+            const dest2 = path.join(ownPipeDir, pipeMatch[2]);
+            fs.copyFileSync(srcFile2, dest2);
+          } catch { /* non-fatal */ }
+        }
+      }
+    }
+  }
+
+  if (!rewriteMap.size) return;
+
+  // Rewrite generated_images entries
+  for (const entry of generated) {
+    const oldUrl = String(entry.url || '').split('?')[0];
+    const newUrl = rewriteMap.get(oldUrl);
+    if (newUrl) {
+      entry.url = newUrl;
+      if (entry.id === oldUrl.replace(/^\/m\//, '')) {
+        entry.id = newUrl.replace(/^\/m\//, '');
+      }
+    }
+  }
+  payload.generated_images = generated;
+
+  // Rewrite shopifyOptions colour thumbs
+  for (const opt of payload.shopifyOptions || []) {
+    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    for (const val of opt.values || []) {
+      if (!val.imageUrl) continue;
+      const bare = String(val.imageUrl).split('?')[0];
+      const newUrl = rewriteMap.get(bare);
+      if (newUrl) val.imageUrl = newUrl;
+    }
+  }
+
+  // Rewrite image_pipeline.variantImages
+  const variantImages = payload.image_pipeline?.variantImages;
+  if (variantImages && typeof variantImages === 'object') {
+    for (const [k, v] of Object.entries(variantImages)) {
+      const bare = String(v || '').split('?')[0];
+      const newUrl = rewriteMap.get(bare);
+      if (newUrl) variantImages[k] = newUrl;
+    }
+  }
+
+  // Rewrite colour_thumbs if present (snapshot-style)
+  for (const thumb of payload.colour_thumbs || []) {
+    if (!thumb.imageUrl) continue;
+    const bare = String(thumb.imageUrl).split('?')[0];
+    const newUrl = rewriteMap.get(bare);
+    if (newUrl) thumb.imageUrl = newUrl;
+  }
 }
 
 export const _test = { referencesInText, PIPELINE_URL };

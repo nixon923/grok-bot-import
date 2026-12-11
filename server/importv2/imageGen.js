@@ -126,14 +126,13 @@ export function resolvePromptWithFallback(db, categoryId, storeSlug, aspect, bac
 export function supplierColourOptions(payload = {}) {
   const cleaned = payload._cleanedColours;
   if (Array.isArray(cleaned) && cleaned.length) {
-    return cleaned.map((c) => String(c).trim()).filter(Boolean).slice(0, 6);
+    return cleaned.map((c) => String(c).trim()).filter(Boolean);
   }
   const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
   if (colorOpt?.values?.length) {
     return colorOpt.values
       .map((v) => String(v.name || v.value || '').trim())
-      .filter(Boolean)
-      .slice(0, 6);
+      .filter(Boolean);
   }
   const fromCombos = new Set();
   for (const combo of payload.variantCombinations || []) {
@@ -142,7 +141,7 @@ export function supplierColourOptions(payload = {}) {
     if (colour) fromCombos.add(colour);
   }
   const renames = payload._colourRenames || {};
-  return [...fromCombos].map((c) => renames[c] || c).filter(Boolean).slice(0, 6);
+  return [...fromCombos].map((c) => renames[c] || c).filter(Boolean);
 }
 
 /**
@@ -271,12 +270,25 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
     }).catch((err) => errors.push(err.message));
   } else {
     // Apparel: 1 image per unique colour
-    let colours = supplierColourOptions(payload);
+    const allColours = supplierColourOptions(payload);
+
+    // AI_COLOUR_IMAGE_MAX: 0 = no cap (default), >0 = hard cap
+    const maxColours = parseInt(process.env.AI_COLOUR_IMAGE_MAX || '0', 10);
+    let skipped = [];
+    let colours = allColours;
+    if (maxColours > 0 && colours.length > maxColours) {
+      skipped = colours.slice(maxColours).map((c) => c);
+      colours = colours.slice(0, maxColours);
+    }
+
     if (Array.isArray(onlyColours) && onlyColours.length) {
       const wanted = new Set(onlyColours.map(normColour));
-      colours = colours.filter((c) => wanted.has(normColour(c)));
-      if (!colours.length) return { urls: [], images: [], errors: ['No matching colour to regenerate.'] };
+      // Filter from the FULL (pre-cap) colour list so a capped colour can still be regenerated
+      colours = allColours.filter((c) => wanted.has(normColour(c)));
+      skipped = [];
+      if (!colours.length) return { urls: [], images: [], errors: ['No matching colour to regenerate.'], skipped: [] };
     }
+
     const tasks = colours.length ? colours : [''];
     const images = [];
 
@@ -288,22 +300,24 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
       // This colour's own supplier photo (the plugin's colour thumbnail), not the first image.
       const { reference, source: referenceSource } = colourReference(payload, colour, heroUrl);
 
-      await kiePool.call(async (apiKey) => {
-        const kie = createKieClient({ apiKey, model: process.env.KIE_IMAGE_MODEL || 'nano-banana-2-1' });
-        const result = await kie.generateImage({
-          prompt,
-          reference,
-          aspect,
-        });
-        const url = await saveImage(result.bytes);
-        urls.push(url);
-        images.push({ url, type: 'generated', colour: colour || null, reference_source: referenceSource });
-      }).catch((err) => errors.push(`${colour || 'image'}: ${err.message}`));
+      let attemptErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        attemptErr = null;
+        await kiePool.call(async (apiKey) => {
+          const kie = createKieClient({ apiKey, model: process.env.KIE_IMAGE_MODEL || 'nano-banana-2-1' });
+          const result = await kie.generateImage({ prompt, reference, aspect });
+          const url = await saveImage(result.bytes);
+          urls.push(url);
+          images.push({ url, type: 'generated', colour: colour || null, reference_source: referenceSource });
+        }).catch((err) => { attemptErr = err.message; });
+        if (!attemptErr) break;
+      }
+      if (attemptErr) errors.push(`${colour || 'image'}: ${attemptErr}`);
     }
-    return { urls, images, errors };
+    return { urls, images, errors, skipped };
   }
 
-  return { urls, images: urls.map((url) => ({ url, type: 'generated', colour: null })), errors };
+  return { urls, images: urls.map((url) => ({ url, type: 'generated', colour: null })), errors, skipped: [] };
 }
 
 export const _test = { resolveV2GenAspect, supplierColourOptions };

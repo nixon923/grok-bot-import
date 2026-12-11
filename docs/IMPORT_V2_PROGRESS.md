@@ -85,3 +85,11 @@
 - Git: clean, 9 commits on `import-v2` branch (M0–M2 previously pushed, M3–M8 ready to push).
 - Screenshots: deferred to Tony (Playwright setup needed for 390×844 and 1440×900 captures).
 - DONE: `import-v2` branch pushed.
+
+## R74 — AI colour images fix (2026-12-10)
+
+**AI_COLOUR_IMAGE_MAX** env var (default 0 = no cap): when set to a positive integer, limits Kie generation to that many colours per product. The pipeline emits a soft flag `ai_images_partial` listing the skipped colours. Set `AI_COLOUR_IMAGE_MAX=6` to restore the old 6-colour cap.
+
+**Regenerate missing** button: in the colour chip strip on Review, a "↻ Missing" button regenerates only the colours whose AI image file is gone from disk. Individual ↻ per chip still works. Broken tiles in the gallery show "AI image missing" with a one-click ↻ Regenerate.
+
+**Crop all** now includes AI-generated images and tray images, not just the supplier gallery. Missing images are reported in the response as `skipped[{id, reason}]` instead of silently skipped.

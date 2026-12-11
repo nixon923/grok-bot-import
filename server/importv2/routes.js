@@ -69,6 +69,32 @@ function applyWrittenCrop(img, written, { showCrop } = {}) {
 }
 
 /**
+ * After cropping an image, rewrite any colour thumb or variantImages reference
+ * that points at the old URL (bare, no query) to the new pipeline_url.
+ * Does NOT touch source_url — that stays the original for future crops.
+ */
+function rewriteVariantThumbsAfterCrop(payload, oldUrl, newUrl) {
+  if (!oldUrl || !newUrl || oldUrl === newUrl) return;
+  const bare = String(oldUrl).split('?')[0];
+  for (const opt of payload.shopifyOptions || []) {
+    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    for (const val of opt.values || []) {
+      if (val.imageUrl && String(val.imageUrl).split('?')[0] === bare) val.imageUrl = newUrl;
+    }
+  }
+  const vi = payload.image_pipeline?.variantImages;
+  if (vi && typeof vi === 'object') {
+    for (const [k, v] of Object.entries(vi)) {
+      if (String(v || '').split('?')[0] === bare) vi[k] = newUrl;
+    }
+  }
+  const gen = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+  for (const g of gen) {
+    if (g.url && String(g.url).split('?')[0] === bare) g.url = newUrl;
+  }
+}
+
+/**
  * POST handler shared by the desk (/api/v2/import, admin password) and the
  * BRANDR plugin (/plugin/v1/import, plugin token). Returns the group id at once
  * and processes the jobs in the background.
@@ -663,6 +689,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       const { action, imageId, order } = req.body || {};
       const cropped = [];
       const regenErrors = [];
+      let skippedItems = [];
       const learn = (kind, key, value) => {
         try {
           recordLearnedDefault(db, {
@@ -792,6 +819,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         if (tIdx >= 0) pipeline.supplier_tray = tray;
         pipeline.shape = shape;
         const shown = (genIdx >= 0 ? generated[genIdx] : next);
+        // Rewrite colour thumb and variantImages references to point at the new crop
+        const oldUrl = String(img.url || img.source_url || '').split('?')[0];
+        rewriteVariantThumbsAfterCrop(payload, oldUrl, shown.pipeline_url || shown.url);
         cropped.push({ id: shown.id || ref, url: shown.pipeline_url || shown.url, rev: shown.crop_rev });
 
       } else if (action === 'crop_many') {
@@ -806,24 +836,27 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           const genIdx = generated.findIndex((g) => imageRefHits(g, id));
           const tIdx = tray.findIndex((t) => imageRefHits(t, id));
           const img = gIdx >= 0 ? gallery[gIdx] : genIdx >= 0 ? generated[genIdx] : tIdx >= 0 ? tray[tIdx] : null;
-          if (!img) continue;
+          if (!img) { skippedItems.push({ id, reason: 'not found' }); continue; }
           const srcBuf = await loadImageBuffer(img);
-          if (!srcBuf) continue;
+          if (!srcBuf) { skippedItems.push({ id, reason: 'image missing — use Regenerate' }); continue; }
           const box = await planMaxCrop(srcBuf, shape, img.product_box);
           const written = await writeReviewCrop(job, img, box, shape, srcBuf);
-          if (!written.image) continue;
+          if (!written.image) { skippedItems.push({ id, reason: written.error || 'crop failed' }); continue; }
           const showCrop = genIdx >= 0 || isGeneratedImage(img) || tIdx >= 0;
           const next = applyWrittenCrop(img, written, { showCrop });
           if (gIdx >= 0) gallery[gIdx] = applyWrittenCrop(gallery[gIdx], written, { showCrop: false });
           if (genIdx >= 0) generated[genIdx] = applyWrittenCrop(generated[genIdx], written, { showCrop: true });
           if (tIdx >= 0) tray[tIdx] = applyWrittenCrop(tray[tIdx], written, { showCrop: true });
           const shown = genIdx >= 0 ? generated[genIdx] : next;
+          // Rewrite colour thumb and variantImages references to point at the new crop
+          const oldUrl = String(img.url || img.source_url || '').split('?')[0];
+          rewriteVariantThumbsAfterCrop(payload, oldUrl, shown.pipeline_url || shown.url);
           cropped.push({ id: shown.id || id, url: shown.pipeline_url || shown.url, rev: shown.crop_rev });
           applied += 1;
         }
         if (generated.length) payload.generated_images = generated;
         if (tray.length) pipeline.supplier_tray = tray;
-        if (!applied) return res.status(400).json({ error: 'No selected images could be cropped' });
+        if (!applied) return res.status(400).json({ error: 'No selected images could be cropped', skipped: skippedItems });
         pipeline.shape = shape;
 
       } else if (action === 'add_option_value' || action === 'remove_option_value' || action === 'remove_variant') {
@@ -984,14 +1017,30 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       } else if (action === 'regen_colour_images') {
         // Regenerate the AI photo of each colour from that colour's chosen thumbnail.
         if (!kiePool) return res.status(400).json({ error: 'Kie is not configured.' });
-        const only = Array.isArray(req.body.colours) ? req.body.colours.map(String).filter(Boolean) : [];
+        let only = Array.isArray(req.body.colours) ? req.body.colours.map(String).filter(Boolean) : [];
+        // only_missing: regenerate only colours whose token file is gone from disk
+        if (req.body.only_missing) {
+          const { supplierColourOptions } = await import('./imageGen.js');
+          const { mediaTokenFromUrl: mtu } = await import('./manualCrop.js');
+          const existing = Array.isArray(payload.generated_images) ? payload.generated_images : [];
+          const existingColourSet = new Set(existing.map((g) => String(g.colour || '').trim().toLowerCase()));
+          const allColours = supplierColourOptions(payload);
+          only = allColours.filter((c) => {
+            const gen = existing.find((g) => String(g.colour || '').trim().toLowerCase() === c.trim().toLowerCase());
+            if (!gen) return true; // no image at all for this colour
+            const token = mtu(gen.url) || mediaTokenFromUrl(gen.url);
+            if (!token) return false;
+            return !fs.existsSync(`${mediaDir(resolvedDataDir)}/${token}.jpg`);
+          });
+          if (!only.length) return res.json({ ok: true, gallery, dropped, cropped, skipped: skippedItems, errors: [], payload });
+        }
         const { generateV2Images } = await import('./imageGen.js');
         const storeRules = db.prepare('SELECT * FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
         payload.image_pipeline = pipeline;
         const result = await generateV2Images({
           db, stage1: payload.stage1 || {}, payload, kiePool, storeRules, storeSlug: job.store_slug, onlyColours: only,
         });
-        if (!result.images.length) return res.status(400).json({ error: result.errors[0] || 'Nothing was generated' });
+        if (!result.images.length) return res.status(400).json({ error: result.errors[0] || 'Nothing was generated', skipped: result.skipped || [] });
         const fresh = result.images.map((i) => ({ ...i, id: String(i.url).replace(/^\/m\//, '') }));
         const replaced = new Set(fresh.map((i) => String(i.colour || '').trim().toLowerCase()));
         const old = Array.isArray(payload.generated_images) ? payload.generated_images : [];
@@ -1024,7 +1073,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       ]);
       // Return this job's payload immediately so the desk can update without a list refetch.
       // Sibling file-copy sync is deferred so a slow adopt on older rows doesn't freeze the editor.
-      res.json({ ok: true, gallery, dropped, cropped, errors: regenErrors, payload });
+      res.json({ ok: true, gallery, dropped, cropped, skipped: skippedItems, errors: regenErrors, payload });
       if (GALLERY_SYNC_ACTIONS.has(action)) {
         const syncJobId = job.id;
         const syncGroupId = job.group_id;

@@ -32,7 +32,7 @@ import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour } from './colourMatch.js';
-import { adoptPipelineFiles, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
+import { adoptPipelineFiles, adoptGeneratedImages, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
 import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey, syncGalleryFromJob } from './sharedGallery.js';
 import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
 import { finishJob } from './finish.js';
@@ -999,9 +999,13 @@ export async function processV2Job(db, jobId, options = {}) {
     }
   }
 
-  // Kie image generation (only when explicitly enabled in settings and not reusing group images)
+  // Kie image generation: enabled when explicitly set in settings, Kie is configured, and
+  // the group/snapshot either has no AI images yet, or generation is requested fresh.
+  // Even if imageResult.reused (group snapshot), still run Kie when generate=true and no
+  // AI images exist yet — the first store's import may have run without Kie configured.
+  const inheritedHasGenerated = Array.isArray(imageResult?.generated) && imageResult.generated.length > 0;
   let kieImages = null;
-  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate) && !imageResult?.reused) {
+  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate) && (!imageResult?.reused || !inheritedHasGenerated)) {
     try {
       kieImages = await generateV2Images({
         db,
@@ -1086,6 +1090,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(copyResult?.seo_lint_failed ? [{ type: seoLintFlagType, code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
     ...(payload._needs_supplier_images ? [{ type: 'soft', code: 'needs_supplier_images', message: 'Using competitor reference images — replace with supplier or generated images before push' }] : []),
     ...(payload.cogs_estimated ? [{ type: 'soft', code: 'estimated_cogs', message: 'COGS is estimated — confirm real supplier cost' }] : []),
+    ...(kieImages?.skipped?.length ? [{ type: 'soft', code: 'ai_images_partial', message: `AI images made for ${generatedImages.length} of ${generatedImages.length + kieImages.skipped.length} colours — missing: ${kieImages.skipped.join(', ')}` }] : []),
   ];
 
   // Assign lane
@@ -1113,11 +1118,22 @@ export async function processV2Job(db, jobId, options = {}) {
     `).run(`id_${randomId()}`, jobId, storeSlug, doubt.kind, doubt.question, JSON.stringify(doubt.options), stamp);
   }
 
-  // R53: for reused-group jobs, fall back to inherited generated images when Kie did not run.
+  // R53 / R74: for reused-group jobs, fall back to inherited generated images when Kie did not run.
+  // Never overwrite with []: prefer fresh > inherited > existing payload.
   const freshGeneratedImages = kieImages?.images?.length
     ? kieImages.images
     : (kieImages?.urls?.map((url) => ({ url, type: 'generated' })) || []);
-  const generatedImages = freshGeneratedImages.length ? freshGeneratedImages : inheritedGenerated;
+  let generatedImages = freshGeneratedImages.length
+    ? freshGeneratedImages
+    : (inheritedGenerated.length ? inheritedGenerated : (payload.generated_images || []));
+
+  // R74: when using inherited or existing generated images (not freshly generated this run),
+  // ensure each job owns its own media token files so a sibling delete can't remove them.
+  if (!freshGeneratedImages.length && generatedImages.length) {
+    payload.generated_images = generatedImages;
+    adoptGeneratedImages(payload, jobId, dataDirectory());
+    generatedImages = payload.generated_images;
+  }
   applyGeneratedVariantThumbs(payload, generatedImages);
 
   // Update the intake job
