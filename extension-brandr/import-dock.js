@@ -491,9 +491,13 @@
     storeMarket.className = 'agent-import-store-market';
     storeMarket.hidden = true;
 
-    // Unique images per store checkbox
+    // F: Unique images per store — hidden because oncePerGroup() in pipeline.js shares
+    // images across stores in the same group. Wiring a true per-store image split would
+    // require >40 lines of changes to imagePipeline2.js and createImportGroup.
+    // Hide the checkbox until that work is done; always returns false below.
     const uniqueImagesRow = document.createElement('label');
     uniqueImagesRow.className = 'agent-import-unique-images-row';
+    uniqueImagesRow.hidden = true; // hidden — not yet wired
     uniqueImagesRow.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:12px;color:#a0a0ab;cursor:pointer;padding:2px 0;';
 
     const uniqueImagesInput = document.createElement('input');
@@ -946,6 +950,48 @@
     keywordsSection.appendChild(keywordsInput);
     expandedSection.appendChild(keywordsSection);
 
+    // F: Dev-only "Copy payload" — copies the exact JSON the dock would send (token redacted)
+    if (typeof window !== 'undefined' && (window.location?.hostname === 'localhost' || window.location?.hostname === '127.0.0.1' || String(window.location?.href || '').includes('1688.com'))) {
+      const copyPayloadBtn = document.createElement('button');
+      copyPayloadBtn.type = 'button';
+      copyPayloadBtn.className = 'agent-import-copy-payload-btn';
+      copyPayloadBtn.style.cssText = 'margin:4px 0;padding:2px 6px;font-size:11px;color:#a1a1a6;background:transparent;border:1px solid rgba(255,255,255,0.08);border-radius:4px;cursor:pointer;';
+      copyPayloadBtn.textContent = 'Copy payload';
+      copyPayloadBtn.title = 'Dev: copy exact JSON this dock would send (token redacted)';
+      copyPayloadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          const buildV2Payload = global.AgentPayload?.buildV2DockPayload;
+          if (!buildV2Payload) { copyPayloadBtn.textContent = 'No payload builder'; return; }
+          const pd = dockState.productData;
+          if (!pd) { copyPayloadBtn.textContent = 'No product data'; return; }
+          const selectedStores = typeof getSelectedStores === 'function' ? getSelectedStores() : [];
+          const dockStateSnap = {
+            stores: selectedStores,
+            generate: !!(dockState.generateImages),
+            backgrounds: [],
+            uniqueImagesPerStore: false,
+            tags: tagEditor?.getTags?.() || [],
+            note: readDockInstructions?.() || '',
+            variantEdits: variantsSection?.getVariantEdits?.() || null,
+            customShoeSizes: variantsSection?.getCustomShoeSizes?.() || [],
+            sizeChartImageUrl: null,
+            sizeChartSkipped: false,
+          };
+          const payload = buildV2Payload(pd, dockState.url || window.location.href, dockState.platform || 'unknown', dockStateSnap);
+          // Redact token (never in payload anyway, but be safe)
+          delete payload.token;
+          navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => {
+            copyPayloadBtn.textContent = 'Copied ✓';
+            setTimeout(() => { copyPayloadBtn.textContent = 'Copy payload'; }, 1500);
+          }).catch(() => { copyPayloadBtn.textContent = 'Copy failed'; });
+        } catch (err) {
+          copyPayloadBtn.textContent = 'Error: ' + err.message;
+        }
+      });
+      expandedSection.appendChild(copyPayloadBtn);
+    }
+
     function parseKeywords() {
       return keywordsInput.value
         .split(',')
@@ -1116,7 +1162,7 @@
         b.setAttribute('aria-pressed', String(on));
       });
       dockRoot.classList.toggle('is-local', dockMode === 'local');
-      uniqueImagesRow.hidden = dockMode === 'local';
+      uniqueImagesRow.hidden = true; // F: always hidden — not yet wired to oncePerGroup
       if (storeSec) storeSec.meta.textContent = dockMode === 'local' ? 'one store' : '';
     }
 

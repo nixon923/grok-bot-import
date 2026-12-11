@@ -1677,7 +1677,7 @@ input.agent-import-tag-slot {
   width: 340px;
   max-width: calc(100vw - 24px);
   height: auto;
-  max-height: calc(100vh - 32px);
+  max-height: min(78vh, 700px);
   display: flex;
   flex-direction: column;
   gap: 0;
