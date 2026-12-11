@@ -129,6 +129,7 @@ export async function runShopifyQL(graphql, date) {
   const rows = ql.tableData?.rows || [];
   const iChannel = colIndex(cols, 'sales_channel');
   const iGross = colIndex(cols, 'gross_sales');
+  const iDiscount = colIndex(cols, 'discounts'); // R71: parse discounts per channel
   const iReturns = colIndex(cols, 'returns');
   const iNet = colIndex(cols, 'net_sales');
   const iOrders = colIndex(cols, 'orders');
@@ -137,32 +138,41 @@ export async function runShopifyQL(graphql, date) {
   let onlineNet = 0;
   let onlineOrders = 0;
   let onlineReturns = 0; // R67: Online Store returns only
+  let onlineDiscounts = 0; // R71: Online Store discounts (ShopifyQL sign, normally negative)
   let shopGross = 0;
   let shopNet = 0;
   let shopOrders = 0;
   let shopReturns = 0; // R67: Shop channel returns only
+  let shopDiscounts = 0; // R71: Shop channel discounts
 
   for (const row of rows) {
     const channel = String(cell(row, iChannel, 'sales_channel') ?? '').toLowerCase();
     const gross = parseFloat(cell(row, iGross, 'gross_sales') ?? 0) || 0;
+    const discounts = parseFloat(cell(row, iDiscount, 'discounts') ?? 0) || 0; // R71
     const net = parseFloat(cell(row, iNet, 'net_sales') ?? 0) || 0;
     const returns = parseFloat(cell(row, iReturns, 'returns') ?? 0) || 0;
     const orders = parseInt(cell(row, iOrders, 'orders') ?? 0, 10) || 0;
 
     if (channel === 'online store' || channel === 'online_store') {
       onlineGross += gross;
+      onlineDiscounts += discounts; // R71: retain ShopifyQL sign (negative)
       onlineNet += net;
       onlineOrders += orders;
       onlineReturns += Math.abs(returns); // R67: Online-only returns
     } else if (channel === 'shop' || channel === 'shop app') {
       shopGross += gross;
+      shopDiscounts += discounts; // R71
       shopNet += net;
       shopOrders += orders;
       shopReturns += Math.abs(returns); // R67: Shop-only returns (excluded from online net)
     }
   }
 
-  return { onlineGross, onlineNet, onlineOrders, onlineReturns, shopGross, shopNet, shopOrders, shopReturns, parseErrors };
+  return {
+    onlineGross, onlineDiscounts, onlineNet, onlineOrders, onlineReturns,
+    shopGross, shopDiscounts, shopNet, shopOrders, shopReturns,
+    parseErrors,
+  };
 }
 
 // ── Per-order fetch (for channel classification + cancellation) ───────────────

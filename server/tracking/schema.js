@@ -263,6 +263,9 @@ export function ensureTrackingSchema(db) {
   try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN refund_list_json TEXT`); } catch { /* already exists */ }
   try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN finalized INTEGER DEFAULT 0`); } catch { /* already exists */ }
 
+  // R71: gross_sales_pre_discount (ShopifyQL gross_sales before discounts)
+  try { db.exec(`ALTER TABLE metrics_shop_daily ADD COLUMN gross_sales_pre_discount REAL`); } catch { /* already exists */ }
+
   // R70: backfill state table
   db.exec(`
     CREATE TABLE IF NOT EXISTS metrics_backfill_state (
@@ -290,6 +293,11 @@ export function ensureTrackingSchema(db) {
       PRIMARY KEY(store_slug, dispute_id)
     );
   `);
+
+  // R71: dispute currency and order total for partial-chargeback detection
+  try { db.exec(`ALTER TABLE store_disputes ADD COLUMN currency TEXT`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE store_disputes ADD COLUMN order_total REAL`); } catch { /* already exists */ }
+  try { db.exec(`ALTER TABLE store_disputes ADD COLUMN order_currency TEXT`); } catch { /* already exists */ }
 
   // R57: tracking_refund_log — refunds/cancels for server ROAS
   db.exec(`
