@@ -1006,7 +1006,7 @@ export function TrackingPage() {
               onClick={async () => {
                 setReconRunning(true);
                 try {
-                  await api(`/api/tracking/recon/${store}/run`, { method: 'POST', body: JSON.stringify({}) });
+                  await api(`/api/tracking/recon/${store}/run`, { method: 'POST', body: {} });
                   loadRecon();
                 } catch (err) {
                   setError(String(err?.message || err));

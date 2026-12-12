@@ -22,6 +22,7 @@ export function MetaCapiSection({ store }) {
   const [error, setError] = useState('');
 
   const load = useCallback(() => {
+    setError('');
     api(`/api/tracking/meta-config/${store}`)
       .then((data) => {
         setMetaCfg(data.settings || {});
@@ -36,9 +37,10 @@ export function MetaCapiSection({ store }) {
 
   const save = async (patch) => {
     setSaving(true);
+    setError('');
     try {
       await api(`/api/tracking/meta-config/${store}`, {
-        method: 'PUT', body: JSON.stringify(patch),
+        method: 'PUT', body: patch,
       });
       load();
     } catch (err) { setError(err.message); }
@@ -46,7 +48,7 @@ export function MetaCapiSection({ store }) {
   };
 
   const statusLabel = metaCfg?.live ? 'Live' : metaCfg?.test_event_code ? 'Test mode' : 'Off';
-  const hasToken = metaCfg?.has_token || false;
+  const hasToken = Boolean(metaCfg?.token_configured ?? metaCfg?.has_token);
 
   return (
     <div>
@@ -89,9 +91,9 @@ export function MetaCapiSection({ store }) {
         </button>
       </div>
 
-      {metaCfg?.dataset_id_source && (
+      {(metaCfg?.dataset_source || metaCfg?.dataset_id_source) && (
         <div style={{ fontSize: 11, color: '#6e7681', marginBottom: 12 }}>
-          Dataset source: {metaCfg.dataset_id_source}
+          Dataset source: {metaCfg.dataset_source || metaCfg.dataset_id_source}
         </div>
       )}
 
@@ -101,7 +103,7 @@ export function MetaCapiSection({ store }) {
           onClick={async () => {
             setSending(true); setSendResult(null);
             try {
-              const r = await api(`/api/tracking/meta-test-event/${store}`, { method: 'POST', body: '{}' });
+              const r = await api(`/api/tracking/meta-test-event/${store}`, { method: 'POST', body: {} });
               setSendResult(r);
               load();
             } catch (err) { setSendResult({ error: err.message }); }
@@ -118,7 +120,7 @@ export function MetaCapiSection({ store }) {
           onClick={async () => {
             setRunningQueue(true); setQueueResult(null);
             try {
-              const r = await api(`/api/tracking/run-meta-queue/${store}`, { method: 'POST', body: '{}' });
+              const r = await api(`/api/tracking/run-meta-queue/${store}`, { method: 'POST', body: {} });
               setQueueResult(r);
               load();
             } catch (err) { setQueueResult({ error: err.message }); }
@@ -136,7 +138,7 @@ export function MetaCapiSection({ store }) {
             setBackfilling(true); setBackfillResult(null);
             try {
               const r = await api(`/api/tracking/meta-backfill/${store}`, {
-                method: 'POST', body: JSON.stringify({ days: 7 }),
+                method: 'POST', body: { days: 7 },
               });
               setBackfillResult(r);
             } catch (err) { setBackfillResult({ error: err.message }); }
@@ -176,7 +178,7 @@ export function MetaCapiSection({ store }) {
             setGoingLive(true);
             try {
               await api(`/api/tracking/meta-go-live/${store}`, {
-                method: 'POST', body: JSON.stringify({ on }),
+                method: 'POST', body: { on },
               });
               load();
             } catch (err) { setError(err.message); }

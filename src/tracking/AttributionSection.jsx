@@ -149,10 +149,10 @@ export function AttributionSection({ store }) {
               try {
                 await api(`/api/tracking/config/${store}`, {
                   method: 'PUT',
-                  body: JSON.stringify({
+                  body: {
                     attribution_window_days: config?.attribution_window_days || 7,
                     google_upload_scope: config?.google_upload_scope || 'any_google_click',
-                  }),
+                  },
                 });
                 loadConfig();
               } catch (err) { setError(err.message); }
@@ -173,7 +173,7 @@ export function AttributionSection({ store }) {
             setBackfilling(true); setBackfillResult(null);
             try {
               const r = await api(`/api/tracking/attribution/backfill/${store}`, {
-                method: 'POST', body: JSON.stringify({ days: 30 }),
+                method: 'POST', body: { days: 30 },
               });
               setBackfillResult(r);
               load();

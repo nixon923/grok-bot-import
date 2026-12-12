@@ -232,8 +232,8 @@ function getFeedLabel(db, slug) {
 // ── Resolve Meta settings ───────────────────────────────────────────────────
 
 export function resolveMetaSettings(db, slug) {
-  const metaCfg = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug);
-  if (!metaCfg) return null;
+  const metaCfg = db.prepare('SELECT * FROM tracking_meta_config WHERE store_slug = ?').get(slug)
+    || { store_slug: slug, enabled: 0, live: 0, dataset_id: '', test_event_code: '' };
 
   let datasetId = metaCfg.dataset_id || '';
   let source = 'tracking_meta_config';
