@@ -228,17 +228,18 @@ describe('size chart rows match the listing sizes', () => {
     assert.ok(html.includes('<td class="label">2XL</td>'));
   });
 
-  it('only keeps rows for the sizes the listing sells, including 2XL/XXL aliases', () => {
-    const html = renderSizeChartHtml(chart, ['S', 'M', 'XXL']);
+  it('R77: renderSizeChartHtml keeps ALL rows (never drops)', () => {
+    // renderSizeChartHtml no longer accepts an allowedSizes param
+    const html = renderSizeChartHtml(chart);
     assert.ok(html.includes('<td class="label">S</td>'));
     assert.ok(html.includes('<td class="label">M</td>'));
-    assert.ok(html.includes('<td class="label">2XL</td>'), '2XL row matches listing XXL');
-    assert.ok(!html.includes('<td class="label">L</td>'));
-    assert.ok(!html.includes('<td class="label">XL</td>'));
+    assert.ok(html.includes('<td class="label">L</td>'));
+    assert.ok(html.includes('<td class="label">XL</td>'));
+    assert.ok(html.includes('<td class="label">2XL</td>'));
     assert.equal(squash(html).startsWith('<h3>Size Chart</h3><table class="size-chart">'), true);
   });
 
-  it('sizeChartHtmlForListing reads sizes from shopifyOptions (after deletes / size shift)', () => {
+  it('sizeChartHtmlForListing keeps all rows from supplier chart', () => {
     assert.deepEqual(
       listingSizeLabels({ shopifyOptions: [{ name: 'Size', values: [{ name: 'S' }, { value: 'L' }] }] }),
       ['S', 'L'],
@@ -247,10 +248,12 @@ describe('size chart rows match the listing sizes', () => {
       shopifyOptions: [{ name: 'Size', values: [{ name: 'S' }, { name: 'L' }] }],
       stage1: { size_chart: chart },
     }, { size_chart: chart });
+    // R77: all rows kept, not filtered to listing sizes
     assert.ok(html.includes('<td class="label">S</td>'));
+    assert.ok(html.includes('<td class="label">M</td>'));
     assert.ok(html.includes('<td class="label">L</td>'));
-    assert.ok(!html.includes('<td class="label">M</td>'));
-    assert.ok(!html.includes('<td class="label">XL</td>'));
+    assert.ok(html.includes('<td class="label">XL</td>'));
+    assert.ok(html.includes('<td class="label">2XL</td>'));
     assert.ok(html.startsWith('<h3>Size Chart</h3>'));
     assert.ok(html.includes('<table class="size-chart">'));
     assert.ok(!/style=/.test(html));

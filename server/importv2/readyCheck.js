@@ -10,6 +10,7 @@
 import { computeReviewEconomics, resolveWeightG, resolveCostCny } from './pipelineEconomics.js';
 import { lintSeoTitle } from './seoLint.js';
 import { isClothingProduct, sizeChartHtmlForListing } from './sizeChart.js';
+import { descriptionPlainText } from './copyV2.js';
 import { deriveProductType, resolveTaxonomyGid } from './categories.js';
 import { buildPanelImages, isSizeChartEntry } from './panelImages.js';
 import { swatchUrlForColour } from './colourMatch.js';
@@ -256,7 +257,14 @@ export function readyCheck(db, jobId, { now = new Date() } = {}) {
       warn('seo_lint', `SEO title lint: ${failedNonLength.map((r) => r.detail || r.rule).join('; ')}.`);
     }
     if (!copy.description_html && !copy.description) {
-      warn('no_seo_description', 'No SEO/product description.');
+      warn('no_description', 'No product description.');
+    }
+    // R77: description_length warning
+    if (copy.description_html) {
+      const descChars = descriptionPlainText(copy.description_html).length;
+      if (descChars < 500 || descChars > 1000) {
+        warn('description_length', `Description is ${descChars} characters (GMC prefers 500-1000).`);
+      }
     }
   }
 

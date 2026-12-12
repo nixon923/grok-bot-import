@@ -206,6 +206,9 @@ export function ensureImportV2Schema(db) {
     );
   `);
 
+  // --- R77: shift_applied marker on shared size charts ---
+  ensureColumn(db, 'source_size_charts', 'shift_applied', 'INTEGER');
+
   // --- Additive columns on intake_jobs (guarded by PRAGMA table_info) ---
   ensureColumn(db, 'intake_jobs', 'group_id', "TEXT DEFAULT ''");
   ensureColumn(db, 'intake_jobs', 'lane', "TEXT DEFAULT ''");

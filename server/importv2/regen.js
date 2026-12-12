@@ -156,6 +156,8 @@ export async function regenField(db, jobId, field, hint = '', { vertex, geminiPo
       brandName,
       angle,
       hint: houseRulesWithHint !== houseRules ? houseRulesWithHint : hint,
+      payload,
+      copy: existingCopy,
       vertex,
       geminiPool,
     });
@@ -235,6 +237,8 @@ export async function expandTone(db, jobId, tone, hint = '', { vertex, geminiPoo
     brandName,
     angle,
     hint,
+    payload,
+    copy: payload.copy || {},
     vertex,
     geminiPool,
   });

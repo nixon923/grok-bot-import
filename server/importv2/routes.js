@@ -1123,6 +1123,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         saveSharedSizeChart(db, job, {
           html: payload.ai_size_chart_html,
           imageUrl: payload.size_chart_image_url || payload.sizeChartImageUrl || '',
+          shiftApplied: payload.ai_size_chart_shift_applied != null ? payload.ai_size_chart_shift_applied : null,
         });
         try {
           const siblings = findSiblingReviewJobs(db, job.id, job.group_id, job.url_key);
@@ -1135,6 +1136,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
             let sibPayload;
             try { sibPayload = JSON.parse(sibRow.payload_json || '{}'); } catch { continue; }
             sibPayload.ai_size_chart_html = payload.ai_size_chart_html;
+            if (payload.ai_size_chart_shift_applied != null) sibPayload.ai_size_chart_shift_applied = payload.ai_size_chart_shift_applied;
             if (payload.size_chart_image_url) sibPayload.size_chart_image_url = payload.size_chart_image_url;
             db.prepare('UPDATE intake_jobs SET payload_json = ?, updated_at = ? WHERE id = ?')
               .run(JSON.stringify(sibPayload), new Date().toISOString(), sib.id);

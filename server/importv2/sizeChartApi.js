@@ -6,6 +6,7 @@ import {
   GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
   applySizeChartAdditionalInstructions,
   normalizeSizeChartHtml,
+  shiftStepsFromPayload,
 } from './sizeChart.js';
 import { callV2Model } from './copyV2.js';
 
@@ -55,7 +56,7 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
   if (!url) throw new Error('No size chart image');
   const basePrompt = applySizeChartAdditionalInstructions(
     GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-    payload,
+    {},
   );
   const chartPrompt = `${basePrompt}\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.`;
   const imgParts = [];
@@ -93,23 +94,8 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
     payload.ai_size_chart_html = '';
     return null;
   }
-  // Sanity-check: extracted size labels must overlap with variant sizes
-  const variantSizes = new Set(
-    (payload.variants || [])
-      .flatMap((v) => [v.size, v.option1, v.option2, v.option3])
-      .filter(Boolean)
-      .map((s) => String(s).toUpperCase().trim()),
-  );
-  if (variantSizes.size > 0) {
-    const cellText = (cleanHtml.match(/<t[dh][^>]*>([^<]*)<\/t[dh]>/gi) || [])
-      .map((cell) => cell.replace(/<[^>]+>/g, '').trim().toUpperCase());
-    const overlap = cellText.some((c) => variantSizes.has(c));
-    if (!overlap) {
-      payload.ai_size_chart_html = '';
-      return null;
-    }
-  }
   payload.ai_size_chart_html = cleanHtml;
+  payload.ai_size_chart_shift_applied = 0;
   return cleanHtml;
 }
 
@@ -129,6 +115,8 @@ export async function applySizeChartAction(payload, body, opts = {}) {
   } else if (action === 'paste') {
     if (body.html) {
       await regenerateSizeChartHtml(payload, null, { ...opts, html: body.html });
+      // User typed/pasted the labels they want — marker = requested steps (no further shift)
+      payload.ai_size_chart_shift_applied = shiftStepsFromPayload(payload);
     } else if (body.imageDataUrl) {
       const url = await saveDataUrlImage(body.imageDataUrl);
       payload.size_chart_image_url = url;

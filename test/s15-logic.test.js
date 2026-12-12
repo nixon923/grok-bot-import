@@ -9,7 +9,7 @@ import path from 'node:path';
 import { openDatabase, loadCopyPromptsForV2 } from '../server/db.js';
 import { initCrypto } from '../server/crypto.js';
 import { createImportGroup, deleteImportJob } from '../server/importv2/pipeline.js';
-import { normalizeGmcDescription } from '../server/importv2/copyV2.js';
+import { descriptionPlainText } from '../server/importv2/copyV2.js';
 import { lookupImportedProduct, upsertImportRegistry } from '../server/importv2/importRegistry.js';
 import { upgradeSeoPromptPair } from '../server/copyPromptUpgrades.js';
 import { shoeSizeRangeSummary } from '../server/importv2/shoeSizes.js';
@@ -55,13 +55,13 @@ describe('S15 fresh reimport', () => {
   });
 });
 
-describe('S15 GMC trim', () => {
-  it('trims at sentence boundary not mid-word', () => {
-    const long = `${'A'.repeat(400)}. ${'B'.repeat(400)}. ${'C'.repeat(200)}`;
-    const out = normalizeGmcDescription(long);
-    assert.ok(out.length <= 750);
-    assert.match(out, /\.\s*$/);
-    assert.ok(!/\bC{5,}/.test(out));
+describe('S15 → R77 descriptionPlainText', () => {
+  it('strips HTML tags and collapses whitespace', () => {
+    const html = '<p>Hello <b>world</b>.</p><ul><li>Bullet one</li></ul>';
+    const out = descriptionPlainText(html);
+    assert.ok(!/</.test(out), 'no HTML tags in output');
+    assert.ok(out.includes('Hello world'), 'text content preserved');
+    assert.ok(out.includes('Bullet one'), 'list content preserved');
   });
 });
 

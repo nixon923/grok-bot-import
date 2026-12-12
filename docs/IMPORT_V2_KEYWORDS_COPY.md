@@ -216,3 +216,11 @@ The Write call returns **one** full description in the tone it judges best for t
 - Approve from Ready pushes a Shopify draft with no extra review step. Image tokens for a pushed, read-back-verified item are deleted immediately; an unpushed item's files remain.
 - Shuffle name in review changes only the title prefix from the built-in bank, with no model call and no owner-curated list.
 - Tapping a Style hook (when the default was Comfort) creates a new description version in Style from one Lite call. Forcing the Witty chip when it was not in the hooks does the same. Approving a Craftsmanship description increments `tone_stats` for that store+category; the next Write prompt for that category mentions the preference.
+
+## R77: single description, no GMC field, no row-dropped size charts
+
+- **Description** is 650-950 plain-text characters (hook, deciding-facts paragraph, body, 4-6 bullets). It IS the GMC description: Simprosys syncs the product description to Google Merchant Center.
+- **SEO meta description** is auto-filled by Shopify from the product description; we send no `seo.description` key.
+- **Size chart** never drops rows. When a shift (1-down/2-down/3-down) is set, code relabels the SIZE column in place using `relabelChartSizes`. The AI extracts charts with raw supplier labels (no shift instruction). An `ai_size_chart_shift_applied` marker prevents double-shifting and cross-store leakage on shared charts.
+- **`gmc_description`** is no longer generated, stored, pushed, or shown. Old jobs with the field still open and push without error.
+- Prompt migration flag: `migration_listing_prompt_r77`. DB rows at the S14 or pre-S14 default are overwritten with R77 defaults; customized rows get GMC blocks stripped and R77 spec appended.

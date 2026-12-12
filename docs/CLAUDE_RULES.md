@@ -118,7 +118,8 @@ Each store gets its own title, SEO title, and description — copy is never shar
 | `soft_flags` | Soft pipeline flags (needs_cost, estimated_cogs, etc.). |
 | `seo_length` | SEO title missing (empty). |
 | `seo_lint` | SEO lint failures other than length. |
-| `no_seo_description` | No product description. |
+| `no_description` | No product description. |
+| `description_length` | Description is N characters (GMC prefers 500-1000). |
 
 ---
 

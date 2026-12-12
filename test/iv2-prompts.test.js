@@ -398,7 +398,8 @@ describe('house rules reach Understand and Write prompts', () => {
       globalThis.fetch = origFetch;
     }
 
-    assert.equal(captured.length, 2, 'Understand and Write should each call the model once');
+    // R77 length guard may retry once if description is too short, so 2 or 3 calls
+    assert.ok(captured.length >= 2 && captured.length <= 3, `Understand and Write plus optional length retry: ${captured.length}`);
     for (const label of ['Understand', 'Write']) {
       const text = captured[label === 'Understand' ? 0 : 1];
       assert.ok(text.includes('LEARNED RULES'), `${label} prompt must include a LEARNED RULES block`);

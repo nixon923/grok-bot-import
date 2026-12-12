@@ -199,7 +199,7 @@ describe('stubV2Copy', () => {
     assert.ok(result.title.startsWith('Elara'));
     assert.ok(result.description_html);
     assert.equal(result.description_angle, 'Craftsmanship');
-    assert.ok(result.gmc_description);
+    // R77: gmc_description removed — description IS the GMC description
     assert.ok(result.seo_title);
     assert.equal(result.mock, true);
     assert.equal(result.confidence, 0.85);

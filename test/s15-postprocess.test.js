@@ -98,7 +98,7 @@ describe('enforceLeatherWordingOnCopy', () => {
       chosen_title: "Clara Faux Leather Tote",
       seo_title: "Women's Faux Leather Tote Bag, Shoulder Bag",
       description_html: '<p>A faux leather tote for everyday use.</p>',
-      gmc_description: 'Faux leather tote bag for women.',
+      // R77: gmc_description removed
       titles: ["Clara Faux Leather Tote", "Clara PU Leather Shoulder Bag"],
       seo_titles: ["Women's Faux Leather Tote", "Women's PU Leather Bag"],
     };

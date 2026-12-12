@@ -34,7 +34,7 @@ export function enforceLeatherWordingOnCopy(copy, gender) {
   if (copy.title) copy.title = enforceLeatherWording(copy.title, g);
   if (copy.seo_title) copy.seo_title = enforceLeatherWording(copy.seo_title, g);
   if (copy.description_html) copy.description_html = enforceLeatherWording(copy.description_html, g);
-  if (copy.gmc_description) copy.gmc_description = enforceLeatherWording(copy.gmc_description, g);
+  // R77: gmc_description removed — leather wording applies to description_html only
   if (Array.isArray(copy.titles)) copy.titles = copy.titles.map((t) => enforceLeatherWording(t, g));
   if (Array.isArray(copy.seo_titles)) copy.seo_titles = copy.seo_titles.map((t) => enforceLeatherWording(t, g));
   return copy;

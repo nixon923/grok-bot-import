@@ -224,14 +224,7 @@ export function buildProductPayload({ candidate, store, brand, copy, pricing }) 
       type: 'single_line_text_field',
     });
   }
-  if (copy.seo_description) {
-    metafields.push({
-      namespace: 'global',
-      key: 'description_tag',
-      value: copy.seo_description,
-      type: 'single_line_text_field',
-    });
-  }
+  // R77: description_tag metafield removed — Shopify auto-fills from product description
   if (candidate.supplier_url) {
     metafields.push({
       namespace: 'moar',
