@@ -19,7 +19,7 @@ import {
   loadDisputesForStore,
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
-import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend } from './channels.js';
+import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend, sumMetaSpendStore } from './channels.js';
 
 /**
  * Build the deps object for mountMetrics with real implementations.
@@ -697,10 +697,9 @@ export function mountMetrics(app, db, deps = {}) {
       }
       // Meta spend from cache
       const metaRows = loadMetaSpend(db, store, fromDate, toDate);
-      let metaSpendStore = 0;
-      for (const mr of metaRows) {
-        metaSpendStore += mr.spend || 0;
-      }
+      // R78: spend_store ?? (same currency ? spend : 0); warn once when FX is missing
+      const { total: metaSpendStore, missing: metaFxMissing } = sumMetaSpendStore(metaRows, cfg.currency);
+      if (metaFxMissing && !warnings.includes('meta_fx_missing')) warnings.push('meta_fx_missing');
       const roas = channelRoas(channelData, googleSpendStore, metaSpendStore);
       channels = { ...channelData, roas, google_spend: Math.round(googleSpendStore * 100) / 100, meta_spend: Math.round(metaSpendStore * 100) / 100 };
     } catch { /* attribution not available — channels stays null */ }

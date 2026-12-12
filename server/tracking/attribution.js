@@ -52,6 +52,54 @@ export function classifyTouch(t) {
   return 'direct';
 }
 
+// ── R78: UTM cleaning + campaign / ad set / ad derivation ─────────────────────
+
+// Trim, cap at 200 chars, and drop unreplaced macros such as {{campaign.id}} or {campaignid}.
+export function cleanUtmValue(value) {
+  const v = String(value ?? '').trim();
+  if (!v || /[{}]/.test(v)) return '';
+  return v.slice(0, 200);
+}
+
+function touchUtm(touch) {
+  const t = touch || {};
+  const u = (t.utm && typeof t.utm === 'object') ? t.utm : {};
+  return {
+    source: cleanUtmValue(t.utm_source ?? u.source),
+    medium: cleanUtmValue(t.utm_medium ?? u.medium),
+    campaign: cleanUtmValue(t.utm_campaign ?? u.campaign),
+    content: cleanUtmValue(t.utm_content ?? u.content),
+    term: cleanUtmValue(t.utm_term ?? u.term),
+    id: cleanUtmValue(t.utm_id ?? u.id),
+  };
+}
+
+/**
+ * Map a winning touch to { attr_campaign, attr_adset, attr_ad }.
+ * Accepts touchpoint rows (utm_*) or the pixel JSON shape ({ utm: { … } }).
+ */
+export function deriveAttrFields(touch, channel) {
+  const u = touchUtm(touch);
+  if (channel === 'google') {
+    // Account tracking template: utm_campaign={campaignid}, utm_content={adgroupid}
+    return { attr_campaign: u.campaign, attr_adset: u.content, attr_ad: '' };
+  }
+  if (channel === 'meta') {
+    // Meta Launch: utm_campaign=campaign id, utm_term=ad set id, utm_content=ad id
+    return { attr_campaign: u.campaign || u.id, attr_adset: u.term, attr_ad: u.content };
+  }
+  return { attr_campaign: u.campaign, attr_adset: u.term, attr_ad: u.content };
+}
+
+function parseTouchJson(text) {
+  if (!text) return null;
+  if (typeof text === 'object') return text;
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch { return null; }
+}
+
 // ── Order channel override ──────────────────────────────────────────────────
 
 export function orderChannelOverride(order) {
@@ -158,6 +206,9 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
       is_returning: isReturning(order),
       path: [],
       rule: 'shop_app',
+      attr_campaign: '',
+      attr_adset: '',
+      attr_ad: '',
     };
   }
 
@@ -184,6 +235,7 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
   let lastPaidClickId = '';
   let lastPaidTs = 0;
   let paidRule = lastClickRule;
+  let winner = null;
 
   const paidChannels = new Set(['google', 'meta']);
   for (let i = path.length - 1; i >= 0; i--) {
@@ -194,6 +246,7 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
       lastPaidClickId = t.click_id || '';
       lastPaidTs = t.ts;
       paidRule = t.click_id ? 'click_id' : 'utm';
+      winner = t;
       break;
     }
   }
@@ -206,6 +259,12 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
     click_id: t.click_id ? t.click_id.slice(-6) : '',
   }));
 
+  // R78: winning touch → campaign / ad set / ad
+  let attr;
+  if (winner) attr = deriveAttrFields(winner, lastPaidChannel);
+  else if (path.length > 0) attr = deriveAttrFields(path[path.length - 1], lastClickChannel);
+  else attr = deriveAttrFields(parseTouchJson(pixelRow?.last_touch_json) || {}, lastClickChannel);
+
   return {
     last_click_channel: lastClickChannel,
     last_paid_channel: lastPaidChannel,
@@ -215,6 +274,9 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
     is_returning: isReturning(order),
     path: truncatedPath,
     rule: paidRule !== lastClickRule && lastPaidChannel !== lastClickChannel ? 'identity_paid_click' : paidRule,
+    attr_campaign: attr.attr_campaign,
+    attr_adset: attr.attr_adset,
+    attr_ad: attr.attr_ad,
   };
 }
 
@@ -334,8 +396,8 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
         is_returning, last_click_channel, last_paid_channel,
         last_paid_click_type, last_paid_click_id, last_paid_ts,
         window_days, path_json, identity_json, first_touch_json, last_touch_json,
-        rule, computed_at)
-     VALUES (?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?)
+        rule, computed_at, attr_campaign, attr_adset, attr_ad, attr_v)
+     VALUES (?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?, ?,?,?,1)
      ON CONFLICT(store_slug, order_id) DO UPDATE SET
        order_name=excluded.order_name, order_ts=excluded.order_ts,
        source_name=excluded.source_name, value=excluded.value, currency=excluded.currency,
@@ -351,7 +413,11 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
        first_touch_json=excluded.first_touch_json,
        last_touch_json=excluded.last_touch_json,
        rule=excluded.rule,
-       computed_at=excluded.computed_at`,
+       computed_at=excluded.computed_at,
+       attr_campaign=excluded.attr_campaign,
+       attr_adset=excluded.attr_adset,
+       attr_ad=excluded.attr_ad,
+       attr_v=1`,
   ).run(
     slug, orderId, order?.name || '', orderTs,
     order?.sourceName || '', value, currency,
@@ -361,6 +427,7 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
     windowDays, JSON.stringify(result.path), JSON.stringify(identitySummary),
     pixelRow?.first_touch_json || '{}', pixelRow?.last_touch_json || '{}',
     result.rule, now,
+    result.attr_campaign || '', result.attr_adset || '', result.attr_ad || '',
   );
 
   return result;

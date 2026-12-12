@@ -394,6 +394,58 @@ export function ensureTrackingSchema(db) {
   try { db.exec(`CREATE INDEX idx_touchpoints_client ON tracking_touchpoints(store_slug, client_id, ts)`); } catch { /* exists */ }
   try { db.exec(`CREATE UNIQUE INDEX idx_touchpoints_dedup ON tracking_touchpoints(store_slug, client_id, ts, click_id)`); } catch { /* exists */ }
 
+  // R78: Funnel events (add-to-cart / initiate-checkout) from the pixel
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_funnel_events (
+      id INTEGER PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      client_id TEXT NOT NULL DEFAULT '',
+      ts INTEGER NOT NULL DEFAULT 0,
+      event TEXT NOT NULL,
+      event_id TEXT NOT NULL DEFAULT '',
+      channel TEXT NOT NULL DEFAULT '',
+      click_type TEXT NOT NULL DEFAULT '',
+      click_id TEXT NOT NULL DEFAULT '',
+      utm_source TEXT NOT NULL DEFAULT '',
+      utm_medium TEXT NOT NULL DEFAULT '',
+      utm_campaign TEXT NOT NULL DEFAULT '',
+      utm_content TEXT NOT NULL DEFAULT '',
+      utm_term TEXT NOT NULL DEFAULT '',
+      utm_id TEXT NOT NULL DEFAULT '',
+      referrer_host TEXT NOT NULL DEFAULT '',
+      landing_path TEXT NOT NULL DEFAULT '',
+      product_id TEXT NOT NULL DEFAULT '',
+      variant_id TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 0,
+      value REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_funnel_events_dedup ON tracking_funnel_events(store_slug, client_id, event, event_id);
+    CREATE INDEX IF NOT EXISTS idx_funnel_events_ts ON tracking_funnel_events(store_slug, ts);
+    CREATE INDEX IF NOT EXISTS idx_funnel_events_channel_ts ON tracking_funnel_events(store_slug, channel, ts);
+  `);
+
+  // R78: Daily funnel rollup (survives the 120-day raw prune)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_funnel_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT '',
+      utm_campaign TEXT NOT NULL DEFAULT '',
+      utm_term TEXT NOT NULL DEFAULT '',
+      utm_content TEXT NOT NULL DEFAULT '',
+      sessions INTEGER NOT NULL DEFAULT 0,
+      atc INTEGER NOT NULL DEFAULT 0,
+      ic INTEGER NOT NULL DEFAULT 0,
+      atc_value REAL NOT NULL DEFAULT 0,
+      ic_value REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, date, channel, utm_campaign, utm_term, utm_content)
+    );
+    CREATE INDEX IF NOT EXISTS idx_funnel_daily_date ON tracking_funnel_daily(store_slug, date);
+  `);
+
   // R68: Identity graph for cross-device attribution
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_identity (
@@ -437,6 +489,13 @@ export function ensureTrackingSchema(db) {
       PRIMARY KEY(store_slug, order_id)
     );
   `);
+
+  // R78: winning campaign / ad set / ad per order
+  addColumnIfMissing('tracking_order_attribution', 'attr_campaign', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_order_attribution', 'attr_adset', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_order_attribution', 'attr_ad', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_order_attribution', 'attr_v', 'INTEGER NOT NULL DEFAULT 0'); // 1 = attr_* computed (even if empty)
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_order_attr_ts ON tracking_order_attribution(store_slug, order_ts)`);
 
   // R68: Meta CAPI config per store
   db.exec(`
@@ -498,6 +557,67 @@ export function ensureTrackingSchema(db) {
       fetched_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY(store_slug, date)
     );
+  `);
+  // R78: store-currency conversion of Meta account spend
+  addColumnIfMissing('metrics_meta_spend_daily', 'spend_store', 'REAL');                     // spend converted to store currency (NULL = no FX rate yet)
+  addColumnIfMissing('metrics_meta_spend_daily', 'store_currency', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('metrics_meta_spend_daily', 'fx_rate', 'REAL');                          // account currency -> store currency used
+
+  // R78: per-store job state (visibility for syncs / rollups / prunes)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_sync_state (
+      store_slug TEXT NOT NULL,
+      job TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      rows INTEGER NOT NULL DEFAULT 0,
+      ran_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, job)
+    );
+  `);
+
+  // R78: Meta + Google campaign / ad set / ad daily tables
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_meta_entities_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      level TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL DEFAULT '',
+      spend REAL NOT NULL DEFAULT 0,
+      clicks INTEGER NOT NULL DEFAULT 0,
+      impressions INTEGER NOT NULL DEFAULT 0,
+      platform_conv REAL NOT NULL DEFAULT 0,
+      platform_value REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      spend_store REAL,
+      store_currency TEXT NOT NULL DEFAULT '',
+      platform_value_store REAL,
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_meta_entities_key ON metrics_meta_entities_daily(store_slug, date, level, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_meta_entities_lvl ON metrics_meta_entities_daily(store_slug, level, date);
+    CREATE TABLE IF NOT EXISTS metrics_google_entities_daily (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      level TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL DEFAULT '',
+      spend REAL NOT NULL DEFAULT 0,
+      clicks INTEGER NOT NULL DEFAULT 0,
+      impressions INTEGER NOT NULL DEFAULT 0,
+      platform_conv REAL NOT NULL DEFAULT 0,
+      platform_value REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT '',
+      spend_store REAL,
+      store_currency TEXT NOT NULL DEFAULT '',
+      platform_value_store REAL,
+      updated_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_google_entities_key ON metrics_google_entities_daily(store_slug, date, level, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_google_entities_lvl ON metrics_google_entities_daily(store_slug, level, date);
   `);
 
   // Seed per-store rows so the UI can show config without an insert dance.

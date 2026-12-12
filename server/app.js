@@ -118,6 +118,7 @@ import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { mountMetrics, buildMetricsDeps } from './metrics/routes.js';
 import { mountMetricsAdmin } from './metrics/shopDay.js';
+import { mountMetricsSyncAdmin } from './metrics/syncAdmin.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
@@ -1512,6 +1513,7 @@ export function createApp(db, opts = {}) {
   mountMetaLaunch(api, db);
   mountPnl(api, db);
   mountMetricsAdmin(api, db);
+  mountMetricsSyncAdmin(api, db);
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));

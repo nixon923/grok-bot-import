@@ -1,0 +1,338 @@
+// R78: Funnel maintenance — touchpoint reclassify, order campaign backfill,
+// daily funnel rollup, and the 120-day raw prune. Data layer only.
+
+import { classifyTouch, deriveAttrFields } from './attribution.js';
+import { dayInZone } from '../ads/shopify.js';
+import { getStoreInfo, writeSyncState } from '../metrics/entities.js';
+import { PNL_STORES } from '../pnl/config.js';
+
+const DAY_MS = 86_400_000;
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const shortErr = (err) => String(err?.message || err || 'error').slice(0, 200);
+
+function addDays(date, n) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function markerDone(db, key) {
+  try { return !!db.prepare('SELECT 1 FROM metrics_backfill_state WHERE key = ?').get(key); } catch { return false; }
+}
+
+function writeMarker(db, key, detail) {
+  db.prepare(
+    `INSERT INTO metrics_backfill_state (key, done_at, detail) VALUES (?,?,?)
+     ON CONFLICT(key) DO UPDATE SET done_at=excluded.done_at, detail=excluded.detail`,
+  ).run(key, new Date().toISOString(), String(detail || ''));
+}
+
+// ── B5: one-time touchpoint reclassify ──────────────────────────────────────
+
+export async function reclassifyTouchpoints(db, { batch = 2000 } = {}) {
+  const KEY = 'r78_touchpoint_channels';
+  if (markerDone(db, KEY)) return { skipped: true, scanned: 0, updated: 0 };
+  const select = db.prepare(
+    `SELECT id, channel, click_type, click_id, utm_source, utm_medium, referrer_host
+     FROM tracking_touchpoints WHERE id > ? ORDER BY id LIMIT ?`,
+  );
+  const update = db.prepare('UPDATE tracking_touchpoints SET channel = ? WHERE id = ?');
+  let lastId = 0;
+  let scanned = 0;
+  let updated = 0;
+  for (;;) {
+    const rows = select.all(lastId, batch);
+    if (!rows.length) break;
+    db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        const ch = classifyTouch(r);
+        if (ch !== r.channel) { update.run(ch, r.id); updated++; }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    scanned += rows.length;
+    lastId = rows[rows.length - 1].id;
+    await tick();
+  }
+  writeMarker(db, KEY, JSON.stringify({ scanned, updated }));
+  return { skipped: false, scanned, updated };
+}
+
+// ── C3: order campaign / ad set / ad backfill ───────────────────────────────
+
+export async function backfillOrderAttribution(db, { slug, batch = 500, limit } = {}) {
+  let processed = 0;
+  let withCampaign = 0;
+  const where = slug ? 'WHERE attr_v = 0 AND store_slug = ?' : 'WHERE attr_v = 0';
+  const select = db.prepare(
+    `SELECT store_slug, order_id, last_paid_ts, last_paid_channel, last_click_channel, last_touch_json
+     FROM tracking_order_attribution ${where} ORDER BY order_ts DESC LIMIT ?`,
+  );
+  const findTouch = db.prepare(
+    `SELECT * FROM tracking_touchpoints WHERE store_slug = ? AND ts = ?
+     ORDER BY (channel = ?) DESC, id LIMIT 1`,
+  );
+  const update = db.prepare(
+    `UPDATE tracking_order_attribution SET attr_campaign = ?, attr_adset = ?, attr_ad = ?, attr_v = 1
+     WHERE store_slug = ? AND order_id = ?`,
+  );
+  for (;;) {
+    const room = limit != null ? Math.min(batch, limit - processed) : batch;
+    if (room <= 0) break;
+    const rows = slug ? select.all(slug, room) : select.all(room);
+    if (!rows.length) break;
+    db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        let attr = { attr_campaign: '', attr_adset: '', attr_ad: '' };
+        if (Number(r.last_paid_ts) > 0) {
+          const touch = findTouch.get(r.store_slug, r.last_paid_ts, r.last_paid_channel || '');
+          if (touch) attr = deriveAttrFields(touch, r.last_paid_channel);
+        } else {
+          let json = null;
+          try { json = JSON.parse(r.last_touch_json || '{}'); } catch { json = null; }
+          if (json && typeof json === 'object') attr = deriveAttrFields(json, r.last_click_channel);
+        }
+        update.run(attr.attr_campaign || '', attr.attr_adset || '', attr.attr_ad || '', r.store_slug, r.order_id);
+        processed++;
+        if (attr.attr_campaign) withCampaign++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    await tick();
+  }
+  return { processed, with_campaign: withCampaign };
+}
+
+// ── E2: daily rollup ────────────────────────────────────────────────────────
+
+export function rollupFunnelDaily(db, slug, from, to) {
+  try {
+    const { timezone } = getStoreInfo(db, slug);
+    const startMs = new Date(`${from}T00:00:00Z`).getTime() - DAY_MS;
+    const endMs = new Date(`${to}T00:00:00Z`).getTime() + 2 * DAY_MS;
+    const touches = db.prepare(
+      `SELECT ts, channel, utm_campaign, utm_term, utm_content FROM tracking_touchpoints
+       WHERE store_slug = ? AND ts >= ? AND ts < ?`,
+    ).all(slug, startMs, endMs);
+    const events = db.prepare(
+      `SELECT ts, event, channel, utm_campaign, utm_term, utm_content, value FROM tracking_funnel_events
+       WHERE store_slug = ? AND ts >= ? AND ts < ?`,
+    ).all(slug, startMs, endMs);
+
+    const buckets = new Map();
+    const bucketFor = (r) => {
+      const date = dayInZone(new Date(Number(r.ts)).toISOString(), timezone);
+      if (date < from || date > to) return null;
+      const k = [date, r.channel || '', r.utm_campaign || '', r.utm_term || '', r.utm_content || ''];
+      const key = k.join('\u0001');
+      let b = buckets.get(key);
+      if (!b) {
+        b = { date, channel: k[1], utm_campaign: k[2], utm_term: k[3], utm_content: k[4], sessions: 0, atc: 0, ic: 0, atc_value: 0, ic_value: 0 };
+        buckets.set(key, b);
+      }
+      return b;
+    };
+    for (const t of touches) {
+      const b = bucketFor(t);
+      if (b) b.sessions++;
+    }
+    for (const e of events) {
+      const b = bucketFor(e);
+      if (!b) continue;
+      if (e.event === 'atc') { b.atc++; b.atc_value += Number(e.value) || 0; }
+      else if (e.event === 'ic') { b.ic++; b.ic_value += Number(e.value) || 0; }
+    }
+
+    const now = new Date().toISOString();
+    const insert = db.prepare(
+      `INSERT INTO tracking_funnel_daily
+         (store_slug, date, channel, utm_campaign, utm_term, utm_content, sessions, atc, ic, atc_value, ic_value, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM tracking_funnel_daily WHERE store_slug = ? AND date BETWEEN ? AND ?').run(slug, from, to);
+      for (const b of buckets.values()) {
+        insert.run(slug, b.date, b.channel, b.utm_campaign, b.utm_term, b.utm_content,
+          b.sessions, b.atc, b.ic, Math.round(b.atc_value * 100) / 100, Math.round(b.ic_value * 100) / 100, now);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    const days = new Set([...buckets.values()].map((b) => b.date)).size;
+    writeSyncState(db, slug, 'funnel_rollup', { status: 'ok', detail: `${from}..${to}`, rows: buckets.size });
+    return { days, rows: buckets.size };
+  } catch (err) {
+    writeSyncState(db, slug, 'funnel_rollup', { status: 'error', detail: shortErr(err) });
+    throw err;
+  }
+}
+
+/** Stores that have any raw funnel data (touchpoints or funnel events). */
+export function listFunnelStores(db) {
+  const slugs = new Set();
+  for (const table of ['tracking_touchpoints', 'tracking_funnel_events']) {
+    try {
+      for (const r of db.prepare(`SELECT DISTINCT store_slug FROM ${table}`).all()) {
+        if (r.store_slug) slugs.add(r.store_slug);
+      }
+    } catch { /* table missing */ }
+  }
+  return [...slugs];
+}
+
+// ── E3: 120-day prune ───────────────────────────────────────────────────────
+
+export function pruneRawFunnel(db, { retentionDays = 120, now = Date.now(), rollupImpl = rollupFunnelDaily } = {}) {
+  const cutoff = now - retentionDays * DAY_MS;
+  const results = {};
+  for (const slug of listFunnelStores(db)) {
+    try {
+      const span = db.prepare(
+        `SELECT MIN(ts) AS min_ts, MAX(ts) AS max_ts FROM (
+           SELECT ts FROM tracking_touchpoints WHERE store_slug = ? AND ts < ?
+           UNION ALL
+           SELECT ts FROM tracking_funnel_events WHERE store_slug = ? AND ts < ?
+         )`,
+      ).get(slug, cutoff, slug, cutoff);
+      if (span?.min_ts == null) {
+        results[slug] = { rolled: false, deletedTouchpoints: 0, deletedEvents: 0 };
+        continue;
+      }
+      const { timezone } = getStoreInfo(db, slug);
+      const from = addDays(dayInZone(new Date(Number(span.min_ts)).toISOString(), timezone), -1);
+      // +1 day margin; the cutoff day itself is re-rolled so its remaining rows stay counted
+      const to = addDays(dayInZone(new Date(Number(cutoff)).toISOString(), timezone), 1);
+      try {
+        rollupImpl(db, slug, from, to);
+      } catch (err) {
+        results[slug] = { rolled: false, deletedTouchpoints: 0, deletedEvents: 0, error: shortErr(err) };
+        writeSyncState(db, slug, 'funnel_prune', { status: 'error', detail: `rollup failed: ${shortErr(err)}` });
+        continue;
+      }
+      let deletedTouchpoints = 0;
+      let deletedEvents = 0;
+      db.exec('BEGIN');
+      try {
+        deletedTouchpoints = Number(db.prepare('DELETE FROM tracking_touchpoints WHERE store_slug = ? AND ts < ?').run(slug, cutoff).changes || 0);
+        deletedEvents = Number(db.prepare('DELETE FROM tracking_funnel_events WHERE store_slug = ? AND ts < ?').run(slug, cutoff).changes || 0);
+        db.exec('COMMIT');
+      } catch (err) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+        throw err;
+      }
+      results[slug] = { rolled: true, deletedTouchpoints, deletedEvents };
+      writeSyncState(db, slug, 'funnel_prune', { status: 'ok', detail: `cutoff ${new Date(cutoff).toISOString().slice(0, 10)}`, rows: deletedTouchpoints + deletedEvents });
+    } catch (err) {
+      results[slug] = { rolled: false, deletedTouchpoints: 0, deletedEvents: 0, error: shortErr(err) };
+      writeSyncState(db, slug, 'funnel_prune', { status: 'error', detail: shortErr(err) });
+    }
+  }
+  return results;
+}
+
+// ── E4: job ─────────────────────────────────────────────────────────────────
+
+function maintenanceStores(db) {
+  return [...new Set([...PNL_STORES.map((s) => s.slug), ...listFunnelStores(db)])];
+}
+
+export async function runFunnelBoot(db) {
+  const out = {};
+  try { out.reclassify = await reclassifyTouchpoints(db); } catch (err) {
+    out.reclassify = { error: shortErr(err) };
+    console.warn(`[funnel] reclassify failed: ${out.reclassify.error}`);
+  }
+  try {
+    let total = 0;
+    for (;;) {
+      const r = await backfillOrderAttribution(db, { batch: 500, limit: 500 });
+      total += r.processed;
+      if (!r.processed) break;
+    }
+    out.backfill = { processed: total };
+  } catch (err) {
+    out.backfill = { error: shortErr(err) };
+    console.warn(`[funnel] order backfill failed: ${out.backfill.error}`);
+  }
+  out.rollup = {};
+  for (const slug of listFunnelStores(db)) {
+    try {
+      const { timezone } = getStoreInfo(db, slug);
+      const today = dayInZone(new Date().toISOString(), timezone);
+      // today-119 is the oldest day the 120-day prune can never have cut into,
+      // so re-rolling never overwrites a pruned day with partial counts.
+      out.rollup[slug] = rollupFunnelDaily(db, slug, addDays(today, -119), today);
+    } catch (err) {
+      out.rollup[slug] = { error: shortErr(err) };
+      console.warn(`[funnel] ${slug} rollup failed: ${out.rollup[slug].error}`);
+    }
+    await tick();
+  }
+  return out;
+}
+
+export async function runFunnelHourly(db, state = {}) {
+  const out = { rollup: {} };
+  for (const slug of maintenanceStores(db)) {
+    try {
+      const { timezone } = getStoreInfo(db, slug);
+      const today = dayInZone(new Date().toISOString(), timezone);
+      out.rollup[slug] = rollupFunnelDaily(db, slug, addDays(today, -2), today);
+    } catch (err) {
+      out.rollup[slug] = { error: shortErr(err) };
+      console.warn(`[funnel] ${slug} rollup failed: ${out.rollup[slug].error}`);
+    }
+  }
+  // Prune once per local day after 03:00 (owner tz of the first PNL store).
+  try {
+    const tz = PNL_STORES[0]?.timezone || 'America/Vancouver';
+    const nowIso = new Date().toISOString();
+    const today = dayInZone(nowIso, tz);
+    const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date()));
+    if (hour >= 3 && state.lastPruneDay !== today) {
+      out.prune = pruneRawFunnel(db);
+      state.lastPruneDay = today;
+    }
+  } catch (err) {
+    out.prune = { error: shortErr(err) };
+    console.warn(`[funnel] prune failed: ${out.prune.error}`);
+  }
+  return out;
+}
+
+export function startFunnelMaintenanceJob(db) {
+  if (process.env.NODE_ENV === 'test') return { stop() {} };
+  if ((process.env.FUNNEL_MAINTENANCE_CRON || '').trim() === '0') return { stop() {} };
+  const state = { lastPruneDay: '', running: false, booted: false };
+  async function run(fn) {
+    if (state.running) return;
+    state.running = true;
+    try { await fn(); } catch (err) {
+      console.warn(`[funnel] maintenance tick failed: ${shortErr(err)}`);
+    } finally { state.running = false; }
+  }
+  const boot = setTimeout(() => run(async () => {
+    await runFunnelBoot(db);
+    state.booted = true;
+  }), 60_000);
+  boot.unref?.();
+  const timer = setInterval(() => run(() => runFunnelHourly(db, state)), 60 * 60 * 1000);
+  timer.unref?.();
+  return {
+    stop() {
+      clearTimeout(boot);
+      clearInterval(timer);
+    },
+  };
+}

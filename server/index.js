@@ -9,6 +9,8 @@ import { startCsScheduler } from './cs/schedule.js';
 import { startTrackingQueueScheduler, startTrackingReconScheduler } from './tracking/schedule.js';
 import { startPnlScheduler } from './pnl/schedule.js';
 import { startShopBackfillJob } from './metrics/shopDay.js';
+import { startMetricsSyncScheduler } from './metrics/syncJobs.js';
+import { startFunnelMaintenanceJob } from './tracking/funnelMaintenance.js';
 import { initFxRates } from './fxRates.js';
 import { requoteAllUnpushed } from './storeSettings.js';
 
@@ -44,6 +46,8 @@ const trackingQueueSchedule = startTrackingQueueScheduler(db);
 const trackingReconSchedule = startTrackingReconScheduler(db);
 const pnlSchedule = startPnlScheduler(db);
 startShopBackfillJob(db);
+const metricsSyncSchedule = startMetricsSyncScheduler(db);
+const funnelMaintenanceJob = startFunnelMaintenanceJob(db);
 const port = Number(process.env.PORT) || 4317;
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`MOAR Import API  http://127.0.0.1:${port}`);
@@ -62,6 +66,8 @@ function shutdown() {
   trackingQueueSchedule.stop();
   trackingReconSchedule.stop();
   pnlSchedule.stop();
+  metricsSyncSchedule.stop();
+  funnelMaintenanceJob.stop();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }

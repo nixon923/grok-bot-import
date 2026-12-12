@@ -2,55 +2,138 @@
 // New file; additive only.
 
 import { getToken, metaFetch, redactToken } from '../meta/routes.js';
+import { normalizeAdAccountId } from '../meta/plan.js';
+import { PNL_STORES } from '../pnl/config.js';
 import { fetchFxRates } from './sources.js';
+import { getStoreInfo } from './entities.js';
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+// ── Meta ad account ─────────────────────────────────────────────────────────
+
+/** meta_launch_settings first, then PNL config; '' unless it is a valid act_<digits>. */
+export function resolveMetaAdAccount(db, slug) {
+  let raw = '';
+  try {
+    raw = db.prepare('SELECT ad_account_id FROM meta_launch_settings WHERE store_slug = ?').get(slug)?.ad_account_id || '';
+  } catch { raw = ''; }
+  if (!String(raw).trim()) raw = PNL_STORES.find((s) => s.slug === slug)?.metaAdAccountId || '';
+  const id = normalizeAdAccountId(String(raw || '').trim());
+  return /^act_\d+$/.test(id) ? id : '';
+}
+
+// ── Insights pagination (shared with entities.js) ───────────────────────────
+
+export async function fetchInsightsAll(path, params, token, fetchImpl = fetch, { maxPages = 40 } = {}) {
+  const out = [];
+  let after = '';
+  for (let page = 0; page < maxPages; page++) {
+    const p = after ? { ...params, after } : { ...params };
+    const data = await metaFetch(path, { method: 'GET', params: p }, token, fetchImpl);
+    if (Array.isArray(data?.data)) out.push(...data.data);
+    const next = data?.paging?.next;
+    const cursor = data?.paging?.cursors?.after;
+    if (!next || !cursor || cursor === after) break;
+    after = cursor;
+  }
+  return out;
+}
+
+// ── FX maps per account currency ────────────────────────────────────────────
+
+export async function buildFxMaps(db, currencies, storeCurrency, from, to, fxFetchImpl) {
+  const maps = new Map();
+  for (const cur of currencies) {
+    if (maps.has(cur)) continue;
+    let map;
+    try {
+      map = await fetchFxRates(db, cur, storeCurrency, from, to, { fetchImpl: fxFetchImpl });
+    } catch {
+      map = new Map();
+    }
+    maps.set(cur, map);
+  }
+  return maps;
+}
 
 // ── Meta spend ──────────────────────────────────────────────────────────────
 
-export async function fetchMetaSpend(db, slug, from, to, { fetchImpl = fetch } = {}) {
-  const token = getToken(slug);
-  if (!token) return { status: 'unavailable', reason: 'no_token' };
-
-  const settings = db.prepare('SELECT ad_account_id FROM meta_launch_settings WHERE store_slug = ?').get(slug);
-  const adAccountId = settings?.ad_account_id;
-  if (!adAccountId) return { status: 'unavailable', reason: 'no_ad_account' };
-
+export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const fxFetchImpl = opts.fxFetchImpl || fetchImpl;
   try {
-    const res = await metaFetch(
-      `/${adAccountId}/insights`,
-      {
-        method: 'GET',
-        params: {
+    const token = getToken(slug);
+    if (!token) return { status: 'unavailable', reason: 'no_token' };
+
+    const adAccountId = resolveMetaAdAccount(db, slug);
+    if (!adAccountId) return { status: 'unavailable', reason: 'no_ad_account' };
+
+    let rows;
+    try {
+      rows = await fetchInsightsAll(
+        '/' + adAccountId + '/insights',
+        {
           level: 'account',
           time_increment: '1',
           fields: 'spend,clicks,impressions,account_currency',
           time_range: JSON.stringify({ since: from, until: to }),
+          limit: '500',
         },
-      },
-      token,
-      fetchImpl,
-    );
-
-    if (!res.ok) {
-      const err = res.json ? await res.json().catch(() => ({})) : {};
-      return { status: 'unavailable', reason: redactToken(err?.error?.message || `HTTP ${res.status}`).slice(0, 200) };
+        token,
+        fetchImpl,
+      );
+    } catch (err) {
+      return { status: 'unavailable', reason: redactToken(String(err?.message || err)).slice(0, 200) };
     }
 
-    const data = res.json ? await res.json().catch(() => ({})) : {};
-    const rows = data.data || [];
+    const { currency: storeCurrency } = getStoreInfo(db, slug);
+    const currencies = [...new Set(rows.map((r) => String(r.account_currency || 'USD').toUpperCase()))];
+    const fxMaps = await buildFxMaps(db, currencies, storeCurrency, from, to, fxFetchImpl);
 
     const now = new Date().toISOString();
-    for (const row of rows) {
-      const date = row.date_start || '';
-      if (!date) continue;
-      db.prepare(
-        `INSERT INTO metrics_meta_spend_daily (store_slug, date, spend, currency, clicks, impressions, fetched_at)
-         VALUES (?,?,?,?,?,?,?)
-         ON CONFLICT(store_slug, date) DO UPDATE SET spend=excluded.spend, currency=excluded.currency,
-           clicks=excluded.clicks, impressions=excluded.impressions, fetched_at=excluded.fetched_at`,
-      ).run(slug, date, parseFloat(row.spend || 0), row.account_currency || '', parseInt(row.clicks || 0), parseInt(row.impressions || 0), now);
+    const stmt = db.prepare(
+      `INSERT INTO metrics_meta_spend_daily
+         (store_slug, date, spend, currency, clicks, impressions, fetched_at, spend_store, store_currency, fx_rate)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(store_slug, date) DO UPDATE SET spend=excluded.spend, currency=excluded.currency,
+         clicks=excluded.clicks, impressions=excluded.impressions, fetched_at=excluded.fetched_at,
+         spend_store=excluded.spend_store, store_currency=excluded.store_currency, fx_rate=excluded.fx_rate`,
+    );
+    const missing = new Set();
+    let written = 0;
+    db.exec('BEGIN');
+    try {
+      for (const row of rows) {
+        const date = String(row.date_start || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+        const accCur = String(row.account_currency || 'USD').toUpperCase();
+        const spend = Number.parseFloat(row.spend || 0) || 0;
+        const fx = fxMaps.get(accCur)?.get(date);
+        const rate = fx ? fx.rate : null;
+        const spendStore = rate != null ? round2(spend * rate) : null;
+        if (rate == null) missing.add(date);
+        stmt.run(
+          slug, date, spend, accCur,
+          Number.parseInt(row.clicks || 0, 10) || 0,
+          Number.parseInt(row.impressions || 0, 10) || 0,
+          now, spendStore, storeCurrency, rate,
+        );
+        written++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      return { status: 'unavailable', reason: redactToken(String(err?.message || err)).slice(0, 200) };
     }
 
-    return { status: 'ok', days: rows.length };
+    return {
+      status: 'ok',
+      days: written,
+      rows: written,
+      currency: currencies[0] || '',
+      store_currency: storeCurrency,
+      fx_missing_days: missing.size,
+    };
   } catch (err) {
     return { status: 'unavailable', reason: redactToken(String(err?.message || err)).slice(0, 200) };
   }
@@ -60,9 +143,20 @@ export async function fetchMetaSpend(db, slug, from, to, { fetchImpl = fetch } =
 
 export function loadMetaSpend(db, slug, from, to) {
   return db.prepare(
-    `SELECT date, spend, currency, clicks, impressions FROM metrics_meta_spend_daily
+    `SELECT date, spend, currency, clicks, impressions, spend_store, store_currency, fx_rate FROM metrics_meta_spend_daily
      WHERE store_slug = ? AND date >= ? AND date <= ? ORDER BY date`,
   ).all(slug, from, to);
+}
+
+/** Sum Meta spend in store currency; missing=true when a row had no store-currency value. */
+export function sumMetaSpendStore(metaRows, storeCurrency) {
+  let total = 0;
+  let missing = false;
+  for (const mr of metaRows || []) {
+    if (mr.spend_store == null && mr.currency !== storeCurrency) missing = true;
+    total += mr.spend_store ?? (mr.currency === storeCurrency ? (mr.spend || 0) : 0);
+  }
+  return { total, missing };
 }
 
 // ── Channel rollups from tracking_order_attribution ─────────────────────────

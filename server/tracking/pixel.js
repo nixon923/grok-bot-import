@@ -4,18 +4,21 @@
 // - mergePixelClick(db, store, order, capture)         → joins pixel data into order pipeline
 import { getStoreByShopifyDomain } from '../db.js';
 import { hashEmail, hashPhone } from './capture.js';
+import { classifyTouch, cleanUtmValue } from './attribution.js';
 
 const NINETY_DAYS_MS = 90 * 86_400_000;
 
-// R68: lazy reference to classifyTouch from attribution.js (set at startup to avoid circular import)
-let _classifyTouch = null;
-export function setClassifyTouch(fn) { _classifyTouch = fn; }
+// R68/R78: channel classifier. attribution.js does not import pixel.js, so no cycle.
+// setClassifyTouch stays as an override hook for tests.
+let _classifyTouch = classifyTouch;
+export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 
 // ── Browser JS body ──────────────────────────────────────────────────────────
 // Runs inside Shopify's Customer Events sandbox.
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
+// R78: adds product_added_to_cart + checkout value
 // MOAR Tracking pixel — paste into Shopify > Settings > Customer events > custom pixel.
 // Shopify requires literal analytics.subscribe('…') calls in the pasted source.
 try {
@@ -357,6 +360,10 @@ async function postEvent(eventName, event, capture) {
     var checkout = data && data.checkout;
     var order = data && data.order;
     var checkout_token = (checkout && checkout.token) || (order && order.token) || '';
+    var chkValue = '', chkCurrency = '';
+    try { chkValue = String(checkout.totalPrice.amount); } catch (e) { chkValue = ''; }
+    try { chkCurrency = String(checkout.totalPrice.currencyCode || ''); } catch (e) { chkCurrency = ''; }
+    if (chkValue === 'undefined' || chkValue === 'null') chkValue = '';
     var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
     var email = (checkout && checkout.email) || (order && order.email) || '';
     var phone = (checkout && checkout.phone)
@@ -424,6 +431,8 @@ async function postEvent(eventName, event, capture) {
       customer_id: customer_id,
       first_touch_json: JSON.stringify(_firstTouch || {}),
       last_touch_json: JSON.stringify(_lastTouch || {}),
+      value: chkValue,
+      currency: chkCurrency,
     };
     fetch(POST_URL, {
       method: 'POST', keepalive: true,
@@ -436,6 +445,63 @@ async function postEvent(eventName, event, capture) {
       }, 2000);
     });
     _lastPostTime = Date.now();
+  } catch (e) {}
+}
+
+// ── Funnel event (R78): lightweight, no PII, no checkout fields ──
+function gidDigits(v) {
+  try { return String(v || '').replace(/\\D/g, ''); } catch (e) { return ''; }
+}
+async function postFunnelEvent(eventName, event, capture, extra) {
+  try {
+    var shop = '';
+    try { shop = init.data.shop.myshopifyDomain; } catch (e) {}
+    var last = (capture && capture.last) || {};
+    var x = extra || {};
+    var href = hrefOf(event);
+    var hrefParams = parseParams(href);
+    var landingPath = '';
+    var sourceUrl = '';
+    try { var loc = new URL(href); landingPath = loc.pathname; sourceUrl = loc.origin + loc.pathname; } catch (e) {}
+    var body = {
+      shop: shop,
+      event: eventName,
+      event_id: String((event && event.id) || ''),
+      client_id: (event && event.clientId) || '',
+      product_id: x.product_id || '',
+      variant_id: x.variant_id || '',
+      quantity: x.quantity || 0,
+      value: x.value || 0,
+      currency: x.currency || '',
+      click_id_type: last.type || '',
+      click_id: last.id || '',
+      click_ts: String(last.ts || ''),
+      fbclid: _fbclid,
+      utm_json: JSON.stringify({
+        source: hrefParams.utm_source || '',
+        medium: hrefParams.utm_medium || '',
+        campaign: hrefParams.utm_campaign || '',
+        content: hrefParams.utm_content || '',
+        term: hrefParams.utm_term || '',
+        id: hrefParams.utm_id || '',
+      }),
+      referrer_host: referrerHost(event),
+      landing_path: landingPath,
+      source_url: sourceUrl,
+      last_touch_json: JSON.stringify(_lastTouch || {}),
+      user_agent: uaOf(event),
+      consent_marketing: _consentState.marketing,
+      consent_analytics: _consentState.analytics,
+    };
+    fetch(POST_URL, {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(function () {
+      setTimeout(function () {
+        try { fetch(POST_URL, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(function () {}); } catch (e) {}
+      }, 2000);
+    });
   } catch (e) {}
 }
 
@@ -459,6 +525,29 @@ analytics.subscribe('page_viewed', async function (event) {
       _lastPostedClick = capture.last ? capture.last.id : null;
       await postEvent('page_viewed', event, capture);
     }
+  } catch (e) {}
+});
+
+analytics.subscribe('product_added_to_cart', async function (event) {
+  try {
+    var capture = await captureClicks(event);
+    var line = null;
+    try { line = event.data.cartLine; } catch (e) { line = null; }
+    var variantId = '', productId = '', qty = 0, value = 0, currency = '';
+    try { variantId = gidDigits(line.merchandise.id); } catch (e) { variantId = ''; }
+    try { productId = gidDigits(line.merchandise.product.id); } catch (e) { productId = ''; }
+    try { qty = Number(line.quantity) || 0; } catch (e) { qty = 0; }
+    try { value = Number(line.cost.totalAmount.amount) || 0; } catch (e) { value = 0; }
+    try { currency = String(line.cost.totalAmount.currencyCode || ''); } catch (e) { currency = ''; }
+    if (!value) {
+      try { value = (Number(line.merchandise.price.amount) || 0) * (qty || 1); } catch (e) { value = 0; }
+    }
+    if (!currency) {
+      try { currency = String(line.merchandise.price.currencyCode || ''); } catch (e) { currency = ''; }
+    }
+    await postFunnelEvent('atc', event, capture, {
+      product_id: productId, variant_id: variantId, quantity: qty, value: value, currency: currency,
+    });
   } catch (e) {}
 });
 
@@ -566,14 +655,24 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   if (!checkoutToken && !orderId && eventName === 'page_viewed') {
     checkoutToken = clientId ? `page_viewed:${clientId}` : '__page_viewed__';
   }
-  if (!checkoutToken && !orderId) {
+  // R78: add-to-cart needs no checkout token; it has its own rate-limit key.
+  const isAtc = eventName === 'atc';
+  if (!isAtc && !checkoutToken && !orderId) {
     return res.status(400).json({ error: 'checkout_token or order_id is required.' });
+  }
+
+  if (isAtc) {
+    const clientIp = req.ip || req.socket?.remoteAddress || '';
+    const atcKey = `${store.slug}:${clientId || clientIp}:atc`;
+    if (!pixelRateLimit(atcKey)) {
+      return res.status(429).json({ error: 'Rate limit exceeded.' });
+    }
   }
 
   // Rate limit: key by store:client_id when present, else store:ip
   // Never 429 checkout/order events
   const isCheckoutEvent = CHECKOUT_EVENTS.has(eventName) || orderId;
-  if (!isCheckoutEvent) {
+  if (!isAtc && !isCheckoutEvent) {
     const clientIp = req.ip || req.socket?.remoteAddress || '';
     const rateLimitKey = clientId ? `${store.slug}:${clientId}` : `${store.slug}:${clientIp}`;
     if (!pixelRateLimit(rateLimitKey)) {
@@ -589,6 +688,16 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   }
   if (corsHeaders) {
     for (const [k, v] of Object.entries(corsHeaders)) res.set(k, v);
+  }
+
+  // R78: add-to-cart → tracking_funnel_events only (no pixel row, no identity)
+  if (isAtc) {
+    try {
+      insertFunnelEvent(db, store, { ...body, event: 'atc', client_id: clientId });
+    } catch (err) {
+      console.error(`[pixel] ${store.slug} atc insert failed:`, String(err?.message || err).slice(0, 200));
+    }
+    return res.json({ ok: true });
   }
 
   const clickId = String(body.click_id || '').trim();
@@ -663,6 +772,14 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
       upsertIdentity(db, store.slug, incoming);
     } catch (idErr) {
       // identity upsert failure must never block the pixel response
+    }
+    // R78: initiate-checkout → tracking_funnel_events
+    if (eventName === 'checkout_started' && checkoutToken) {
+      try {
+        insertFunnelEvent(db, store, { ...body, event: 'ic', event_id: checkoutToken, client_id: clientId });
+      } catch (icErr) {
+        // funnel insert failure must never block the pixel response
+      }
     }
     res.json({ ok: true });
   } catch (err) {
@@ -979,6 +1096,116 @@ function insertTouchpointIfVisit(db, store, incoming) {
     // UNIQUE constraint = idempotent, fine
     if (!String(err?.message || '').includes('UNIQUE')) throw err;
   }
+}
+
+// ── R78: Funnel events (add-to-cart / initiate-checkout) ────────────────────
+
+function parseJsonObject(text) {
+  if (!text) return {};
+  if (typeof text === 'object') return text;
+  try {
+    const v = JSON.parse(String(text));
+    return v && typeof v === 'object' ? v : {};
+  } catch { return {}; }
+}
+
+/**
+ * Resolve the marketing touch for a funnel event. Pure.
+ * Precedence: the event's own signals (click id, UTMs, external referrer),
+ * then the browser's stored last touch, then nothing (direct).
+ */
+export function resolveFunnelTouch(body = {}, store = null) {
+  const b = body || {};
+  const ownUtm = parseJsonObject(b.utm_json);
+  const own = {
+    click_type: String(b.click_id_type || '').trim().slice(0, 30),
+    click_id: String(b.click_id || '').trim().slice(0, 300),
+    utm_source: cleanUtmValue(ownUtm.source),
+    utm_medium: cleanUtmValue(ownUtm.medium),
+    utm_campaign: cleanUtmValue(ownUtm.campaign),
+    utm_content: cleanUtmValue(ownUtm.content),
+    utm_term: cleanUtmValue(ownUtm.term),
+    utm_id: cleanUtmValue(ownUtm.id),
+    referrer_host: String(b.referrer_host || '').trim().toLowerCase().slice(0, 200),
+    landing_path: String(b.landing_path || '').slice(0, 500),
+  };
+  const fbclid = String(b.fbclid || '').trim().slice(0, 300);
+  if (!own.click_id && fbclid) { own.click_id = fbclid; own.click_type = 'fbclid'; }
+  if (!own.click_id) own.click_type = '';
+
+  const lt = parseJsonObject(b.last_touch_json);
+  const ltUtm = (lt.utm && typeof lt.utm === 'object') ? lt.utm : {};
+  const last = {
+    click_type: String(lt.click_type || '').trim().slice(0, 30),
+    click_id: String(lt.click_id || '').trim().slice(0, 300),
+    utm_source: cleanUtmValue(ltUtm.source),
+    utm_medium: cleanUtmValue(ltUtm.medium),
+    utm_campaign: cleanUtmValue(ltUtm.campaign),
+    utm_content: cleanUtmValue(ltUtm.content),
+    utm_term: cleanUtmValue(ltUtm.term),
+    utm_id: cleanUtmValue(ltUtm.id),
+    referrer_host: String(lt.referrer_host || '').trim().toLowerCase().slice(0, 200),
+    landing_path: String(lt.landing_path || '').slice(0, 500),
+  };
+  if (!last.click_id) last.click_type = '';
+
+  const hasUtm = (t) => !!(t.utm_source || t.utm_medium || t.utm_campaign || t.utm_content || t.utm_term || t.utm_id);
+  const ownExternalRef = isExternalReferrer(own.referrer_host, store);
+  const ownHasSignal = !!own.click_id || hasUtm(own) || ownExternalRef;
+  const lastHasSignal = !!last.click_id || hasUtm(last) || isExternalReferrer(last.referrer_host, store);
+
+  let touch;
+  if (ownHasSignal) {
+    touch = { ...own, referrer_host: ownExternalRef ? own.referrer_host : '' };
+    // The pixel re-sends the stored click on every event. When that click is the
+    // one the last touch recorded, keep the last touch's UTMs (checkout has none).
+    if (!hasUtm(own) && last.click_id && last.click_id === own.click_id) {
+      touch = { ...last };
+    }
+  } else if (lastHasSignal) {
+    touch = { ...last };
+  } else {
+    touch = {
+      click_type: '', click_id: '', utm_source: '', utm_medium: '', utm_campaign: '',
+      utm_content: '', utm_term: '', utm_id: '', referrer_host: '', landing_path: own.landing_path,
+    };
+  }
+  const channel = _classifyTouch({
+    click_type: touch.click_type,
+    click_id: touch.click_id,
+    utm_source: touch.utm_source,
+    utm_medium: touch.utm_medium,
+    referrer_host: touch.referrer_host,
+  }) || 'direct';
+  return { channel, ...touch };
+}
+
+/** Idempotent insert of one add-to-cart / initiate-checkout event. */
+export function insertFunnelEvent(db, store, incoming = {}) {
+  const event = String(incoming.event || '').trim();
+  if (event !== 'atc' && event !== 'ic') return { inserted: false };
+  const eventId = String(incoming.event_id || '').trim().slice(0, 200);
+  const clientId = String(incoming.client_id || '').trim().slice(0, 200);
+  const touch = resolveFunnelTouch(incoming, store);
+  const quantity = Math.max(0, Math.floor(Number(incoming.quantity) || 0));
+  const valueNum = Number(incoming.value);
+  const value = Number.isFinite(valueNum) && valueNum > 0 ? Math.round(valueNum * 100) / 100 : 0;
+  const currency = String(incoming.currency || '').trim().toUpperCase().slice(0, 8);
+  const productId = String(incoming.product_id || '').replace(/\D/g, '').slice(0, 50);
+  const variantId = String(incoming.variant_id || '').replace(/\D/g, '').slice(0, 50);
+  const result = db.prepare(
+    `INSERT OR IGNORE INTO tracking_funnel_events
+       (store_slug, client_id, ts, event, event_id, channel, click_type, click_id,
+        utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_id,
+        referrer_host, landing_path, product_id, variant_id, quantity, value, currency, created_at)
+     VALUES (?,?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?,?,?,?,?)`,
+  ).run(
+    store.slug, clientId, Date.now(), event, eventId, touch.channel, touch.click_type, touch.click_id,
+    touch.utm_source, touch.utm_medium, touch.utm_campaign, touch.utm_content, touch.utm_term, touch.utm_id,
+    touch.referrer_host, touch.landing_path, productId, variantId, quantity, value, currency,
+    new Date().toISOString(),
+  );
+  return { inserted: Number(result?.changes || 0) > 0 };
 }
 
 function upsertIdentity(db, slug, incoming) {

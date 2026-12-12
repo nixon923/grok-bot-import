@@ -214,6 +214,10 @@ All fields optional. Defaults: all stores, `from=2026-11-01`, `to=yesterday`. Re
 
 Returns `{ state: [{key, done_at, detail}], stores: [{slug, days_final, days_provisional}] }`.
 
+## Meta spend currency (R78)
+
+`channels.meta_spend` (and `channels.roas.*.meta_server_roas`) is now in the **store currency**. Each `metrics_meta_spend_daily` row keeps the raw Meta account `spend` + `currency` and adds `spend_store`, `store_currency` and `fx_rate`. A row with no FX rate yet counts as 0 and adds the warning `meta_fx_missing` (once). Sync status: `GET /api/metrics/sync-status`; manual sync: `POST /api/metrics/sync`. See `docs/R78_FUNNEL_SETUP.md`.
+
 ## Per-day fields
 
 | Field | Meaning |
