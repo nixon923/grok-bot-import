@@ -379,7 +379,7 @@ export function listingToCopy(json, { category, brandName }) {
       bullets: (Array.isArray(row?.bullets) ? row.bullets : []).map((bullet) => String(bullet).slice(0, 80)).slice(0, 6),
     })) : [],
     description_angle: String(json?.description_angle || json?.description_tone || first?.label || '').slice(0, 40),
-    gmc_description: clip(String(json?.gmc_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), 750),
+    // R77: gmc_description removed from copy results
     seo_title: seoTitle,
     seo_titles: seoList,
     seo_description: clip(prose.replace(/\s+/g, ' ').trim(), 155),

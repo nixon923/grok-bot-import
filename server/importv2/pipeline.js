@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model } from './copyV2.js';
+import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model, descriptionPlainText } from './copyV2.js';
 import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images } from './imageGen.js';
@@ -585,6 +585,7 @@ export async function processV2Job(db, jobId, options = {}) {
     const shared = loadSharedSizeChart(db, job);
     if (shared?.chart_html) {
       payload.ai_size_chart_html = shared.chart_html;
+      if (shared.shift_applied != null) payload.ai_size_chart_shift_applied = shared.shift_applied;
       if (!payload.size_chart_image_url && shared.image_url) {
         payload.size_chart_image_url = shared.image_url;
       }
@@ -596,7 +597,7 @@ export async function processV2Job(db, jobId, options = {}) {
           try {
             const chartPrompt = applySizeChartAdditionalInstructions(
               GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-              { sizeShiftDown1: payload.sizeShiftDown1, sizeShiftDown2: payload.sizeShiftDown2, sizeShiftDown3: payload.sizeShiftDown3 },
+              {},
             ) + '\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.';
             const imgParts = [];
             // Fetch the size chart image — retry once on failure.
@@ -625,7 +626,8 @@ export async function processV2Job(db, jobId, options = {}) {
               const bodyRows = (cleanHtml?.match(/<tr[\s>]/gi) || []).length;
               const hasDigits = /\d/.test(cleanHtml || '');
               if (cleanHtml && cleanHtml.includes('<t') && bodyRows >= 2 && hasDigits) {
-                saveSharedSizeChart(db, job, { html: cleanHtml, imageUrl: sizeChartImageUrl });
+                saveSharedSizeChart(db, job, { html: cleanHtml, imageUrl: sizeChartImageUrl, shiftApplied: 0 });
+                payload.ai_size_chart_shift_applied = 0;
                 return cleanHtml;
               }
             }
@@ -1091,6 +1093,12 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(payload._needs_supplier_images ? [{ type: 'soft', code: 'needs_supplier_images', message: 'Using competitor reference images — replace with supplier or generated images before push' }] : []),
     ...(payload.cogs_estimated ? [{ type: 'soft', code: 'estimated_cogs', message: 'COGS is estimated — confirm real supplier cost' }] : []),
     ...(kieImages?.skipped?.length ? [{ type: 'soft', code: 'ai_images_partial', message: `AI images made for ${generatedImages.length} of ${generatedImages.length + kieImages.skipped.length} colours — missing: ${kieImages.skipped.join(', ')}` }] : []),
+    ...(() => {
+      if (!copyResult?.description_html) return [];
+      const descChars = copyResult.description_chars || descriptionPlainText(copyResult.description_html).length;
+      if (descChars < 600 || descChars > 1000) return [{ type: 'soft', code: 'description_length', message: `Description is ${descChars} characters (target 650-950).` }];
+      return [];
+    })(),
   ];
 
   // Assign lane

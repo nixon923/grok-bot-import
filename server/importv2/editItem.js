@@ -99,7 +99,7 @@ export function patchImportItem(db, jobId, fields = {}) {
   setCopy('title', fields.title);
   setCopy('seo_title', fields.seo_title);
   if (fields.description !== undefined) setCopy('description', fields.description, 'description_html');
-  if (fields.gmc_description !== undefined) setCopy('gmc_description', String(fields.gmc_description || '').trim());
+  // R77: gmc_description removed — silently ignore if client still sends it
   if (fields.description_angle !== undefined) {
     const angle = String(fields.description_angle || '').trim();
     if (angle) {

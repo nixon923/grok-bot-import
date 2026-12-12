@@ -9,6 +9,7 @@
  */
 
 import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, fillTemplate, seoTitleBounds, shapeProductTitle, listingToCopy, geminiUrl, vertexUrl } from '../copy.js';
+import { R77_DESCRIPTION_SPEC } from '../copyPromptUpgrades.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
@@ -48,15 +49,24 @@ export function normalizeDescriptionAngle(raw) {
   return DESCRIPTION_ANGLES.includes(s) ? s : '';
 }
 
-export function normalizeGmcDescription(text) {
-  let s = String(text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  if (s.length <= 750) return s;
-  const slice = s.slice(0, 750);
-  const punct = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
-  if (punct >= 400) return slice.slice(0, punct + 1).trim();
-  const lastSpace = slice.lastIndexOf(' ');
-  if (lastSpace >= 500) return slice.slice(0, lastSpace).trim();
-  return slice.trim();
+/**
+ * Strip HTML tags, decode entities, collapse whitespace to get plain text length.
+ * Used for description length measurement (GMC sweet spot: 500-1000 chars).
+ */
+export function descriptionPlainText(html) {
+  if (!html) return '';
+  return String(html)
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/?(p|div|li|ul|ol|h[1-6])\b[^>]*>/gi, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function pickAngleFromStats(toneStats) {
@@ -367,9 +377,34 @@ export async function runWrite({ stage1, store, storeRules, brandName, payload, 
     }
   }
 
-  const result = parseListingResult(textFrom(data), brandName, toneStats);
+  let result = parseListingResult(textFrom(data), brandName, toneStats);
   result.tokens_used = tokensFrom(data);
   result.product_type = productType;
+
+  // B4 length guard: measure plain-text description length, retry once if outside 600-1000
+  const isMock = process.env.IMPORT_V2_MOCK === '1';
+  let chars = descriptionPlainText(result.description_html).length;
+  result.description_chars = chars;
+  if (!isMock && (chars < 600 || chars > 1000)) {
+    try {
+      const retryData = await callV2Model({
+        ...callArgs,
+        model: UNDERSTAND_MODEL,
+        parts: [{ text: `${user}\n\nYour description was ${chars} characters of plain text. Rewrite description and bullets to 650-950 characters, same structure; return the full JSON again.` }],
+      });
+      const retryResult = parseListingResult(textFrom(retryData), brandName, toneStats);
+      const retryChars = descriptionPlainText(retryResult.description_html).length;
+      const dist = (c) => (c < 650 ? 650 - c : c > 950 ? c - 950 : 0);
+      if (dist(retryChars) < dist(chars)) {
+        retryResult.tokens_used = (result.tokens_used || 0) + tokensFrom(retryData);
+        retryResult.product_type = productType;
+        retryResult.description_chars = retryChars;
+        result = retryResult;
+        chars = retryChars;
+      }
+    } catch { /* keep original */ }
+  }
+  result.description_chars = chars;
   return result;
 }
 
@@ -448,7 +483,7 @@ RULES:
 - description is a full hook-first body (the main paragraph + a bullet list). Include <p> and <ul><li> HTML.
 - description_tone is the tone you judged best for this product.
 - hooks is exactly 3 one-line openings in 3 OTHER tones (not the main description_tone). Keep hooks under 80 chars each.
-- Do NOT return seo_description, tags, or category.
+- Do NOT return seo_description, gmc_description, tags, or category.
 - Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Elevate, Timeless, Chic, Versatile, emojis, em dashes.
 - No Shopify product tags.
 ${houseRules ? `\nHOUSE RULES:\n${houseRules}` : ''}
@@ -595,8 +630,17 @@ function variantMap(variants) {
  */
 export function buildDescriptionBodyHtml(description, bullets, brandName) {
   let prose = String(description || '').replace(/\[BRAND\]/g, brandName || '').trim();
-  const parts = prose.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  const paras = parts.map((p) => `<p>${p.replace(/\n/g, '<br>')}</p>`).join('');
+  // Split on blank lines first; then split single-newline runs into separate paragraphs
+  // so hook and deciding-facts on adjacent lines become separate <p> tags.
+  const blocks = prose.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const allParas = [];
+  for (const block of blocks) {
+    const lines = block.split(/\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      allParas.push(`<p>${line}</p>`);
+    }
+  }
+  const paras = allParas.join('');
 
   const items = (bullets || [])
     .map((b) => String(b).replace(/\[BRAND\]/g, brandName || '').replace(/\.+$/, '').trim())
@@ -644,7 +688,7 @@ export function parseListingResult(text, brandName, toneStats = {}) {
     const descriptionOptions = descriptions.map((d) => ({
       label: String(d?.label || ''),
       description: String(d?.description || ''),
-      bullets: (d?.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6),
+      bullets: (d?.bullets || []).map((b) => String(b).slice(0, 90)).slice(0, 6),
     }));
     const preferredTone = pickAngleFromStats(toneStats);
     const chosenDesc = descriptions.find((d) => d?.label === preferredTone)
@@ -667,18 +711,16 @@ export function parseListingResult(text, brandName, toneStats = {}) {
       confidence: base.confidence,
       brand_name: brandName,
       brand_suggestions: base.brandSuggestions,
-      gmc_description: normalizeGmcDescription(raw.gmc_description || ''),
     };
   }
 
   const angle = normalizeDescriptionAngle(raw.description_angle) || pickAngleFromStats(toneStats);
-  const bullets = (raw.bullets || []).map((b) => String(b).slice(0, 80)).slice(0, 6);
+  const bullets = (raw.bullets || []).map((b) => String(b).slice(0, 90)).slice(0, 6);
   const descHtml = sanitizeHtml(
     raw.description_html
       ? String(raw.description_html)
       : buildDescriptionBodyHtml(raw.description, bullets, brandName),
   );
-  const gmc = normalizeGmcDescription(raw.gmc_description || '');
 
   return {
     title: base.title,
@@ -694,7 +736,6 @@ export function parseListingResult(text, brandName, toneStats = {}) {
     confidence: base.confidence,
     brand_name: brandName,
     brand_suggestions: base.brandSuggestions,
-    gmc_description: gmc,
   };
 }
 
@@ -886,19 +927,28 @@ export function stubV2Copy({ product, store, brandName }) {
   const keyword = product.keyword_phrase || product.keyword_title || 'Product';
   const title = clip(`${brandName} ${applyMarketLanguage(titleCase(keyword), market)}`, 80);
   const seoTitle = clip(applyMarketLanguage(titleCase(keyword), market), 70);
-  const gmc = clip(
-    `Women's ${applyMarketLanguage(titleCase(keyword), market)} with quality construction and comfortable fit. `
-      + 'Designed for everyday wear with durable materials and easy layering. Suitable for casual and smart-casual outfits.',
-    750,
-  );
+  const kw = applyMarketLanguage(titleCase(keyword), market);
+
+  // Build a ~700 char description in R77 structure: hook, deciding facts, body, bullets
+  const descriptionHtml = `<p>The essential layer you will reach for every day.</p>`
+    + `<p>This ${kw} combines quality construction with a comfortable, flattering fit designed for everyday wear. `
+    + `Made from durable materials that hold their shape through repeated use and washing.</p>`
+    + `<p>Whether you are running errands or meeting friends for coffee, this piece works effortlessly with your existing wardrobe. `
+    + `The relaxed cut sits well on a range of body types without feeling oversized, and the neutral styling pairs with jeans, `
+    + `chinos or smarter trousers depending on the occasion. A no-fuss addition that earns its spot in your weekly rotation.</p>`
+    + `<div style="text-align: left;"><ul style="display: inline-block; text-align: left;">`
+    + `<li>Quality construction throughout</li>`
+    + `<li>Comfortable relaxed fit</li>`
+    + `<li>Easy layering for all seasons</li>`
+    + `<li>Durable everyday materials</li>`
+    + `<li>Machine washable</li></ul></div>`;
 
   return {
     source: 'mock',
     title,
-    description_html: `<p>${title}.</p><ul><li>Quality construction</li><li>Comfortable fit</li><li>Easy layering</li><li>Everyday wear</li></ul>`,
+    description_html: descriptionHtml,
     description_tone: 'Craftsmanship',
     description_angle: 'Craftsmanship',
-    gmc_description: gmc,
     seo_title: seoTitle,
     keyword_phrase: keyword,
     brand_name: brandName,
@@ -922,32 +972,45 @@ export function stubV2Copy({ product, store, brandName }) {
  * @returns {Promise<string>} — description HTML
  */
 export async function expandToneV2({
-  stage1, store, storeRules, tone, brandName = '', hint = '', vertex, geminiPool,
+  stage1, store, storeRules, tone, brandName = '', hint = '',
+  payload, copy, vertex, geminiPool,
 }) {
   const keyword = stage1?.keyword_phrase || '';
   const features = (stage1?.features || []).map((f) => f.name).join(', ') || 'none';
   const market = store?.market || 'US';
   const lang = storeRules?.language || store?.language || 'en';
   const angle = normalizeDescriptionAngle(tone) || 'Persuasive';
+  const title = copy?.title || payload?.title || '';
+  const tags = (payload?.tags || []).join(', ');
+  const category = copy?.product_type || stage1?.category || '';
+  const material = payload?.materialAttrs || '';
+  const variants = JSON.stringify(stage1?.variants || []);
+  const currentDesc = descriptionPlainText(copy?.description_html || '');
+  const vocabGuide = marketVocabGuide(market);
 
   const systemText = `You write one Shopify product-page description. Return ONLY valid JSON.
-OUTPUT JSON: { "description": "hook and body prose", "bullets": ["","","",""] }
+OUTPUT JSON: { "description": "hook, deciding-facts, body prose", "bullets": ["","","","",""] }
 RULES:
-- Write in the ${angle} angle only (same hook-first layout as our listing writer).
-- description: Line 1 short hook, blank line, then 2–3 sentences (~180–420 chars after hook). Use [BRAND] at most once if needed (not the real brand name).
-- bullets: exactly 4, each 3–6 words, no trailing period.
+- Write in the ${angle} angle only.
+${R77_DESCRIPTION_SPEC}
+- [BRAND] at most once if needed (not the real brand name).
 - Do NOT return gmc_description or change the title.
-- Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Elevate, Timeless, Chic, Versatile, emojis, em dashes.
-- Language: ${lang}. Market: ${market}.`;
+- Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Silhouette, Elevate, Timeless, Chic, Versatile, emojis, em dashes. Say shape / cut / fit instead.
+- Language: ${languageName(lang)}. Market: ${market}. Vocabulary: ${vocabGuide}.`;
 
   const userText = `Angle: ${angle}
+Title: ${title}
 Product: ${keyword}
+Category/tags: ${category} / ${tags}
+Material: ${material}
 Features: ${features}
+Variants: ${variants}
+Current description (use only facts present here or in the features; change the angle and voice, not the facts): ${currentDesc}
 ${hint ? `Extra instruction: ${hint}` : ''}
 
-Write description + bullets in the ${angle} angle.`;
+Write description + bullets in the ${angle} angle. 650-950 plain-text characters.`;
 
-  const data = await callV2Model({
+  let data = await callV2Model({
     vertex,
     geminiPool,
     model: WRITE_MODEL,
@@ -956,9 +1019,37 @@ Write description + bullets in the ${angle} angle.`;
     temperature: 0.75,
   });
 
-  const jsonMatch = String(textFrom(data) || '').match(/\{[\s\S]*\}/);
-  const raw = jsonMatch ? JSON.parse(jsonMatch[0]) : {};
-  return buildDescriptionBodyHtml(raw.description, raw.bullets, brandName);
+  let jsonMatch = String(textFrom(data) || '').match(/\{[\s\S]*\}/);
+  let raw = jsonMatch ? JSON.parse(jsonMatch[0]) : {};
+  let html = buildDescriptionBodyHtml(raw.description, raw.bullets, brandName);
+  let chars = descriptionPlainText(html).length;
+
+  // B4 length guard: one retry on UNDERSTAND_MODEL if outside 600-1000
+  if (chars < 600 || chars > 1000) {
+    try {
+      const retryData = await callV2Model({
+        vertex, geminiPool,
+        model: UNDERSTAND_MODEL,
+        systemText,
+        parts: [{ text: `${userText}\n\nYour description was ${chars} characters of plain text. Rewrite description and bullets to 650-950 characters, same structure; return the full JSON again.` }],
+        temperature: 0.7,
+      });
+      const retryMatch = String(textFrom(retryData) || '').match(/\{[\s\S]*\}/);
+      if (retryMatch) {
+        const retryRaw = JSON.parse(retryMatch[0]);
+        const retryHtml = buildDescriptionBodyHtml(retryRaw.description, retryRaw.bullets, brandName);
+        const retryChars = descriptionPlainText(retryHtml).length;
+        // Use retry only if it lands closer to the 650-950 window
+        const dist = (c) => (c < 650 ? 650 - c : c > 950 ? c - 950 : 0);
+        if (dist(retryChars) < dist(chars)) {
+          html = retryHtml;
+          chars = retryChars;
+        }
+      }
+    } catch { /* keep original */ }
+  }
+
+  return html;
 }
 
 /** Regenerate description HTML only at a chosen angle (no full listing call). */

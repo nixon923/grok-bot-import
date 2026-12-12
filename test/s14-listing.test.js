@@ -23,7 +23,7 @@ import {
 } from '../server/importv2/copyV2.js';
 import { _test } from '../server/importv2/shopifyPush.js';
 
-const { buildProductSetInput, ensureGmcDescriptionMetafieldDefinition } = _test;
+const { buildProductSetInput } = _test;
 import { expandTone } from '../server/importv2/regen.js';
 
 const NEW_LISTING_JSON = {
@@ -32,7 +32,7 @@ const NEW_LISTING_JSON = {
   description: 'Easy drape for warm days.\n\nA lightweight silk midi with a soft A-line shape. Works with sandals or flats for brunch or travel.',
   bullets: ['Silk blend fabric', 'Midi length', 'A-line shape', 'Side zip'],
   description_angle: 'Fashion',
-  gmc_description: "Women's silk blend midi dress with A-line silhouette and side zip closure. Lightweight woven fabric suited to spring and summer wear. Midi length falls below the knee. Designed for casual day wear and travel. Available in the offered colour option.",
+  // R77: gmc_description removed — Simprosys syncs product description to GMC directly
   seo_titles: [
     "Women's Silk Blend Midi Dress, A-Line Sundress, Lightweight Spring Summer",
     'Title 2', 'Title 3', 'Title 4', 'Title 5', 'Title 6',
@@ -52,14 +52,14 @@ const LEGACY_SNIPPET = {
 };
 
 describe('S14 parseListingResult', () => {
-  it('parses single description, angle, and gmc', () => {
+  it('parses single description and angle (R77: no gmc_description)', () => {
     const result = parseListingResult(JSON.stringify(NEW_LISTING_JSON), 'Brand', {});
     assert.equal(result.description_angle, 'Fashion');
     assert.equal(result.description_tone, 'Fashion');
     assert.equal(result.description_options.length, 0);
     assert.ok(result.description_html.includes('<p>'));
-    assert.ok(result.gmc_description.length > 100);
-    assert.ok(result.gmc_description.length <= 750);
+    // R77: gmc_description no longer returned
+    assert.equal(result.gmc_description, undefined);
     assert.equal(normalizeDescriptionAngle('FASHION'), 'Fashion');
     assert.equal(normalizeDescriptionAngle('Style'), 'Fashion');
   });
@@ -71,8 +71,8 @@ describe('S14 parseListingResult', () => {
     assert.ok(result.description_html.includes('<li>'));
   });
 
-  it('listing prompt mentions gmc and description_angle', () => {
-    assert.match(LISTING_ALL_IN_ONE_SYSTEM_PROMPT, /GMC_DESCRIPTION/);
+  it('listing prompt mentions R77 description spec and description_angle', () => {
+    assert.match(LISTING_ALL_IN_ONE_SYSTEM_PROMPT, /R77_DESCRIPTION_SPEC/);
     assert.match(LISTING_ALL_IN_ONE_USER_PROMPT, /description_angle/);
     assert.match(LISTING_ALL_IN_ONE_SYSTEM_PROMPT, /Fashion/);
     for (const a of DESCRIPTION_ANGLES) {
@@ -116,28 +116,21 @@ describe('S14 copy_prompts listing migration', () => {
     db = openDatabase({ dataDir: dir });
     const row = db.prepare("SELECT system_prompt FROM copy_prompts WHERE id = 'listing'").get();
     assert.ok(row.system_prompt.startsWith(custom));
-    assert.match(row.system_prompt, /GMC_DESCRIPTION/);
+    assert.match(row.system_prompt, /R77_DESCRIPTION_SPEC/);
   });
 });
 
-describe('S14 Shopify gmc_description metafield', () => {
-  it('buildProductSetInput adds custom.gmc_description when set', () => {
+describe('R77 Shopify push has no gmc_description metafield', () => {
+  it('buildProductSetInput does NOT add custom.gmc_description', () => {
     const payload = { url: 'https://example.com/p', tags: ['WOMEN'] };
     const copy = {
       title: 'Brand Dress',
       description_html: '<p>Hi</p>',
       seo_title: 'SEO',
-      gmc_description: NEW_LISTING_JSON.gmc_description,
     };
     const { input } = buildProductSetInput(payload, {}, copy, 'off', 'Color', 'Size', { market: 'US' });
-    const gmc = input.metafields.find((m) => m.namespace === 'custom' && m.key === 'gmc_description');
-    assert.ok(gmc);
-    assert.equal(gmc.type, 'multi_line_text_field');
-    assert.equal(gmc.value, NEW_LISTING_JSON.gmc_description);
-  });
-
-  it('exports ensureGmcDescriptionMetafieldDefinition for push', () => {
-    assert.equal(typeof ensureGmcDescriptionMetafieldDefinition, 'function');
+    const gmc = (input.metafields || []).find((m) => m.namespace === 'custom' && m.key === 'gmc_description');
+    assert.equal(gmc, undefined, 'gmc_description metafield should not be present');
   });
 });
 

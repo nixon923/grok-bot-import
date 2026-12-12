@@ -631,7 +631,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     description: { ...REGEN_INIT },
     seo_title: { ...REGEN_INIT },
   });
-  const [draftGmc, setDraftGmc] = useState(copy.gmc_description || '');
+  // R77: draftGmc removed — gmc_description no longer shown
   const legacyDescOptions = (copy.description_options || []).length > 1;
   const activeDescAngle = copy.description_angle || copy.description_tone || 'Persuasive';
   const prevJobIdRef = useRef(job.id);
@@ -702,7 +702,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
       }
     }
     setDraftLanded(landedFieldValue(payload, copy, store));
-    setDraftGmc(copy.gmc_description || '');
+    // R77: draftGmc removed
     setRegen({ title: { ...REGEN_INIT }, description: { ...REGEN_INIT }, seo_title: { ...REGEN_INIT } });
     ['title', 'description', 'seo_title'].forEach(async (field) => {
       try {
@@ -1171,22 +1171,12 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
               className="iv2-product-desc"
               dangerouslySetInnerHTML={{ __html: getActiveBody('description') || '<p class="subtle">No description yet.</p>' }}
             />
-            {copy.gmc_description != null || draftGmc ? (
-              <details className="iv2-collapsible iv2-gmc-collapse">
-                <summary>
-                  GMC description
-                  <span className="iv2-gmc-count">{draftGmc.length} / 750</span>
-                </summary>
-                <textarea
-                  className="iv2-gmc-text"
-                  rows={5}
-                  value={draftGmc}
-                  onChange={(e) => setDraftGmc(e.target.value)}
-                  onBlur={() => persistFields({ gmc_description: draftGmc })}
-                  aria-label="Google Merchant Center description"
-                />
-              </details>
-            ) : null}
+            {(() => {
+              const descText = (getActiveBody('description') || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+              const n = descText.length;
+              const ok = n >= 600 && n <= 1000;
+              return n > 0 ? <p className="iv2-desc-chars" style={{ color: ok ? 'var(--text-muted, #999)' : '#d4a017', fontSize: '11px', margin: '4px 0 0', fontVariantNumeric: 'tabular-nums' }}>{n} chars &middot; target 650&ndash;950</p> : null;
+            })()}
           </div>
 
           <SizeChartRepick

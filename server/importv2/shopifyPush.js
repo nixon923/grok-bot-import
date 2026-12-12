@@ -577,10 +577,15 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
       extraChartHtml = shoeChart || shoeChartForListing({ tags, category: categoryBlob, gender: shoeGender, market, locale });
     }
   } else if (isClothingProduct(tags)) {
-    // Apply sizeShiftDown1/2 — CN runs small, shift labels up in Western sizing
+    // Apply sizeShiftDown — CN runs small, shift labels in Western sizing.
+    // The plugin may have already renamed option values (variantCombinations path).
+    // If the shopifyOptions Size values already match the shifted labels, skip to avoid double-shift.
     const rawSizes = variants.map((v) => v.size);
     const shifted = applyShiftDown(rawSizes, payload);
-    variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
+    const alreadyShifted = rawSizes.length > 0 && rawSizes.every((s, i) => s === shifted[i]);
+    if (!alreadyShifted) {
+      variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
+    }
     // Prefer AI-extracted size chart HTML (from Gemini image parsing) over JSON-to-HTML
     // Always the store's own size chart markup (h3 + table.size-chart), never inline-styled.
     extraChartHtml = sizeChartHtmlForListing(payload, stage1);
@@ -830,15 +835,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     metafields.push({ namespace: 'moar', key: 'supplier_url', value: supplierUrl, type: 'url' });
     metafields.push({ namespace: 'custom', key: 'source_url', value: supplierUrl, type: 'url' });
   }
-  const gmcDescription = String(copy.gmc_description || '').trim();
-  if (gmcDescription) {
-    metafields.push({
-      namespace: 'custom',
-      key: 'gmc_description',
-      value: gmcDescription,
-      type: 'multi_line_text_field',
-    });
-  }
+  // R77: gmc_description metafield removed — Simprosys syncs product description to GMC
   // S15: store original EU shoe sizes in metafield for reference
   if (shoeListing) {
     const euSizes = [...new Set(variants.map((v) => v._eu).filter((e) => e != null))].sort((a, b) => a - b);
@@ -857,7 +854,6 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     vendor: store?.name || copy.brand_name || '',
     seo: {
       title: copy.seo_title || copy.title || '',
-      ...(copy.seo_description || copy.gmc_description ? { description: String(copy.seo_description || copy.gmc_description).slice(0, 320) } : {}),
     },
     ...((() => {
       const type = String(copy.product_type || '').trim();
@@ -984,13 +980,7 @@ async function ensureSourceUrlMetafieldDefinition(db, store, fetchImpl) {
   await ensureMetafieldDefinition(db, store, { name: 'Source URL', key: 'source_url', type: 'url' }, fetchImpl);
 }
 
-async function ensureGmcDescriptionMetafieldDefinition(db, store, fetchImpl) {
-  await ensureMetafieldDefinition(db, store, {
-    name: 'GMC description',
-    key: 'gmc_description',
-    type: 'multi_line_text_field',
-  }, fetchImpl);
-}
+// R77: ensureGmcDescriptionMetafieldDefinition removed — no gmc metafield
 
 const VARIANT_APPEND_MEDIA_MUTATION = `
   mutation productVariantAppendMedia($productId: ID!, $variantMedia: [ProductVariantAppendMediaInput!]!) {
@@ -1638,6 +1628,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       const sharedChart = loadSharedSizeChart(db, job);
       if (sharedChart?.chart_html) {
         payload.ai_size_chart_html = sharedChart.chart_html;
+        if (sharedChart.shift_applied != null) payload.ai_size_chart_shift_applied = sharedChart.shift_applied;
       }
     }
 
@@ -1658,9 +1649,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     if (isRealUrl(String(payload.url || payload.supplier_url || ''))) {
       await ensureSourceUrlMetafieldDefinition(db, storeRow, fetchImpl);
     }
-    if (String(copy.gmc_description || '').trim()) {
-      await ensureGmcDescriptionMetafieldDefinition(db, storeRow, fetchImpl);
-    }
+    // R77: gmc_description metafield creation removed
 
     // If no variant has a price, pricing failed — go to failed lane.
     if (variantInputs.some((v) => !v.price)) {
@@ -1913,5 +1902,4 @@ export const _test = {
   metafieldErrorIsIdempotent,
   buildColourToMediaMap,
   mediaTokenFromReference,
-  ensureGmcDescriptionMetafieldDefinition,
 };

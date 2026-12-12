@@ -28,6 +28,8 @@ import {
 import {
   LISTING_ALL_IN_ONE_SYSTEM_PROMPT_LEGACY,
   LISTING_ALL_IN_ONE_USER_PROMPT_LEGACY,
+  LISTING_ALL_IN_ONE_SYSTEM_PROMPT_S14,
+  LISTING_ALL_IN_ONE_USER_PROMPT_S14,
 } from './listingPromptLegacy.js';
 import {
   upgradeListingPromptPair,
@@ -497,6 +499,7 @@ function seed(db) {
   migrateSeoCopyPromptS12(db);
   migrateListingCopyPromptS14(db);
   migrateCopyPromptAppendS15(db);
+  migrateListingCopyPromptR77(db);
   ensureBotKey(db);
   failInterrupted(db);
   seedImageLibrary(db);
@@ -637,7 +640,13 @@ function migrateListingCopyPromptS14(db) {
     return;
   }
   if (row.user_edited) {
-    console.log('[db] copy_prompts listing left unchanged (user_edited flag set)');
+    // R77: still strip gmc and add R77 block for user-edited rows
+    const up = upgradeListingPromptPair(row.system_prompt, row.user_prompt);
+    if (up.system_prompt !== row.system_prompt || up.user_prompt !== row.user_prompt) {
+      run(db, 'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+        up.system_prompt, up.user_prompt, stamp, 'listing');
+      console.log('[db] S14→R77: upgraded user-edited listing prompt');
+    }
     setSetting(db, 'migration_listing_prompt_s14', 'done');
     return;
   }
@@ -646,6 +655,7 @@ function migrateListingCopyPromptS14(db) {
   const alreadyNew = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT
     && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT;
   if (legacyOk) {
+    // Write the R77 defaults directly (skips S14 intermediate)
     run(
       db,
       'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ? AND user_edited = 0',
@@ -654,7 +664,7 @@ function migrateListingCopyPromptS14(db) {
       stamp,
       'listing',
     );
-    console.log('[db] migrated copy_prompts listing to S14 default');
+    console.log('[db] migrated copy_prompts listing to R77 default (from pre-S14)');
   } else if (!alreadyNew) {
     const up = upgradeListingPromptPair(row.system_prompt, row.user_prompt);
     if (up.system_prompt !== row.system_prompt || up.user_prompt !== row.user_prompt) {
@@ -666,7 +676,7 @@ function migrateListingCopyPromptS14(db) {
         stamp,
         'listing',
       );
-      console.log('[db] appended S14 listing/gmc rules to customized listing prompt');
+      console.log('[db] R77 upgraded customized listing prompt');
     } else {
       console.log('[db] copy_prompts listing left unchanged (custom Prompts tab edit)');
     }
@@ -674,7 +684,7 @@ function migrateListingCopyPromptS14(db) {
   setSetting(db, 'migration_listing_prompt_s14', 'done');
 }
 
-/** One-shot append S12/S14 blocks to customized prompts (after earlier migrations). */
+/** One-shot append S12/R77 blocks to customized prompts (after earlier migrations). */
 function migrateCopyPromptAppendS15(db) {
   if (getSetting(db, 'migration_copy_prompt_append_s15') === 'done') return;
   const stamp = now();
@@ -693,12 +703,62 @@ function migrateCopyPromptAppendS15(db) {
       stamp,
       id,
     );
-    console.log(`[db] S15 appended rules to customized copy_prompts.${id}`);
+    console.log(`[db] S15/R77 appended rules to customized copy_prompts.${id}`);
   }
   setSetting(db, 'migration_copy_prompt_append_s15', 'done');
 }
 
-/** v2 pipeline: desk copy_prompts + S12/S14 append + spy default. */
+/** R77: one-shot migration — strip gmc blocks, write R77 defaults or upgrade customized prompts. */
+function migrateListingCopyPromptR77(db) {
+  if (getSetting(db, 'migration_listing_prompt_r77') === 'done') return;
+  const row = get(db, 'SELECT system_prompt, user_prompt, user_edited FROM copy_prompts WHERE id = ?', 'listing');
+  const stamp = now();
+  if (!row) {
+    setSetting(db, 'migration_listing_prompt_r77', 'done');
+    return;
+  }
+  const isS14Default = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT_S14
+    && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT_S14;
+  const isLegacyDefault = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT_LEGACY
+    && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT_LEGACY;
+  const isR77Default = row.system_prompt === LISTING_ALL_IN_ONE_SYSTEM_PROMPT
+    && row.user_prompt === LISTING_ALL_IN_ONE_USER_PROMPT;
+  if (isR77Default) {
+    setSetting(db, 'migration_listing_prompt_r77', 'done');
+    return;
+  }
+  if (!row.user_edited && (isS14Default || isLegacyDefault)) {
+    // Unmodified — overwrite with the new R77 defaults
+    run(
+      db,
+      'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ? AND user_edited = 0',
+      LISTING_ALL_IN_ONE_SYSTEM_PROMPT,
+      LISTING_ALL_IN_ONE_USER_PROMPT,
+      stamp,
+      'listing',
+    );
+    console.log('[db] migrated copy_prompts listing to R77 default');
+  } else {
+    // User-edited or otherwise customized — upgrade in place
+    const up = upgradeListingPromptPair(row.system_prompt, row.user_prompt);
+    if (up.system_prompt !== row.system_prompt || up.user_prompt !== row.user_prompt) {
+      run(
+        db,
+        'UPDATE copy_prompts SET system_prompt = ?, user_prompt = ?, updated_at = ? WHERE id = ?',
+        up.system_prompt,
+        up.user_prompt,
+        stamp,
+        'listing',
+      );
+      console.log('[db] R77 upgraded customized listing prompt (gmc removed, R77 spec appended)');
+    } else {
+      console.log('[db] copy_prompts listing left unchanged (already R77 compatible)');
+    }
+  }
+  setSetting(db, 'migration_listing_prompt_r77', 'done');
+}
+
+/** v2 pipeline: desk copy_prompts + R77 upgrade + spy default. */
 export function loadCopyPromptsForV2(db) {
   const { listing, seo } = readCopyPrompts(db);
   const listingUp = upgradeListingPromptPair(listing.system_prompt, listing.user_prompt);

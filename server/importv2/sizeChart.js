@@ -202,7 +202,7 @@ export function chartRowSizeAllowed(label, allowedSizes) {
   return wanted.has(canonSizeLabel(label));
 }
 
-export function renderSizeChartHtml(chart, allowedSizes) {
+export function renderSizeChartHtml(chart) {
   if (!chart || !Array.isArray(chart.headers) || !Array.isArray(chart.rows)) return '';
   if (!chart.headers.length || !chart.rows.length) return '';
   const cols = chart.headers.map(parseChartHeader);
@@ -213,7 +213,6 @@ export function renderSizeChartHtml(chart, allowedSizes) {
     .join('');
   const body = chart.rows
     .filter((row) => Array.isArray(row) && row.some((c) => cellText(c)))
-    .filter((row) => chartRowSizeAllowed(cellText(row[0]), allowedSizes))
     .map((row) => {
       const cells = cols.map((col, i) => (i === 0
         ? `<td class="label">${escHtml(cellText(row[i]))}</td>`
@@ -250,21 +249,102 @@ export function normalizeSizeChartHtml(html) {
   return renderSizeChartHtml(parsed) || clean;
 }
 
-/** The size chart for a listing: the AI/pasted chart, else a real supplier-supplied chart. */
+/**
+ * How many shift-down steps are requested by the payload flags.
+ */
+export function shiftStepsFromPayload(payload = {}) {
+  return payload.sizeShiftDown3 ? 3 : payload.sizeShiftDown2 ? 2 : payload.sizeShiftDown1 ? 1 : 0;
+}
+
+/**
+ * Extract the leading size token from a label like "S (US 4)" -> { token: "S", suffix: " (US 4)" }.
+ * Returns null if not on the ladder.
+ */
+function splitSizeToken(label) {
+  const s = String(label || '').trim();
+  if (!s) return null;
+  // Try exact match first
+  const upper = s.toUpperCase();
+  const canon = SIZE_ALIASES[upper] || upper;
+  if (SIZE_ORDER.includes(canon)) return { token: canon, suffix: '', original: s };
+  // Try leading token with suffix: "S (US 4)", "XL/2XL"
+  const m = s.match(/^([A-Za-z0-9]+)([\s(\/].*)$/);
+  if (m) {
+    const tUpper = m[1].toUpperCase();
+    const tCanon = SIZE_ALIASES[tUpper] || tUpper;
+    if (SIZE_ORDER.includes(tCanon)) return { token: tCanon, suffix: m[2], original: s };
+  }
+  return null;
+}
+
+/**
+ * Relabel the SIZE column of a parsed chart { headers, rows } by shifting labels down.
+ * Keeps every row and every measurement. Unknown labels stay unchanged.
+ * Returns a new chart object (does not mutate).
+ */
+export function relabelChartSizes(chartOrHtml, steps) {
+  if (!steps || steps <= 0) return chartOrHtml;
+  // If given HTML, parse it first
+  if (typeof chartOrHtml === 'string') {
+    const clean = sanitizeSizeChartHtml(chartOrHtml);
+    const parsed = parseChartTable(clean || chartOrHtml);
+    if (!parsed) return chartOrHtml;
+    const relabelled = relabelParsedChart(parsed, steps);
+    return renderSizeChartHtml(relabelled) || chartOrHtml;
+  }
+  if (!chartOrHtml || !Array.isArray(chartOrHtml.rows)) return chartOrHtml;
+  return relabelParsedChart(chartOrHtml, steps);
+}
+
+function relabelParsedChart(chart, steps) {
+  const newRows = chart.rows.map((row) => {
+    if (!Array.isArray(row) || !row.length) return row;
+    const label = cellText(row[0]);
+    const parts = splitSizeToken(label);
+    if (!parts) return row; // not on the ladder, keep unchanged
+    const shifted = shiftSizeDown(parts.token, steps);
+    const newLabel = shifted + parts.suffix;
+    return [newLabel, ...row.slice(1)];
+  });
+  return { headers: chart.headers, rows: newRows };
+}
+
+/** The size chart for a listing: the AI/pasted chart, else a real supplier-supplied chart. Never drops rows. */
 export function sizeChartHtmlForListing(payload, _stage1) {
-  const sizes = listingSizeLabels(payload || {});
+  const requestedSteps = shiftStepsFromPayload(payload);
   const ai = payload?.ai_size_chart_html;
   if (ai) {
     const normalized = normalizeSizeChartHtml(ai);
-    if (!sizes.length) return normalized;
-    const parsed = parseChartTable(normalized);
-    return parsed ? (renderSizeChartHtml(parsed, sizes) || normalized) : normalized;
+    // Determine how many steps are already baked into the stored chart
+    const applied = computeAppliedSteps(payload, requestedSteps);
+    const remaining = Math.max(0, requestedSteps - applied);
+    if (remaining > 0) {
+      const relabelled = relabelChartSizes(normalized, remaining);
+      return typeof relabelled === 'string' ? relabelled : (renderSizeChartHtml(relabelled) || normalized);
+    }
+    return normalized;
   }
-  // Only use a real supplier-supplied structured chart.
-  // payload.size_chart = original scraped chart; payload.stage1.size_chart = real chart after copyV2 fix.
-  // Never use AI-invented rows (guarded by copyV2.js setting size_chart: product.size_chart || null).
+  // Supplier structured chart: applied = 0, shift by requested steps
   const supplierChart = payload?.size_chart || payload?.stage1?.size_chart;
-  return renderSizeChartHtml(supplierChart, sizes) || '';
+  if (!supplierChart) return '';
+  if (requestedSteps > 0) {
+    const relabelled = relabelChartSizes(supplierChart, requestedSteps);
+    if (typeof relabelled === 'string') return relabelled;
+    return renderSizeChartHtml(relabelled) || '';
+  }
+  return renderSizeChartHtml(supplierChart) || '';
+}
+
+/**
+ * Compute applied shift steps for a stored AI chart.
+ * - If payload.ai_size_chart_shift_applied is a number, use it.
+ * - Legacy (no marker): applied = requested steps, EXCEPT requested 3 where applied = 0.
+ */
+function computeAppliedSteps(payload, requestedSteps) {
+  const marker = payload.ai_size_chart_shift_applied;
+  if (marker != null && Number.isFinite(Number(marker))) return Number(marker);
+  // Legacy: 1↓ and 2↓ had AI instructions, so applied = requested; 3↓ never had one so applied = 0.
+  return requestedSteps === 3 ? 0 : requestedSteps;
 }
 
 // Western clothing size order (small → large)
@@ -373,12 +453,17 @@ Respond with ONLY the HTML above (adapt column headers to the three most relevan
 
 /** Extra size-chart instruction when dock “1↓” remapped Asian letter sizes. */
 export const SIZE_CHART_SHIFT_DOWN1_INSTRUCTION = `
-ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 1 size down for US listing. Remap SIZE column only (keep measurements on the same row): M→S, L→M, XL→L, XXL→XL, XXXL/3XL→XXL, 4XL→3XL, 5XL→4XL. Use 3XL not XXXL for remapped labels when applicable.
+ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 1 size down for US listing. Remap SIZE column only (keep measurements on the same row): S→XS, M→S, L→M, XL→L, XXL→XL, XXXL/3XL→XXL, 4XL→3XL, 5XL→4XL. Use 3XL not XXXL for remapped labels when applicable.
 `.trim();
 
 /** Extra size-chart instruction when dock “2↓” remapped Asian letter sizes. */
 export const SIZE_CHART_SHIFT_DOWN2_INSTRUCTION = `
 ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 2 sizes down for US listing. Remap SIZE column only (keep measurements on the same row): M→XS, L→S, XL→M, XXL→L, XXXL/3XL→XL, 4XL→XXL, 5XL→3XL. Use 3XL not XXXL for the largest remapped label when applicable.
+`.trim();
+
+/** Extra size-chart instruction when dock “3↓” remapped Asian letter sizes. */
+export const SIZE_CHART_SHIFT_DOWN3_INSTRUCTION = `
+ADDITIONAL: SIZE labels on this chart are supplier/Asian labels that must be shifted 3 sizes down for US listing. Remap SIZE column only (keep measurements on the same row): M→XXS, L→XS, XL→S, XXL→M, XXXL/3XL→L, 4XL→XL, 5XL→XXL. Use 3XL not XXXL for remapped labels when applicable.
 `.trim();
 
 /**
