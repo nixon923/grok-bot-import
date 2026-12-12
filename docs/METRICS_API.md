@@ -297,3 +297,25 @@ Triggers a manual recon run for yesterday. Returns the recon result.
 - New day fields: `meta_spend_store`, `ad_cost_store`, `cogs_source`, `refunds_shopify`, `chargeback_revenue`, `chargeback_fees`, `meta.{spend_store,server_value,server_orders,fx_missing}`. Rollups add `meta_spend_store`, `ad_cost_store`, `meta_server_value`, `meta_server_orders`, `meta_server_roas`. Without Meta spend, existing values are unchanged.
 - COGS is still `cogsPct × net revenue`; `buildStoreDays` accepts a `cogsResolver` seam (`{ amount, source }`) for future supplier-invoice COGS.
 - `GET /api/command/summary` (admin-gated, `x-admin-password`): all-stores USD rollup + one card per store (totals native/USD, Google/Meta server ROAS Today/3d/7d, channels, funnel, sync). Query: `range=today|yesterday|3d|7d|14d|30d|mtd` or `from`+`to`, `stores=`, `nocache=1`. Cached 20 s.
+
+## Attribution table (R80)
+
+`GET /api/attribution/table` (admin-gated, `x-admin-password`): Channel → Campaign → Ad set / Ad group → Ad with Spend, Clicks, CPC, Sessions, ATC, IC, Purchases, Revenue, CPA, Server ROAS, Platform ROAS. Cached 20 s per query; `nocache=1` bypasses.
+
+Query: `store=all|adler-house|adler-bay` (default `all`, always USD), `range=today|yesterday|3d|7d|14d|30d|mtd` (default `today`) or `from`+`to` (YYYY-MM-DD, ≤ 62 days), `model=last_paid|last_click|first_click` (default `last_paid`), `currency=native|USD` (single store only; a missing FX day falls back to native with warning `usd_fx_missing`; in `all` that store is listed in `stores_excluded`).
+
+Models (columns of `tracking_order_attribution` used for channel / campaign / ad set / ad):
+
+- `last_paid`: `last_paid_channel` + `attr_campaign`, `attr_adset`, `attr_ad`.
+- `last_click`: `last_click_channel` + `last_click_campaign/adset/ad` (when `attr_v2 = 1`; legacy rows use `attr_*` only if last-click channel = last-paid channel, else no campaign).
+- `first_click`: `first_click_channel` + `first_click_campaign/adset/ad` (when `attr_v2 = 1`; legacy rows fall back to last click and the response warns `first_click_backfill_pending`).
+
+Notes:
+
+- Sessions, ATC and IC are touch metrics from `tracking_funnel_daily` / raw funnel rows by the touch's own channel and UTMs. They do **not** change with the model; Purchases, Revenue, CPA and Server ROAS do.
+- Revenue = `max(0, order value − refunds)` per order (order-cohort basis, whatever the refund date). Purchases count every attributed order, even fully refunded ones.
+- Today comes only from raw `tracking_touchpoints` / `tracking_funnel_events` (the daily rollup for today is up to 1 h stale and is ignored). Earlier days use the daily rollup.
+- Spend / clicks / platform values come from the entity tables; channel rows use campaign-level rows only. Ids from orders/funnel are matched to entity ids per level; unknown ids show as `unmatched`. Google has no ad-level attribution (no UTM), so Google ad rows show spend only.
+- Ratios are computed from sums and are `null` when the denominator is missing/zero. CPA is also `null` when spend is 0.
+- Backfill: `backfillOrderAttributionV2` runs at boot and fills first/last click columns for old orders from `path_json` + `tracking_touchpoints` (or the stored first/last touch JSON). Known limit: `path_json` keeps only the last 50 touches, so for old orders "first click" is the earliest of those.
+- Server ROAS here (attributed revenue ÷ spend) is not the same source as Command Center's Google server ROAS (click-id uploads).

@@ -496,6 +496,14 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_order_attribution', 'attr_ad', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_order_attribution', 'attr_v', 'INTEGER NOT NULL DEFAULT 0'); // 1 = attr_* computed (even if empty)
   db.exec(`CREATE INDEX IF NOT EXISTS idx_order_attr_ts ON tracking_order_attribution(store_slug, order_ts)`);
+  // R80: last-click + first-click campaign / ad set / ad (attr_v2 = 1 → computed)
+  for (const col of ['last_click_campaign', 'last_click_adset', 'last_click_ad', 'first_click_channel',
+    'first_click_campaign', 'first_click_adset', 'first_click_ad']) {
+    addColumnIfMissing('tracking_order_attribution', col, "TEXT NOT NULL DEFAULT ''");
+  }
+  addColumnIfMissing('tracking_order_attribution', 'first_click_ts', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_order_attribution', 'attr_v2', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_touchpoints_store_ts ON tracking_touchpoints(store_slug, ts)`);
 
   // R68: Meta CAPI config per store
   db.exec(`
@@ -509,6 +517,9 @@ export function ensureTrackingSchema(db) {
       updated_at TEXT NOT NULL DEFAULT ''
     );
   `);
+  // R80: optional per-store ATC / IC forwarding to Meta CAPI (default OFF)
+  addColumnIfMissing('tracking_meta_config', 'forward_atc', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_meta_config', 'forward_ic', 'INTEGER NOT NULL DEFAULT 0');
   // Seed meta config rows
   for (const slug of ['adler-house', 'adler-bay']) {
     try {
@@ -543,6 +554,8 @@ export function ensureTrackingSchema(db) {
     );
   `);
   try { db.exec(`CREATE UNIQUE INDEX idx_meta_events_order ON tracking_meta_events(store_slug, order_id) WHERE kind = 'order'`); } catch { /* exists */ }
+  // R80: funnel rows reuse order_id to store the pixel event_id (Meta dedupe key)
+  try { db.exec(`CREATE UNIQUE INDEX idx_meta_events_funnel ON tracking_meta_events(store_slug, kind, order_id) WHERE kind IN ('atc','ic')`); } catch { /* exists */ }
   try { db.exec(`CREATE INDEX idx_meta_events_status ON tracking_meta_events(store_slug, status, next_retry_at)`); } catch { /* exists */ }
 
   // R68: Meta daily spend cache

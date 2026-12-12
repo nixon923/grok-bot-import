@@ -111,6 +111,96 @@ export async function backfillOrderAttribution(db, { slug, batch = 500, limit } 
   return { processed, with_campaign: withCampaign };
 }
 
+// ── R80: first-click / last-click campaign backfill ─────────────────────────
+
+function parseJsonObject(text) {
+  try {
+    const v = JSON.parse(text || '{}');
+    return v && typeof v === 'object' ? v : null;
+  } catch { return null; }
+}
+
+function hasTouchSignal(json) {
+  if (!json) return false;
+  const u = (json.utm && typeof json.utm === 'object') ? json.utm : {};
+  return !!(json.click_id || json.referrer_host || u.source || u.medium || u.campaign || u.content || u.term || u.id);
+}
+
+export async function backfillOrderAttributionV2(db, { slug, batch = 500, limit } = {}) {
+  let processed = 0;
+  const where = slug ? 'WHERE attr_v2 = 0 AND store_slug = ?' : 'WHERE attr_v2 = 0';
+  const select = db.prepare(
+    `SELECT store_slug, order_id, path_json, last_click_channel, first_touch_json, last_touch_json
+     FROM tracking_order_attribution ${where} ORDER BY order_ts DESC LIMIT ?`,
+  );
+  const findTouch = db.prepare(
+    `SELECT * FROM tracking_touchpoints WHERE store_slug = ? AND ts = ?
+     ORDER BY (channel = ?) DESC, id LIMIT 1`,
+  );
+  const update = db.prepare(
+    `UPDATE tracking_order_attribution SET
+       last_click_campaign = ?, last_click_adset = ?, last_click_ad = ?,
+       first_click_channel = ?, first_click_ts = ?,
+       first_click_campaign = ?, first_click_adset = ?, first_click_ad = ?, attr_v2 = 1
+     WHERE store_slug = ? AND order_id = ?`,
+  );
+  const empty = { attr_campaign: '', attr_adset: '', attr_ad: '' };
+  const resolve = (storeSlug, item) => {
+    if (!item) return empty;
+    const touch = findTouch.get(storeSlug, item.ts, item.channel || '');
+    return touch ? deriveAttrFields(touch, item.channel) : empty;
+  };
+  for (;;) {
+    const room = limit != null ? Math.min(batch, limit - processed) : batch;
+    if (room <= 0) break;
+    const rows = slug ? select.all(slug, room) : select.all(room);
+    if (!rows.length) break;
+    db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        let path = [];
+        try { const p = JSON.parse(r.path_json || '[]'); if (Array.isArray(p)) path = p; } catch { /* ignore */ }
+        let last; let first; let firstChannel; let firstTs = 0;
+        if (path.length > 0) {
+          last = resolve(r.store_slug, path[path.length - 1]);
+          first = resolve(r.store_slug, path[0]);
+          firstChannel = path[0].channel || 'direct';
+          firstTs = Number(path[0].ts) || 0;
+        } else {
+          const lastJson = parseJsonObject(r.last_touch_json);
+          last = lastJson ? deriveAttrFields(lastJson, r.last_click_channel) : empty;
+          const firstJson = parseJsonObject(r.first_touch_json);
+          if (hasTouchSignal(firstJson)) {
+            const u = (firstJson.utm && typeof firstJson.utm === 'object') ? firstJson.utm : {};
+            firstChannel = classifyTouch({
+              click_type: firstJson.click_type, click_id: firstJson.click_id,
+              utm_source: u.source, utm_medium: u.medium, referrer_host: firstJson.referrer_host,
+            });
+            first = deriveAttrFields(firstJson, firstChannel);
+            firstTs = Number(firstJson.ts) || 0;
+          } else {
+            firstChannel = r.last_click_channel || 'direct';
+            first = last;
+          }
+        }
+        update.run(
+          last.attr_campaign || '', last.attr_adset || '', last.attr_ad || '',
+          firstChannel, firstTs,
+          first.attr_campaign || '', first.attr_adset || '', first.attr_ad || '',
+          r.store_slug, r.order_id,
+        );
+        processed++;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw err;
+    }
+    await tick();
+  }
+  return { processed };
+}
+
 // ── E2: daily rollup ────────────────────────────────────────────────────────
 
 export function rollupFunnelDaily(db, slug, from, to) {
@@ -264,6 +354,18 @@ export async function runFunnelBoot(db) {
   } catch (err) {
     out.backfill = { error: shortErr(err) };
     console.warn(`[funnel] order backfill failed: ${out.backfill.error}`);
+  }
+  try {
+    let total = 0;
+    for (;;) {
+      const r = await backfillOrderAttributionV2(db, { batch: 500, limit: 500 });
+      total += r.processed;
+      if (!r.processed) break;
+    }
+    out.backfillV2 = { processed: total };
+  } catch (err) {
+    out.backfillV2 = { error: shortErr(err) };
+    console.warn(`[funnel] order backfill v2 failed: ${out.backfillV2.error}`);
   }
   out.rollup = {};
   for (const slug of listFunnelStores(db)) {

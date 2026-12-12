@@ -120,6 +120,7 @@ import { mountMetrics, buildMetricsDeps } from './metrics/routes.js';
 import { mountMetricsAdmin } from './metrics/shopDay.js';
 import { mountMetricsSyncAdmin } from './metrics/syncAdmin.js';
 import { mountCommandCenter } from './metrics/commandRoutes.js';
+import { mountAttribution } from './metrics/attributionRoutes.js';
 import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
@@ -1516,6 +1517,7 @@ export function createApp(db, opts = {}) {
   mountMetricsAdmin(api, db);
   mountMetricsSyncAdmin(api, db);
   mountCommandCenter(api, db, buildMetricsDeps(opts.metricsDeps ?? {}));
+  mountAttribution(api, db, buildMetricsDeps(opts.metricsDeps ?? {}));
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));

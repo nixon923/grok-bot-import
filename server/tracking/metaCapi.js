@@ -352,6 +352,106 @@ function insertMetaEvent(db, slug, orderId, order, event, status) {
   } catch { /* duplicate — fine */ }
 }
 
+// ── R80: optional ATC / IC forwarding (default OFF per store) ──────────────
+
+const FUNNEL_EVENT_NAMES = { order: 'Purchase', atc: 'AddToCart', ic: 'InitiateCheckout' };
+
+export function buildFunnelCapiEvent({
+  kind, eventId, eventTimeSec, value, currency, productId, variantId, quantity, sourceUrl, userData, feedLabel,
+}) {
+  const val = Math.round((Number(value) || 0) * 100) / 100;
+  const custom = { value: val, currency: String(currency || 'USD').toUpperCase() };
+  if (kind === 'atc' && productId && variantId) {
+    const cid = `shopify_${String(feedLabel || 'GB').toLowerCase()}_${productId}_${variantId}`;
+    const qty = parseInt(quantity, 10) || 1;
+    custom.content_type = 'product';
+    custom.content_ids = [cid];
+    custom.contents = [{ id: cid, quantity: qty, item_price: qty > 0 ? Math.round((val / qty) * 100) / 100 : val }];
+  }
+  return {
+    event_name: kind === 'atc' ? 'AddToCart' : 'InitiateCheckout',
+    event_time: eventTimeSec,
+    event_id: eventId,
+    action_source: 'website',
+    event_source_url: sourceUrl || '',
+    user_data: userData || {},
+    custom_data: custom,
+  };
+}
+
+const flushTimers = new Map();
+
+export function scheduleMetaFlush(db, slug) {
+  if (process.env.NODE_ENV === 'test') return;
+  if (flushTimers.has(slug)) return;
+  const t = setTimeout(() => {
+    flushTimers.delete(slug);
+    runMetaQueue(db, slug, { limit: 50 }).catch(() => {});
+  }, 10_000);
+  t.unref?.();
+  flushTimers.set(slug, t);
+}
+
+export function forwardFunnelToMeta(db, store, { kind, body = {}, clientIp = '' } = {}) {
+  try {
+    if (kind !== 'atc' && kind !== 'ic') return 'off';
+    const slug = store?.slug;
+    const flag = kind === 'atc' ? 'forward_atc' : 'forward_ic';
+    const cfg = db.prepare(`SELECT ${flag} AS f FROM tracking_meta_config WHERE store_slug = ?`).get(slug);
+    if (!cfg || !cfg.f) return 'off';
+
+    const settings = resolveMetaSettings(db, slug);
+    if (!settings?.dataset_id || !getToken(slug) || (!settings.live && !settings.test_event_code)) return 'not_ready';
+
+    const market = String(store?.market || '').toUpperCase();
+    const cm = String(body.consent_marketing ?? '');
+    const pixelConsent = cm === '1'
+      ? { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' }
+      : (cm === '0' ? { ad_user_data: 'DENIED', ad_personalization: 'DENIED' } : null);
+    const consent = resolveConsent(null, market, pixelConsent);
+    if (consent.ad_user_data === 'DENIED') return 'no_consent';
+
+    const ua = String(body.user_agent || '');
+    if (!ua) return 'skipped_no_ua';
+
+    const clientId = String(body.client_id || '');
+    const eventId = String(body.event_id || '') || `${kind}-${clientId}-${Date.now()}`;
+    const userData = {};
+    if (clientIp) userData.client_ip_address = String(clientIp);
+    userData.client_user_agent = ua.slice(0, 500);
+    if (body.fbp) userData.fbp = String(body.fbp);
+    const fbc = buildFbc(body.fbc, body.fbclid, Date.now());
+    if (fbc) userData.fbc = fbc;
+    if (clientId) userData.external_id = [sha256(clientId)];
+
+    const value = Number(body.value) || 0;
+    const event = buildFunnelCapiEvent({
+      kind, eventId, eventTimeSec: Math.floor(Date.now() / 1000), value,
+      currency: body.currency || store?.currency || '',
+      productId: String(body.product_id || ''), variantId: String(body.variant_id || ''),
+      quantity: body.quantity, sourceUrl: String(body.source_url || ''), userData,
+      feedLabel: (() => { try { return getFeedLabel(db, slug); } catch { return 'GB'; } })(),
+    });
+
+    const now = new Date().toISOString();
+    const r = db.prepare(
+      `INSERT OR IGNORE INTO tracking_meta_events
+         (store_slug, order_id, order_name, kind, event_time, value, currency,
+          user_data_json, custom_data_json, event_source_url, fields_present, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?, ?,?,?, ?,?,?,?)`,
+    ).run(
+      slug, eventId, '', kind, event.event_time, event.custom_data.value, event.custom_data.currency,
+      JSON.stringify(userData), JSON.stringify(event.custom_data), event.event_source_url,
+      fieldsPresent(userData).join(','), 'queued', now, now,
+    );
+    if (!r.changes) return 'duplicate';
+    scheduleMetaFlush(db, slug);
+    return 'queued';
+  } catch {
+    return 'error';
+  }
+}
+
 // ── Queue runner ────────────────────────────────────────────────────────────
 
 export async function runMetaQueue(db, slug, { fetchImpl = fetch, limit = 20 } = {}) {
@@ -372,18 +472,26 @@ export async function runMetaQueue(db, slug, { fetchImpl = fetch, limit = 20 } =
     `SELECT * FROM tracking_meta_events
      WHERE store_slug = ? AND status IN ('queued', 'retrying')
        AND (next_retry_at = '' OR next_retry_at <= ?)
-     ORDER BY created_at ASC LIMIT ?`,
+       AND (kind = 'order' OR (kind = 'atc' AND ${settings.forward_atc ? 1 : 0} = 1)
+            OR (kind = 'ic' AND ${settings.forward_ic ? 1 : 0} = 1))
+     ORDER BY (kind = 'order') DESC, created_at ASC LIMIT ?`,
   ).all(slug, new Date().toISOString(), limit);
 
   let sent = 0;
+  const funnelMaxAgeSec = 7 * 86_400 - 5 * 60;
   for (const row of rows) {
     try {
+      if (row.kind !== 'order' && row.event_time > 0 && (Math.floor(Date.now() / 1000) - row.event_time) > funnelMaxAgeSec) {
+        db.prepare(`UPDATE tracking_meta_events SET status='expired', updated_at=? WHERE id=?`)
+          .run(new Date().toISOString(), row.id);
+        continue;
+      }
       let ud, cd;
       try { ud = JSON.parse(row.user_data_json || '{}'); } catch { ud = {}; }
       try { cd = JSON.parse(row.custom_data_json || '{}'); } catch { cd = {}; }
 
       const event = {
-        event_name: 'Purchase',
+        event_name: FUNNEL_EVENT_NAMES[row.kind] || 'Purchase',
         event_time: row.event_time,
         event_id: row.order_id,
         action_source: 'website',
@@ -565,9 +673,16 @@ export function metaStatus(db, slug) {
   const recent = db.prepare(
     `SELECT id, order_id, order_name, kind, event_time, value, currency,
             fields_present, status, error, events_received, fbtrace_id, sent_at, created_at
-     FROM tracking_meta_events WHERE store_slug = ?
+     FROM tracking_meta_events WHERE store_slug = ? AND kind IN ('order','test')
      ORDER BY created_at DESC LIMIT 20`,
   ).all(slug);
+
+  // R80: funnel (ATC / IC) counts by status
+  const funnel = { atc: {}, ic: {} };
+  for (const r of db.prepare(
+    `SELECT kind, status, COUNT(*) as n FROM tracking_meta_events
+     WHERE store_slug = ? AND kind IN ('atc','ic') GROUP BY kind, status`,
+  ).all(slug)) funnel[r.kind][r.status] = r.n;
 
   // Match quality hints
   const total = db.prepare(
@@ -592,5 +707,5 @@ export function metaStatus(db, slug) {
     hints.ip_ua = Math.round((withIpUa / total) * 100);
   }
 
-  return { counts: statusCounts, recent, total, hints };
+  return { counts: statusCounts, recent, total, hints, funnel };
 }

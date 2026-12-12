@@ -5,6 +5,7 @@
 import { getStoreByShopifyDomain } from '../db.js';
 import { hashEmail, hashPhone } from './capture.js';
 import { classifyTouch, cleanUtmValue } from './attribution.js';
+import { forwardFunnelToMeta } from './metaCapi.js';
 
 const NINETY_DAYS_MS = 90 * 86_400_000;
 
@@ -19,6 +20,7 @@ export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
 // R78: adds product_added_to_cart + checkout value
+// R80: adds fbp/fbc to add-to-cart + checkout events
 // MOAR Tracking pixel — paste into Shopify > Settings > Customer events > custom pixel.
 // Shopify requires literal analytics.subscribe('…') calls in the pasted source.
 try {
@@ -477,6 +479,8 @@ async function postFunnelEvent(eventName, event, capture, extra) {
       click_id: last.id || '',
       click_ts: String(last.ts || ''),
       fbclid: _fbclid,
+      fbp: _fbp,
+      fbc: _fbc,
       utm_json: JSON.stringify({
         source: hrefParams.utm_source || '',
         medium: hrefParams.utm_medium || '',
@@ -693,7 +697,10 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   // R78: add-to-cart → tracking_funnel_events only (no pixel row, no identity)
   if (isAtc) {
     try {
-      insertFunnelEvent(db, store, { ...body, event: 'atc', client_id: clientId });
+      const r = insertFunnelEvent(db, store, { ...body, event: 'atc', client_id: clientId });
+      if (r?.inserted) {
+        forwardFunnelToMeta(db, store, { kind: 'atc', body: { ...body, client_id: clientId }, clientIp: req.ip || req.socket?.remoteAddress || '' });
+      }
     } catch (err) {
       console.error(`[pixel] ${store.slug} atc insert failed:`, String(err?.message || err).slice(0, 200));
     }
@@ -776,7 +783,10 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     // R78: initiate-checkout → tracking_funnel_events
     if (eventName === 'checkout_started' && checkoutToken) {
       try {
-        insertFunnelEvent(db, store, { ...body, event: 'ic', event_id: checkoutToken, client_id: clientId });
+        const r = insertFunnelEvent(db, store, { ...body, event: 'ic', event_id: checkoutToken, client_id: clientId });
+        if (r?.inserted) {
+          forwardFunnelToMeta(db, store, { kind: 'ic', body: { ...body, event_id: checkoutToken, client_id: clientId }, clientIp: req.ip || req.socket?.remoteAddress || '' });
+        }
       } catch (icErr) {
         // funnel insert failure must never block the pixel response
       }

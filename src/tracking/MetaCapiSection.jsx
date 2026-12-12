@@ -196,6 +196,41 @@ export function MetaCapiSection({ store }) {
         Meta deduplicates by event_id (= order ID). Check Shopify's Facebook & Instagram app data sharing so Purchases aren't double-sent. Confirm "Deduplicated" in Events Manager before Go live.
       </div>
 
+      {/* R80: optional funnel forwarding */}
+      <div style={{ marginBottom: 16 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Funnel events (optional)</div>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, marginBottom: 4 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(metaCfg?.forward_atc)}
+            disabled={saving}
+            onChange={() => save({ forward_atc: !metaCfg?.forward_atc })}
+          />
+          Send AddToCart to Meta
+        </label>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, marginBottom: 6 }}>
+          <input
+            type="checkbox"
+            checked={Boolean(metaCfg?.forward_ic)}
+            disabled={saving}
+            onChange={() => save({ forward_ic: !metaCfg?.forward_ic })}
+          />
+          Send InitiateCheckout to Meta
+        </label>
+        <div style={{ fontSize: 11, color: '#d29922', marginBottom: 6 }}>
+          Only turn on if Meta's own browser pixel is NOT already sending AddToCart / InitiateCheckout — our event ids are Shopify's and won't dedupe against it. Needs the pixel re-pasted for best match (fbp/fbc). Respects consent; never sends email/phone.
+        </div>
+        {status?.funnel && (['atc', 'ic']).map((k) => {
+          const f = status.funnel[k] || {};
+          const sentN = (f.sent || 0) + (f.test_sent || 0);
+          return (
+            <div key={k} style={{ fontSize: 11, color: '#8b949e' }}>
+              {k === 'atc' ? 'AddToCart' : 'InitiateCheckout'}: sent {sentN} · queued {(f.queued || 0) + (f.retrying || 0)} · rejected {f.rejected || 0}
+            </div>
+          );
+        })}
+      </div>
+
       {/* Recent sends */}
       {status?.recent?.length > 0 && (
         <div style={{ marginBottom: 16 }}>

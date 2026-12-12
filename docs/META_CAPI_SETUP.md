@@ -40,3 +40,13 @@ where `feedLabel` comes from the store's label_settings (default `GB`, lowercase
 - [Event parameters](https://developers.facebook.com/docs/marketing-api/conversions-api/parameters/)
 - [Server event deduplication](https://developers.facebook.com/docs/marketing-api/conversions-api/deduplicate-pixel-and-server-events)
 - [Test events](https://developers.facebook.com/docs/marketing-api/conversions-api/using-the-api#testevents)
+
+## Optional ATC/IC forwarding (R80)
+
+Off by default. Two per-store flags on `tracking_meta_config`: `forward_atc` and `forward_ic` (both `0`). Toggle them on the Tracking → Meta tab ("Funnel events (optional)") or via `PUT /api/tracking/meta-config/:slug` with `{ forward_atc: true }`.
+
+- **Double-count warning:** only turn on if Meta's own browser pixel is not already sending AddToCart / InitiateCheckout. Our `event_id`s are Shopify's (add-to-cart event id, checkout token) and will not dedupe against Meta's pixel.
+- **Consent:** uses the pixel's marketing consent. `consent_marketing = '1'` grants, `'0'` denies. With no evidence, UK / DE / EU stores are denied (nothing queued); US proceeds.
+- **Match data:** `client_ip_address`, `client_user_agent`, `fbp`, `fbc` (from `_fbc` or `fbclid`) and a hashed `external_id`. Never email or phone. Events without a user agent are skipped.
+- **Owner step:** re-paste the pixel (Shopify → Settings → Customer events) so add-to-cart and checkout events carry `fbp` / `fbc`. Old pasted pixels keep working, with lower match quality.
+- **Queue:** rows are stored in `tracking_meta_events` with `kind = 'atc'` / `'ic'` and `order_id` = the pixel event id (unique per store and kind, so retries dedupe). The queue sends Purchases first, never starved by funnel events; funnel rows older than 7 days expire. A debounced flush runs 10 s after a row is queued. The status endpoint's `recent` list shows orders/tests only; `funnel` holds ATC/IC counts by status.

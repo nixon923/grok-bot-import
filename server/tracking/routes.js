@@ -708,6 +708,8 @@ export function mountTracking(api, db) {
     }
     if (body.enabled != null) patch.enabled = body.enabled ? 1 : 0;
     if (body.live != null) patch.live = body.live ? 1 : 0;
+    if (body.forward_atc != null) patch.forward_atc = body.forward_atc ? 1 : 0;
+    if (body.forward_ic != null) patch.forward_ic = body.forward_ic ? 1 : 0;
 
     if (Object.keys(patch).length) {
       const fields = Object.keys(patch).map(k => `${k} = ?`).join(', ');

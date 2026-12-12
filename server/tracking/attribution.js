@@ -209,6 +209,14 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
       attr_campaign: '',
       attr_adset: '',
       attr_ad: '',
+      last_click_campaign: '',
+      last_click_adset: '',
+      last_click_ad: '',
+      first_click_channel: override,
+      first_click_ts: 0,
+      first_click_campaign: '',
+      first_click_adset: '',
+      first_click_ad: '',
     };
   }
 
@@ -265,7 +273,30 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
   else if (path.length > 0) attr = deriveAttrFields(path[path.length - 1], lastClickChannel);
   else attr = deriveAttrFields(parseTouchJson(pixelRow?.last_touch_json) || {}, lastClickChannel);
 
+  // R80: last-click and first-click campaign / ad set / ad
+  let lastClickAttr;
+  let firstClickChannel; let firstClickTs; let firstClickAttr;
+  if (path.length > 0) {
+    lastClickAttr = deriveAttrFields(path[path.length - 1], lastClickChannel);
+    firstClickChannel = path[0].channel || 'direct';
+    firstClickTs = path[0].ts || 0;
+    firstClickAttr = deriveAttrFields(path[0], firstClickChannel);
+  } else {
+    lastClickAttr = deriveAttrFields(parseTouchJson(pixelRow?.last_touch_json) || {}, lastClickChannel);
+    firstClickChannel = lastClickChannel;
+    firstClickTs = 0;
+    firstClickAttr = lastClickAttr;
+  }
+
   return {
+    last_click_campaign: lastClickAttr.attr_campaign,
+    last_click_adset: lastClickAttr.attr_adset,
+    last_click_ad: lastClickAttr.attr_ad,
+    first_click_channel: firstClickChannel,
+    first_click_ts: firstClickTs,
+    first_click_campaign: firstClickAttr.attr_campaign,
+    first_click_adset: firstClickAttr.attr_adset,
+    first_click_ad: firstClickAttr.attr_ad,
     last_click_channel: lastClickChannel,
     last_paid_channel: lastPaidChannel,
     last_paid_click_type: lastPaidClickType,
@@ -396,8 +427,10 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
         is_returning, last_click_channel, last_paid_channel,
         last_paid_click_type, last_paid_click_id, last_paid_ts,
         window_days, path_json, identity_json, first_touch_json, last_touch_json,
-        rule, computed_at, attr_campaign, attr_adset, attr_ad, attr_v)
-     VALUES (?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?, ?,?,?,1)
+        rule, computed_at, attr_campaign, attr_adset, attr_ad, attr_v,
+        last_click_campaign, last_click_adset, last_click_ad,
+        first_click_channel, first_click_ts, first_click_campaign, first_click_adset, first_click_ad, attr_v2)
+     VALUES (?,?,?,?,?,?,?, ?,?,?, ?,?,?, ?,?,?,?,?, ?,?, ?,?,?,1, ?,?,?, ?,?,?,?,?,1)
      ON CONFLICT(store_slug, order_id) DO UPDATE SET
        order_name=excluded.order_name, order_ts=excluded.order_ts,
        source_name=excluded.source_name, value=excluded.value, currency=excluded.currency,
@@ -417,7 +450,16 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
        attr_campaign=excluded.attr_campaign,
        attr_adset=excluded.attr_adset,
        attr_ad=excluded.attr_ad,
-       attr_v=1`,
+       attr_v=1,
+       last_click_campaign=excluded.last_click_campaign,
+       last_click_adset=excluded.last_click_adset,
+       last_click_ad=excluded.last_click_ad,
+       first_click_channel=excluded.first_click_channel,
+       first_click_ts=excluded.first_click_ts,
+       first_click_campaign=excluded.first_click_campaign,
+       first_click_adset=excluded.first_click_adset,
+       first_click_ad=excluded.first_click_ad,
+       attr_v2=1`,
   ).run(
     slug, orderId, order?.name || '', orderTs,
     order?.sourceName || '', value, currency,
@@ -428,6 +470,9 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
     pixelRow?.first_touch_json || '{}', pixelRow?.last_touch_json || '{}',
     result.rule, now,
     result.attr_campaign || '', result.attr_adset || '', result.attr_ad || '',
+    result.last_click_campaign || '', result.last_click_adset || '', result.last_click_ad || '',
+    result.first_click_channel || '', result.first_click_ts || 0,
+    result.first_click_campaign || '', result.first_click_adset || '', result.first_click_ad || '',
   );
 
   return result;
