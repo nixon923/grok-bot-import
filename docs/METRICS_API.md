@@ -290,3 +290,10 @@ Returns daily reconciliation rows comparing Shopify paid orders vs tracker.
 
 ### POST /api/tracking/recon/:slug/run
 Triggers a manual recon run for yesterday. Returns the recon result.
+
+## Meta in profit + Command Center (R79)
+
+- Meta spend (store currency, from `metrics_meta_spend_daily`) is now included in `ad_cost_store` and `profit_est`; `mb_fee` stays Google-only.
+- New day fields: `meta_spend_store`, `ad_cost_store`, `cogs_source`, `refunds_shopify`, `chargeback_revenue`, `chargeback_fees`, `meta.{spend_store,server_value,server_orders,fx_missing}`. Rollups add `meta_spend_store`, `ad_cost_store`, `meta_server_value`, `meta_server_orders`, `meta_server_roas`. Without Meta spend, existing values are unchanged.
+- COGS is still `cogsPct × net revenue`; `buildStoreDays` accepts a `cogsResolver` seam (`{ amount, source }`) for future supplier-invoice COGS.
+- `GET /api/command/summary` (admin-gated, `x-admin-password`): all-stores USD rollup + one card per store (totals native/USD, Google/Meta server ROAS Today/3d/7d, channels, funnel, sync). Query: `range=today|yesterday|3d|7d|14d|30d|mtd` or `from`+`to`, `stores=`, `nocache=1`. Cached 20 s.

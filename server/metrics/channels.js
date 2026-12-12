@@ -6,6 +6,7 @@ import { normalizeAdAccountId } from '../meta/plan.js';
 import { PNL_STORES } from '../pnl/config.js';
 import { fetchFxRates } from './sources.js';
 import { getStoreInfo } from './entities.js';
+import { dayInZone } from '../ads/shopify.js';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -157,6 +158,49 @@ export function sumMetaSpendStore(metaRows, storeCurrency) {
     total += mr.spend_store ?? (mr.currency === storeCurrency ? (mr.spend || 0) : 0);
   }
   return { total, missing };
+}
+
+// ── Server-side Meta value (R79) ────────────────────────────────────────────
+
+/** Meta-attributed (last paid click) order value per day minus refunds on those orders. */
+export function loadServerMeta(db, slug, from, to, timezone) {
+  const tz = timezone || 'UTC';
+  const wideFrom = new Date(`${from}T00:00:00Z`).getTime() - 86_400_000;
+  const wideTo = new Date(`${to}T00:00:00Z`).getTime() + 2 * 86_400_000;
+  const byDay = new Map();
+  const bucket = (date) => {
+    let e = byDay.get(date);
+    if (!e) { e = { orders: 0, value: 0, refunds: 0, net_value: 0 }; byDay.set(date, e); }
+    return e;
+  };
+  const rows = db.prepare(
+    `SELECT order_ts, value FROM tracking_order_attribution
+     WHERE store_slug = ? AND last_paid_channel = 'meta' AND order_ts >= ? AND order_ts < ?`,
+  ).all(slug, wideFrom, wideTo);
+  for (const r of rows) {
+    const date = dayInZone(new Date(r.order_ts).toISOString(), tz);
+    if (date < from || date > to) continue;
+    const e = bucket(date);
+    e.orders++;
+    e.value += Number(r.value) || 0;
+  }
+  const refundRows = db.prepare(
+    `SELECT r.refunded_at, r.amount FROM tracking_refund_log r
+     JOIN tracking_order_attribution a ON a.store_slug = r.store_slug AND a.order_id = r.order_id
+     WHERE r.store_slug = ? AND a.last_paid_channel = 'meta' AND r.refunded_at BETWEEN ? AND ?`,
+  ).all(slug, `${from}T00:00:00Z`, new Date(wideTo).toISOString());
+  for (const r of refundRows) {
+    if (!r.refunded_at) continue;
+    const date = dayInZone(r.refunded_at, tz);
+    if (date < from || date > to) continue;
+    bucket(date).refunds += parseFloat(r.amount ?? 0) || 0;
+  }
+  for (const e of byDay.values()) {
+    e.value = round2(e.value);
+    e.refunds = round2(e.refunds);
+    e.net_value = round2(e.value - e.refunds);
+  }
+  return byDay;
 }
 
 // ── Channel rollups from tracking_order_attribution ─────────────────────────

@@ -1,0 +1,374 @@
+// R79 Command Center: all-stores summary built on buildStoreDays.
+import { PNL_STORES, getStoreConfig } from '../pnl/config.js';
+import { dayInZone } from '../ads/shopify.js';
+import { fetchFxRates } from './sources.js';
+import { buildStoreDays, dateAdd, dateRange, daysBetween } from './storeDays.js';
+import { channelRollups, loadMetaSpend } from './channels.js';
+
+export const RANGE_PRESETS = ['today', 'yesterday', '3d', '7d', '14d', '30d', 'mtd'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const STALE_MS = 3 * 3600 * 1000;
+const CACHE_MS = 20_000;
+
+const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
+const r4 = (n) => (n == null ? null : Math.round(n * 10000) / 10000);
+const MONEY = ['revenue_net', 'gross', 'refunds', 'chargebacks', 'chargeback_fees', 'cogs', 'fees', 'mb_fee', 'google_spend', 'meta_spend', 'profit'];
+
+export class CommandQueryError extends Error {}
+
+/** Validate query → { preset, from, to, stores:[cfg], nocache }. Throws CommandQueryError (400). */
+export function parseCommandQuery(query = {}) {
+  const { range, from, to, stores, nocache } = query;
+  let preset = null;
+  let cFrom = null;
+  let cTo = null;
+  if (from != null || to != null) {
+    if (!from || !to) throw new CommandQueryError('from and to are both required');
+    if (!DATE_RE.test(from) || !DATE_RE.test(to)) throw new CommandQueryError('from and to must be YYYY-MM-DD');
+    if (from > to) throw new CommandQueryError('from must be <= to');
+    if (daysBetween(from, to) > 62) throw new CommandQueryError('Date range exceeds 62 days');
+    cFrom = from; cTo = to;
+  } else {
+    preset = range || 'today';
+    if (!RANGE_PRESETS.includes(preset)) throw new CommandQueryError(`range must be one of ${RANGE_PRESETS.join(', ')}`);
+  }
+  let cfgs = PNL_STORES;
+  if (stores) {
+    const slugs = String(stores).split(',').map((s) => s.trim()).filter(Boolean);
+    cfgs = slugs.map((slug) => {
+      try { return getStoreConfig(slug); } catch { throw new CommandQueryError(`Unknown store: ${slug}`); }
+    });
+  }
+  return { preset, from: cFrom, to: cTo, stores: cfgs, nocache: nocache === '1' || nocache === 'true' };
+}
+
+/** Resolve a preset/custom range for a store given its today. */
+export function resolveRange(preset, from, to, today) {
+  if (!preset) return { from, to };
+  if (preset === 'today') return { from: today, to: today };
+  if (preset === 'yesterday') { const y = dateAdd(today, -1); return { from: y, to: y }; }
+  if (preset === 'mtd') return { from: `${today.slice(0, 7)}-01`, to: today };
+  const n = Number(preset.slice(0, -1));
+  return { from: dateAdd(today, -(n - 1)), to: today };
+}
+
+/** Flatten a computed day into plain numbers (store currency). */
+export function toLite(day) {
+  return {
+    date: day.date,
+    orders: day.shop?.orders ?? null,
+    revenue_net: day.shop?.net_revenue ?? null,
+    gross: day.shop?.gross ?? null,
+    refunds: day.refunds_shopify ?? null,
+    chargebacks: day.chargeback_revenue ?? 0,
+    chargeback_fees: day.chargeback_fees ?? 0,
+    cogs: day.cogs_est ?? null,
+    fees: day.fees_est ?? null,
+    mb_fee: day.mb_fee ?? null,
+    google_spend: day.spend_store ?? null,
+    meta_spend: day.meta_spend_store ?? null,
+    profit: day.profit_est ?? null,
+    google_server_value: day.server?.net_value ?? 0,
+    meta_server_value: day.meta?.server_value ?? 0,
+    provisional: !!day.provisional,
+  };
+}
+
+/** Sum lite days; money × that day's USD rate when rateByDate is given. */
+export function sumLite(liteDays, rateByDate = null) {
+  const acc = { orders: 0 };
+  for (const k of MONEY) acc[k] = 0;
+  let profitMissing = 0;
+  for (const d of liteDays) {
+    const rate = rateByDate ? (rateByDate.get(d.date) ?? null) : 1;
+    if (d.orders != null) acc.orders += d.orders;
+    if (d.profit == null) profitMissing++;
+    if (rate == null) continue;
+    for (const k of MONEY) if (d[k] != null) acc[k] += d[k] * rate;
+  }
+  return finishBlock(acc, profitMissing);
+}
+
+function finishBlock(acc, profitMissing) {
+  const revenue = acc.revenue_net;
+  return {
+    revenue_net: r2(revenue),
+    orders: acc.orders,
+    aov: acc.orders > 0 ? r2(revenue / acc.orders) : null,
+    refunds: r2(acc.refunds),
+    chargebacks: r2(acc.chargebacks),
+    chargeback_fees: r2(acc.chargeback_fees),
+    refunds_chargebacks: r2(acc.refunds + acc.chargebacks + acc.chargeback_fees),
+    cogs: r2(acc.cogs),
+    fees: r2(acc.fees),
+    mb_fee: r2(acc.mb_fee),
+    google_spend: r2(acc.google_spend),
+    meta_spend: r2(acc.meta_spend),
+    ad_cost: r2(acc.google_spend + acc.meta_spend),
+    profit: r2(acc.profit),
+    margin_pct: revenue > 0 ? r4(acc.profit / revenue) : null,
+    profit_days_missing: profitMissing,
+  };
+}
+
+/** Add already-built blocks (raw numbers) — used for All Stores. */
+function addBlocks(blocks) {
+  const acc = { orders: 0 };
+  for (const k of MONEY) acc[k] = 0;
+  let missing = 0;
+  for (const b of blocks) {
+    acc.orders += b.orders || 0;
+    acc.revenue_net += b.revenue_net || 0;
+    acc.refunds += b.refunds || 0;
+    acc.chargebacks += b.chargebacks || 0;
+    acc.chargeback_fees += b.chargeback_fees || 0;
+    acc.cogs += b.cogs || 0;
+    acc.fees += b.fees || 0;
+    acc.mb_fee += b.mb_fee || 0;
+    acc.google_spend += b.google_spend || 0;
+    acc.meta_spend += b.meta_spend || 0;
+    acc.profit += b.profit || 0;
+    missing += b.profit_days_missing || 0;
+  }
+  return finishBlock(acc, missing);
+}
+
+const ratio = (value, spend) => (spend > 0 ? r4(value / spend) : null);
+
+function momentumFor(lites, today, rateByDate) {
+  const out = { google: {}, meta: {} };
+  for (const [key, n] of [['d1', 1], ['d3', 3], ['d7', 7]]) {
+    const from = dateAdd(today, -(n - 1));
+    const win = lites.filter((d) => d.date >= from && d.date <= today);
+    const sum = (field) => win.reduce((s, d) => {
+      const rate = rateByDate ? (rateByDate.get(d.date) ?? 0) : 1;
+      return s + (d[field] || 0) * rate;
+    }, 0);
+    for (const [ch, vf, sf] of [['google', 'google_server_value', 'google_spend'], ['meta', 'meta_server_value', 'meta_spend']]) {
+      const value = r2(sum(vf));
+      const spend = r2(sum(sf));
+      out[ch][key] = { value, spend, roas: ratio(value, spend) };
+    }
+  }
+  return out;
+}
+
+function nullMomentum() {
+  return { d1: null, d3: null, d7: null };
+}
+
+function sumMomentum(list, ch) {
+  const out = {};
+  for (const key of ['d1', 'd3', 'd7']) {
+    let value = 0; let spend = 0; let any = false;
+    for (const m of list) {
+      const w = m?.[ch]?.[key];
+      if (!w) continue;
+      any = true; value += w.value || 0; spend += w.spend || 0;
+    }
+    out[key] = any ? { value: r2(value), spend: r2(spend), roas: ratio(value, spend) } : null;
+  }
+  return out;
+}
+
+/** UTC ms at which `date` starts in `tz` (scan in 30 min steps; exact for whole/half-hour zones). */
+export function dayStartMs(date, tz) {
+  const base = new Date(`${date}T00:00:00Z`).getTime();
+  const step = 30 * 60000;
+  for (let t = base - 14 * 3600000; t <= base + 14 * 3600000; t += step) {
+    if (dayInZone(new Date(t).toISOString(), tz) === date && dayInZone(new Date(t - step).toISOString(), tz) !== date) return t;
+  }
+  return base;
+}
+
+function loadFunnel(db, slug, shopTz, from, to, today, purchases) {
+  const out = { sessions: 0, atc: 0, ic: 0, purchases: purchases || 0 };
+  try {
+    const pastTo = to < today ? to : dateAdd(today, -1);
+    if (from <= pastTo) {
+      const r = db.prepare(
+        `SELECT SUM(sessions) s, SUM(atc) a, SUM(ic) i FROM tracking_funnel_daily
+         WHERE store_slug = ? AND date BETWEEN ? AND ?`,
+      ).get(slug, from, pastTo);
+      out.sessions += r?.s || 0; out.atc += r?.a || 0; out.ic += r?.i || 0;
+    }
+    if (from <= today && today <= to) {
+      const a = dayStartMs(today, shopTz);
+      const b = dayStartMs(dateAdd(today, 1), shopTz);
+      out.sessions += db.prepare(
+        'SELECT COUNT(*) c FROM tracking_touchpoints WHERE store_slug = ? AND ts >= ? AND ts < ?',
+      ).get(slug, a, b)?.c || 0;
+      const ev = db.prepare(
+        `SELECT event, COUNT(*) c FROM tracking_funnel_events
+         WHERE store_slug = ? AND ts >= ? AND ts < ? AND event IN ('atc','ic') GROUP BY event`,
+      ).all(slug, a, b);
+      for (const e of ev) { if (e.event === 'atc') out.atc += e.c; else out.ic += e.c; }
+    }
+  } catch { /* tables missing — zeros */ }
+  return out;
+}
+
+function loadSync(db, slug, nowIso) {
+  let rows = [];
+  try {
+    rows = db.prepare('SELECT job, status, detail, ran_at FROM metrics_sync_state WHERE store_slug = ? ORDER BY job').all(slug);
+  } catch { rows = []; }
+  const jobs = rows.map((r) => ({ job: r.job, status: r.status, detail: r.detail ?? null, ran_at: r.ran_at ?? null }));
+  const live = rows.filter((r) => r.status !== 'skipped' && r.ran_at);
+  const newest = live.map((r) => r.ran_at).sort().pop() || null;
+  let status = 'ok';
+  if (!rows.length) status = 'never';
+  else if (rows.some((r) => r.status === 'error')) status = 'error';
+  else if (newest && new Date(nowIso).getTime() - new Date(newest).getTime() > STALE_MS) status = 'stale';
+  return { status, last_ran_at: newest, jobs };
+}
+
+function channelsFor(db, slug, from, to, tz) {
+  const zero = () => ({ orders: 0, revenue: 0 });
+  const out = { google: zero(), meta: zero(), email: zero(), organic: zero(), direct: zero(), other: zero() };
+  try {
+    const lpc = channelRollups(db, slug, from, to, tz).last_paid_click;
+    for (const ch of ['google', 'meta', 'email', 'organic', 'direct']) {
+      out[ch] = { orders: lpc[ch]?.orders || 0, revenue: r2(lpc[ch]?.revenue || 0) };
+    }
+    out.other = {
+      orders: (lpc.other?.orders || 0) + (lpc.shop_app?.orders || 0),
+      revenue: r2((lpc.other?.revenue || 0) + (lpc.shop_app?.revenue || 0)),
+    };
+  } catch { /* none */ }
+  return out;
+}
+
+async function buildOneStore(db, cfg, q, deps, nowIso) {
+  const slug = cfg.slug;
+  const shopTz = cfg.timezone || 'UTC';
+  const today = dayInZone(nowIso, shopTz);
+  const { from, to } = resolveRange(q.preset, q.from, q.to, today);
+  const bsd = deps.buildStoreDays ?? buildStoreDays;
+  const sd = await bsd(db, cfg, {
+    from: from < dateAdd(today, -6) ? from : dateAdd(today, -6),
+    to: to > today ? to : today,
+    zeroFillAds: true,
+    nocache: q.nocache,
+    nowIso,
+    deps,
+  });
+
+  const lites = sd.days.map(toLite);
+  const inRange = lites.filter((d) => d.date >= from && d.date <= to);
+  const warnings = [];
+  const addW = (w) => { if (!warnings.includes(w)) warnings.push(w); };
+  for (const w of sd.warnings || []) {
+    if (/^(fx_carry_forward|fx_missing|ads_timezone_note)/.test(w)) continue;
+    addW(w);
+  }
+  if (sd.sourceStatus?.google_ads?.status === 'error') addW('google_ads_error');
+
+  // USD
+  let rates = new Map();
+  try {
+    rates = await fetchFxRates(db, cfg.currency, 'USD', sd.computeFrom, to > today ? to : today, {
+      fetchImpl: deps.fxFetchImpl ?? deps.fetchImpl,
+    });
+  } catch { rates = new Map(); }
+  const rateByDate = new Map();
+  for (const [date, v] of rates) rateByDate.set(date, v.rate);
+  if (cfg.currency === 'USD') for (const d of lites) rateByDate.set(d.date, 1);
+  const needed = [...new Set([...dateRange(from, to), ...dateRange(dateAdd(today, -6), today)])];
+  const usdOk = needed.every((d) => rateByDate.get(d) != null);
+  if (!usdOk) addW('usd_fx_missing');
+
+  const native = sumLite(inRange);
+  const usd = usdOk ? sumLite(inRange, rateByDate) : null;
+
+  const nativeMom = momentumFor(lites, today, null);
+  const usdMom = usdOk ? momentumFor(lites, today, rateByDate) : null;
+  const googleOk = sd.adsValid && sd.sourceStatus?.google_ads?.status === 'ok';
+  if (!googleOk) {
+    nativeMom.google = nullMomentum();
+    if (usdMom) usdMom.google = nullMomentum();
+  }
+
+  const funnel = loadFunnel(db, slug, shopTz, from, to, today, native.orders);
+  const sync = loadSync(db, slug, nowIso);
+  if (sync.status === 'stale') addW('sync_stale');
+  if (sync.status === 'error') addW('sync_error');
+
+  let metaRows = [];
+  try { metaRows = loadMetaSpend(db, slug, from, to); } catch { /* none */ }
+
+  return {
+    slug,
+    name: storeName(db, slug),
+    currency: cfg.currency,
+    timezone: shopTz,
+    range: { from, to, today },
+    totals: { native, usd },
+    momentum: { native: nativeMom, usd: usdMom },
+    channels: channelsFor(db, slug, from, to, sd.tz),
+    funnel,
+    sync,
+    ad_status: { google: googleOk ? 'ok' : 'unavailable', meta: metaRows.length ? 'ok' : 'no_data' },
+    warnings,
+  };
+}
+
+function storeName(db, slug) {
+  try { return db.prepare('SELECT name FROM stores WHERE slug = ?').get(slug)?.name || slug; } catch { return slug; }
+}
+
+const caches = new WeakMap();
+
+export async function buildCommandSummary(db, query = {}, deps = {}) {
+  const q = parseCommandQuery(query);
+  const key = [q.preset || '', q.from || '', q.to || '', q.stores.map((s) => s.slug).join(',')].join('|');
+  let cache = caches.get(db);
+  if (!cache) { cache = new Map(); caches.set(db, cache); }
+  if (!q.nocache) {
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+  }
+
+  const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
+  const settled = await Promise.allSettled(q.stores.map((cfg) => buildOneStore(db, cfg, q, deps, nowIso)));
+  const stores = [];
+  const included = [];
+  const excluded = [];
+  const warnings = [];
+  settled.forEach((s, i) => {
+    const slug = q.stores[i].slug;
+    if (s.status === 'rejected') {
+      stores.push({ slug, error: String(s.reason?.message || s.reason) });
+      excluded.push({ slug, reason: 'error' });
+      return;
+    }
+    const st = s.value;
+    stores.push(st);
+    for (const w of st.warnings) { const m = `${slug}:${w}`; if (!warnings.includes(m)) warnings.push(m); }
+    if (!st.totals.usd) { excluded.push({ slug, reason: 'usd_fx_missing' }); return; }
+    included.push(st);
+  });
+
+  const usdBlocks = included.map((s) => s.totals.usd);
+  const allTotals = addBlocks(usdBlocks);
+  const mom = included.map((s) => s.momentum.usd);
+  const funnelAll = { sessions: 0, atc: 0, ic: 0, purchases: 0 };
+  for (const s of included) for (const k of Object.keys(funnelAll)) funnelAll[k] += s.funnel[k] || 0;
+
+  const value = {
+    generated_at: nowIso,
+    range: { preset: q.preset, ...(q.from ? { from: q.from, to: q.to } : {}) },
+    warnings,
+    all: {
+      currency: 'USD',
+      totals: allTotals,
+      momentum: { google: sumMomentum(mom, 'google'), meta: sumMomentum(mom, 'meta') },
+      funnel: funnelAll,
+      stores_included: included.map((s) => s.slug),
+      stores_excluded: excluded,
+    },
+    stores,
+  };
+  cache.set(key, { at: Date.now(), value });
+  return value;
+}

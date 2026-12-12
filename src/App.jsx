@@ -19,8 +19,9 @@ import { OverviewPage } from './OverviewPage.jsx';
 import { LookupPage } from './lookup/LookupPage.jsx';
 import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
 import { PnlPanel } from './PnlPanel.jsx';
+import { CommandCenter } from './CommandCenter.jsx';
 
-const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'command', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
 
 function readRoute() {
   const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
@@ -58,6 +59,8 @@ export function App() {
       tracking: 'Tracking',
       labels: 'Labels',
       lookup: 'Lookup',
+      pnl: 'P&L',
+      command: 'Command Center',
       support: 'Support',
       'support-settings': 'Support Settings',
       prompts: 'Prompts',
@@ -135,6 +138,7 @@ export function App() {
       {section === 'meta' && <MetaLaunchPage />}
       {section === 'lookup' && <LookupPage />}
       {section === 'pnl' && <PnlPanel />}
+      {section === 'command' && <CommandCenter />}
       {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
       {section === 'support-settings' && <SupportSettings />}

@@ -39,7 +39,10 @@ export function computeDayFields(d, cogsPct, cfg) {
 
   const ordersPaid = server_matched.orders_paid ?? null;
   const mbFee = spendStore != null ? r2(spendStore * (cfg.mbFeePct ?? 0)) : null;
-  const cogsEst = netRevenue != null ? r2(netRevenue * cogsPct) : null;
+  const co = d.cogs_override;
+  const cogsEst = co?.amount != null ? r2(co.amount) : (netRevenue != null ? r2(netRevenue * cogsPct) : null);
+  const cogsSource = co?.amount != null ? (co.source || 'override') : 'estimate_pct';
+  const metaSpend = d.meta?.spend_store ?? 0;
 
   // payout FX fee: on gross (not net), cfg.payoutFxFeePct
   const payoutFxFeePct = cfg.payoutFxFeePct ?? 0;
@@ -66,7 +69,7 @@ export function computeDayFields(d, cogsPct, cfg) {
   // profit_est = net_revenue - cogs_est - fees_est - spend_store - mb_fee
   let profitEst = null;
   if (netRevenue != null && cogsEst != null && feesEst != null && spendStore != null && mbFee != null) {
-    profitEst = r2(netRevenue - cogsEst - feesEst - spendStore - mbFee);
+    profitEst = r2(netRevenue - cogsEst - feesEst - spendStore - metaSpend - mbFee);
   }
 
   // R71: dispute impact on profit_est
@@ -115,6 +118,9 @@ export function computeDayFields(d, cogsPct, cfg) {
     ...d,
     shop: { ...shop, net_revenue: netRevenue, qty, orders: shop.orders ?? null },
     spend_store: spendStore,
+    meta_spend_store: r2(metaSpend),
+    ad_cost_store: spendStore != null ? r2(spendStore + metaSpend) : null,
+    cogs_source: cogsSource,
     mb_fee: mbFee,
     cogs_est: cogsEst,
     fees_est: feesEst,
@@ -187,6 +193,10 @@ export function computeRollup(days, dates) {
   const serverPaidLikely = sumField('paid_likely', 'server');
   const serverPaidLikelyWithClick = sumField('paid_likely_with_click', 'server');
   const spendStore = sumField('spend_store');
+  const metaSpendStore = sumField('meta_spend_store');
+  const adCostStore = sumField('ad_cost_store');
+  const metaServerValue = sumField('server_value', 'meta');
+  const metaServerOrders = sumField('server_orders', 'meta');
   const mbFee = sumField('mb_fee');
   const cogsEst = sumField('cogs_est');
   const feesEst = sumField('fees_est');
@@ -208,6 +218,8 @@ export function computeRollup(days, dates) {
     ? r4(purchasesConv / clicks) : null;
   const serverRoas = serverNetValue != null && spendStore != null && spendStore > 0
     ? r4(serverNetValue / spendStore) : null;
+  const metaServerRoas = metaServerValue != null && metaSpendStore != null && metaSpendStore > 0
+    ? r4(metaServerValue / metaSpendStore) : null;
   const serverCapturePct = serverPaidLikely != null && serverPaidLikelyWithClick != null && serverPaidLikely > 0
     ? Math.round((serverPaidLikelyWithClick / serverPaidLikely) * 10000) / 100 : null;
   const profitPct = profitEst != null && shopNetRevenue != null && shopNetRevenue > 0
@@ -234,6 +246,10 @@ export function computeRollup(days, dates) {
       server_matched_value: smValue,
       server_matched_refunded_orders: smRefundedOrders,
       spend_store: spendStore,
+      meta_spend_store: metaSpendStore,
+      ad_cost_store: adCostStore,
+      meta_server_value: metaServerValue,
+      meta_server_orders: metaServerOrders,
       mb_fee: mbFee,
       cogs_est: cogsEst,
       fees_est: feesEst,
@@ -248,6 +264,7 @@ export function computeRollup(days, dates) {
       roas_blended: roasBlended,
       server_roas: serverRoas,
       server_capture_pct: serverCapturePct,
+      meta_server_roas: metaServerRoas,
       cpc_cad: cpcCad,
       cpc_store: cpcStore,
       cpa_cad: cpaCad,
