@@ -397,6 +397,7 @@ export async function runMetaQueue(db, slug, { fetchImpl = fetch, limit = 20 } =
         body.test_event_code = settings.test_event_code;
       }
 
+      // metaFetch returns the parsed JSON body on 2xx and throws on non-2xx.
       const res = await metaFetch(
         `/${settings.dataset_id}/events`,
         { method: 'POST', body },
@@ -405,47 +406,39 @@ export async function runMetaQueue(db, slug, { fetchImpl = fetch, limit = 20 } =
       );
 
       const now = new Date().toISOString();
-      if (res.ok || res.status === 200) {
-        const data = typeof res === 'object' && res.events_received != null ? res : (res.json ? await res.json().catch(() => ({})) : {});
-        const status = settings.live ? 'sent' : 'test_sent';
-        // Blank IP and UA in stored JSON after successful send
-        delete ud.client_ip_address;
-        delete ud.client_user_agent;
-        db.prepare(
-          `UPDATE tracking_meta_events SET status=?, events_received=?, fbtrace_id=?,
-             sent_at=?, user_data_json=?, updated_at=? WHERE id=?`,
-        ).run(
-          status, data.events_received || 1, data.fbtrace_id || '',
-          now, JSON.stringify(ud), now, row.id,
-        );
-        sent++;
-      } else {
-        const errorData = res.json ? await res.json().catch(() => ({})) : {};
-        const metaCode = errorData?.error?.code || 0;
-        const errorMsg = redactToken(String(errorData?.error?.message || `HTTP ${res.status}`)).slice(0, 500);
-
-        if ([400, 401, 403].includes(res.status) || [100, 190].includes(metaCode) || (metaCode >= 200 && metaCode < 300)) {
-          db.prepare(
-            `UPDATE tracking_meta_events SET status='rejected', error=?, updated_at=? WHERE id=?`,
-          ).run(errorMsg, now, row.id);
-        } else {
-          // Retryable
-          const retries = (row.retries || 0) + 1;
-          if (retries >= 5) {
-            db.prepare(
-              `UPDATE tracking_meta_events SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`,
-            ).run(errorMsg, retries, now, row.id);
-          } else {
-            db.prepare(
-              `UPDATE tracking_meta_events SET status='retrying', retries=?, next_retry_at=?, error=?, updated_at=? WHERE id=?`,
-            ).run(retries, nextRetryAt(retries), errorMsg, now, row.id);
-          }
-        }
+      if (res?.ok === false) {
+        // Defensive: a Response-like object that was not a success.
+        const e = new Error(`Meta API HTTP ${res.status}`);
+        e.metaStatus = res.status;
+        throw e;
       }
+      const data = typeof res?.json === 'function' ? await res.json().catch(() => ({})) : (res || {});
+      const status = settings.live ? 'sent' : 'test_sent';
+      // Blank IP and UA in stored JSON after successful send
+      delete ud.client_ip_address;
+      delete ud.client_user_agent;
+      db.prepare(
+        `UPDATE tracking_meta_events SET status=?, events_received=?, fbtrace_id=?, error='',
+           sent_at=?, user_data_json=?, updated_at=? WHERE id=?`,
+      ).run(
+        status, data.events_received ?? 1, data.fbtrace_id || '',
+        now, JSON.stringify(ud), now, row.id,
+      );
+      sent++;
     } catch (err) {
       const now = new Date().toISOString();
-      const retries = (row.retries || 0) + 1;
       const errorMsg = redactToken(String(err?.message || err)).slice(0, 500);
+      const metaStatus = err?.metaStatus;
+      const metaCode = err?.metaCode;
+      const permanent = [400, 401, 403].includes(metaStatus) || [100, 190].includes(metaCode)
+        || (metaCode >= 200 && metaCode < 300);
+      if (permanent) {
+        db.prepare(
+          `UPDATE tracking_meta_events SET status='rejected', error=?, updated_at=? WHERE id=?`,
+        ).run(errorMsg, now, row.id);
+        continue;
+      }
+      const retries = (row.retries || 0) + 1;
       if (retries >= 5) {
         db.prepare(
           `UPDATE tracking_meta_events SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`,
@@ -485,10 +478,37 @@ export async function sendMetaTestEvent(db, slug, { fetchImpl = fetch } = {}) {
   };
 
   const body = { data: [event], test_event_code: settings.test_event_code };
-  const res = await metaFetch(`/${settings.dataset_id}/events`, { method: 'POST', body }, token, fetchImpl);
-  const data = res.json ? await res.json().catch(() => ({})) : {};
-
   const now = new Date().toISOString();
+
+  // metaFetch returns the parsed JSON body on 2xx and throws on non-2xx.
+  let res;
+  try {
+    res = await metaFetch(`/${settings.dataset_id}/events`, { method: 'POST', body }, token, fetchImpl);
+    if (res?.ok === false) {
+      const e = new Error(`Meta API HTTP ${res.status}`);
+      e.metaStatus = res.status;
+      throw e;
+    }
+  } catch (err) {
+    const errorMsg = redactToken(String(err?.message || err)).slice(0, 500);
+    try {
+      db.prepare(
+        `INSERT INTO tracking_meta_events
+           (store_slug, order_id, order_name, kind, event_time, value, currency,
+            user_data_json, custom_data_json, event_source_url,
+            fields_present, status, error, events_received, fbtrace_id, sent_at, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?, '{}','{}','', 'em',?,?,?,?,?,?,?)`,
+      ).run(
+        slug, eventId, '', 'test', event.event_time, 1.00, 'USD',
+        'rejected', errorMsg, 0, '',
+        now, now, now,
+      );
+    } catch { /* dup ok */ }
+    return { ok: false, error: errorMsg, events_received: 0, fbtrace_id: '' };
+  }
+
+  const data = typeof res?.json === 'function' ? await res.json().catch(() => ({})) : (res || {});
+
   // Record test row
   try {
     db.prepare(
@@ -499,18 +519,16 @@ export async function sendMetaTestEvent(db, slug, { fetchImpl = fetch } = {}) {
        VALUES (?,?,?,?,?,?,?, '{}','{}','', 'em',?,?,?,?,?,?)`,
     ).run(
       slug, eventId, '', 'test', event.event_time, 1.00, 'USD',
-      res.ok ? 'test_sent' : 'rejected',
-      data.events_received || 0, data.fbtrace_id || '',
+      'test_sent',
+      data.events_received ?? 1, data.fbtrace_id || '',
       now, now, now,
     );
   } catch { /* dup ok */ }
 
-  if (res.ok) {
-    db.prepare(`UPDATE tracking_meta_config SET last_test_ok_at = ?, updated_at = ? WHERE store_slug = ?`)
-      .run(now, now, slug);
-  }
+  db.prepare(`UPDATE tracking_meta_config SET last_test_ok_at = ?, updated_at = ? WHERE store_slug = ?`)
+    .run(now, now, slug);
 
-  return { ok: res.ok, events_received: data.events_received || 0, fbtrace_id: data.fbtrace_id || '' };
+  return { ok: true, events_received: data.events_received ?? 1, fbtrace_id: data.fbtrace_id || '' };
 }
 
 // ── Go live ─────────────────────────────────────────────────────────────────

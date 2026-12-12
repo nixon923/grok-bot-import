@@ -296,3 +296,92 @@ describe('no PII leaks', () => {
 
 // ── 15. Existing tests still pass (verified by npm test) ─────────────────────
 // This is validated by the full test suite, not a specific case here.
+
+// ── 16. metaFetch returns parsed JSON on 2xx (regression) ────────────────────
+
+describe('metaFetch parsed-JSON response handling', () => {
+  const okFetch = () => ({ ok: true, status: 200, json: async () => ({ events_received: 1, fbtrace_id: 'abc' }) });
+
+  function withToken(fn) {
+    return async () => {
+      const prev = process.env.META_ACCESS_TOKEN;
+      process.env.META_ACCESS_TOKEN = 'test-token';
+      try { await fn(); } finally {
+        if (prev === undefined) delete process.env.META_ACCESS_TOKEN; else process.env.META_ACCESS_TOKEN = prev;
+      }
+    };
+  }
+
+  it('sendMetaTestEvent marks test_sent and sets last_test_ok_at', withToken(async () => {
+    const db = makeDb();
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO tracking_meta_config (store_slug, dataset_id, test_event_code, live, updated_at) VALUES (?,?,?,0,?)')
+      .run('test-store', '1111111111', 'TEST6007', now);
+
+    const result = await sendMetaTestEvent(db, 'test-store', { fetchImpl: okFetch });
+    assert.equal(result.ok, true);
+    assert.equal(result.events_received, 1);
+    assert.equal(result.fbtrace_id, 'abc');
+
+    const row = db.prepare(`SELECT * FROM tracking_meta_events WHERE store_slug = ? AND kind = 'test'`).get('test-store');
+    assert.equal(row.status, 'test_sent');
+    assert.equal(row.events_received, 1);
+    assert.equal(row.fbtrace_id, 'abc');
+
+    const cfg = db.prepare('SELECT last_test_ok_at FROM tracking_meta_config WHERE store_slug = ?').get('test-store');
+    assert.ok(cfg.last_test_ok_at, 'last_test_ok_at should be set');
+  }));
+
+  it('sendMetaTestEvent records rejected when Meta rejects', withToken(async () => {
+    const db = makeDb();
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO tracking_meta_config (store_slug, dataset_id, test_event_code, live, updated_at) VALUES (?,?,?,0,?)')
+      .run('test-store', '1111111111', 'TEST6007', now);
+    const badFetch = () => ({ ok: false, status: 400, json: async () => ({ error: { code: 100, message: 'Invalid parameter' } }) });
+
+    const result = await sendMetaTestEvent(db, 'test-store', { fetchImpl: badFetch });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /Invalid parameter/);
+    const row = db.prepare(`SELECT * FROM tracking_meta_events WHERE store_slug = ? AND kind = 'test'`).get('test-store');
+    assert.equal(row.status, 'rejected');
+    const cfg = db.prepare('SELECT last_test_ok_at FROM tracking_meta_config WHERE store_slug = ?').get('test-store');
+    assert.equal(cfg.last_test_ok_at, '');
+  }));
+
+  it('runMetaQueue marks queued order test_sent (not live) on 2xx', withToken(async () => {
+    const db = makeDb();
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO tracking_meta_config (store_slug, dataset_id, test_event_code, live, updated_at) VALUES (?,?,?,0,?)')
+      .run('test-store', '1111111111', 'TEST6007', now);
+    const store = makeStore({ market: 'US' });
+    const order = makeOrder({ processedAt: now });
+    assert.equal(ingestMetaOrder(db, store, order, { pixelRow: { client_user_agent: 'Mozilla/5.0 Test' } }), 'queued');
+
+    const result = await runMetaQueue(db, 'test-store', { fetchImpl: okFetch });
+    assert.equal(result.sent, 1);
+    const row = db.prepare(`SELECT * FROM tracking_meta_events WHERE store_slug = ? AND kind = 'order'`).get('test-store');
+    assert.equal(row.status, 'test_sent');
+    assert.equal(row.events_received, 1);
+    assert.equal(row.fbtrace_id, 'abc');
+    const ud = JSON.parse(row.user_data_json);
+    assert.equal(ud.client_user_agent, undefined);
+  }));
+
+  it('runMetaQueue marks permanent Meta errors rejected, transient ones retrying', withToken(async () => {
+    const now = new Date().toISOString();
+    const badFetch = () => ({ ok: false, status: 400, json: async () => ({ error: { code: 100, message: 'Invalid parameter' } }) });
+    const downFetch = () => ({ ok: false, status: 503, json: async () => ({ error: { code: 2, message: 'Service unavailable' } }) });
+
+    for (const [fetchImpl, expected] of [[badFetch, 'rejected'], [downFetch, 'retrying']]) {
+      const db = makeDb();
+      db.prepare('INSERT INTO tracking_meta_config (store_slug, dataset_id, test_event_code, live, updated_at) VALUES (?,?,?,0,?)')
+        .run('test-store', '1111111111', 'TEST6007', now);
+      ingestMetaOrder(db, makeStore({ market: 'US' }), makeOrder({ processedAt: now }), { pixelRow: { client_user_agent: 'Mozilla/5.0 Test' } });
+      const result = await runMetaQueue(db, 'test-store', { fetchImpl });
+      assert.equal(result.sent, 0);
+      const row = db.prepare(`SELECT * FROM tracking_meta_events WHERE store_slug = ? AND kind = 'order'`).get('test-store');
+      assert.equal(row.status, expected);
+      assert.ok(row.error);
+    }
+  }));
+});
