@@ -35,6 +35,34 @@ export function startCsScheduler(db) {
 
   const timer = setInterval(tick, 5 * 60 * 1000);
   timer.unref?.();
+
+  // Polling pulls and drafts only (newest 2 days, max 200 threads). It never sends.
+  // SUPPORT_POLL_MINUTES: default 15, 0 = off, minimum 5. Skipped in mock mode.
+  const pollMinutes = pollInterval(process.env.SUPPORT_POLL_MINUTES);
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      const { runMailbox, mailboxRunning } = await import('./run.js');
+      const { supportMockEnabled } = await import('./mock.js');
+      const { listCsStores, mailboxSlugFor } = await import('./schema.js');
+      if (supportMockEnabled()) return;
+      const owners = new Set(listCsStores(db).filter((s) => s.enabled).map((s) => mailboxSlugFor(s)));
+      for (const mailbox of owners) {
+        if (mailboxRunning(mailbox)) continue;
+        const connected = db.prepare('SELECT refresh_token_enc FROM cs_gmail_accounts WHERE store_slug = ?').get(mailbox);
+        if (!connected?.refresh_token_enc) continue;
+        await runMailbox(db, mailbox, { newerThanDays: 2, poll: true });
+      }
+    } catch (error) {
+      console.error('Support poll failed', error?.message || error);
+    } finally {
+      polling = false;
+    }
+  }
+  const pollTimer = pollMinutes ? setInterval(poll, pollMinutes * 60 * 1000) : null;
+  pollTimer?.unref?.();
   const boot = setTimeout(() => {
     if ((process.env.SUPPORT_RUN_ON_BOOT || '').trim() === '1') runNow('boot');
   }, 5000);
@@ -42,6 +70,7 @@ export function startCsScheduler(db) {
   return {
     stop() {
       clearInterval(timer);
+      if (pollTimer) clearInterval(pollTimer);
       clearTimeout(boot);
     },
   };
@@ -50,4 +79,12 @@ export function startCsScheduler(db) {
 function clampHour(value, fallback) {
   const n = Number(String(value ?? '').trim());
   return Number.isInteger(n) && n >= 0 && n <= 23 ? n : fallback;
+}
+
+export function pollInterval(value) {
+  const raw = String(value ?? '').trim();
+  if (raw === '') return 15;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(5, Math.floor(n));
 }

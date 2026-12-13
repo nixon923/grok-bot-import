@@ -20,7 +20,7 @@ const SEED_STORES = [
   },
 ];
 
-function shipsFrom(storeName) {
+export function shipsFrom(storeName) {
   return `${storeName} is based in Vancouver, Canada. To keep products accessible and affordable, we ship most orders directly from our warehouse in China.`;
 }
 

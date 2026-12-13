@@ -95,3 +95,14 @@ export function latestCustomerIndex(messages, senderOf) {
   }
   return -1;
 }
+
+// SLA state for a ticket: ok | due_soon (<= 25% of the window left) | overdue | done.
+export function computeSla({ status, due_at: dueAt, last_inbound_at: lastInbound }, slaHours, now = Date.now()) {
+  const hours = Number(slaHours) || 24;
+  if (['sent', 'closed', 'spam'].includes(status)) return { state: 'done', due_at: dueAt || null, hours_left: null };
+  const due = Date.parse(dueAt || '') || (Date.parse(lastInbound || '') ? Date.parse(lastInbound) + hours * 3600000 : NaN);
+  if (!Number.isFinite(due)) return { state: 'ok', due_at: null, hours_left: null };
+  const left = (due - now) / 3600000;
+  const state = left <= 0 ? 'overdue' : left <= hours * 0.25 ? 'due_soon' : 'ok';
+  return { state, due_at: new Date(due).toISOString(), hours_left: Math.round(left * 10) / 10 };
+}
