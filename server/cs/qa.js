@@ -1,6 +1,7 @@
 // Factual QA on a draft. Every money amount, percentage, code and tracking
 // number in the draft must already exist in the fact bundle or store settings.
 import { templateVars } from './prompts.js';
+import { storeDisplayName } from './schema.js';
 
 const POLICY_NUMBERS = ['1', '2', '3', '5', '7', '10', '14', '15', '30', '24', '48'];
 
@@ -38,7 +39,7 @@ export function allowedFactSet({ decision, facts, store }) {
 }
 
 // qaDraft(body, { decision, facts, store }) -> { ok, reasons: [] }
-export function qaDraft(body, { decision, facts, store }) {
+export function qaDraft(body, { decision, facts, store, otherStores = [] }) {
   const text = String(body || '');
   const reasons = [];
   const allowed = allowedFactSet({ decision, facts, store });
@@ -70,6 +71,23 @@ export function qaDraft(body, { decision, facts, store }) {
   }
   if (/\bTHANKS15\b(?!OFF)/.test(text)) reasons.push('banned wording: THANKS15 (use THANKS15OFF)');
   if (/\bSahara\b/.test(text) && store?.agent_name !== 'Sahara') reasons.push('banned wording: Sahara');
+
+  // Spelling: only clear US-isms in a UK draft (and the reverse).
+  if (store?.locale === 'en-GB') {
+    const us = text.match(/\b(color|colors|favorite|canceled|zip code|apologize)\b/i);
+    if (us) reasons.push(`US spelling "${us[1]}" in a British English draft`);
+  } else if (store?.locale === 'en-US') {
+    const uk = text.match(/\b(colour|colours|favourite|cancelled|postcode|apologise)\b/i);
+    if (uk) reasons.push(`British spelling "${uk[1]}" in an American English draft`);
+  }
+
+  // Never mention the other store.
+  for (const other of otherStores || []) {
+    const name = storeDisplayName(other);
+    if (name && name !== storeDisplayName(store) && text.toLowerCase().includes(name.toLowerCase())) reasons.push(`mentions the other store (${name})`);
+    const address = String(other.return_address || '').trim();
+    if (address && address !== String(store?.return_address || '').trim() && text.includes(address)) reasons.push(`contains the other store's return address (${name})`);
+  }
 
   // Claims the facts do not support.
   if (/(?:have|has) (?:been )?(?:refunded|cancelled|canceled)|your refund (?:has been|was) (?:issued|processed)/i.test(text)) {

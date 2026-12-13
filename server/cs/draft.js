@@ -7,6 +7,7 @@ import { withVertexGate } from '../vertexGate.js';
 import { DRAFT_MODEL, PROMPT_VERSION, buildSystemPrompt, buildUserPrompt, renderFallback } from './prompts.js';
 import { qaDraft } from './qa.js';
 import { supportMockEnabled } from './mock.js';
+import { listCsStores } from './schema.js';
 
 export { supportMockEnabled };
 
@@ -63,22 +64,23 @@ async function callVertexOrGemini(db, { system, user }) {
 // draftReply(db, { store, decision, facts, thread }) ->
 //   { body, model, is_mock, qa_ok, qa_reasons, prompt_version, tokens }
 // Never throws: on model failure it returns the template fallback.
-export async function draftReply(db, { store, decision, facts, thread, mockBody }) {
+export async function draftReply(db, { store, decision, facts, thread, mockBody, instruction = '', otherStores: otherStoresOpt }) {
   const base = { prompt_version: PROMPT_VERSION, tokens: 0 };
+  const otherStores = otherStoresOpt || (db ? listCsStores(db).filter((row) => row.store_slug !== store.store_slug) : []);
   if (supportMockEnabled()) {
     const body = mockBody || renderFallback({ decision, facts, store });
-    const qa = qaDraft(body, { decision, facts, store });
+    const qa = qaDraft(body, { decision, facts, store, otherStores });
     return { ...base, body, model: 'mock', is_mock: 1, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
   }
   try {
-    const system = buildSystemPrompt(store);
-    const user = buildUserPrompt({ decision, facts, store, thread });
+    const system = buildSystemPrompt(store, { otherStores });
+    const user = buildUserPrompt({ decision, facts, store, thread, instruction });
     const result = await callVertexOrGemini(db, { system, user });
-    const qa = qaDraft(result.text, { decision, facts, store });
+    const qa = qaDraft(result.text, { decision, facts, store, otherStores });
     return { ...base, body: result.text, model: result.model, is_mock: 0, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), tokens: result.tokens };
   } catch (error) {
     const body = renderFallback({ decision, facts, store });
-    const qa = qaDraft(body, { decision, facts, store });
+    const qa = qaDraft(body, { decision, facts, store, otherStores });
     return { ...base, body, model: 'template-fallback', is_mock: 0, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), error: error.message };
   }
 }

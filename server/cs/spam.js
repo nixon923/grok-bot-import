@@ -1,4 +1,6 @@
 // Spam and noise rules. Code only — no model. Spec §2.7.
+import { unwrapContactForm } from './inbox.js';
+
 // A message object: { from, subject, bodyText, headers: { 'auto-submitted': ... }, isKnownCustomer }
 
 const NOTIFY_SENDERS = [
@@ -51,14 +53,16 @@ export function classifyNoise(message) {
   const subject = String(message.subject || '');
   const body = String(message.bodyText || '');
 
+  const contactForm = unwrapContactForm(message);
   const auto = header(message, 'Auto-Submitted');
   if (auto && auto.toLowerCase() !== 'no') return { noise: true, reason: 'auto-submitted', close: true };
   const precedence = header(message, 'Precedence').toLowerCase();
   if (['bulk', 'junk', 'list'].includes(precedence)) return { noise: true, reason: `precedence ${precedence}`, close: true };
   if (header(message, 'X-Auto-Reply') || header(message, 'X-Autoreply')) return { noise: true, reason: 'auto-reply header', close: true };
-  if (header(message, 'List-Unsubscribe')) return { noise: true, reason: 'list mail', close: true };
+  if (!contactForm && header(message, 'List-Unsubscribe')) return { noise: true, reason: 'list mail', close: true };
 
-  if (NOTIFY_SENDERS.some((rx) => rx.test(from))) return { noise: true, reason: 'notification sender', close: true };
+  // A Shopify contact-form email carries a real customer in Reply-To; every other notification is noise.
+  if (!contactForm && NOTIFY_SENDERS.some((rx) => rx.test(from))) return { noise: true, reason: 'notification sender', close: true };
   if (BOUNCE_SUBJECTS.some((rx) => rx.test(subject)) || /multipart\/report/i.test(header(message, 'Content-Type'))) {
     return { noise: true, reason: 'bounce', close: true };
   }
