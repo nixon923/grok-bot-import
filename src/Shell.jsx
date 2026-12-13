@@ -164,14 +164,12 @@ export function Shell({ section, children }) {
   }, []);
 
   const closeBell = useCallback(() => {
-    setBell((was) => {
-      if (was) {
-        const next = markSeen(live.current.items, live.current.seen);
-        lsSet('hub.notif.seen', next);
-        setSeen(next);
-      }
-      return false;
-    });
+    if (live.current.bell) {
+      const next = markSeen(live.current.items, live.current.seen);
+      lsSet('hub.notif.seen', next);
+      setSeen(next);
+    }
+    setBell(false);
   }, []);
 
   const markAll = useCallback(() => {
