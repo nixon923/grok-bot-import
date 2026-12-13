@@ -1,4 +1,4 @@
-// Support queue screenshots (spec §11), modelled on scripts/ads-screenshots.mjs.
+// Support desk screenshots (CS-V2: 3-pane command center), modelled on scripts/ads-screenshots.mjs.
 // Runs the app on a temporary DATA_DIR with SUPPORT_MOCK=1 and drives Chromium.
 // Usage: npm run build && node scripts/cs-screenshots.mjs
 import fs from 'node:fs';
@@ -6,10 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import fsZlib from 'node:zlib';
 import express from 'express';
-import { chromium } from 'playwright';
+import { createRequire } from 'node:module';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/db.js';
 import { runAllStores } from '../server/cs/run.js';
+
+// Playwright is installed with `npm i --no-save playwright` or lives on NODE_PATH.
+const { chromium } = await import('playwright').catch(() => createRequire(import.meta.url)('playwright'));
 
 if (process.env.NODE_ENV === 'production') {
   console.error('cs-screenshots never runs in production.');
@@ -29,8 +32,8 @@ fs.mkdirSync(out, { recursive: true });
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-cs-shots-'));
 const db = openDatabase({ dataDir });
 await runAllStores(db, { now: Date.parse('2026-11-13T12:00:00Z') });
-// One ticket pre-approved so "Send approved" is enabled — still never sent.
-db.prepare(`UPDATE cs_tickets SET status = 'approved' WHERE gmail_thread_id = 'thr-currency-1'`).run();
+// A manual note so the thread shows an internal note. Nothing is ever sent (mock mode).
+db.prepare(`INSERT INTO cs_notes (ticket_id, author, body, created_at) SELECT id, 'desk', 'Supplier confirmed dispatch on 2 Nov.', '2026-11-13T09:00:00Z' FROM cs_tickets WHERE gmail_thread_id = 'thr-wismo-1'`).run();
 
 const app = express();
 app.use(express.static(dist, { index: false }));
@@ -153,71 +156,66 @@ async function shot(page, name) {
   console.log(name);
 }
 
-// 1. Queue, desktop
-{
-  const { context, page } = await openPage(1280, 800, 'support');
-  await page.waitForSelector('.cs-table tbody tr', { timeout: 10000 }).catch(() => {});
-  await shot(page, 'queue-desktop.png');
-  await context.close();
-}
-
-// 2. Queue, mobile — must have no horizontal scroll at 390px.
-{
-  const { context, page } = await openPage(390, 844, 'support');
-  await page.waitForSelector('.cs-card', { timeout: 10000 }).catch(() => {});
+const overflowAt = async (page, label) => {
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  if (overflow > 0) console.warn(`WARNING: ${overflow}px horizontal overflow at 390px`);
-  await shot(page, 'queue-mobile.png');
-  await context.close();
-}
+  if (overflow > 0) console.warn(`WARNING: ${overflow}px horizontal overflow (${label})`);
+};
 
-// 3. Return ticket detail with the 30% offer and the return address.
+// 1. Desktop 3-pane, Adler House ticket selected.
 {
-  const { context, page } = await openPage(1280, 800, 'support');
-  await page.locator('.cs-table tbody tr:has-text("RETURN_COM")').first().click();
-  await page.waitForSelector('.cs-pane textarea', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(400);
-  await shot(page, 'detail-return-desktop.png');
+  const { context, page } = await openPage(1440, 900, 'support');
+  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
+  await page.locator('.cs3-row:has-text("Priya")').first().click({ timeout: 5000 }).catch(async (e) => { await page.screenshot({ path: '/tmp/claude-0/s/133624539171/scratchpad/dbg.png' }); throw e; });
+  await page.waitForSelector('.cs3-composer textarea', { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(600);
+  await shot(page, 'desk-3pane-adler-house.png');
   await context.close();
 }
-
-// 4. WISMO ticket on mobile with a tracking link.
+// 2. Adler Bay UK ticket: the From line shows support@adlerbay.com.
+{
+  const { context, page } = await openPage(1440, 900, 'support');
+  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
+  await page.locator('.cs3-row:has-text("Sophie")').first().click();
+  await page.waitForSelector('.cs3-from', { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(600);
+  await shot(page, 'desk-adler-bay-uk.png');
+  await context.close();
+}
+// 3. QA hold: Approve & Send on a money ticket holds it; the second step asks to confirm.
+{
+  const { context, page } = await openPage(1440, 900, 'support');
+  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
+  await page.locator('.cs3-row:has-text("Priya")').first().click();
+  await page.waitForSelector('.cs3-primary', { timeout: 10000 }).catch(() => {});
+  await page.locator('.cs3-primary').click();
+  await page.waitForSelector('.cs3-primary:has-text("QA approve")', { timeout: 10000 }).catch(() => {});
+  await page.locator('.cs3-primary').click();
+  await page.waitForSelector('.cs3-confirm', { timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(400);
+  await shot(page, 'desk-qa-confirm.png');
+  await context.close();
+}
+// 4. Settings: mailbox, send-as table, stores, macros.
+{
+  const { context, page } = await openPage(1440, 3000, 'support-settings');
+  await page.waitForSelector('.cs-mailbox', { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  await shot(page, 'settings-mailbox-macros.png');
+  await context.close();
+}
+// 5. Mobile: list, then conversation. No horizontal scroll at 390px.
 {
   const { context, page } = await openPage(390, 844, 'support');
-  // Maria Lopez is thr-wismo-1 — the shipped order with a tracking number.
-  await page.locator('.cs-card:has-text("Maria Lopez")').first().click();
-  await page.waitForSelector('.cs-pane textarea', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(400);
-  await shot(page, 'detail-wismo-mobile.png');
+  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
+  await overflowAt(page, 'list 390px');
+  await shot(page, 'mobile-list.png');
+  await page.locator('.cs3-row:has-text("Sophie")').first().click();
+  await page.waitForSelector('.cs3-composer textarea', { timeout: 10000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  await overflowAt(page, 'conversation 390px');
+  await shot(page, 'mobile-conversation.png');
   await context.close();
 }
-
-// 5. Spam preset.
-{
-  const { context, page } = await openPage(1280, 800, 'support');
-  await page.locator('.ads-presets button:has-text("Spam")').click().catch(() => {});
-  await page.waitForTimeout(600);
-  await shot(page, 'spam-filter-desktop.png');
-  await context.close();
-}
-
-// 6. Settings with Connect Gmail and the random-name button.
-{
-  const { context, page } = await openPage(1280, 800, 'support-settings');
-  await page.waitForSelector('.cs-store', { timeout: 10000 }).catch(() => {});
-  await shot(page, 'settings-desktop.png');
-  await context.close();
-}
-
-// 7. After approve: Send approved enabled, nothing actually sent (mock).
-{
-  const { context, page } = await openPage(1280, 800, 'support');
-  await page.locator('.ads-presets button:has-text("Ready to send")').click().catch(() => {});
-  await page.waitForTimeout(600);
-  await shot(page, 'after-approve-desktop.png');
-  await context.close();
-}
-
 await browser.close();
 server.close();
 console.log(out);

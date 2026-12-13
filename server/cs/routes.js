@@ -3,6 +3,7 @@
 // registers via csGmailCallback. The only routes that ever send mail are
 // bulk-send and approve-send, both human clicks, both through send.js, and both
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
+import { getStore } from '../db.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
 import { computeSla } from './inbox.js';
@@ -27,6 +28,24 @@ const EDITABLE_STORE_FIELDS = [
 const LOCALES = new Set(['en-US', 'en-GB']);
 const SEND_AS_TTL = 5 * 60 * 1000;
 const sendAsCache = new Map(); // mailbox slug -> { at, result }
+
+function hostOf(value) {
+  try {
+    return new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+// Yellow hint in Settings when the refund policy URL points at a host that is neither
+// the store's Shopify domain nor the domain of its support address. Never changes data.
+export function refundUrlHint(db, store) {
+  const host = hostOf(store.refund_policy_url || '');
+  if (!host) return null;
+  const known = new Set([hostOf(getStore(db, store.store_slug)?.shopify_domain || ''), hostOf(String(store.support_email || '').split('@')[1] || '')].filter(Boolean));
+  if (!known.size || known.has(host)) return null;
+  return `Check this URL: ${host} is not ${[...known].join(' or ')}.`;
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -379,7 +398,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     res.json({
       gmail_client_set: gmailClientConfigured(),
       mock: supportMockEnabled(),
-      stores: stores.map((store) => ({ ...store, gmail: publicGmail(gmailAccount(db, store.store_slug)) })),
+      stores: stores.map((store) => ({ ...store, gmail: publicGmail(gmailAccount(db, store.store_slug)), refund_url_hint: refundUrlHint(db, store) })),
       mailboxes,
       available_stores: availableStores,
     });

@@ -693,3 +693,28 @@ test('supplier note: order, items, tracking, intent — never the customer', () 
   for (const secret of ['maria@example.com', 'Maria', 'Lopez', 'Main St', 'Austin', '78701', '@']) assert.ok(!note.includes(secret), secret);
   assert.ok(!/\+?\d[\d\s().-]{8,}\d/.test(note.replace(/YT\d+/g, '').replace(/\d{4}-\d\d-\d\d/, '')), 'no phone-like numbers');
 });
+
+// ---------------------------------------------------------------- 10. wiring
+test('wiring: UI strings, scoped CSS, env docs', () => {
+  const page = fs.readFileSync(path.join(ROOT, 'src/cs/SupportPage.jsx'), 'utf8');
+  assert.ok(page.includes('approve-send'));
+  assert.ok(page.includes('/api/cs/macros'));
+  assert.ok(page.includes('/context'));
+  assert.ok(page.includes('/api/cs/stores'), 'store filter is built from the API');
+  assert.ok(!page.includes("['adler-house', 'Adler House']"));
+  assert.ok(!page.includes('JSON.stringify'));
+  const settings = fs.readFileSync(path.join(ROOT, 'src/cs/SupportSettings.jsx'), 'utf8');
+  assert.ok(!settings.includes('JSON.stringify'));
+
+  const css = fs.readFileSync(path.join(ROOT, 'src/styles.css'), 'utf8');
+  const start = css.indexOf('/* CS-V2');
+  const end = css.indexOf('/* Import v2 */');
+  assert.ok(start > 0 && end > start, 'CS-V2 marker present before the next section');
+  const block = css.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '');
+  const selectors = [...block.matchAll(/([^{}]+)\{/g)].map((m) => m[1].trim()).filter((sel) => !sel.startsWith('@'));
+  assert.ok(selectors.length > 40);
+  for (const group of selectors) {
+    for (const sel of group.split(',')) assert.ok(sel.trim().startsWith('.cs'), `selector outside .cs: ${sel.trim()}`);
+  }
+  assert.match(fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8'), /SUPPORT_POLL_MINUTES/);
+});
