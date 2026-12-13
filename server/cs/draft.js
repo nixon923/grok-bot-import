@@ -73,7 +73,7 @@ export async function draftReply(db, { store, decision, facts, thread, mockBody,
     return { ...base, body, model: 'mock', is_mock: 1, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
   }
   try {
-    const system = buildSystemPrompt(store, { otherStores });
+    const system = buildSystemPrompt(store);
     const user = buildUserPrompt({ decision, facts, store, thread, instruction });
     const result = await callVertexOrGemini(db, { system, user });
     const qa = qaDraft(result.text, { decision, facts, store, otherStores });

@@ -50,6 +50,8 @@ const ORDER_HINT = /#\d{3,}|order|tracking|parcel|package|refund|return|deliver/
 // close=true means auto-close with no draft; thank-you notes stay visible in "Closed · no reply needed".
 export function classifyNoise(message) {
   const from = String(message.from || '').toLowerCase();
+  // Sender rules match the bare address, so "Shopify <mailer@shopify.com>" is caught like "mailer@shopify.com".
+  const address = (from.match(/<([^>]+)>/)?.[1] || from).trim();
   const subject = String(message.subject || '');
   const body = String(message.bodyText || '');
 
@@ -62,7 +64,7 @@ export function classifyNoise(message) {
   if (!contactForm && header(message, 'List-Unsubscribe')) return { noise: true, reason: 'list mail', close: true };
 
   // A Shopify contact-form email carries a real customer in Reply-To; every other notification is noise.
-  if (!contactForm && NOTIFY_SENDERS.some((rx) => rx.test(from))) return { noise: true, reason: 'notification sender', close: true };
+  if (!contactForm && NOTIFY_SENDERS.some((rx) => rx.test(address))) return { noise: true, reason: 'notification sender', close: true };
   if (BOUNCE_SUBJECTS.some((rx) => rx.test(subject)) || /multipart\/report/i.test(header(message, 'Content-Type'))) {
     return { noise: true, reason: 'bounce', close: true };
   }

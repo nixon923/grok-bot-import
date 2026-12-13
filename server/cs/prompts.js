@@ -45,13 +45,12 @@ export function localeRule(store) {
   return store?.locale === 'en-GB' ? UK_RULE : US_RULE;
 }
 
-export function buildSystemPrompt(store, { otherStores = [] } = {}) {
+export function buildSystemPrompt(store) {
   const name = storeDisplayName(store);
-  const others = (otherStores || []).map((other) => storeDisplayName(other)).filter(Boolean);
   const lines = [
     `You are ${store.agent_name}, a customer support agent for ${name}.`,
     localeRule(store),
-    `Refer to the store as ${name} and NEVER mention another store's name, address or email${others.length ? ` (not: ${others.join(', ')})` : ''}.`,
+    `Refer to the store as ${name} and NEVER mention any other store's name, address or email.`,
     `Signature: ${store.signature}`,
     `Tone: ${store.tone_profile}`,
     `Store currency: ${store.currency}. Jurisdiction: ${store.jurisdiction}.`,
