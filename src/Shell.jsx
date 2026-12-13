@@ -34,7 +34,6 @@ const LINKS = [...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([gid, name, list]) => list.map(([id]) => [id, [gid, name]])));
 
 const MOBILE = '(max-width: 860px)';
-const WIDE = ['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'pnl', 'command', 'attribution'];
 
 function isMobile() {
   return typeof window !== 'undefined' && window.matchMedia(MOBILE).matches;
@@ -477,7 +476,7 @@ export function Shell({ section, children }) {
             </button>
           )}
         </header>
-        <main className={WIDE.includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'pnl', 'command', 'attribution'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
