@@ -250,3 +250,23 @@ export function DatePill({ value, onChange, custom, presets }) {
     </div>
   );
 }
+
+export function AlertStrip({ issues }) {
+  const [open, setOpen] = useState(false);
+  if (!issues.length) return null;
+  const many = issues.length > 1;
+  return (
+    <div className="ux-alert cc-alert" role="status">
+      <div className="ux-alert-row">
+        <Icon name="alert" size={14} />
+        <span>{many ? `${issues.length} issues` : issues[0]}</span>
+        {many ? (
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            {open ? 'Hide' : 'Details'}<Icon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
+          </button>
+        ) : null}
+      </div>
+      {many && open ? <ul>{issues.map((t) => <li key={t}>{t}</li>)}</ul> : null}
+    </div>
+  );
+}

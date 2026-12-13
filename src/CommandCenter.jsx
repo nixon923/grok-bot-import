@@ -1,22 +1,69 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
-import { Seg } from './Sheet.jsx';
-import { fmtMoney, fmtInt, fmtRoas, roasTone, timeAgo } from './ads/format.js';
+import { fmtMoney, fmtInt, fmtRoas, timeAgo } from './ads/format.js';
+import { AlertStrip, Banner, DatePill, Delta, Disclosure, Dot, IconButton, KpiCard, RoasPill, Skeleton } from './ui.jsx';
 
-const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3d'], ['7d', '7d'], ['14d', '14d'], ['30d', '30d'], ['mtd', 'MTD'], ['custom', 'Custom']];
-const SYNC_DOT = { ok: 'up', stale: 'warn', error: 'down', never: '' };
+const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
+const RANGE_IDS = RANGES.map(([id]) => id);
+const SYNC_KIND = { ok: 'ok', stale: 'warn', error: 'bad', never: 'idle' };
+const CHANNELS = [['google', 'Google'], ['meta', 'Meta'], ['email', 'Email'], ['organic', 'Organic'], ['direct', 'Direct'], ['other', 'Other']];
+const WARN_TEXT = {
+  sync_stale: 'sync stale',
+  sync_error: 'sync error',
+  google_ads_error: 'Google Ads data unavailable',
+  usd_fx_missing: 'USD rate missing',
+};
 
-function Roas3({ label, m }) {
+function readLs(key, fallback) {
+  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+}
+function writeLs(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* ignore */ }
+}
+
+function humanWarn(w) {
+  const i = w.lastIndexOf(':');
+  const code = i >= 0 ? w.slice(i + 1) : w;
+  const slug = i >= 0 ? w.slice(0, i) : '';
+  const text = WARN_TEXT[code] || code.replace(/_/g, ' ');
+  return slug ? `${slug}: ${text}` : text;
+}
+
+function dayBefore(date) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+const div = (a, b) => (b > 0 && a != null ? a / b : null);
+
+function deltaPct(points, pick) {
+  if (!points || points.length < 2) return null;
+  const last = points[points.length - 1];
+  const prev = points[points.length - 2];
+  if (prev.date !== dayBefore(last.date)) return null;
+  const a = pick(last); const b = pick(prev);
+  if (a == null || b == null || !Number.isFinite(a) || !Number.isFinite(b) || b === 0) return null;
+  return ((a - b) / Math.abs(b)) * 100;
+}
+
+function syncTitle(sync) {
+  const failing = (sync?.jobs || []).filter((j) => j.status === 'error').map((j) => `${j.job}: ${j.detail || 'error'}`).join('; ');
+  return `sync ${sync?.status}${sync?.last_ran_at ? ` · ${timeAgo(sync.last_ran_at)}` : ''}${failing ? ` · ${failing}` : ''}`;
+}
+
+function RoasCard({ label, m }) {
   return (
-    <div className="cc-roas">
-      <span className="cc-label">{label}</span>
-      <div className="cc-chips">
+    <div className="cc-roas-card">
+      <div className="cc-roas-title">{label}</div>
+      <div className="cc-roas-cells">
         {[['Today', 'd1'], ['3d', 'd3'], ['7d', 'd7']].map(([t, k]) => {
-          const roas = m?.[k]?.roas ?? null;
+          const w = m?.[k];
           return (
-            <span key={k} className={`cc-chip ${roasTone(roas)}`} title={m?.[k] ? `value ${m[k].value} / spend ${m[k].spend}` : 'unavailable'}>
-              <small>{t}</small>{fmtRoas(roas)}
-            </span>
+            <div key={k} className="cc-roas-cell" title={w ? `value ${w.value} / spend ${w.spend}` : 'unavailable'}>
+              <RoasPill value={w?.roas ?? null} />
+              <small>{t}</small>
+            </div>
           );
         })}
       </div>
@@ -24,89 +71,25 @@ function Roas3({ label, m }) {
   );
 }
 
-function Stat({ label, value, sub, tone, title }) {
-  return (
-    <div className="cc-stat" title={title}>
-      <span className="cc-label">{label}</span>
-      <b className={tone || ''}>{value}</b>
-      {sub ? <small>{sub}</small> : null}
-    </div>
-  );
-}
-
-function StripOrCard({ totals, cur, fmt }) {
-  const t = totals;
-  const approx = t.profit_days_missing > 0;
+function Pair({ k, v, cls, sub, total }) {
   return (
     <>
-      <div className="cc-row">
-        <Stat label="Revenue" value={fmt(t.revenue_net)} tone="cc-big" />
-        <Stat label="Orders" value={fmtInt(t.orders)} />
-        <Stat label="AOV" value={fmt(t.aov)} />
-      </div>
-      <div className="cc-row">
-        <Stat
-          label="Est. profit"
-          value={`${approx ? '~' : ''}${fmt(t.profit)}`}
-          sub={t.margin_pct == null ? '—' : `${(t.margin_pct * 100).toFixed(1)}%`}
-          tone={t.profit < 0 ? 'bad' : ''}
-          title={approx ? 'some days incomplete' : undefined}
-        />
-        <Stat label="Refunds & CB" value={fmt(t.refunds_chargebacks)} sub={`CB ${fmt(t.chargebacks)} · fees ${fmt(t.chargeback_fees)}`} />
-        <Stat label="COGS" value={fmt(t.cogs)} />
-        <Stat label="Ad cost" value={fmt(t.ad_cost)} sub={`G ${fmt(t.google_spend)} · M ${fmt(t.meta_spend)}`} />
-      </div>
+      <dt className={total ? 'cc-total' : ''}>{k}</dt>
+      <dd className={`${cls || ''} ${total ? 'cc-total' : ''}`}>{v}</dd>
+      {sub ? <span className="cc-sub">{sub}</span> : null}
     </>
   );
 }
 
-function FunnelLine({ f }) {
-  return <div className="cc-funnel">Sessions {fmtInt(f?.sessions)} · ATC {fmtInt(f?.atc)} · IC {fmtInt(f?.ic)} · Purchases {fmtInt(f?.purchases)}</div>;
-}
-
-function StoreCard({ s, display }) {
-  if (s.error) {
-    return (
-      <div className="cc-card"><div className="cc-head"><b>{s.slug}</b></div><div className="warn">{s.error}</div></div>
-    );
-  }
-  const usd = display === 'usd' && s.totals.usd;
-  const cur = usd ? 'USD' : s.currency;
-  const totals = usd ? s.totals.usd : s.totals.native;
-  const mom = usd ? s.momentum.usd : s.momentum.native;
-  const fmt = (v) => fmtMoney(v, cur);
-  const sync = s.sync || {};
-  const failing = (sync.jobs || []).filter((j) => j.status === 'error').map((j) => `${j.job}: ${j.detail || 'error'}`).join('; ');
-  const ch = s.channels || {};
-  const warns = s.warnings || [];
-  return (
-    <div className="cc-card">
-      <div className="cc-head">
-        <b>{s.name}</b>
-        <span className="pill">{cur}</span>
-        <span className={`dot ${SYNC_DOT[sync.status] || ''} cc-sync ${sync.status}`} title={`sync ${sync.status}${sync.last_ran_at ? ` · ${timeAgo(sync.last_ran_at)}` : ''}${failing ? ` · ${failing}` : ''}`} />
-      </div>
-      <StripOrCard totals={totals} cur={cur} fmt={fmt} />
-      <Roas3 label="Google server ROAS" m={mom?.google} />
-      <div className="cc-meta">
-        <span>Meta {fmt(ch.meta?.revenue)} · {fmtInt(ch.meta?.orders)}</span>
-        <span>Email {fmtInt(ch.email?.orders)} · Organic {fmtInt(ch.organic?.orders)} · Direct {fmtInt(ch.direct?.orders)}</span>
-      </div>
-      <Roas3 label="Meta server ROAS" m={mom?.meta} />
-      <FunnelLine f={s.funnel} />
-      {display === 'usd' && !s.totals.usd ? <div className="cc-note">USD rate missing</div> : null}
-      {warns.length ? <div className="warn cc-warn">{warns.join(' · ')}</div> : null}
-    </div>
-  );
-}
-
 export function CommandCenter() {
-  const [range, setRange] = useState('today');
+  const [range, setRange] = useState(() => {
+    const v = readLs('cc.range', 'today');
+    return RANGE_IDS.includes(v) && v !== 'custom' ? v : 'today';
+  });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [display, setDisplay] = useState(() => {
-    try { return localStorage.getItem('cc.display') === 'usd' ? 'usd' : 'native'; } catch { return 'native'; }
-  });
+  const [scope, setScope] = useState(() => readLs('cc.scope', 'all'));
+  const [display, setDisplay] = useState(() => (readLs('cc.display', 'native') === 'usd' ? 'usd' : 'native'));
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -151,10 +134,12 @@ export function CommandCenter() {
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
   }, []);
 
-  const pickDisplay = (v) => {
-    setDisplay(v);
-    try { localStorage.setItem('cc.display', v); } catch { /* ignore */ }
+  const pickRange = (id) => {
+    setRange(id);
+    if (id !== 'custom') writeLs('cc.range', id);
   };
+  const pickScope = (v) => { setScope(v); writeLs('cc.scope', v); };
+  const pickDisplay = (v) => { setDisplay(v); writeLs('cc.display', v); };
 
   const syncNow = async () => {
     setSyncing(true);
@@ -169,42 +154,233 @@ export function CommandCenter() {
   };
 
   const all = data?.all;
-  const usdFmt = (v) => fmtMoney(v, 'USD');
+  const stores = useMemo(() => (data?.stores || []), [data]);
+  const okStores = stores.filter((s) => !s.error);
+  const slug = scope !== 'all' && okStores.some((s) => s.slug === scope) ? scope : 'all';
+  const store = slug === 'all' ? null : okStores.find((s) => s.slug === slug);
+
+  const view = useMemo(() => {
+    if (!data) return null;
+    if (!store) {
+      if (!all) return null;
+      const channels = {};
+      for (const [c] of CHANNELS) channels[c] = { orders: 0, revenue: null };
+      for (const s of okStores) {
+        if (!all.stores_included?.includes(s.slug)) continue;
+        for (const [c] of CHANNELS) channels[c].orders += s.channels?.[c]?.orders || 0;
+      }
+      return { label: 'All stores', cur: 'USD', totals: all.totals, mom: all.momentum, series: all.series?.usd || [], funnel: all.funnel, channels, showRevenue: false, usdMissing: false };
+    }
+    const wantUsd = display === 'usd';
+    const usd = wantUsd && store.totals.usd;
+    return {
+      label: store.name,
+      cur: usd ? 'USD' : store.currency,
+      totals: usd ? store.totals.usd : store.totals.native,
+      mom: usd ? store.momentum.usd : store.momentum.native,
+      series: (usd ? store.series?.usd : store.series?.native) || [],
+      funnel: store.funnel,
+      channels: store.channels || {},
+      showRevenue: true,
+      usdMissing: wantUsd && !store.totals.usd,
+    };
+  }, [data, store, all, okStores, display]);
+
+  const issues = useMemo(() => {
+    if (!data) return [];
+    const list = [];
+    const add = (t) => { if (!list.includes(t)) list.push(t); };
+    (data.warnings || []).forEach((w) => add(humanWarn(w)));
+    (all?.stores_excluded || []).forEach((x) => { if (x.reason !== 'error') add(`${x.slug} excluded: ${WARN_TEXT[x.reason] || String(x.reason).replace(/_/g, ' ')}`); });
+    stores.forEach((s) => { if (s.error) add(`${s.slug}: ${s.error}`); });
+    if (view?.usdMissing) add(`${store.name}: USD rate missing — showing native`);
+    return list;
+  }, [data, all, stores, view, store]);
+
+  const body = () => {
+    if (!data) {
+      return (
+        <>
+          <div className="cc-kpis">{[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="ux-kpi"><Skeleton w="40%" h={12} /><Skeleton w="60%" h={28} style={{ marginTop: 8 }} /><Skeleton h={28} style={{ marginTop: 'auto' }} /></div>)}</div>
+          <div className="cc-panel">{[0, 1, 2].map((i) => <div key={i} style={{ padding: 10 }}><Skeleton h={14} /></div>)}</div>
+        </>
+      );
+    }
+    if (!view) return <div className="cc-empty">No data for this range.</div>;
+    const t = view.totals;
+    const cur = view.cur;
+    const fmt = (v) => fmtMoney(v, cur);
+    const pts = view.series;
+    const dates = pts.map((p) => p.date);
+    const singleDay = range === 'today' || range === 'yesterday' || (range === 'custom' && from && from === to);
+    const dp = (pick, inverse) => {
+      if (!singleDay) return null;
+      const pct = deltaPct(pts, pick);
+      return pct == null ? null : <Delta pct={pct} inverse={inverse} title={range === 'today' ? 'vs previous day · today is partial' : 'vs previous day'} />;
+    };
+    const aov = (p) => div(p.revenue_net, p.orders);
+    const cac = (p) => div(p.ad_cost, p.orders);
+    const approx = t.profit_days_missing > 0;
+    const cacTotal = div(t.ad_cost, t.orders);
+    const mom = view.mom;
+    const fun = view.funnel || {};
+    const steps = [['Sessions', fun.sessions], ['ATC', fun.atc], ['IC', fun.ic], ['Purchases', fun.purchases]];
+    const chTotal = CHANNELS.reduce((s, [c]) => s + (view.channels[c]?.orders || 0), 0);
+
+    const rows = [{ key: 'all', name: 'All stores', cur: 'USD', totals: all?.totals, mom: all?.momentum, sync: null }];
+    for (const s of stores) {
+      if (s.error) { rows.push({ key: s.slug, error: s.error, name: s.slug }); continue; }
+      const usd = display === 'usd' && s.totals.usd;
+      rows.push({ key: s.slug, name: s.name, cur: usd ? 'USD' : s.currency, totals: usd ? s.totals.usd : s.totals.native, mom: usd ? s.momentum.usd : s.momentum.native, sync: s.sync });
+    }
+    const roas3 = (m) => ({ tip: `Today ${fmtRoas(m?.d1?.roas)} · 3d ${fmtRoas(m?.d3?.roas)} · 7d ${fmtRoas(m?.d7?.roas)}`, v: m?.d3?.roas ?? null });
+
+    return (
+      <>
+        <div className="cc-kpis">
+          <KpiCard label="Sales" value={fmt(t.revenue_net)} values={pts.map((p) => p.revenue_net)} dates={dates} format={fmt} delta={dp((p) => p.revenue_net)} />
+          <KpiCard
+            label="Net Profit"
+            value={`${approx ? '~' : ''}${fmt(t.profit)}`}
+            valueTone={t.profit < 0 ? 'neg' : ''}
+            sub={t.margin_pct == null ? null : `${(t.margin_pct * 100).toFixed(1)}%`}
+            title={approx ? 'some days incomplete' : undefined}
+            values={pts.map((p) => p.profit)} dates={dates} format={fmt} delta={dp((p) => p.profit)}
+          />
+          <KpiCard label="Orders" value={fmtInt(t.orders)} values={pts.map((p) => p.orders)} dates={dates} format={fmtInt} delta={dp((p) => p.orders)} />
+          <KpiCard label="AOV" value={fmt(t.aov)} values={pts.map(aov)} dates={dates} format={fmt} delta={dp(aov)} />
+          <KpiCard label="Ad Spend" value={fmt(t.ad_cost)} title={`Google ${fmt(t.google_spend)} · Meta ${fmt(t.meta_spend)}`} values={pts.map((p) => p.ad_cost)} dates={dates} format={fmt} delta={dp((p) => p.ad_cost, true)} />
+          <KpiCard
+            label="Blended CAC"
+            value={cacTotal == null ? '—' : fmt(cacTotal)}
+            title="Total ad spend ÷ orders (all customers; new-customer split not available)"
+            values={pts.map(cac)} dates={dates} format={fmt} delta={dp(cac, true)}
+          />
+        </div>
+
+        <div className="cc-roas">
+          <RoasCard label="Google server ROAS" m={mom?.google} />
+          <RoasCard label="Meta server ROAS" m={mom?.meta} />
+        </div>
+
+        <div className="cc-panel cc-stores">
+          <div className="cc-panel-head"><span>Stores</span></div>
+          <div className="cc-scroll">
+            <table className="cc-table">
+              <thead>
+                <tr><th>Store</th><th>Sales</th><th>Net profit</th><th>Orders</th><th>AOV</th><th>Ad spend</th><th>Google ROAS</th><th>Meta ROAS</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => {
+                  if (r.error) return <tr key={r.key} className="cc-err-row"><td colSpan={8}>{r.name}: {r.error}</td></tr>;
+                  if (!r.totals) return null;
+                  const f = (v) => fmtMoney(v, r.cur);
+                  const g = roas3(r.mom?.google); const m = roas3(r.mom?.meta);
+                  const selected = (r.key === 'all' && slug === 'all') || r.key === slug;
+                  return (
+                    <tr key={r.key} aria-selected={selected} onClick={() => pickScope(r.key)}>
+                      <td>
+                        <span className="cc-name">
+                          {r.sync ? <Dot kind={SYNC_KIND[r.sync.status] || 'idle'} title={syncTitle(r.sync)} /> : null}
+                          {r.name}<span className="cc-cur">{r.cur}</span>
+                        </span>
+                      </td>
+                      <td>{f(r.totals.revenue_net)}</td>
+                      <td className={r.totals.profit < 0 ? 'cc-neg' : ''}>{f(r.totals.profit)}</td>
+                      <td>{fmtInt(r.totals.orders)}</td>
+                      <td>{f(r.totals.aov)}</td>
+                      <td>{f(r.totals.ad_cost)}</td>
+                      <td title={g.tip}><RoasPill value={g.v} /></td>
+                      <td title={m.tip}><RoasPill value={m.v} /></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="cc-break">
+          <Disclosure title="Profit bridge" meta={`${approx ? '~' : ''}${fmt(t.profit)}`}>
+            <dl className="cc-kv">
+              <Pair k="Sales" v={fmt(t.revenue_net)} />
+              <Pair k="Refunds & chargebacks" v={`−${fmt(t.refunds_chargebacks)}`} sub={`CB ${fmt(t.chargebacks)} · fees ${fmt(t.chargeback_fees)}`} />
+              <Pair k="COGS" v={`−${fmt(t.cogs)}`} />
+              <Pair k="Ad cost" v={`−${fmt(t.ad_cost)}`} sub={`Google ${fmt(t.google_spend)} · Meta ${fmt(t.meta_spend)}`} />
+              <Pair k="Net profit" v={`${approx ? '~' : ''}${fmt(t.profit)}`} cls={t.profit < 0 ? 'cc-neg' : ''} total />
+            </dl>
+          </Disclosure>
+          <Disclosure title="Channels" meta={`${fmtInt(chTotal)} orders`}>
+            <div className="cc-chan">
+              {CHANNELS.map(([c, label]) => {
+                const ch = view.channels[c] || {};
+                const share = chTotal > 0 ? ((ch.orders || 0) / chTotal) * 100 : 0;
+                return (
+                  <FragmentRow key={c} label={label} share={share} text={view.showRevenue ? `${fmtInt(ch.orders)} · ${fmtMoney(ch.revenue, cur)}` : fmtInt(ch.orders)} />
+                );
+              })}
+            </div>
+          </Disclosure>
+          <Disclosure title="Funnel" meta={`${fmtInt(fun.sessions)} sessions`}>
+            <div className="cc-fun">
+              {steps.map(([label, v], i) => {
+                const prev = i ? steps[i - 1][1] : null;
+                const conv = i && prev > 0 ? `${((v / prev) * 100).toFixed(1)}%` : i ? '—' : null;
+                return (
+                  <div key={label}>
+                    <small>{label}{conv ? ` · ${conv}` : ''}</small>
+                    <b>{fmtInt(v)}</b>
+                  </div>
+                );
+              })}
+            </div>
+          </Disclosure>
+        </div>
+      </>
+    );
+  };
+
   return (
     <div className="hub-page cc">
-      <div className="cc-bar">
-        <div className="cc-pills">
-          {RANGES.map(([id, text]) => (
-            <button key={id} type="button" className={`pill cc-pill${range === id ? ' on' : ''}`} onClick={() => setRange(id)}>{text}</button>
-          ))}
-          {range === 'custom' ? (
-            <>
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-            </>
+      <div className="cc-toolbar">
+        <div className="cc-tl">
+          <DatePill
+            value={range}
+            presets={RANGES}
+            onChange={pickRange}
+            custom={{ from, to, onApply: (f, t) => { setFrom(f); setTo(t); setRange('custom'); } }}
+          />
+          <select className="ux-select" aria-label="Scope" value={slug} onChange={(e) => pickScope(e.target.value)}>
+            <option value="all">All stores · USD</option>
+            {okStores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
+          </select>
+          {store ? (
+            <div className="ux-seg" role="radiogroup" aria-label="Currency">
+              {[['native', store.currency], ['usd', 'USD']].map(([id, text]) => (
+                <button key={id} type="button" role="radio" aria-checked={display === id} className={display === id ? 'on' : ''} onClick={() => pickDisplay(id)}>{text}</button>
+              ))}
+            </div>
           ) : null}
         </div>
-        <Seg value={display} options={[['native', 'Native'], ['usd', 'USD']]} onChange={pickDisplay} label="Currency" />
-        <button type="button" className="btn ghost" onClick={() => load(true)} disabled={loading}>Refresh</button>
-        <button type="button" className="btn" onClick={syncNow} disabled={syncing}>{syncing ? 'Syncing…' : 'Sync Now'}</button>
-        <span className="muted cc-updated">{data ? `updated ${timeAgo(data.generated_at)}` : loading ? 'loading…' : ''}</span>
-      </div>
-      {error ? <div className="banner bad">{error}</div> : null}
-      {all ? (
-        <div className="cc-card cc-all">
-          <div className="cc-head"><b>All Stores</b><span className="pill">USD</span></div>
-          <StripOrCard totals={all.totals} cur="USD" fmt={usdFmt} />
-          <div className="cc-roas-row">
-            <Roas3 label="Google server ROAS" m={all.momentum?.google} />
-            <Roas3 label="Meta server ROAS" m={all.momentum?.meta} />
-          </div>
-          <FunnelLine f={all.funnel} />
-          {all.stores_excluded?.length ? <div className="warn cc-warn">Excluded: {all.stores_excluded.map((x) => `${x.slug} (${x.reason})`).join(', ')}</div> : null}
+        <div className="cc-tr">
+          <span className="cc-updated">{data ? `updated ${timeAgo(data.generated_at)}` : loading ? 'loading…' : ''}</span>
+          <IconButton icon="refresh" label="Refresh" busy={loading} onClick={() => load(true)} />
+          <IconButton icon="sync" label="Sync now" busy={syncing} onClick={syncNow} disabled={syncing} />
         </div>
-      ) : null}
-      <div className="cc-grid">
-        {(data?.stores || []).map((s) => <StoreCard key={s.slug} s={s} display={display} />)}
       </div>
+      {error ? <Banner kind="bad">{error}</Banner> : null}
+      <AlertStrip issues={issues} />
+      {body()}
     </div>
+  );
+}
+
+function FragmentRow({ label, share, text }) {
+  return (
+    <>
+      <span>{label}</span>
+      <span className="cc-bar"><i style={{ width: `${share}%` }} /></span>
+      <span className="n">{text}</span>
+    </>
   );
 }
