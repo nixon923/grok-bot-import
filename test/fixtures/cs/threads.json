@@ -9,7 +9,7 @@
         "messages": [
           {
             "id": "msg-wismo-1",
-            "from": "Maria Lopez <maria.lopez@example.com>",
+            "to": "support@adlerhouse.co", "from": "Maria Lopez <maria.lopez@example.com>",
             "subject": "Where is my order #1042?",
             "date": "2026-11-12T18:03:00Z",
             "headers": {},
@@ -41,7 +41,7 @@
         "messages": [
           {
             "id": "msg-processing-1",
-            "from": "Dan Reyes <dan.reyes@example.com>",
+            "to": "support@adlerhouse.co", "from": "Dan Reyes <dan.reyes@example.com>",
             "subject": "Order status",
             "date": "2026-11-13T02:11:00Z",
             "headers": {},
@@ -73,7 +73,7 @@
         "messages": [
           {
             "id": "msg-return-1",
-            "from": "Priya Shah <priya.shah@example.com>",
+            "to": "support@adlerhouse.co", "from": "Priya Shah <priya.shah@example.com>",
             "subject": "Return request for order #1031",
             "date": "2026-11-12T21:40:00Z",
             "headers": {},
@@ -105,7 +105,7 @@
         "messages": [
           {
             "id": "msg-label-1",
-            "from": "Kate Miller <kate.miller@example.com>",
+            "to": "support@adlerhouse.co", "from": "Kate Miller <kate.miller@example.com>",
             "subject": "Re: Return request #1033",
             "date": "2026-11-13T01:05:00Z",
             "headers": {},
@@ -137,7 +137,7 @@
         "messages": [
           {
             "id": "msg-cancel-1",
-            "from": "Tom Alvarez <tom.alvarez@example.com>",
+            "to": "support@adlerhouse.co", "from": "Tom Alvarez <tom.alvarez@example.com>",
             "subject": "Please cancel order #1099",
             "date": "2026-11-13T11:30:00Z",
             "headers": {},
@@ -169,7 +169,7 @@
         "messages": [
           {
             "id": "msg-cancel-2",
-            "from": "Lena Fischer <lena.fischer@example.com>",
+            "to": "support@adlerhouse.co", "from": "Lena Fischer <lena.fischer@example.com>",
             "subject": "Cancel my order #1055",
             "date": "2026-11-13T03:00:00Z",
             "headers": {},
@@ -201,7 +201,7 @@
         "messages": [
           {
             "id": "msg-dispute-1",
-            "from": "Victor Hale <victor.hale@example.com>",
+            "to": "support@adlerhouse.co", "from": "Victor Hale <victor.hale@example.com>",
             "subject": "Chargeback filed — order #1020",
             "date": "2026-11-12T19:45:00Z",
             "headers": {},
@@ -233,7 +233,7 @@
         "messages": [
           {
             "id": "msg-currency-1",
-            "from": "Aiko Tanaka <aiko.tanaka@example.com>",
+            "to": "support@adlerhouse.co", "from": "Aiko Tanaka <aiko.tanaka@example.com>",
             "subject": "Charged more than the price shown",
             "date": "2026-11-13T05:20:00Z",
             "headers": {},
@@ -265,7 +265,7 @@
         "messages": [
           {
             "id": "msg-sizelabel-1",
-            "from": "Grace Osei <grace.osei@example.com>",
+            "to": "support@adlerhouse.co", "from": "Grace Osei <grace.osei@example.com>",
             "subject": "The tag says M but I ordered XS — order #1047",
             "date": "2026-11-12T23:10:00Z",
             "headers": {},
@@ -315,7 +315,7 @@
         "messages": [
           {
             "id": "msg-pitch-1",
-            "from": "Blake Growth <blake@agencygrowthlab.example>",
+            "to": "support@adlerhouse.co", "from": "Blake Growth <blake@agencygrowthlab.example>",
             "subject": "I can get you more sales in 30 days",
             "date": "2026-11-13T07:12:00Z",
             "headers": {},
@@ -333,7 +333,7 @@
         "messages": [
           {
             "id": "msg-thanks-1",
-            "from": "Maria Lopez <maria.lopez@example.com>",
+            "to": "support@adlerhouse.co", "from": "Maria Lopez <maria.lopez@example.com>",
             "subject": "Re: Your order has shipped",
             "date": "2026-11-13T08:30:00Z",
             "headers": {},
@@ -365,7 +365,7 @@
         "messages": [
           {
             "id": "msg-ukreturn-1",
-            "from": "Sophie Clarke <sophie.clarke@example.co.uk>",
+            "to": "support@adlerbay.com", "from": "Sophie Clarke <sophie.clarke@example.co.uk>",
             "subject": "Returning order #2088",
             "date": "2026-11-12T20:00:00Z",
             "headers": {},

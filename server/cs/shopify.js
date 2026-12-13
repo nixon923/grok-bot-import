@@ -80,3 +80,31 @@ export function realOrderLookup(db, storeSlug, { fetchImpl = fetch } = {}) {
     return { found: false };
   };
 }
+
+// The customer's last orders (max 5) for the support sidebar. Read-only; never throws.
+export async function lookupCustomerOrders(db, storeSlug, email, { fetchImpl = fetch } = {}) {
+  try {
+    const target = String(email || '').trim();
+    if (!/^[^\s"'\\]+@[^\s"'\\]+$/.test(target)) return [];
+    const store = getStore(db, storeSlug);
+    if (!store) return [];
+    const graphql = makeGraphql(db, store, { fetchImpl });
+    const data = await graphql(
+      `query ($q: String!) { orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes {
+        name createdAt displayFinancialStatus displayFulfillmentStatus
+        currentTotalPriceSet { shopMoney { amount currencyCode } }
+      } } }`,
+      { q: `email:${target}` },
+    );
+    return (data.orders?.nodes || []).slice(0, 5).map((order) => ({
+      name: order.name,
+      createdAt: order.createdAt,
+      total: Number(order.currentTotalPriceSet?.shopMoney?.amount) || 0,
+      currency: order.currentTotalPriceSet?.shopMoney?.currencyCode || '',
+      financialStatus: String(order.displayFinancialStatus || '').toLowerCase(),
+      fulfillmentStatus: String(order.displayFulfillmentStatus || '').toLowerCase(),
+    }));
+  } catch {
+    return [];
+  }
+}

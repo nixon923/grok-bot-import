@@ -1,6 +1,8 @@
 // Support prompts and reply templates, versioned. The model writes words only;
 // amounts, offers and actions arrive pre-decided in the fact bundle.
-export const PROMPT_VERSION = 'v1';
+import { storeDisplayName } from './schema.js';
+
+export const PROMPT_VERSION = 'v2';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -36,9 +38,19 @@ const STYLE_RULES = `Style rules:
 - Reply in the customer's language if it is not English.
 - Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", "THANKS15", Pinecone, Telegram, GPT-4.`;
 
+const UK_RULE = 'Write in British English (colour, parcel, postcode, cancelled, apologise; £ amounts; dates like 12 Dec 2026). Never use US spellings or ZIP/dollar wording.';
+const US_RULE = 'Write in American English (color, package, ZIP code, canceled; $ amounts).';
+
+export function localeRule(store) {
+  return store?.locale === 'en-GB' ? UK_RULE : US_RULE;
+}
+
 export function buildSystemPrompt(store) {
+  const name = storeDisplayName(store);
   const lines = [
-    `You are ${store.agent_name}, a customer support agent for ${storeName(store)}.`,
+    `You are ${store.agent_name}, a customer support agent for ${name}.`,
+    localeRule(store),
+    `Refer to the store as ${name} and NEVER mention any other store's name, address or email.`,
     `Signature: ${store.signature}`,
     `Tone: ${store.tone_profile}`,
     `Store currency: ${store.currency}. Jurisdiction: ${store.jurisdiction}.`,
@@ -57,7 +69,7 @@ export function buildSystemPrompt(store) {
 
 function disclosureRule(store) {
   if (store.ai_disclosure_mode === 'footer') {
-    return `End with one extra line before the signature: "I'm part of the ${storeName(store)} support team, writing with the help of our support tools."`;
+    return `End with one extra line before the signature: "I'm part of the ${storeDisplayName(store)} support team, writing with the help of our support tools."`;
   }
   if (store.ai_disclosure_mode === 'on_ask') {
     return 'If the customer asked whether they are talking to a bot, answer honestly that the team uses support tools to write faster, with humans reviewing every reply.';
@@ -65,15 +77,8 @@ function disclosureRule(store) {
   return '';
 }
 
-function storeName(store) {
-  const sig = String(store.signature || '');
-  const match = sig.match(/\|\s*(.+?)\s+Customer Support/);
-  if (match) return match[1];
-  return store.store_slug === 'adler-bay' ? 'Adler Bay' : 'Adler House';
-}
-
-export function buildUserPrompt({ decision, facts, store, thread }) {
-  const template = TEMPLATES[decision.template_key] || '';
+export function buildUserPrompt({ decision, facts, store, thread, instruction = '' }) {
+  const template = localize(TEMPLATES[decision.template_key] || '', store?.locale);
   const vars = templateVars({ decision, facts, store });
   const parts = [
     'DECISION (do not change it):',
@@ -94,6 +99,7 @@ export function buildUserPrompt({ decision, facts, store, thread }) {
     'CUSTOMER THREAD (latest last):',
     String(thread || '').slice(-8000),
     '',
+    String(instruction || '').trim() ? `EXTRA INSTRUCTION FROM THE REVIEWER (style only, never change the offer or facts): ${String(instruction).trim().slice(0, 300)}` : '',
     'Write the reply now.',
   ];
   return parts.filter((part) => part !== '').join('\n');
@@ -117,6 +123,9 @@ export function templateVars({ decision, facts, store }) {
     delay_code: store?.delay_code || '',
     delay_code_pct: store?.delay_code_pct ?? '',
     signature: store?.signature || '',
+    agent_name: store?.agent_name || '',
+    store_name: store ? storeDisplayName(store) : '',
+    customer_first_name: facts?.customer_first_name || '',
   };
 }
 
@@ -128,15 +137,35 @@ export function fillTemplate(template, vars) {
   return String(template).replace(/\{\{(\w+)\}\}/g, (_, key) => String(vars[key] ?? ''));
 }
 
+// Word-swap between US and British spellings. Only touches plain words: URLs and
+// email addresses are left alone, and amounts/codes contain no matching words.
+const US_TO_UK = [['neighbors', 'neighbours'], ['neighbor', 'neighbour'], ['colors', 'colours'], ['color', 'colour'], ['favorite', 'favourite'], ['canceled', 'cancelled'], ['apologize', 'apologise'], ['package', 'parcel'], ['zip code', 'postcode']];
+
+function swapWord(text, from, to) {
+  return text.replace(new RegExp(`\\b${from}\\b`, 'gi'), (match) => {
+    if (match === match.toUpperCase() && match.length > 1) return to.toUpperCase();
+    return match[0] === match[0].toUpperCase() ? to[0].toUpperCase() + to.slice(1) : to;
+  });
+}
+
+export function localize(text, locale) {
+  const uk = locale === 'en-GB';
+  const pairs = uk ? US_TO_UK : US_TO_UK.map(([us, gb]) => [gb, us]).filter(([gb]) => gb !== 'parcel');
+  return String(text).split(/(https?:\/\/\S+|\S+@\S+|\{\{\w+\}\})/g).map((part, index) => {
+    if (index % 2 === 1) return part;
+    return pairs.reduce((acc, [from, to]) => swapWord(acc, from, to), part);
+  }).join('');
+}
+
 // Template-only fallback when Vertex is unavailable: still a reviewable draft.
 export function renderFallback({ decision, facts, store }) {
   const vars = templateVars({ decision, facts, store });
   const key = decision.template_key || 'track.no_order';
-  let body = fillTemplate(TEMPLATES[key] || TEMPLATES['track.no_order'], vars);
+  let body = fillTemplate(localize(TEMPLATES[key] || TEMPLATES['track.no_order'], store?.locale), vars);
   if (key === 'mod.cancel') {
     body = decision.allowed
-      ? fillTemplate('We\'ve flagged order {{order_number}} to stop before it ships. May I ask why you\'d like to cancel, just for our records?', vars)
-      : fillTemplate('I\'m sorry — your order {{order_number}} has already shipped, so we can\'t cancel it. Once it arrives you\'re welcome to return it: {{refund_policy_url}}.', vars);
+      ? fillTemplate(localize('We\'ve flagged order {{order_number}} to stop before it ships. May I ask why you\'d like to cancel, just for our records?', store?.locale), vars)
+      : fillTemplate(localize('I\'m sorry — your order {{order_number}} has already shipped, so we can\'t cancel it. Once it arrives you\'re welcome to return it: {{refund_policy_url}}.', store?.locale), vars);
   } else if (key === 'mod.address') {
     body = decision.action?.needs_address
       ? 'We can fix that before it ships — please reply with the full corrected address and a phone number.'

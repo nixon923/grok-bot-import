@@ -20,7 +20,7 @@ const SEED_STORES = [
   },
 ];
 
-function shipsFrom(storeName) {
+export function shipsFrom(storeName) {
   return `${storeName} is based in Vancouver, Canada. To keep products accessible and affordable, we ship most orders directly from our warehouse in China.`;
 }
 
@@ -155,6 +155,107 @@ export function ensureCsSchema(db) {
   `);
 
   seedStores(db);
+  migrateV2(db);
+}
+
+// CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.
+export function addColumnIfMissing(db, table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (cols.some((col) => col.name === column)) return false;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  return true;
+}
+
+const V2_BACKFILL = {
+  'adler-house': { display_name: 'Adler House', locale: 'en-US', support_email: 'support@adlerhouse.co' },
+  'adler-bay': { display_name: 'Adler Bay', locale: 'en-GB', support_email: 'support@adlerbay.com' },
+};
+
+function migrateV2(db) {
+  addColumnIfMissing(db, 'cs_stores', 'display_name', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'locale', `TEXT NOT NULL DEFAULT 'en-US'`);
+  addColumnIfMissing(db, 'cs_stores', 'mailbox_slug', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'sla_hours', 'INTEGER NOT NULL DEFAULT 24');
+  addColumnIfMissing(db, 'cs_stores', 'aliases', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'routed_by', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'sla_due_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'reply_to', 'TEXT');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_macros (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      sort INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cs_notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      author TEXT,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_notes_ticket ON cs_notes(ticket_id);
+  `);
+
+  // Backfill once per store (marker event), only into empty values; later edits are never overwritten.
+  const now = new Date().toISOString();
+  const marked = (slug) => Boolean(db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'v2_backfill' AND store_slug = ?`).get(slug));
+  for (const [slug, fill] of Object.entries(V2_BACKFILL)) {
+    const row = db.prepare('SELECT * FROM cs_stores WHERE store_slug = ?').get(slug);
+    if (!row || marked(slug)) continue;
+    if (!row.display_name) db.prepare('UPDATE cs_stores SET display_name = ? WHERE store_slug = ?').run(fill.display_name, slug);
+    if (!row.support_email) db.prepare('UPDATE cs_stores SET support_email = ? WHERE store_slug = ?').run(fill.support_email, slug);
+    if (fill.locale === 'en-GB' && row.locale === 'en-US') db.prepare('UPDATE cs_stores SET locale = ? WHERE store_slug = ?').run(fill.locale, slug);
+    if (slug === 'adler-bay' && !row.mailbox_slug
+      && !db.prepare(`SELECT 1 FROM cs_gmail_accounts WHERE store_slug = 'adler-bay'`).get()
+      && db.prepare(`SELECT 1 FROM cs_stores WHERE store_slug = 'adler-house'`).get()) {
+      db.prepare(`UPDATE cs_stores SET mailbox_slug = 'adler-house' WHERE store_slug = 'adler-bay'`).run();
+    }
+    db.prepare(`INSERT INTO cs_events (store_slug, kind, detail, created_at) VALUES (?, 'v2_backfill', 'cs-v2 defaults applied', ?)`).run(slug, now);
+  }
+  seedMacros(db, now);
+}
+
+function seedMacros(db, now) {
+  const count = db.prepare('SELECT COUNT(*) AS n FROM cs_macros').get().n;
+  if (count > 0) return;
+  if (db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'macros_seeded'`).get()) return;
+  const insert = db.prepare('INSERT INTO cs_macros (store_slug, title, body, sort, created_at, updated_at) VALUES (NULL, ?, ?, ?, ?, ?)');
+  SEED_MACROS.forEach(([title, body], index) => insert.run(title, body, index, now, now));
+  db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('macros_seeded', ?, ?)`).run(String(SEED_MACROS.length), now);
+}
+
+export const SEED_MACROS = [
+  ['Tracking update', 'Thanks for checking in! Your order {{order_number}} is on its way. Tracking number: {{tracking_number}} - you can follow it here: {{tracking_url}}. If anything looks off, just reply and I\'ll dig in.'],
+  ['Still processing', 'Thanks for your patience! Your order {{order_number}} is still being prepared. Orders typically take 1-5 business days to process before they ship, and you\'ll get a tracking email the moment it\'s on its way.'],
+  ['Where\'s my refund', 'I\'ve checked on your refund for order {{order_number}}. Once a refund is issued it can take 5-10 business days to show on your statement, depending on your bank. If it hasn\'t appeared after that, reply here and I\'ll look into it right away.'],
+  ['Offer 30% keep item', 'If you\'d prefer to keep the item, I can offer a 30% refund on order {{order_number}} and you keep it - no need to send anything back. Just let me know if you\'d like me to go ahead.'],
+  ['Offer 50% keep item', 'Since you\'d rather not return it by post, I can offer a 50% refund on order {{order_number}} and you keep the item. Just let me know and I\'ll go ahead.'],
+  ['Exchange (return & reorder)', 'The fastest way to exchange is to return the item to {{return_address}} and place a new order for the size or colour you need. Once the return arrives we can sort out the rest. Return shipping is paid by the customer. Details: {{refund_policy_url}}.'],
+  ['Full return (after received)', 'You\'re welcome to return the item to {{return_address}} for a full refund once we receive it. The original shipping cost isn\'t refunded for a change of mind. Details: {{refund_policy_url}}.'],
+  ['Ask for photos (item + size label)', 'I\'m sorry about that! Could you reply with a clear photo of the item and a photo of the size label sewn inside? That lets me get this sorted for you quickly.'],
+  ['Currency/bank conversion', 'Our prices are charged in the store currency at checkout. Your bank or wallet converts that to your local currency at its own rate, which is why the amount on your statement can differ slightly.'],
+  ['Ships from China', '{{store_name}} is based in Vancouver, Canada. To keep products accessible and affordable, we ship most orders directly from our warehouse in China.'],
+  ['Customs/duties', 'Customs processing is outside our control, so the fastest route is to contact your local customs office. Import duties may be due on delivery depending on your country.'],
+  ['Chargeback notice (neutral)', 'Thanks for letting us know. Because there\'s an open payment dispute on this order, we\'re unable to start a return or refund until it\'s resolved with your payment provider. Once it\'s cleared, we\'re here to help.'],
+  ['Cancel not possible (shipped)', 'I\'m sorry - your order {{order_number}} has already shipped, so we can\'t cancel it. Once it arrives you\'re welcome to return it: {{refund_policy_url}}.'],
+  ['Address change - need full address', 'We can fix that before it ships - please reply with the full corrected address and a phone number.'],
+  ['Thanks / closing', 'Thank you for your patience, {{customer_first_name}}. If there\'s anything else I can help with, just reply to this email.'],
+];
+
+export function mailboxSlugFor(store) {
+  return (store?.mailbox_slug || store?.store_slug || '').trim();
+}
+
+export function storeDisplayName(store) {
+  if (store?.display_name && String(store.display_name).trim()) return String(store.display_name).trim();
+  const match = String(store?.signature || '').match(/\|\s*(.+?)\s+Customer Support/);
+  if (match) return match[1];
+  return String(store?.store_slug || '').split('-').filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
 }
 
 function seedStores(db) {

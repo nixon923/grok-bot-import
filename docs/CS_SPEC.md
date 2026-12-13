@@ -575,3 +575,25 @@ Use Playwright, `npx playwright install --with-deps chromium` if needed, package
 ```
 
 Use the existing Vertex variables. Do not add a Grok key.
+
+## V2 changes
+
+Built on top of the sections above; the daily run, policy engine, QA and "never auto-send" rules are unchanged. See `docs/CS_V2_PROGRESS.md` for the checklist and owner setup.
+
+### Shared mailbox and routing
+One Google Workspace mailbox (`support@adlerhouse.co`) serves several stores. `cs_stores.mailbox_slug` is NULL for the store that owns the Gmail connection and the owner's slug for an alias store. A run is per mailbox: one `listThreads`, then each thread is routed by `routeStore`.
+
+Routing priority: an existing ticket for the thread (`reply_thread`, a customer reply never hops stores) → the store whose `support_email` or `aliases` match the address in **To → X-Original-To → Cc → Delivered-To** (`to_header` / `alias`) → the mailbox owner (`default`). Default-routed mail with no order in the routed store is re-filed (`order_match`) only if exactly one other store in the mailbox finds the order. A human can re-route with `POST /cs/tickets/:id/move` (`manual`, same mailbox only, new draft for the new store/locale).
+
+### Own-reply guard and contact form
+The customer is the latest message not sent from one of our addresses (any store address/alias, the connected mailbox email, or a `SENT` label). If the latest message is ours there is no draft; an open ticket is closed (`replied_outside_app`) and no ticket is created for an own-only thread. Shopify contact-form mail (From `mailer@shopify.com` / `*@shopifyemail.com`, subject `new customer message|contact form|customer message`, non-Shopify `Reply-To`) becomes a normal ticket for the Reply-To customer; every other Shopify/PayPal/Stripe notification stays noise.
+
+### From, threading and one-click send
+Replies go out From the ticket's store `support_email` as `"<agent> | <Store>" <address>` through the mailbox's Gmail connection, with In-Reply-To/References from the last inbound message, `threadId`, RFC 2047 subject and UTF-8 base64 body. After sending, the real From is read back; if Gmail rewrote an unverified alias the ticket is still `sent` but a `send_from_mismatch` event and a warning are recorded. `POST /cs/tickets/:id/approve-send` approves and sends in one click for non-money tickets; money actions and risk ≠ none stop at `qa_hold` and need a second click with `qa_confirm:true`. Only `approve-send` and `bulk-send` ever send.
+
+### Polling, SLA, macros
+`SUPPORT_POLL_MINUTES` (default 15, 0 off, min 5) pulls the newest 2 days (max 200 threads) for connected mailboxes and drafts; never sends. `sla_due_at = last inbound + store.sla_hours`; list rows carry `sla` (`ok|due_soon|overdue|done`), the summary adds `overdue`. Macros (`cs_macros`, seeded once) render `{{vars}}` from the ticket; unknown vars stay literal and block Approve & Send until fixed; en-GB tickets are localised.
+
+### Drafts
+`PROMPT_VERSION = 'v2'`. The system prompt carries a locale rule (en-US American, en-GB British) and forbids mentioning another store; QA flags clear US-isms in UK drafts (and British spellings in US drafts) and any mention of another store's name or return address.
+

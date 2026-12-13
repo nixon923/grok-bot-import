@@ -14,17 +14,18 @@ const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-c
 const count = (sql, ...args) => db.prepare(sql).get(...args).n;
 const ticket = (threadId) => db.prepare('SELECT * FROM cs_tickets WHERE gmail_thread_id = ?').get(threadId);
 
-test('runStore ingests every fixture thread once with correct stats', async () => {
+test('runStore ingests every fixture thread once with correct stats (shared mailbox: Adler Bay rides along)', async () => {
   const result = await runStore(db, 'adler-house', { now: NOW });
   assert.equal(result.status, 'ok');
-  assert.equal(result.pulled, 12);
+  assert.equal(result.pulled, 13); // 12 Adler House + 1 Adler Bay, one mailbox run
   assert.equal(result.spam, 3); // spam-bounce, vendor-pitch, thanks-only
-  assert.equal(result.drafted, 9);
+  assert.equal(result.drafted, 10);
   assert.equal(result.errors, 0);
   assert.equal(result.vertex_calls, 0); // mock never calls out
 
   assert.equal(count(`SELECT COUNT(*) AS n FROM cs_tickets WHERE store_slug = 'adler-house'`), 12);
-  assert.equal(count(`SELECT COUNT(*) AS n FROM cs_drafts`), 9);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM cs_drafts`), 10);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM cs_tickets WHERE store_slug = 'adler-bay'`), 1);
   const run = db.prepare('SELECT * FROM cs_runs WHERE id = ?').get(result.id);
   assert.equal(run.status, 'ok');
   assert.ok(run.finished_at);
@@ -46,7 +47,7 @@ test('statuses: escalated, needs_info, spam, closed, drafted', async () => {
 
 test('every draft is mock and QA-clean', () => {
   const drafts = db.prepare('SELECT * FROM cs_drafts').all();
-  assert.equal(drafts.length, 9);
+  assert.equal(drafts.length, 10);
   for (const draft of drafts) {
     assert.equal(draft.model, 'mock');
     assert.equal(draft.is_mock, 1);
@@ -74,7 +75,7 @@ test('runAllStores covers adler-bay and drafts the UK return with full-return op
   const results = await runAllStores(db, { now: NOW });
   assert.ok(results['adler-bay']);
   assert.equal(results['adler-bay'].status, 'ok');
-  assert.equal(results['adler-bay'].pulled, 1);
+  assert.equal(results['adler-bay'].pulled, 0); // already ingested by the shared-mailbox run above
   const uk = ticket('thr-ukreturn-1');
   assert.equal(uk.status, 'drafted');
   const action = JSON.parse(uk.action_json);

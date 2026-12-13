@@ -163,7 +163,7 @@ export function extractText(payload) {
 function parseMessage(message) {
   const headers = message.payload?.headers || [];
   const collected = {};
-  for (const name of ['Auto-Submitted', 'Precedence', 'X-Auto-Reply', 'List-Unsubscribe', 'Content-Type', 'Message-ID', 'References']) {
+  for (const name of ['Auto-Submitted', 'Precedence', 'X-Auto-Reply', 'List-Unsubscribe', 'Content-Type', 'Message-ID', 'References', 'To', 'Cc', 'Delivered-To', 'X-Original-To', 'Reply-To', 'In-Reply-To']) {
     const value = headerValue(headers, name);
     if (value) collected[name] = value;
   }
@@ -171,6 +171,8 @@ function parseMessage(message) {
     id: message.id,
     threadId: message.threadId,
     from: headerValue(headers, 'From'),
+    to: headerValue(headers, 'To'),
+    labelIds: message.labelIds || [],
     subject: headerValue(headers, 'Subject'),
     date: headerValue(headers, 'Date') || new Date(Number(message.internalDate) || Date.now()).toISOString(),
     headers: collected,
@@ -178,10 +180,79 @@ function parseMessage(message) {
   };
 }
 
+// RFC 2047 for header text that is not plain ASCII.
+export function encodeHeaderText(text) {
+  const clean = String(text || '').replace(/[\r\n]+/g, ' ').trim();
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+}
+
+function displayName(name) {
+  return String(name || '').replace(/[\r\n"]/g, '').trim();
+}
+
+function wrap76(base64) {
+  return base64.replace(/(.{76})/g, '$1\r\n').replace(/\r\n$/, '');
+}
+
+// Build the raw MIME for a reply. Exported so the format can be unit-tested.
+export function buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName }) {
+  const finalSubject = /^re:/i.test(subject || '') ? subject : `Re: ${subject || ''}`.trim();
+  const name = displayName(fromName);
+  const from = name ? `${encodeHeaderText(name).startsWith('=?') ? encodeHeaderText(name) : `"${name}"`} <${fromEmail}>` : String(fromEmail);
+  const headerLines = [
+    `From: ${from}`,
+    `To: ${String(to).replace(/[\r\n]/g, '')}`,
+    `Subject: ${encodeHeaderText(finalSubject)}`,
+    inReplyTo ? `In-Reply-To: ${String(inReplyTo).replace(/[\r\n]/g, '')}` : '',
+    references ? `References: ${String(references).replace(/[\r\n]/g, '')}` : '',
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+  ].filter(Boolean);
+  const encoded = wrap76(Buffer.from(String(body || '').replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64'));
+  return `${headerLines.join('\r\n')}\r\n\r\n${encoded}`;
+}
+
+function b64url(text) {
+  return Buffer.from(text, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// Send-as aliases on the mailbox. Works with the existing gmail.readonly scope;
+// a refusal is a warning, never a failure.
+export async function checkSendAs(db, mailboxSlug, fetchImpl = fetch) {
+  try {
+    const token = await getAccessToken(db, mailboxSlug, fetchImpl);
+    const data = await gmailFetch(token, '/settings/sendAs', {}, fetchImpl);
+    const aliases = (data.sendAs || []).map((row) => ({
+      email: String(row.sendAsEmail || '').toLowerCase(),
+      verified: row.verificationStatus ? row.verificationStatus === 'accepted' : true,
+      isDefault: Boolean(row.isDefault || row.isPrimary),
+    }));
+    return { ok: true, aliases, error: null };
+  } catch (error) {
+    const forbidden = /\((?:401|403)\)/.test(error.message);
+    return { ok: false, aliases: [], error: forbidden ? 'cannot verify aliases' : error.message };
+  }
+}
+
+// What address Gmail actually put in From (it silently rewrites unverified aliases).
+export async function verifySentFrom(token, messageId, expectedEmail, fetchImpl = fetch) {
+  try {
+    const data = await gmailFetch(token, `/messages/${messageId}?format=metadata&metadataHeaders=From`, {}, fetchImpl);
+    const from = headerValue(data.payload?.headers || [], 'From');
+    const match = from.match(/<([^>]+)>/);
+    const actual = String(match ? match[1] : from).trim().toLowerCase();
+    return { actual, ok: !expectedEmail || actual === String(expectedEmail).trim().toLowerCase() };
+  } catch (error) {
+    return { actual: '', ok: true, error: error.message };
+  }
+}
+
 export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
   return {
     mock: false,
-    async listThreads({ newerThanDays = 7 } = {}) {
+    async listThreads({ newerThanDays = 7, maxThreads = 500 } = {}) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
       const q = encodeURIComponent(`in:inbox -in:spam newer_than:${newerThanDays}d`);
       const threads = [];
@@ -190,29 +261,25 @@ export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
         const data = await gmailFetch(token, `/threads?q=${q}&maxResults=100${pageToken ? `&pageToken=${pageToken}` : ''}`, {}, fetchImpl);
         threads.push(...(data.threads || []));
         pageToken = data.nextPageToken || '';
-      } while (pageToken && threads.length < 500);
-      return threads;
+      } while (pageToken && threads.length < maxThreads);
+      return threads.slice(0, maxThreads);
     },
     async getThread(threadId) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
       const data = await gmailFetch(token, `/threads/${threadId}?format=full`, {}, fetchImpl);
       return { id: data.id, messages: (data.messages || []).map(parseMessage) };
     },
-    // Real send: only ever called from an explicit approve/bulk-send path.
-    async send({ threadId, to, subject, body, inReplyTo, references, fromEmail }) {
+    async accessToken() {
+      return getAccessToken(db, storeSlug, fetchImpl);
+    },
+    async verifySentFrom(messageId, expectedEmail) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
-      const finalSubject = /^re:/i.test(subject || '') ? subject : `Re: ${subject || ''}`.trim();
-      const headerLines = [
-        `From: ${fromEmail}`,
-        `To: ${to}`,
-        `Subject: ${finalSubject.replace(/[\r\n]/g, ' ')}`,
-        inReplyTo ? `In-Reply-To: ${inReplyTo}` : '',
-        references ? `References: ${references}` : '',
-        'Content-Type: text/plain; charset="UTF-8"',
-        'MIME-Version: 1.0',
-      ].filter(Boolean);
-      const mime = `${headerLines.join('\r\n')}\r\n\r\n${body}`;
-      const raw = Buffer.from(mime, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      return verifySentFrom(token, messageId, expectedEmail, fetchImpl);
+    },
+    // Real send: only ever called from an explicit human-click send path.
+    async send({ threadId, to, subject, body, inReplyTo, references, fromEmail, fromName }) {
+      const token = await getAccessToken(db, storeSlug, fetchImpl);
+      const raw = b64url(buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName }));
       return gmailFetch(token, '/messages/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

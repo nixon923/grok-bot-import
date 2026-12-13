@@ -15,9 +15,25 @@ export function loadScenarios() {
   return cache;
 }
 
-// Same shape as the real Gmail adapter in gmail.js.
-export function mockGmailAdapter(storeSlug) {
-  const scenarios = loadScenarios().filter((s) => s.store_slug === storeSlug);
+function scenarioMessage(scenario, m) {
+  return {
+    id: m.id,
+    threadId: scenario.thread.id,
+    from: m.from,
+    to: m.to || '',
+    subject: m.subject,
+    date: m.date,
+    headers: { ...(m.to ? { To: m.to } : {}), ...(m.headers || {}) },
+    labelIds: m.labelIds || [],
+    bodyText: m.body,
+  };
+}
+
+// Same shape as the real Gmail adapter in gmail.js. One adapter can serve every
+// store that shares a mailbox: pass a slug or a list of slugs.
+export function mockGmailAdapter(storeSlugs) {
+  const slugs = Array.isArray(storeSlugs) ? storeSlugs : [storeSlugs];
+  const scenarios = loadScenarios().filter((s) => slugs.includes(s.store_slug));
   return {
     mock: true,
     async listThreads() {
@@ -26,24 +42,15 @@ export function mockGmailAdapter(storeSlug) {
     async getThread(threadId) {
       const scenario = scenarios.find((s) => s.thread.id === threadId);
       if (!scenario) return null;
-      return {
-        id: scenario.thread.id,
-        messages: scenario.thread.messages.map((m) => ({
-          id: m.id,
-          threadId: scenario.thread.id,
-          from: m.from,
-          subject: m.subject,
-          date: m.date,
-          headers: m.headers || {},
-          bodyText: m.body,
-        })),
-      };
+      return { id: scenario.thread.id, messages: scenario.thread.messages.map((m) => scenarioMessage(scenario, m)) };
     },
     async send() {
       throw new Error('Mock Gmail never sends. Record sent_mock instead.');
     },
   };
 }
+
+export const mockMailboxAdapter = mockGmailAdapter;
 
 // Same shape as the real order lookup in cs/shopify.js.
 export function mockOrderLookup(storeSlug) {
@@ -60,4 +67,21 @@ export function mockOrderLookup(storeSlug) {
     });
     return hit ? { ...hit.order } : { found: false };
   };
+}
+
+// Fixture orders for the context sidebar: the ticket's own order plus a short history.
+export function mockCustomerOrders(storeSlug, email) {
+  const target = String(email || '').toLowerCase();
+  if (!target) return [];
+  return loadScenarios()
+    .filter((s) => s.store_slug === storeSlug && s.order?.found && s.thread.messages.some((m) => m.from.toLowerCase().includes(target)))
+    .map((s) => ({
+      name: s.order.order_number,
+      createdAt: s.order.created_at,
+      total: s.order.paid_total,
+      currency: s.order.currency,
+      financialStatus: s.order.financial_status,
+      fulfillmentStatus: s.order.fulfillment_status,
+    }))
+    .slice(0, 5);
 }

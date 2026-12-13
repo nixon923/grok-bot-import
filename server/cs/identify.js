@@ -1,3 +1,5 @@
+import { unwrapContactForm } from './inbox.js';
+
 // Parse order numbers, tracking numbers and the sender address out of raw email. Code only.
 
 // Order number: "#1042", "order 1042", "AH1042"-style prefixes.
@@ -47,11 +49,14 @@ export function parseSender(from) {
 
 export function identify(message) {
   const text = `${message.subject || ''}\n${message.bodyText || ''}`;
-  const sender = parseSender(message.from);
+  // Shopify contact form: the customer is the Reply-To address, not mailer@shopify.com.
+  const form = unwrapContactForm(message);
+  const sender = form ? { email: form.email, name: form.name } : parseSender(message.from);
   return {
     order_number: findOrderNumber(text),
     tracking_number: findTrackingNumber(text),
     email: sender.email,
     name: sender.name,
+    contact_form: Boolean(form),
   };
 }

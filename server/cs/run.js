@@ -1,21 +1,29 @@
-// Pull mail, triage, look up the order, decide, draft. One run per store at a
-// time. Idempotent by Gmail thread + message id. Never sends anything.
+// Pull mail, triage, route to a store, look up the order, decide, draft. One run
+// per MAILBOX at a time (a shared Google Workspace inbox can serve several
+// stores). Idempotent by Gmail thread + message id. Never sends anything.
 import { draftReply } from './draft.js';
 import { realGmailAdapter } from './gmail.js';
-import { identify } from './identify.js';
+import { identify, parseSender } from './identify.js';
+import { isOwnAddress, latestCustomerIndex, routeStore } from './inbox.js';
 import { mockGmailAdapter, mockOrderLookup, supportMockEnabled } from './mock.js';
 import { decide } from './policy.js';
-import { getCsStore, listCsStores } from './schema.js';
+import { getCsStore, listCsStores, mailboxSlugFor } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
 
-const locks = new Map(); // store_slug -> run id
+const locks = new Map(); // mailbox slug -> owner run id
+const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
 
 export function runningRun(db, storeSlug) {
-  const id = locks.get(storeSlug);
+  const store = getCsStore(db, storeSlug);
+  const id = locks.get(store ? mailboxSlugFor(store) : storeSlug);
   if (!id) return null;
   const row = db.prepare('SELECT * FROM cs_runs WHERE id = ?').get(id);
   return row ? { ...row } : null;
+}
+
+export function mailboxRunning(mailboxSlug) {
+  return locks.has(mailboxSlug);
 }
 
 function event(db, { ticketId = null, storeSlug = null, kind, detail = '' }) {
@@ -32,80 +40,205 @@ function ticketByThread(db, storeSlug, threadId) {
   return row ? { ...row } : null;
 }
 
+function ticketById(db, id) {
+  const row = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(id));
+  return row ? { ...row } : null;
+}
+
+function ticketInMailbox(db, slugs, threadId) {
+  for (const slug of slugs) {
+    const ticket = ticketByThread(db, slug, threadId);
+    if (ticket) return ticket;
+  }
+  return null;
+}
+
 const REOPEN_DAYS = 14;
 
-export async function runStore(db, storeSlug, { now = Date.now(), gmail, lookup } = {}) {
+function slaDue(lastInboundAt, store) {
+  const base = Date.parse(lastInboundAt);
+  if (!Number.isFinite(base)) return null;
+  return new Date(base + (Number(store?.sla_hours) || 24) * 3600000).toISOString();
+}
+
+// Gmail Date headers are RFC 2822; store ISO so ordering and SLA maths work.
+function isoDate(value, fallback) {
+  const text = String(value || '');
+  if (/^\d{4}-\d\d-\d\dT/.test(text)) return text;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : fallback;
+}
+
+function emptyStats() {
+  return { pulled: 0, drafted: 0, spam: 0, errors: 0, vertex_calls: 0 };
+}
+
+// Stores that share this mailbox (the owner plus its aliases), enabled only.
+function mailboxStores(db, mailboxSlug) {
+  return listCsStores(db).filter((store) => store.enabled && mailboxSlugFor(store) === mailboxSlug);
+}
+
+function mailboxEmails(db, mailboxSlug) {
+  const row = db.prepare('SELECT email FROM cs_gmail_accounts WHERE store_slug = ?').get(mailboxSlug);
+  return row?.email ? [row.email] : [];
+}
+
+// runStore keeps its signature: it resolves the store's mailbox and runs that.
+export async function runStore(db, storeSlug, options = {}) {
   const store = getCsStore(db, storeSlug);
   if (!store) throw new Error(`Unknown CS store ${storeSlug}.`);
   if (!store.enabled) return { skipped: 'disabled' };
-  const existing = runningRun(db, storeSlug);
-  if (existing) return { ...existing, already_running: true };
+  return runMailbox(db, mailboxSlugFor(store), options);
+}
 
+// runMailbox(db, mailboxSlug, { now, gmail, lookup, lookupFor, newerThanDays, poll })
+//   lookup: one order-lookup function for every store (tests); lookupFor(slug): per store.
+export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, lookup, lookupFor, newerThanDays, poll = false } = {}) {
+  const owner = getCsStore(db, mailboxSlug);
+  if (!owner) throw new Error(`Unknown CS store ${mailboxSlug}.`);
+  if (!owner.enabled) return { skipped: 'disabled' };
+  const running = locks.get(mailboxSlug);
+  if (running) {
+    const row = db.prepare('SELECT * FROM cs_runs WHERE id = ?').get(running);
+    return { ...(row || {}), already_running: true };
+  }
+
+  const stores = mailboxStores(db, mailboxSlug);
   const mock = supportMockEnabled();
-  const adapter = gmail || (mock ? mockGmailAdapter(storeSlug) : realGmailAdapter(db, storeSlug));
-  const findOrder = lookup || (mock ? mockOrderLookup(storeSlug) : realOrderLookup(db, storeSlug));
+  const adapter = gmail || (mock ? mockGmailAdapter(stores.map((s) => s.store_slug)) : realGmailAdapter(db, mailboxSlug));
+  const findOrderFor = (slug) => lookup || (lookupFor ? lookupFor(slug) : (mock ? mockOrderLookup(slug) : realOrderLookup(db, slug)));
 
   const startedAt = new Date(now).toISOString();
-  const runId = db.prepare(`INSERT INTO cs_runs (store_slug, started_at, status) VALUES (?, ?, 'running')`).run(storeSlug, startedAt).lastInsertRowid;
-  locks.set(storeSlug, Number(runId));
-  const stats = { pulled: 0, drafted: 0, spam: 0, errors: 0, vertex_calls: 0 };
+  const insertRun = db.prepare(`INSERT INTO cs_runs (store_slug, started_at, status) VALUES (?, ?, 'running')`);
+  // Alias stores first, the owner last: the owner row (highest id) is the mailbox total shown in the HUD.
+  const aliasRuns = new Map();
+  for (const store of stores) {
+    if (store.store_slug !== mailboxSlug) aliasRuns.set(store.store_slug, Number(insertRun.run(store.store_slug, startedAt).lastInsertRowid));
+  }
+  const runId = Number(insertRun.run(mailboxSlug, startedAt).lastInsertRowid);
+  locks.set(mailboxSlug, runId);
+
+  const total = emptyStats();
+  const perStore = new Map(stores.map((s) => [s.store_slug, emptyStats()]));
+  const ctx = {
+    db, stores, adapter, findOrderFor, now, mock,
+    ownEmails: mailboxEmails(db, mailboxSlug),
+    mailboxSlug,
+  };
 
   try {
-    const threads = await adapter.listThreads({});
+    const listOptions = {};
+    if (newerThanDays) listOptions.newerThanDays = newerThanDays;
+    if (poll) listOptions.maxThreads = 200;
+    const threads = await adapter.listThreads(listOptions);
     for (const ref of threads) {
+      const stats = emptyStats();
+      let slug = mailboxSlug;
       try {
-        await ingestThread(db, { store, adapter, findOrder, threadId: ref.id, now, stats, mock });
+        slug = (await ingestThread(db, { ...ctx, threadId: ref.id, stats })) || mailboxSlug;
       } catch (error) {
         stats.errors += 1;
-        event(db, { storeSlug, kind: 'ingest_error', detail: `${ref.id}: ${error.message}` });
+        event(db, { storeSlug: mailboxSlug, kind: 'ingest_error', detail: `${ref.id}: ${error.message}` });
+      }
+      const bucket = perStore.get(slug) || perStore.get(mailboxSlug);
+      for (const key of Object.keys(stats)) {
+        total[key] += stats[key];
+        bucket[key] += stats[key];
       }
     }
-    db.prepare(`UPDATE cs_runs SET finished_at = ?, status = 'ok', pulled = ?, drafted = ?, spam = ?, errors = ?, vertex_calls = ? WHERE id = ?`)
-      .run(new Date().toISOString(), stats.pulled, stats.drafted, stats.spam, stats.errors, stats.vertex_calls, runId);
-    return { id: Number(runId), status: 'ok', ...stats };
+    return finishRun(db, { runId, aliasRuns, perStore, total, status: 'ok' });
   } catch (error) {
-    db.prepare(`UPDATE cs_runs SET finished_at = ?, status = 'error', pulled = ?, drafted = ?, spam = ?, errors = ?, vertex_calls = ?, error_text = ? WHERE id = ?`)
-      .run(new Date().toISOString(), stats.pulled, stats.drafted, stats.spam, stats.errors + 1, stats.vertex_calls, String(error.message).slice(0, 400), runId);
-    return { id: Number(runId), status: 'error', error: error.message, ...stats };
+    total.errors += 1;
+    return finishRun(db, { runId, aliasRuns, perStore, total, status: 'error', error });
   } finally {
-    locks.delete(storeSlug);
+    locks.delete(mailboxSlug);
   }
 }
 
-async function ingestThread(db, { store, adapter, findOrder, threadId, now, stats, mock }) {
+function finishRun(db, { runId, aliasRuns, perStore, total, status, error }) {
+  const finishedAt = new Date().toISOString();
+  const update = db.prepare(`UPDATE cs_runs SET finished_at = ?, status = ?, pulled = ?, drafted = ?, spam = ?, errors = ?, vertex_calls = ?, error_text = ? WHERE id = ?`);
+  const errorText = error ? String(error.message).slice(0, 400) : null;
+  const stores = {};
+  for (const [slug, id] of aliasRuns) {
+    const stats = perStore.get(slug);
+    if (stats.pulled === 0 && stats.errors === 0) {
+      db.prepare('DELETE FROM cs_runs WHERE id = ?').run(id); // an alias with nothing new leaves no row
+    } else {
+      update.run(finishedAt, status, stats.pulled, stats.drafted, stats.spam, stats.errors, stats.vertex_calls, errorText, id);
+    }
+    stores[slug] = { id, status, ...stats };
+  }
+  update.run(finishedAt, status, total.pulled, total.drafted, total.spam, total.errors, total.vertex_calls, errorText, runId);
+  const result = { id: runId, status, ...total, stores };
+  if (error) result.error = error.message;
+  return result;
+}
+
+function senderEmail(message) {
+  return parseSender(message.from).email || String(message.headers?.['Reply-To'] || '').toLowerCase();
+}
+
+// Returns the store slug the thread was filed under (for per-store stats).
+async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, stats, mock, ownEmails, mailboxSlug }) {
   const thread = await adapter.getThread(threadId);
-  if (!thread?.messages?.length) return;
-  const latest = thread.messages[thread.messages.length - 1];
-  if (seenMessage(db, latest.id)) return; // idempotent: nothing new in this thread
+  if (!thread?.messages?.length) return null;
+  const messages = thread.messages;
+  const latestOverall = messages[messages.length - 1];
+  if (seenMessage(db, latestOverall.id) || ignoredMessages.has(latestOverall.id)) return null; // idempotent
 
-  stats.pulled += 1;
+  const slugs = stores.map((s) => s.store_slug);
+  const isOwn = (message) => (message.labelIds || []).includes('SENT') || isOwnAddress(senderEmail(message), stores, ownEmails);
   const nowIso = new Date(now).toISOString();
-  const parsed = identify(latest);
+  const existing = ticketInMailbox(db, slugs, threadId);
 
-  let ticket = ticketByThread(db, store.store_slug, threadId);
+  // Own-reply guard: the customer is the latest message that is NOT ours.
+  const custIndex = latestCustomerIndex(messages, isOwn);
+  if (custIndex < 0 || custIndex < messages.length - 1) {
+    // The latest message is ours (replied from Gmail, or an own-only thread): no draft.
+    if (!existing) {
+      if (ignoredMessages.size > 5000) ignoredMessages.clear();
+      ignoredMessages.add(latestOverall.id);
+      return null;
+    }
+    recordMessages(db, existing, messages, isOwn, nowIso);
+    if (!['sent', 'closed', 'spam'].includes(existing.status)) {
+      db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(nowIso, existing.id);
+      event(db, { ticketId: existing.id, storeSlug: existing.store_slug, kind: 'replied_outside_app' });
+    }
+    return existing.store_slug;
+  }
+
+  const latest = messages[custIndex];
+  const parsed = identify(latest);
+  if (!parsed.email || isOwnAddress(parsed.email, stores, ownEmails)) return null; // never a ticket for ourselves
+  stats.pulled += 1;
+
+  const route = routeStore(latest, stores, { threadTicket: existing, defaultSlug: mailboxSlug });
+  let store = stores.find((s) => s.store_slug === route.store_slug) || stores[0];
+  let routedBy = route.routed_by;
+
+  let ticket = existing;
   if (ticket && ['closed', 'sent', 'spam'].includes(ticket.status)) {
     const ageDays = (now - Date.parse(ticket.updated_at)) / 86400000;
     if (ageDays <= REOPEN_DAYS) {
       db.prepare(`UPDATE cs_tickets SET status = 'new', updated_at = ? WHERE id = ?`).run(nowIso, ticket.id);
-      event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'reopened' });
-      ticket = ticketByThread(db, store.store_slug, threadId);
+      event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'reopened' });
+      ticket = ticketById(db, ticket.id);
     }
   }
   if (!ticket) {
     const id = db.prepare(`
-      INSERT INTO cs_tickets (store_slug, gmail_thread_id, customer_email, customer_name, subject, status, last_inbound_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?)
-    `).run(store.store_slug, threadId, parsed.email, parsed.name, latest.subject || '', latest.date || nowIso, nowIso, nowIso).lastInsertRowid;
-    ticket = ticketByThread(db, store.store_slug, threadId);
-    event(db, { ticketId: Number(id), storeSlug: store.store_slug, kind: 'created' });
+      INSERT INTO cs_tickets (store_slug, gmail_thread_id, customer_email, customer_name, subject, status, last_inbound_at, routed_by, sla_due_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'new', ?, ?, ?, ?, ?)
+    `).run(store.store_slug, threadId, parsed.email, parsed.name, latest.subject || '', isoDate(latest.date, nowIso), routedBy, slaDue(isoDate(latest.date, nowIso), store), nowIso, nowIso).lastInsertRowid;
+    ticket = ticketById(db, id);
+    event(db, { ticketId: Number(id), storeSlug: store.store_slug, kind: 'created', detail: routedBy });
+  } else {
+    store = stores.find((s) => s.store_slug === ticket.store_slug) || store;
   }
 
-  for (const message of thread.messages) {
-    if (seenMessage(db, message.id)) continue;
-    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at)
-      VALUES (?, 'in', ?, ?, ?, ?, ?, ?)`)
-      .run(ticket.id, message.id, parsed.email, String(message.bodyText || '').slice(0, 160), message.bodyText || '', message.date || nowIso, nowIso);
-  }
+  recordMessages(db, ticket, messages, isOwn, nowIso);
 
   // Header/bounce triage needs no order; pitch and thank-you rules want to know
   // whether the sender is a customer, so look the order up in between.
@@ -113,7 +246,26 @@ async function ingestThread(db, { store, adapter, findOrder, threadId, now, stat
   let facts = null;
   let noise = headerNoise;
   if (!headerNoise.noise) {
-    facts = await findOrder({ orderNumber: parsed.order_number, trackingNumber: parsed.tracking_number, email: parsed.email, threadId });
+    const ask = { orderNumber: parsed.order_number, trackingNumber: parsed.tracking_number, email: parsed.email, threadId };
+    facts = await findOrderFor(store.store_slug)(ask);
+    // Default-routed (no explicit address match) and no order here: if exactly one other store in the mailbox has it, re-file there.
+    if (!facts?.found && routedBy === 'default' && stores.length > 1 && !existing) {
+      const hits = [];
+      for (const other of stores) {
+        if (other.store_slug === store.store_slug) continue;
+        const found = await findOrderFor(other.store_slug)(ask).catch(() => null);
+        if (found?.found) hits.push({ other, found });
+      }
+      if (hits.length === 1) {
+        const moved = refile(db, ticket, hits[0].other, 'order_match', nowIso);
+        if (moved) {
+          store = hits[0].other;
+          facts = hits[0].found;
+          routedBy = 'order_match';
+          ticket = ticketById(db, ticket.id);
+        }
+      }
+    }
     noise = classifyNoise({ ...latest, isKnownCustomer: Boolean(facts?.found) });
   }
   if (noise.noise) {
@@ -122,23 +274,51 @@ async function ingestThread(db, { store, adapter, findOrder, threadId, now, stat
       .run(status, noise.reason, nowIso, ticket.id);
     stats.spam += 1;
     event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'noise', detail: noise.reason });
-    return;
+    return store.store_slug;
   }
 
   const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
+  const threadText = messages.map((m) => `${m.from}: ${m.bodyText}`).join('\n---\n');
   const decision = decide({ text, facts, store, now });
-  const threadText = thread.messages.map((m) => `${m.from}: ${m.bodyText}`).join('\n---\n');
-  const draft = await draftReply(db, { store, decision, facts, thread: threadText });
+  const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso });
   if (!mock && draft.model !== 'template-fallback') stats.vertex_calls += 1;
+  stats.drafted += 1;
+  return store.store_slug;
+}
 
+function refile(db, ticket, store, routedBy, nowIso) {
+  try {
+    db.prepare('UPDATE cs_tickets SET store_slug = ?, routed_by = ?, updated_at = ? WHERE id = ?').run(store.store_slug, routedBy, nowIso, ticket.id);
+    event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'refiled', detail: `${routedBy} (was ${ticket.store_slug})` });
+    return true;
+  } catch {
+    return false; // UNIQUE(store_slug, gmail_thread_id): keep where it is
+  }
+}
+
+function recordMessages(db, ticket, messages, isOwn, nowIso) {
+  for (const message of messages) {
+    if (seenMessage(db, message.id)) continue;
+    const own = isOwn(message);
+    const from = identify(message).email || senderEmail(message);
+    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ticket.id, own ? 'out' : 'in', message.id, from, String(message.bodyText || '').slice(0, 160), message.bodyText || '', isoDate(message.date, nowIso), nowIso);
+  }
+}
+
+// Draft + persist decision for a ticket. Shared by ingest, redraft and move.
+async function writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, instruction = '' }) {
+  const draft = await draftReply(db, { store, decision, facts, thread: threadText, instruction });
   const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
   db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(ticket.id, version, draft.body, draft.model, draft.prompt_version, draft.qa_ok, draft.qa_reasons || null, draft.is_mock, nowIso);
 
   const status = decision.escalate ? 'escalated' : decision.action_type === 'ask_order_number' ? 'needs_info' : 'drafted';
+  const inboundAt = isoDate(latest?.date, ticket.last_inbound_at || nowIso);
   db.prepare(`UPDATE cs_tickets SET intent = ?, intent_source = ?, confidence = ?, status = ?, risk = ?, action_type = ?, action_json = ?,
-      order_id = ?, order_number = ?, order_facts_json = ?, last_inbound_at = ?, updated_at = ? WHERE id = ?`)
+      order_id = ?, order_number = ?, order_facts_json = ?, last_inbound_at = ?, sla_due_at = ?, updated_at = ? WHERE id = ?`)
     .run(
       decision.intent,
       decision.needs_model ? 'model' : 'rules',
@@ -151,21 +331,64 @@ async function ingestThread(db, { store, adapter, findOrder, threadId, now, stat
         ...(decision.include_full_return === undefined ? {} : { include_full_return: decision.include_full_return }),
       }),
       facts?.order_id || null,
-      facts?.order_number || parsed.order_number || null,
+      facts?.order_number || parsed?.order_number || null,
       facts ? JSON.stringify(facts) : null,
-      latest.date || nowIso,
+      inboundAt,
+      slaDue(inboundAt, store),
       nowIso,
       ticket.id,
     );
-  stats.drafted += 1;
   event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'drafted', detail: `${decision.intent} ${decision.template_key}` });
+  return draft;
+}
+
+// Regenerate a draft for an existing ticket (optionally for another store).
+// Reads its own messages from cs_messages; never sends anything.
+//   { store, lookup, now, instruction, refetch }  refetch=true re-runs the Shopify lookup.
+export async function redraftTicket(db, ticketId, { store, lookup, now = Date.now(), instruction = '', refetch = false } = {}) {
+  const ticket = ticketById(db, ticketId);
+  if (!ticket) throw new Error('Ticket not found.');
+  const targetStore = store || getCsStore(db, ticket.store_slug);
+  if (!targetStore) throw new Error('Unknown store.');
+  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
+  const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
+  const body = lastIn?.body_text || '';
+  const nowIso = new Date(now).toISOString();
+
+  let facts = null;
+  try { facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null; } catch { facts = null; }
+  if (refetch || !facts) {
+    const mock = supportMockEnabled();
+    const find = lookup || (mock ? mockOrderLookup(targetStore.store_slug) : realOrderLookup(db, targetStore.store_slug));
+    const parsed = identify({ from: lastIn?.from_email || ticket.customer_email, subject: ticket.subject, bodyText: body });
+    facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id }).catch(() => null);
+  }
+  const text = `${ticket.subject || ''}\n${body}`;
+  const decision = decide({ text, facts, store: targetStore, now });
+  const threadText = messages.map((m) => `${m.direction === 'out' ? 'Support' : m.from_email}: ${m.body_text}`).join('\n---\n');
+  const draft = await writeDraft(db, {
+    ticket, store: targetStore, decision, facts, threadText,
+    parsed: { order_number: ticket.order_number }, latest: { date: ticket.last_inbound_at }, nowIso, instruction,
+  });
+  return { ticket: ticketById(db, ticket.id), draft };
 }
 
 export async function runAllStores(db, options = {}) {
   const results = {};
+  const done = new Set();
   for (const store of listCsStores(db)) {
     if (!store.enabled) continue;
-    results[store.store_slug] = await runStore(db, store.store_slug, options);
+    const mailbox = mailboxSlugFor(store);
+    if (done.has(mailbox)) continue;
+    done.add(mailbox);
+    const result = await runMailbox(db, mailbox, options);
+    if (result.skipped) {
+      results[mailbox] = result;
+      continue;
+    }
+    for (const member of listCsStores(db).filter((s) => s.enabled && mailboxSlugFor(s) === mailbox)) {
+      results[member.store_slug] = member.store_slug === mailbox ? result : (result.stores?.[member.store_slug] || { status: result.status });
+    }
   }
   return results;
 }
