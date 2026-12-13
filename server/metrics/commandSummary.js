@@ -239,6 +239,29 @@ function channelsFor(db, slug, from, to, tz) {
   return out;
 }
 
+const SERIES_MONEY = ['revenue_net', 'profit', 'google_spend', 'meta_spend', 'ad_cost'];
+
+/** Per-day sparkline points (additive). `rateByDate` null → native. */
+export function seriesPoints(lites, from, to, rateByDate = null) {
+  const start = from < dateAdd(to, -6) ? from : dateAdd(to, -6);
+  return lites
+    .filter((d) => d.date >= start && d.date <= to)
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
+    .map((d) => {
+      const rate = rateByDate ? (rateByDate.get(d.date) ?? null) : 1;
+      const base = {
+        revenue_net: d.revenue_net,
+        profit: d.profit,
+        google_spend: d.google_spend,
+        meta_spend: d.meta_spend,
+        ad_cost: (d.google_spend || 0) + (d.meta_spend || 0),
+      };
+      const p = { date: d.date, orders: d.orders };
+      for (const k of SERIES_MONEY) p[k] = base[k] == null || rate == null ? null : r2(base[k] * rate);
+      return p;
+    });
+}
+
 async function buildOneStore(db, cfg, q, deps, nowIso) {
   const slug = cfg.slug;
   const shopTz = cfg.timezone || 'UTC';
@@ -305,6 +328,7 @@ async function buildOneStore(db, cfg, q, deps, nowIso) {
     range: { from, to, today },
     totals: { native, usd },
     momentum: { native: nativeMom, usd: usdMom },
+    series: { native: seriesPoints(lites, from, to), usd: usdOk ? seriesPoints(lites, from, to, rateByDate) : null },
     channels: channelsFor(db, slug, from, to, sd.tz),
     funnel,
     sync,
@@ -355,6 +379,20 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
   const funnelAll = { sessions: 0, atc: 0, ic: 0, purchases: 0 };
   for (const s of included) for (const k of Object.keys(funnelAll)) funnelAll[k] += s.funnel[k] || 0;
 
+  const byDate = new Map();
+  for (const s of included) {
+    for (const p of s.series?.usd || []) {
+      const a = byDate.get(p.date) || { date: p.date, orders: 0, revenue_net: 0, profit: null, google_spend: 0, meta_spend: 0, ad_cost: 0 };
+      a.orders += p.orders || 0;
+      for (const k of ['revenue_net', 'google_spend', 'meta_spend', 'ad_cost']) a[k] += p[k] || 0;
+      if (p.profit != null) a.profit = (a.profit || 0) + p.profit;
+      byDate.set(p.date, a);
+    }
+  }
+  const allSeries = [...byDate.values()]
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
+    .map((a) => ({ ...a, revenue_net: r2(a.revenue_net), profit: r2(a.profit), google_spend: r2(a.google_spend), meta_spend: r2(a.meta_spend), ad_cost: r2(a.ad_cost) }));
+
   const value = {
     generated_at: nowIso,
     range: { preset: q.preset, ...(q.from ? { from: q.from, to: q.to } : {}) },
@@ -366,6 +404,7 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
       funnel: funnelAll,
       stores_included: included.map((s) => s.slug),
       stores_excluded: excluded,
+      series: { usd: allSeries },
     },
     stores,
   };

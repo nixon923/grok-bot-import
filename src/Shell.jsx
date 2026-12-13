@@ -1,5 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
+import { Icon, IconButton } from './ui.jsx';
+import { timeAgo } from './ads/format.js';
+import { buildNotifications, markSeen, unreadIds } from './notifications.js';
+
+export { Icon };
 
 const PRODUCTS = [
   ['overview', 'Overview', 'chart'],
@@ -24,7 +29,9 @@ const SETTINGS = [
   ['settings', 'Store Settings', 'gear'],
 ];
 
+const GROUPS = [['products', 'Products', PRODUCTS], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
 const LINKS = [...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
+const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([gid, name, list]) => list.map(([id]) => [id, [gid, name]])));
 
 const MOBILE = '(max-width: 860px)';
 
@@ -42,24 +49,198 @@ function storedNav() {
   return null;
 }
 
+function lsJson(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key) || 'null');
+    return v && typeof v === 'object' ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+}
+
+const SEV_ICON = { bad: 'alert', warn: 'clock', info: 'check' };
+
+function Notifications({ items, unread, unavailable, loadedAt, open, onToggle, onClose, onMarkAll, onRefresh, mobile }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
+    document.addEventListener('pointerdown', onDoc);
+    return () => document.removeEventListener('pointerdown', onDoc);
+  }, [open, onClose]);
+  const count = unread.length;
+  return (
+    <div className="nt-wrap" ref={ref}>
+      <button
+        type="button"
+        className={`ux-btn icon nt-bell${count ? ' on' : ''}`}
+        aria-label={count ? `Notifications, ${count} unread` : 'Notifications'}
+        title="Notifications"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <Icon name="bell" />
+        {count ? <span className="ux-badge">{count > 9 ? '9+' : count}</span> : null}
+      </button>
+      {open ? (
+        <div className={`nt-pop${mobile ? ' mobile' : ''}`} role="dialog" aria-label="Notifications">
+          <div className="nt-head">
+            <b>Notifications</b>
+            <span className="nt-count">{count ? `${count} unread` : ''}</span>
+            <button type="button" className="nt-link" disabled={!count} onClick={onMarkAll}>Mark all read</button>
+          </div>
+          <div className="nt-list">
+            {items.length ? items.map((it) => (
+              <a key={it.id} href={it.href} className={`nt-item ${it.sev}`} onClick={onClose}>
+                <span className="nt-new">{unread.includes(it.id) ? <i /> : null}</span>
+                <span className="nt-icon"><Icon name={SEV_ICON[it.sev] || 'check'} /></span>
+                <span className="nt-body">
+                  <b className="nt-title">{it.title}</b>
+                  <span className="nt-detail">{it.detail}</span>
+                </span>
+                <span className="nt-tag">{it.group}</span>
+              </a>
+            )) : (
+              <div className="nt-empty"><Icon name="check" size={20} /><p>All clear — nothing needs attention.</p></div>
+            )}
+          </div>
+          <div className="nt-foot">
+            <span>{loadedAt ? `Updated ${timeAgo(new Date(loadedAt).toISOString())}` : 'Loading…'}</span>
+            {unavailable ? <span className="nt-warn">{unavailable} {unavailable === 1 ? 'source' : 'sources'} unavailable</span> : null}
+            <IconButton icon="refresh" label="Refresh notifications" onClick={onRefresh} />
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function Shell({ section, children }) {
   const saved = storedNav();
   const userSet = useRef(saved != null);
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
   const [drawer, setDrawer] = useState(false);
-  const [supportOpen, setSupportOpen] = useState(0);
+  const [mobile, setMobile] = useState(isMobile);
+  const [groups, setGroups] = useState(() => lsJson('hub.navGroups', {}));
   const [palette, setPalette] = useState(false);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const [up, setUp] = useState(true);
+  const [cs, setCs] = useState(null);
+  const [command, setCommand] = useState(null);
+  const [tracking, setTracking] = useState(null);
+  const [failed, setFailed] = useState({ cs: false, command: false, tracking: 0 });
+  const [loadedAt, setLoadedAt] = useState(0);
+  const [bell, setBell] = useState(false);
+  const [seen, setSeen] = useState(() => lsJson('hub.notif.seen', {}));
   const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
   const mod = mac ? '⌘' : 'Ctrl';
+  const hamburger = useRef(null);
+  const asideRef = useRef(null);
+  const opener = useRef(null);
+  const reload = useRef(null);
 
+  const items = useMemo(() => buildNotifications({ cs, command, tracking }), [cs, command, tracking]);
+  const unread = useMemo(() => unreadIds(items, seen), [items, seen]);
+  const unavailable = (failed.cs ? 1 : 0) + (failed.command ? 1 : 0) + (failed.tracking || 0);
+  const supportOpen = useMemo(() => {
+    const all = cs?.counts?._all || {};
+    return ['drafted', 'needs_info', 'approved', 'qa_hold', 'escalated'].reduce((sum, key) => sum + (all[key] || 0), 0);
+  }, [cs]);
+
+  // Latest state for the single keydown handler.
+  const live = useRef({});
+  live.current = { open, mobile, drawer, palette, bell, items, seen };
+
+  const persist = useCallback((next) => {
+    userSet.current = true;
+    setOpen(next);
+    try { sessionStorage.setItem('hub.nav', next ? 'open' : 'closed'); } catch { /* ignore */ }
+  }, []);
+
+  const closeBell = useCallback(() => {
+    if (live.current.bell) {
+      const next = markSeen(live.current.items, live.current.seen);
+      lsSet('hub.notif.seen', next);
+      setSeen(next);
+    }
+    setBell(false);
+  }, []);
+
+  const markAll = useCallback(() => {
+    const next = markSeen(live.current.items, live.current.seen);
+    lsSet('hub.notif.seen', next);
+    setSeen(next);
+  }, []);
+
+  const openPalette = useCallback(() => {
+    opener.current = document.activeElement;
+    setPalette(true);
+    setQuery('');
+    setCursor(0);
+  }, []);
+  const closePalette = useCallback(() => {
+    setPalette(false);
+    const el = opener.current;
+    if (el && typeof el.focus === 'function') setTimeout(() => el.focus(), 0);
+  }, []);
+
+  // Section change: close transient UI, open the matching nav group, collapse rule for wide pages.
   useEffect(() => {
     if (!userSet.current) setOpen(section !== 'spy' && section !== 'mine');
     setDrawer(false);
-  }, [section]);
+    closeBell();
+    const g = GROUP_OF[section]?.[0];
+    if (g) {
+      setGroups((prev) => {
+        if (prev[g] !== false) return prev;
+        const next = { ...prev, [g]: true };
+        lsSet('hub.navGroups', next);
+        return next;
+      });
+    }
+  }, [section, closeBell]);
 
+  // Reactive viewport.
+  useEffect(() => {
+    const mq = window.matchMedia(MOBILE);
+    const onChange = () => {
+      setMobile(mq.matches);
+      if (!mq.matches) setDrawer(false);
+    };
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Scroll lock while the drawer (or palette on mobile) is open.
+  useEffect(() => {
+    const root = document.documentElement;
+    if (mobile && (drawer || palette)) root.classList.add('ux-lock');
+    else root.classList.remove('ux-lock');
+    return () => root.classList.remove('ux-lock');
+  }, [mobile, drawer, palette]);
+
+  // Drawer focus management.
+  const wasDrawer = useRef(false);
+  useEffect(() => {
+    if (drawer && mobile) {
+      const t = setTimeout(() => asideRef.current?.querySelector('nav a')?.focus(), 30);
+      wasDrawer.current = true;
+      return () => clearTimeout(t);
+    }
+    if (wasDrawer.current) {
+      wasDrawer.current = false;
+      hamburger.current?.focus();
+    }
+    return undefined;
+  }, [drawer, mobile]);
+
+  // Health ping.
   useEffect(() => {
     let stop = false;
     async function ping() {
@@ -78,122 +259,228 @@ export function Shell({ section, children }) {
     };
   }, []);
 
-  function persist(next) {
-    userSet.current = true;
-    setOpen(next);
-    try { sessionStorage.setItem('hub.nav', next ? 'open' : 'closed'); } catch { /* ignore */ }
-  }
-
+  // Keyboard + hashchange (registered once; reads live state).
   useEffect(() => {
     function onKey(event) {
+      const s = live.current;
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.code === 'Backslash') {
         event.preventDefault();
-        if (isMobile()) setDrawer((value) => !value);
-        else persist(!open);
+        if (s.mobile) setDrawer((value) => !value);
+        else persist(!s.open);
       } else if (meta && event.key.toLowerCase() === 'k') {
         event.preventDefault();
-        setPalette(true);
-        setQuery('');
-        setCursor(0);
+        openPalette();
       } else if (event.key === 'Escape') {
-        setPalette(false);
-        setDrawer(false);
+        if (s.palette) closePalette();
+        else if (s.bell) closeBell();
+        else if (s.drawer) setDrawer(false);
       }
     }
+    const onHash = () => { setDrawer(false); setPalette(false); closeBell(); };
     window.addEventListener('keydown', onKey);
-    const tickSupport = () => api('/api/cs/summary').then((body) => {
-      const all = body.counts?._all || {};
-      setSupportOpen(['drafted', 'needs_info', 'approved', 'qa_hold', 'escalated'].reduce((sum, key) => sum + (all[key] || 0), 0));
-    }).catch(() => {});
-    tickSupport();
-    const supportTimer = setInterval(tickSupport, 30000);
+    window.addEventListener('hashchange', onHash);
     return () => {
       window.removeEventListener('keydown', onKey);
-      clearInterval(supportTimer);
+      window.removeEventListener('hashchange', onHash);
     };
-  }, [open]);
+  }, [persist, openPalette, closePalette, closeBell]);
+
+  // Notification polling: one effect, independent of sidebar state.
+  useEffect(() => {
+    let stop = false;
+    const seq = { cs: 0, cmd: 0 };
+    const last = { cs: 0, cmd: 0 };
+    const CS_MS = 30000;
+    const CMD_MS = 120000;
+    async function loadCs() {
+      const id = ++seq.cs;
+      last.cs = Date.now();
+      try {
+        const body = await api('/api/cs/summary');
+        if (stop || id !== seq.cs) return;
+        setCs(body);
+        setFailed((f) => ({ ...f, cs: false }));
+      } catch {
+        if (!stop && id === seq.cs) setFailed((f) => ({ ...f, cs: true }));
+      }
+      if (!stop) setLoadedAt(Date.now());
+    }
+    async function loadCmd() {
+      const id = ++seq.cmd;
+      last.cmd = Date.now();
+      let body = null;
+      try {
+        body = await api('/api/command/summary?range=today');
+        if (stop || id !== seq.cmd) return;
+        setCommand(body);
+        setFailed((f) => ({ ...f, command: false }));
+      } catch {
+        if (!stop && id === seq.cmd) setFailed((f) => ({ ...f, command: true }));
+        return;
+      }
+      const slugs = (body.stores || []).filter((s) => s && s.slug && !s.error).map((s) => s.slug);
+      const results = await Promise.allSettled(slugs.map((slug) => api(`/api/tracking/alerts/${encodeURIComponent(slug)}`)));
+      if (stop || id !== seq.cmd) return;
+      const map = {};
+      let bad = 0;
+      results.forEach((r, i) => {
+        if (r.status === 'fulfilled') map[slugs[i]] = r.value;
+        else { map[slugs[i]] = null; bad++; }
+      });
+      setTracking(map);
+      setFailed((f) => ({ ...f, tracking: bad }));
+      setLoadedAt(Date.now());
+    }
+    reload.current = () => { loadCs(); loadCmd(); };
+    loadCs();
+    loadCmd();
+    const t1 = setInterval(() => { if (!document.hidden) loadCs(); }, CS_MS);
+    const t2 = setInterval(() => { if (!document.hidden) loadCmd(); }, CMD_MS);
+    const onVis = () => {
+      if (document.hidden) return;
+      if (Date.now() - last.cs > CS_MS) loadCs();
+      if (Date.now() - last.cmd > CMD_MS) loadCmd();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      stop = true;
+      clearInterval(t1);
+      clearInterval(t2);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return LINKS.filter(([, label]) => !q || label.toLowerCase().includes(q));
+    return LINKS.filter(([id, label]) => !q || label.toLowerCase().includes(q) || (GROUP_OF[id]?.[1] || '').toLowerCase().includes(q));
   }, [query]);
 
   const title = LINKS.find(([id]) => id === section)?.[1] || 'Desk';
+  const rail = !mobile && !open;
+  const toggleGroup = (gid) => setGroups((prev) => {
+    const next = { ...prev, [gid]: prev[gid] === false };
+    lsSet('hub.navGroups', next);
+    return next;
+  });
+
+  function trap(event) {
+    if (!(mobile && drawer) || event.key !== 'Tab') return;
+    const f = [...asideRef.current.querySelectorAll('a[href], button:not([disabled])')];
+    if (!f.length) return;
+    const first = f[0];
+    const lastEl = f[f.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); lastEl.focus(); }
+    else if (!event.shiftKey && document.activeElement === lastEl) { event.preventDefault(); first.focus(); }
+  }
+  const touch = useRef(null);
+  const onTouchStart = (e) => { touch.current = [e.touches[0].clientX, e.touches[0].clientY]; };
+  const onTouchEnd = (e) => {
+    const s = touch.current;
+    if (!s || !drawer) return;
+    const dx = e.changedTouches[0].clientX - s[0];
+    const dy = e.changedTouches[0].clientY - s[1];
+    if (dx < -60 && Math.abs(dy) < 40) setDrawer(false);
+  };
+
+  const bellEl = (
+    <Notifications
+      items={items}
+      unread={unread}
+      unavailable={unavailable}
+      loadedAt={loadedAt}
+      open={bell}
+      mobile={mobile}
+      onToggle={() => (bell ? closeBell() : setBell(true))}
+      onClose={closeBell}
+      onMarkAll={markAll}
+      onRefresh={() => reload.current?.()}
+    />
+  );
 
   return (
     <div className={`app ${open ? '' : 'nav-closed'} ${drawer ? 'drawer-open' : ''}`}>
-      <aside>
-        <div className="traffic" aria-hidden="true"><i /><i /><i /></div>
-        <div className="brand-lockup">
-          <p className="kicker">MOAR</p>
-          <p className="word">Hub</p>
+      <aside
+        id="app-drawer"
+        ref={asideRef}
+        aria-hidden={mobile && !drawer ? 'true' : undefined}
+        onKeyDown={trap}
+        onTouchStart={mobile ? onTouchStart : undefined}
+        onTouchEnd={mobile ? onTouchEnd : undefined}
+      >
+        <div className="sb-head">
+          <span className="sb-mark" aria-hidden="true">M</span>
+          <span className="sb-scope">Consolidated</span>
+          <span className="sb-spacer" />
+          <button type="button" className="ux-btn sb-k" onClick={openPalette} aria-label="Open search">{mod === '⌘' ? '⌘K' : 'Ctrl K'}</button>
+          {mobile ? (
+            <IconButton icon="close" label="Close menu" onClick={() => setDrawer(false)} />
+          ) : (
+            <IconButton icon="panel" label={open ? 'Collapse sidebar' : 'Expand sidebar'} aria-expanded={open} onClick={() => persist(!open)} />
+          )}
         </div>
         <nav aria-label="Sections">
-          <p className="nav-label">Products</p>
-          {PRODUCTS.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
-              <Icon name={icon} />
-              {label}
-            </a>
-          ))}
-          <p className="nav-label">Ads</p>
-          {ADS.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
-              <Icon name={icon} />
-              {label}
-            </a>
-          ))}
-          <p className="nav-label">Support</p>
-          {SUPPORT.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
-              <Icon name={icon} />
-              {label}
-              {id === 'support' && supportOpen ? <em className="badge">{supportOpen}</em> : null}
-            </a>
-          ))}
-          <p className="nav-label">Settings</p>
-          {SETTINGS.map(([id, label, icon]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
-              <Icon name={icon} />
-              {label}
-            </a>
-          ))}
+          {GROUPS.map(([gid, name, list]) => {
+            const gOpen = rail || groups[gid] !== false;
+            return (
+              <div className="sb-group" key={gid}>
+                <button type="button" className="sb-ghead" aria-expanded={gOpen} onClick={() => toggleGroup(gid)}>
+                  <span>{name}</span>
+                  <span className={`sb-chev${gOpen ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span>
+                </button>
+                {gOpen ? list.map(([id, label, icon]) => (
+                  <a key={id} href={`#${id}`} className="sb-item" title={rail ? label : undefined} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
+                    <Icon name={icon} size={14} />
+                    <span className="sb-label">{label}</span>
+                    {id === 'support' && supportOpen ? <em className="ux-badge sb-badge">{supportOpen}</em> : null}
+                  </a>
+                )) : null}
+              </div>
+            );
+          })}
         </nav>
-        <div className="aside-foot">
+        <div className="aside-foot sb-foot">
           <a href="/docs">Bot API</a>
-          <p className={up ? 'good' : 'warn'}>
+          <span className={`sb-live ${up ? 'good' : 'warn'}`}>
             <span className={`dot ${up ? 'up' : 'down'}`} />
-            {up ? 'Live' : 'Offline'}
-          </p>
+            <span className="sb-label">{up ? 'Live' : 'Offline'}</span>
+          </span>
         </div>
       </aside>
-      {drawer ? <button className="scrim" type="button" aria-label="Close menu" onClick={() => setDrawer(false)} /> : null}
+      {drawer && mobile ? <button className="scrim" type="button" aria-label="Close menu" onClick={() => setDrawer(false)} /> : null}
       <div className="stage">
         <header className="topbar">
-          <button
-            className="icon-btn"
-            type="button"
-            aria-label="Menu"
-            aria-expanded={isMobile() ? drawer : open}
-            onClick={() => {
-              if (isMobile()) setDrawer((value) => !value);
-              else persist(!open);
-            }}
-          >
-            <span aria-hidden="true" />
-          </button>
+          {mobile ? (
+            <button
+              ref={hamburger}
+              className="ux-btn icon"
+              type="button"
+              aria-label="Menu"
+              aria-expanded={drawer}
+              aria-controls="app-drawer"
+              onClick={() => setDrawer((value) => !value)}
+            >
+              <Icon name="menu" />
+            </button>
+          ) : null}
           <h1>{title}</h1>
-          <button className="search-btn" type="button" onClick={() => { setPalette(true); setQuery(''); setCursor(0); }}>
-            Search
-            <kbd>{mod}K</kbd>
-          </button>
+          <span className="tb-spacer" />
+          {bellEl}
+          {mobile ? (
+            <IconButton icon="search" label="Search" onClick={openPalette} />
+          ) : (
+            <button className="ux-btn tb-search" type="button" onClick={openPalette}>
+              <Icon name="search" size={13} />
+              <span className="tb-search-word">Search</span>
+              <kbd>{mod}K</kbd>
+            </button>
+          )}
         </header>
         <main className={['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'pnl', 'command', 'attribution'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">
-          <button className="scrim" type="button" aria-label="Close search" onClick={() => setPalette(false)} />
+          <button className="scrim" type="button" aria-label="Close search" onClick={closePalette} />
           <form
             onSubmit={(event) => {
               event.preventDefault();
@@ -203,22 +490,25 @@ export function Shell({ section, children }) {
               setPalette(false);
             }}
           >
-            <input
-              autoFocus
-              placeholder="Go to…"
-              value={query}
-              aria-label="Section"
-              onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
-              onKeyDown={(event) => {
-                if (event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  setCursor((index) => Math.min(matches.length - 1, index + 1));
-                } else if (event.key === 'ArrowUp') {
-                  event.preventDefault();
-                  setCursor((index) => Math.max(0, index - 1));
-                }
-              }}
-            />
+            <div className="pal-input">
+              <Icon name="search" size={14} />
+              <input
+                autoFocus
+                placeholder="Go to…"
+                value={query}
+                aria-label="Section"
+                onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
+                onKeyDown={(event) => {
+                  if (event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    setCursor((index) => Math.min(matches.length - 1, index + 1));
+                  } else if (event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    setCursor((index) => Math.max(0, index - 1));
+                  }
+                }}
+              />
+            </div>
             <ul>
               {matches.map(([id, label, icon], index) => (
                 <li key={id}>
@@ -228,38 +518,17 @@ export function Shell({ section, children }) {
                     onMouseEnter={() => setCursor(index)}
                     onClick={() => setPalette(false)}
                   >
-                    <Icon name={icon} />
-                    {label}
+                    <Icon name={icon} size={14} />
+                    <span>{label}</span>
+                    <small>{GROUP_OF[id]?.[1]}</small>
                   </a>
                 </li>
               ))}
             </ul>
+            <p className="pal-hint">↑↓ navigate · ↵ open · esc close</p>
           </form>
         </div>
       ) : null}
     </div>
-  );
-}
-
-export function Icon({ name }) {
-  const paths = {
-    radar: 'M8 8m-2.2 0a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M8 1.6v2.1M8 12.3v2.1M1.6 8h2.1M12.3 8h2.1M3.4 3.4l1.5 1.5M11.1 11.1l1.5 1.5M12.6 3.4l-1.5 1.5M4.9 11.1l-1.5 1.5',
-    spark: 'M8 1.8l1.2 3.8L13 6.8l-3.8 1.2L8 11.8l-1.2-3.8L3 6.8l3.8-1.2L8 1.8zM12.2 10.2l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5.5-1.5z',
-    check: 'M3 8.2l3.2 3.2L13 4.6',
-    frame: 'M2.5 5.2V3.2h2M13.5 5.2V3.2h-2M2.5 10.8v2h2M13.5 10.8v2h-2',
-    lines: 'M3 4.5h10M3 8h7.5M3 11.5h10',
-    home: 'M3 7.2L8 3.2l5 4V13H9.5V9.5h-3V13H3V7.2z',
-    mark: 'M8 2.2l1.6 3.4 3.7.4-2.8 2.5.8 3.6L8 10.3 4.7 12.1l.8-3.6L2.7 6l3.7-.4L8 2.2z',
-    chart: 'M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5',
-    pin: 'M8 2a4 4 0 0 1 4 4c0 3-4 8-4 8S4 9 4 6a4 4 0 0 1 4-4zm0 3a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
-    gear: 'M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1',
-    tag: 'M2.5 2.5h5l6 6-5 5-6-6zM5.5 5.5h.01',
-    search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM13.5 13.5l-3-3',
-    bolt: 'M9 2L4 9h5l-2 5 7-7H9z',
-  };
-  return (
-    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d={paths[name] || paths.mark} />
-    </svg>
   );
 }
