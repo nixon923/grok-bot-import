@@ -2833,9 +2833,8 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
   }
 
   async function cropAll() {
-    const panelIds = (panelImages || []).map((img) => mediaKey(img)).filter(Boolean);
-    const trayIds = (supplierTray || []).map((img) => mediaKey(img)).filter(Boolean);
-    const imageIds = [...new Set([...panelIds, ...trayIds])];
+    // Crop all only crops the gallery panel (incl. AI images), not the supplier tray.
+    const imageIds = [...new Set((panelImages || []).map((img) => mediaKey(img)).filter(Boolean))];
     if (!imageIds.length) return;
     const shape = currentShape || '1:1';
     setBusy(true);
@@ -3009,7 +3008,7 @@ function MediaShapeAndDropped({ jobId, pipeline, onRefresh, onApplyPayload, onDr
         >
           Crop
         </button>
-        <button type="button" className="iv2-shape-pill" disabled={busy || !(panelImages?.length || supplierTray.length)} onClick={cropAll}>Crop all</button>
+        <button type="button" className="iv2-shape-pill" disabled={busy || !panelImages?.length} onClick={cropAll}>Crop all</button>
       </div> : null}
 
       {/* Supplier tray — collapsed by default */}
