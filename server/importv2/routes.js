@@ -13,7 +13,7 @@ import { patchImportItem } from './editItem.js';
 import { commitImageOrder, imageOrderKeys, moveKeyToIndex } from './galleryReorder.js';
 import { buildPanelImages } from './panelImages.js';
 import { findPipelineImage, galleryEntryFrom, resolveThumbnail } from './pipelineImageRef.js';
-import { unreferencedTokens } from './sharedFiles.js';
+import { unreferencedTokens, healGeneratedImages } from './sharedFiles.js';
 import { applySizeChartAction } from './sizeChartApi.js';
 import { findSiblingReviewJobs, applyGalleryToJob, syncGalleryFromJob } from './sharedGallery.js';
 import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
@@ -252,6 +252,14 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
     const q = getQueueInfoBatch(db, [job.id]).get(job.id);
+    try {
+      const payload = JSON.parse(job.payload_json || '{}');
+      if (healGeneratedImages(payload, job.id, resolvedDataDir)) {
+        const json = JSON.stringify(payload);
+        db.prepare('UPDATE intake_jobs SET payload_json=? WHERE id=?').run(json, job.id);
+        job.payload_json = json;
+      }
+    } catch { /* never fail the GET */ }
     const base = withReviewSwatches(job);
     res.json({ job: q ? { ...base, queue_status: q.status, queue_position: q.position } : base });
   });

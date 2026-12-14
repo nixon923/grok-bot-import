@@ -3,6 +3,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { clampCropBox, maxFitCropBox } from './cropMath.js';
 import { aspectToDimensions } from './imageCrop.js';
 import { bytesForToken, dataDirectory } from '../media.js';
@@ -103,7 +104,13 @@ export async function writeReviewCrop(job, img, cropBox, shape, srcBuf = null) {
   }
   const outDir = path.join(dataDirectory(), 'pipeline-images', String(job.id));
   fs.mkdirSync(outDir, { recursive: true });
-  const rawName = String(img.filename || `${img.id || 'img'}-crop.jpg`);
+  // Per-image filename: AI images carry no id/filename, so key them on their /m/<token>
+  // (kept in source_url after a crop) or a hash of their source URL. Never a shared name.
+  const token = mediaTokenFromUrl(img.source_url) || mediaTokenFromUrl(img.url);
+  const rawName = token
+    ? `${token}-crop.jpg`
+    : String(img.filename
+      || `${img.id || createHash('sha1').update(String(img.source_url || img.url || '')).digest('hex').slice(0, 16)}-crop.jpg`);
   const filename = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'crop.jpg';
   const filePath = path.join(outDir, filename);
   if (!filePath.startsWith(outDir + path.sep)) return { error: 'Invalid crop filename' };

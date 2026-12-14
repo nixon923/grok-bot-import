@@ -440,7 +440,6 @@ export function Shell({ section, children }) {
           })}
         </nav>
         <div className="aside-foot sb-foot">
-          <a href="/docs">Bot API</a>
           <span className={`sb-live ${up ? 'good' : 'warn'}`}>
             <span className={`dot ${up ? 'up' : 'down'}`} />
             <span className="sb-label">{up ? 'Live' : 'Offline'}</span>

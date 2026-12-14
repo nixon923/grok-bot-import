@@ -223,94 +223,147 @@ export function adoptGeneratedImages(payload, jobId, dataDir) {
   const mediaRoot = path.resolve(dir, 'media');
   const pipeRoot = pipelineRoot(dir);
   const ownId = safeId(jobId);
+  const ownPipeDir = path.join(pipeRoot, ownId);
 
-  // Build a URL-rewrite map: old token URL → new token URL
-  const rewriteMap = new Map(); // old /m/<token> → new /m/<newToken>
+  // old bare URL → new bare URL (media tokens and pipeline crop files alike)
+  const rewriteMap = new Map();
+  const tokenOf = (u) => String(u || '').split('?')[0].match(/\/m\/([a-f0-9]{20,64})$/i)?.[1] || '';
+
+  // Copy a media token to a fresh one (once per old token). Returns new bare URL, or '' if the file is gone.
+  const ownToken = (oldUrl, token) => {
+    if (rewriteMap.has(oldUrl)) return rewriteMap.get(oldUrl);
+    const srcFile = path.join(mediaRoot, `${token}.jpg`);
+    if (!fs.existsSync(srcFile)) return '';
+    const newToken = randomBytes(18).toString('hex');
+    try {
+      fs.copyFileSync(srcFile, path.join(mediaRoot, `${newToken}.jpg`));
+      rewriteMap.set(oldUrl, `/m/${newToken}`);
+      return `/m/${newToken}`;
+    } catch { return ''; } // leave as-is; the original token still resolves
+  };
 
   for (const entry of generated) {
-    const oldUrl = String(entry.url || '').split('?')[0];
-    const token = oldUrl.match(/\/m\/([a-f0-9]{20,64})$/i)?.[1];
-    if (!token) continue; // pipeline or external URL — skip
-    if (rewriteMap.has(oldUrl)) continue; // already rewriting this token
-
-    const srcFile = path.join(mediaRoot, `${token}.jpg`);
-    if (!fs.existsSync(srcFile)) {
-      // File is gone — keep entry but mark missing so the UI can show Regenerate
-      entry.missing = true;
-      continue;
+    // (a) own the source token (bare url and/or source_url)
+    for (const field of ['url', 'source_url']) {
+      const oldUrl = String(entry[field] || '').split('?')[0];
+      const token = tokenOf(oldUrl);
+      if (!token) continue;
+      const fresh = ownToken(oldUrl, token);
+      if (fresh) {
+        entry[field] = fresh;
+        if (entry.id === token) entry.id = fresh.replace(/^\/m\//, '');
+      } else if (field === 'url' && !fs.existsSync(path.join(mediaRoot, `${token}.jpg`))) {
+        entry.missing = true; // file is gone — the UI offers Regenerate
+      }
     }
 
-    // Copy to a fresh token
-    const newToken = randomBytes(18).toString('hex');
-    const destFile = path.join(mediaRoot, `${newToken}.jpg`);
-    try {
-      fs.copyFileSync(srcFile, destFile);
-      rewriteMap.set(oldUrl, `/m/${newToken}`);
-    } catch { /* leave as-is; file still exists so the original token is usable */ }
-
-    // If a crop of this token lives in another job's pipeline folder, copy it too.
-    // Look for pipeline-images/<otherJob>/*-crop.jpg that references the same token.
-    if (entry.pipeline_url) {
-      const pipeMatch = String(entry.pipeline_url).split('?')[0]
-        .match(/\/m\/pipeline\/([^/]+)\/([^/]+)$/);
-      if (pipeMatch) {
-        const srcDir = pipeMatch[1];
-        const srcFile2 = path.join(pipeRoot, pipeMatch[1], pipeMatch[2]);
-        if (srcDir !== ownId && fs.existsSync(srcFile2)) {
-          const ownPipeDir = path.join(pipeRoot, ownId);
-          try {
-            fs.mkdirSync(ownPipeDir, { recursive: true });
-            const dest2 = path.join(ownPipeDir, pipeMatch[2]);
-            fs.copyFileSync(srcFile2, dest2);
-          } catch { /* non-fatal */ }
-        }
-      }
+    // (b) own the crop file living in another job's pipeline folder
+    const pipeRef = [entry.pipeline_url, entry.url]
+      .map((u) => String(u || '').match(/^(\/m\/pipeline\/([^/?#]+)\/([^/?#]+))(\?[^#]*)?$/))
+      .find((m) => m && m[2] !== ownId);
+    if (!pipeRef) continue;
+    const [, oldBare, srcDir, file, query = ''] = pipeRef;
+    const srcPath = path.join(pipeRoot, srcDir, file);
+    let newBare = rewriteMap.get(oldBare) || '';
+    if (!newBare && srcPath.startsWith(pipeRoot + path.sep) && fs.existsSync(srcPath)) {
+      try {
+        fs.mkdirSync(ownPipeDir, { recursive: true });
+        fs.copyFileSync(srcPath, path.join(ownPipeDir, file)); // always overwrite
+        newBare = `/m/pipeline/${ownId}/${file}`;
+        rewriteMap.set(oldBare, newBare);
+      } catch { /* fall through to (c) */ }
+    }
+    if (newBare) {
+      if (entry.url && String(entry.url).split('?')[0] === oldBare) entry.url = newBare + query;
+      if (entry.pipeline_url && String(entry.pipeline_url).split('?')[0] === oldBare) entry.pipeline_url = newBare + query;
+      if (entry.file) entry.file = path.join(ownPipeDir, file);
+    } else {
+      // (c) crop file unavailable — fall back to the uncropped original, never dangle
+      const back = resetToOriginal(entry, mediaRoot);
+      if (back) rewriteMap.set(oldBare, back);
+      else entry.missing = true;
     }
   }
 
   if (!rewriteMap.size) return;
-
-  // Rewrite generated_images entries
-  for (const entry of generated) {
-    const oldUrl = String(entry.url || '').split('?')[0];
-    const newUrl = rewriteMap.get(oldUrl);
-    if (newUrl) {
-      entry.url = newUrl;
-      if (entry.id === oldUrl.replace(/^\/m\//, '')) {
-        entry.id = newUrl.replace(/^\/m\//, '');
-      }
-    }
-  }
   payload.generated_images = generated;
+  rewriteThumbRefs(payload, rewriteMap);
+}
 
-  // Rewrite shopifyOptions colour thumbs
+/** Point a cropped AI entry back at its uncropped original. Returns the original URL or ''. */
+function resetToOriginal(entry, mediaRoot) {
+  const token = String(entry.source_url || '').split('?')[0].match(/\/m\/([a-f0-9]{20,64})$/i)?.[1];
+  if (!token || !fs.existsSync(path.join(mediaRoot, `${token}.jpg`))) return '';
+  entry.url = entry.source_url;
+  for (const k of ['pipeline_url', 'file', 'filename', 'crop_box', 'crop_rev']) delete entry[k];
+  delete entry.missing;
+  return String(entry.source_url).split('?')[0];
+}
+
+/** Rewrite option thumbs, variantImages and colour_thumbs whose bare URL is in the map. */
+function rewriteThumbRefs(payload, rewriteMap) {
+  const swap = (v) => rewriteMap.get(String(v || '').split('?')[0]);
   for (const opt of payload.shopifyOptions || []) {
-    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
     for (const val of opt.values || []) {
-      if (!val.imageUrl) continue;
-      const bare = String(val.imageUrl).split('?')[0];
-      const newUrl = rewriteMap.get(bare);
-      if (newUrl) val.imageUrl = newUrl;
+      const n = val && val.imageUrl && swap(val.imageUrl);
+      if (n) val.imageUrl = n;
     }
   }
-
-  // Rewrite image_pipeline.variantImages
   const variantImages = payload.image_pipeline?.variantImages;
   if (variantImages && typeof variantImages === 'object') {
     for (const [k, v] of Object.entries(variantImages)) {
-      const bare = String(v || '').split('?')[0];
-      const newUrl = rewriteMap.get(bare);
-      if (newUrl) variantImages[k] = newUrl;
+      const n = swap(v);
+      if (n) variantImages[k] = n;
     }
   }
-
-  // Rewrite colour_thumbs if present (snapshot-style)
   for (const thumb of payload.colour_thumbs || []) {
-    if (!thumb.imageUrl) continue;
-    const bare = String(thumb.imageUrl).split('?')[0];
-    const newUrl = rewriteMap.get(bare);
-    if (newUrl) thumb.imageUrl = newUrl;
+    const n = thumb && thumb.imageUrl && swap(thumb.imageUrl);
+    if (n) thumb.imageUrl = n;
   }
+}
+
+/**
+ * Repair AI entries that point at a missing crop file, or whose crop file is shared by
+ * entries with different source tokens (the old shared `img-crop.jpg` collision). Such
+ * entries go back to the uncropped original (or `missing` if even that is gone).
+ * Mutates payload; returns true if anything changed.
+ */
+export function healGeneratedImages(payload, jobId, dataDir) {
+  const generated = Array.isArray(payload?.generated_images) ? payload.generated_images : [];
+  if (!generated.length) return false;
+  const dir = dataDir || dataDirectory();
+  const mediaRoot = path.resolve(dir, 'media');
+  const pipeRoot = pipelineRoot(dir);
+  const refOf = (e) => [e.pipeline_url, e.url]
+    .map((u) => String(u || '').split('?')[0].match(/^\/m\/pipeline\/([^/]+)\/([^/]+)$/))
+    .find(Boolean);
+  const tokenOf = (e) => String(e.source_url || '').split('?')[0].match(/\/m\/([a-f0-9]{20,64})$/i)?.[1] || '';
+
+  const tokensByFile = new Map();
+  for (const e of generated) {
+    const m = refOf(e);
+    if (!m) continue;
+    const key = `${m[1]}/${m[2]}`;
+    if (!tokensByFile.has(key)) tokensByFile.set(key, new Set());
+    tokensByFile.get(key).add(tokenOf(e));
+  }
+
+  const map = new Map();
+  let changed = false;
+  for (const e of generated) {
+    const m = refOf(e);
+    if (!m) continue;
+    const file = path.join(pipeRoot, m[1], m[2]);
+    const absent = !file.startsWith(pipeRoot + path.sep) || !fs.existsSync(file);
+    const collides = tokensByFile.get(`${m[1]}/${m[2]}`).size > 1;
+    if (!absent && !collides) continue;
+    const oldBare = `/m/pipeline/${m[1]}/${m[2]}`;
+    const back = resetToOriginal(e, mediaRoot);
+    if (back) map.set(oldBare, back); else e.missing = true;
+    changed = true;
+  }
+  if (map.size) rewriteThumbRefs(payload, map);
+  return changed;
 }
 
 export const _test = { referencesInText, PIPELINE_URL };
