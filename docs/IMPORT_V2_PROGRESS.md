@@ -93,3 +93,8 @@
 **Regenerate missing** button: in the colour chip strip on Review, a "↻ Missing" button regenerates only the colours whose AI image file is gone from disk. Individual ↻ per chip still works. Broken tiles in the gallery show "AI image missing" with a one-click ↻ Regenerate.
 
 **Crop all** now includes AI-generated images and tray images, not just the supplier gallery. Missing images are reported in the response as `skipped[{id, reason}]` instead of silently skipped.
+
+- R81: crop filename collision fixed — every crop gets a per-image file (`<token>-crop.jpg`), so Crop all no longer makes all AI images identical.
+- R81: sibling sync / snapshot reuse now copies AI crop files and source tokens into the sibling's own folder (AI images no longer vanish on the other store).
+- R81: `healGeneratedImages` runs on `GET /v2/imports/:id` and resets already-broken AI crops to the uncropped original.
+- R81: sidebar — desktop rail is icons only (labels, group titles, store label, ⌘K, "Live" hidden); Bot API link removed.
