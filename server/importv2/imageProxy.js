@@ -91,6 +91,8 @@ export function nextCandidateImage(event, candidates) {
  */
 export function cropEditorSrc(img, jobId = '') {
   if (img?.crop_box) {
+    const orig = String(img.orig_url || '').trim();
+    if (orig && !/-crop\.jpe?g/i.test(orig)) return displayImageUrl(orig);
     const source = String(img.source_url || '').trim();
     if (source) return displayImageUrl(source);
     const url = String(img.url || '').trim();

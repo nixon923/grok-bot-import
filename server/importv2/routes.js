@@ -74,6 +74,8 @@ function applyWrittenCrop(img, written, { showCrop } = {}) {
   const next = {
     ...img,
     ...written.image,
+    orig_file: img.orig_file || written.image.orig_file || '',
+    orig_url: img.orig_url || written.image.orig_url || '',
     id: img.id || mediaTokenFromUrl(img.url) || written.image.filename,
     type: img.type || written.image.type,
     source_url: img.source_url || (keepSource ? original : ''),

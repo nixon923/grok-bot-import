@@ -48,22 +48,44 @@ async function bufferFromRemote(url) {
   return null;
 }
 
+const isCropPath = (v) => /-crop\.jpe?g$/i.test(String(v || '').split('?')[0]);
+
+/** Local original URL of an image that has not been cropped yet. */
+function localOriginalUrl(img) {
+  if (img?.orig_url) return img.orig_url;
+  if (img?.crop_box) return '';
+  for (const u of [img?.source_url, img?.url, img?.pipeline_url]) {
+    const v = String(u || '').split('?')[0];
+    if (v.startsWith('/m/') && !isCropPath(v)) return v;
+  }
+  return '';
+}
+
+/**
+ * Bytes of the UNTOUCHED original. Never returns a `-crop` file or the pipeline
+ * file once a crop box exists, so repeat crops never crop the crop.
+ */
 export async function loadImageBuffer(img) {
-  // source_url is the untouched original, so a second crop does not crop the crop.
-  // Local copies first: remote fetches can stall on slow or expired URLs.
-  const candidates = [img?.source_url, img?.url, img?.pipeline_url];
-  for (const url of candidates) {
+  if (img?.orig_file && fs.existsSync(img.orig_file) && !isCropPath(img.orig_file)) {
+    return fs.readFileSync(img.orig_file);
+  }
+  for (const url of [img?.orig_url, img?.source_url, img?.url]) {
+    if (!url || isCropPath(url)) continue;
     const local = bufferFromLocalUrl(url);
     if (local) return local;
   }
-  const hasFile = img?.file && fs.existsSync(img.file);
-  // An already-cropped file is not the original: prefer the remote source over it.
+  const hasFile = img?.file && fs.existsSync(img.file) && !isCropPath(img.file);
   if (hasFile && !img.crop_box) return fs.readFileSync(img.file);
-  for (const url of candidates) {
+  for (const url of [img?.source_url, img?.url]) {
+    if (isCropPath(url)) continue;
     const remote = await bufferFromRemote(url);
     if (remote) return remote;
   }
-  return hasFile ? fs.readFileSync(img.file) : null;
+  if (!img?.crop_box && img?.pipeline_url && !isCropPath(img.pipeline_url)) {
+    const local = bufferFromLocalUrl(img.pipeline_url);
+    if (local) return local;
+  }
+  return null;
 }
 
 /** Max-fit crop box. With `withMeta`, returns `{ box, meta }` so the source is measured once. */
@@ -114,18 +136,24 @@ export async function writeReviewCrop(job, img, cropBox, shape, srcBuf = null, m
   // Per-image filename: AI images carry no id/filename, so key them on their /m/<token>
   // (kept in source_url after a crop) or a hash of their source URL. Never a shared name.
   const token = mediaTokenFromUrl(img.source_url) || mediaTokenFromUrl(img.url);
-  const rawName = token
-    ? `${token}-crop.jpg`
-    : String(img.filename
-      || `${img.id || createHash('sha1').update(String(img.source_url || img.url || '')).digest('hex').slice(0, 16)}-crop.jpg`);
+  const base = token
+    || (img.filename ? path.parse(String(img.filename)).name : '')
+    || img.id
+    || createHash('sha1').update(String(img.source_url || img.url || '')).digest('hex').slice(0, 16);
+  const rawName = /-crop$/i.test(String(base)) ? `${base}.jpg` : `${base}-crop.jpg`;
   const filename = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'crop.jpg';
   const filePath = path.join(outDir, filename);
   if (!filePath.startsWith(outDir + path.sep)) return { error: 'Invalid crop filename' };
+  if (img.file && path.resolve(img.file) === filePath && !isCropPath(img.file)) {
+    return { error: 'Refusing to overwrite the original image' };
+  }
   fs.writeFileSync(filePath, rendered.buf);
   const rev = Date.now();
   return {
     image: {
       ...img,
+      orig_file: img.orig_file || (!img.crop_box && img.file && !isCropPath(img.file) ? img.file : ''),
+      orig_url: localOriginalUrl(img),
       file: filePath,
       filename,
       pipeline_url: bustPipelineUrl(job.id, filename, rev),
