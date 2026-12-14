@@ -31,6 +31,20 @@ import { getStore } from '../db.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
+
+/** Run `fn` over `items` with at most `limit` in flight; results keep input order. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
 import { getLibraryCategory } from '../promptLibrary.js';
 import { pathFallbackChain } from './imageGen.js';
 
@@ -839,17 +853,30 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const generated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
         const tray = Array.isArray(pipeline.supplier_tray) ? pipeline.supplier_tray : [];
         let applied = 0;
-        for (const id of ids) {
+        // Phase A (parallel): load, plan and write each image's crop. No payload mutation.
+        const rendered = new Map(); // resolved image object -> promise (dedupe)
+        const phaseA = await mapLimit(ids, 4, async (id) => {
           const gIdx = gallery.findIndex((g) => imageRefHits(g, id));
           const genIdx = generated.findIndex((g) => imageRefHits(g, id));
           const tIdx = tray.findIndex((t) => imageRefHits(t, id));
           const img = gIdx >= 0 ? gallery[gIdx] : genIdx >= 0 ? generated[genIdx] : tIdx >= 0 ? tray[tIdx] : null;
-          if (!img) { skippedItems.push({ id, reason: 'not found' }); continue; }
-          const srcBuf = await loadImageBuffer(img);
-          if (!srcBuf) { skippedItems.push({ id, reason: 'image missing — use Regenerate' }); continue; }
-          const box = await planMaxCrop(srcBuf, shape, img.product_box);
-          const written = await writeReviewCrop(job, img, box, shape, srcBuf);
-          if (!written.image) { skippedItems.push({ id, reason: written.error || 'crop failed' }); continue; }
+          if (!img) return { id, skip: 'not found' };
+          if (!rendered.has(img)) {
+            rendered.set(img, (async () => {
+              const srcBuf = await loadImageBuffer(img);
+              if (!srcBuf) return { skip: 'image missing — use Regenerate' };
+              const { box, meta } = await planMaxCrop(srcBuf, shape, img.product_box, true);
+              const written = await writeReviewCrop(job, img, box, shape, srcBuf, meta);
+              return written.image ? { written } : { skip: written.error || 'crop failed' };
+            })());
+          }
+          const res1 = await rendered.get(img);
+          return { id, gIdx, genIdx, tIdx, img, ...res1 };
+        });
+        // Phase B (sequential, request order): apply the mutations.
+        for (const r of phaseA) {
+          if (r.skip) { skippedItems.push({ id: r.id, reason: r.skip }); continue; }
+          const { id, gIdx, genIdx, tIdx, img, written } = r;
           const showCrop = genIdx >= 0 || isGeneratedImage(img) || tIdx >= 0;
           const next = applyWrittenCrop(img, written, { showCrop });
           if (gIdx >= 0) gallery[gIdx] = applyWrittenCrop(gallery[gIdx], written, { showCrop: false });
@@ -919,20 +946,19 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const { aspectToDimensions, smartCrop } = await import('./imageCrop.js');
         const sharp = (await import('sharp')).default;
         const { width: tw, height: th } = aspectToDimensions(shape);
-        const fs = await import('node:fs');
 
-        for (const img of gallery) {
-          if (!img.file && !img.url) continue;
+        await mapLimit(gallery, 4, async (img) => {
+          if (!img.file && !img.url) return;
           try {
             let buf = null;
-            if (img.url && /^https?:\/\//.test(img.url)) {
+            if (img.file && fs.existsSync(img.file)) buf = fs.readFileSync(img.file);
+            if (!buf && img.url && /^https?:\/\//.test(img.url)) {
               try {
-                const resp = await fetch(img.url, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+                const resp = await fetch(img.url, { signal: AbortSignal.timeout(6000), headers: { 'User-Agent': 'Mozilla/5.0' } });
                 if (resp.ok) buf = Buffer.from(await resp.arrayBuffer());
-              } catch { /* fall back to stored file */ }
+              } catch { /* nothing else to try */ }
             }
-            if (!buf && img.file) buf = fs.readFileSync(img.file);
-            if (!buf) continue;
+            if (!buf) return;
             const { buf: croppedBuf } = await smartCrop(buf, sharp, {
               productBox: img.product_box || [0.05, 0.05, 0.9, 0.9],
               type: img.type || 'product_clean',
@@ -944,7 +970,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
           } catch (cropErr) {
             console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
           }
-        }
+        });
         pipeline.shape = shape;
         pipeline.shape_reason = `recrop:${shape}`;
       } else if (action === 'add_from_tray') {

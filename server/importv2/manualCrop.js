@@ -40,7 +40,7 @@ async function bufferFromRemote(url) {
   if (!url || !/^https?:\/\//i.test(url)) return null;
   try {
     const resp = await fetch(url, {
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(6000),
       headers: { 'User-Agent': 'Mozilla/5.0' },
     });
     if (resp.ok) return Buffer.from(await resp.arrayBuffer());
@@ -50,29 +50,36 @@ async function bufferFromRemote(url) {
 
 export async function loadImageBuffer(img) {
   // source_url is the untouched original, so a second crop does not crop the crop.
+  // Local copies first: remote fetches can stall on slow or expired URLs.
   const candidates = [img?.source_url, img?.url, img?.pipeline_url];
   for (const url of candidates) {
-    const remote = await bufferFromRemote(url);
-    if (remote) return remote;
     const local = bufferFromLocalUrl(url);
     if (local) return local;
   }
-  if (img?.file && fs.existsSync(img.file)) return fs.readFileSync(img.file);
-  return null;
+  const hasFile = img?.file && fs.existsSync(img.file);
+  // An already-cropped file is not the original: prefer the remote source over it.
+  if (hasFile && !img.crop_box) return fs.readFileSync(img.file);
+  for (const url of candidates) {
+    const remote = await bufferFromRemote(url);
+    if (remote) return remote;
+  }
+  return hasFile ? fs.readFileSync(img.file) : null;
 }
 
-export async function planMaxCrop(buf, shape, productBox) {
+/** Max-fit crop box. With `withMeta`, returns `{ box, meta }` so the source is measured once. */
+export async function planMaxCrop(buf, shape, productBox, withMeta = false) {
   const sharp = (await import('sharp')).default;
-  const meta = await sharp(buf).metadata();
+  const meta = await sharp(buf, { failOn: 'none' }).metadata();
   const imgAr = (meta.width || 1) / (meta.height || 1);
   const [a, b] = String(shape || '1:1').split(':').map(Number);
   const ar = a > 0 && b > 0 ? a / b : 1;
-  return maxFitCropBox(ar, imgAr, productBox || null);
+  const box = maxFitCropBox(ar, imgAr, productBox || null);
+  return withMeta ? { box, meta } : box;
 }
 
-export async function renderFractionCrop(buf, cropBox, shape) {
+export async function renderFractionCrop(buf, cropBox, shape, knownMeta = null) {
   const sharp = (await import('sharp')).default;
-  const meta = await sharp(buf).metadata();
+  const meta = knownMeta || await sharp(buf, { failOn: 'none' }).metadata();
   const srcW = meta.width || 1;
   const srcH = meta.height || 1;
   const imgAr = srcW / srcH;
@@ -84,21 +91,21 @@ export async function renderFractionCrop(buf, cropBox, shape) {
   const extractTop = Math.max(0, Math.min(srcH - 1, Math.round(box.top * srcH)));
   const extractW = Math.max(1, Math.min(srcW - extractLeft, Math.round(box.width * srcW)));
   const extractH = Math.max(1, Math.min(srcH - extractTop, Math.round(box.height * srcH)));
-  const out = await sharp(buf)
+  const out = await sharp(buf, { failOn: 'none' })
     .extract({ left: extractLeft, top: extractTop, width: extractW, height: extractH })
     .resize(tw, th, { fit: 'fill', kernel: 'lanczos3' })
     .toColorspace('srgb')
-    .jpeg({ quality: 86, progressive: true, mozjpeg: true })
+    .jpeg({ quality: 86, progressive: true, mozjpeg: false })
     .toBuffer();
   return { buf: out, cropBox: box, width: tw, height: th };
 }
 
-export async function writeReviewCrop(job, img, cropBox, shape, srcBuf = null) {
+export async function writeReviewCrop(job, img, cropBox, shape, srcBuf = null, meta = null) {
   const buf = srcBuf || await loadImageBuffer(img);
   if (!buf) return { error: 'No source image — cannot crop' };
   let rendered;
   try {
-    rendered = await renderFractionCrop(buf, cropBox, shape);
+    rendered = await renderFractionCrop(buf, cropBox, shape, meta);
   } catch (err) {
     return { error: err.message || 'Crop failed' };
   }
