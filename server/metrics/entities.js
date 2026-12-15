@@ -2,7 +2,7 @@
 // Data layer only — no UI. Every sync returns a result object and never throws.
 
 import { getToken, redactToken } from '../meta/routes.js';
-import { PNL_STORES } from '../pnl/config.js';
+import { findStoreConfig } from '../pnl/config.js';
 import { getAccount } from '../ads/sync.js';
 import { adsMockEnabled } from '../ads/mock.js';
 import { searchGaql } from '../ads/composio.js';
@@ -15,7 +15,7 @@ const ENTITY_TABLES = new Set(['metrics_meta_entities_daily', 'metrics_google_en
 
 /** { currency, timezone } for any slug. Never throws (unknown slugs get defaults). */
 export function getStoreInfo(db, slug) {
-  const cfg = PNL_STORES.find((s) => s.slug === slug) || null;
+  const cfg = findStoreConfig(slug, db);
   let account = null;
   try { account = getAccount(db, slug); } catch { account = null; }
   let storeRow = null;

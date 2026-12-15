@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStores } from '../useStores.js';
 import { api } from '../api.js';
 
-const STORE = 'adler-bay';
 const SEASONS = ['Evergreen', 'Summer', 'Winter'];
 const PERF_TIERS = ['new', 'zombie', 'champion', 'waster', 'potential', 'sleeper'];
 
@@ -61,6 +61,9 @@ function fmtMoney(n, symbol = '£') {
 }
 
 export function LabelsPage() {
+  const { stores, first } = useStores();
+  const [storeSel, setStoreSel] = useState('');
+  const STORE = storeSel || first;
   const [view, setView] = useState('items'); // items | queue | history | settings | scan
   const [settings, setSettings] = useState(null);
   const [parents, setParents] = useState([]);
@@ -99,6 +102,7 @@ export function LabelsPage() {
 
   const loadSettings = useCallback(async () => {
     try {
+      if (!STORE) return;
       const { settings: s } = await api(`/api/labelizer/settings?store=${STORE}`);
       setSettings(s);
       setSettingsForm(s);
@@ -106,9 +110,10 @@ export function LabelsPage() {
     } catch (err) {
       setError(err.message);
     }
-  }, []);
+  }, [STORE]);
 
   const loadItems = useCallback(async () => {
+    if (!STORE) return;
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -125,25 +130,27 @@ export function LabelsPage() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedQ, filters, page]);
+  }, [STORE, debouncedQ, filters, page]);
 
   const loadQueue = useCallback(async () => {
     try {
+      if (!STORE) return;
       const data = await api(`/api/labelizer/queue?store=${STORE}`);
       setQueueData(data);
     } catch (err) {
       setError(err.message);
     }
-  }, []);
+  }, [STORE]);
 
   const loadHistory = useCallback(async () => {
     try {
+      if (!STORE) return;
       const { batches: data } = await api(`/api/labelizer/history?store=${STORE}`);
       setBatches(data || []);
     } catch (err) {
       setError(err.message);
     }
-  }, []);
+  }, [STORE]);
 
   useEffect(() => {
     loadSettings();
@@ -321,7 +328,9 @@ export function LabelsPage() {
       <div className="labels-header">
         <div className="labels-header-left">
           <h1 className="labels-title">Labels</h1>
-          <span className="labels-store">Adler Bay</span>
+          <select className="labels-store" value={STORE} onChange={(e) => setStoreSel(e.target.value)} aria-label="Store">
+            {stores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
+          </select>
           {settings?.paused ? <span className="badge red">Paused</span> : null}
           {writesEnabled ? null : <span className="badge grey">Writes off</span>}
         </div>

@@ -1,8 +1,9 @@
 import { setDraft, setExcluded } from './actions.js';
+import { defaultStore } from '../storeFeatures.js';
 import { toCsv } from './csv.js';
 import { adsMockEnabled } from './mock.js';
 import { listAccessibleAccounts } from './detectAccounts.js';
-import { defaultComposioGoogleAdsAccount } from './composioMcp.js';
+import { NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { explainGoogleAdsError } from './googleAdsArgs.js';
 import { BUILTIN_PRESETS } from './presets.js';
 import { queryProducts } from './query.js';
@@ -30,8 +31,10 @@ export function mountAds(api, db) {
       }
     }
     const now = new Date().toISOString();
-    const KNOWN_GOOGLEADS_ACCOUNTS = ['googleads_coft-refall', 'googleads_chest-damped'];
+    // R86: any connected Composio alias is allowed (same sanitising as the tracking route); '' clears it.
     const rawGoogleadsAccount = String(body.composio_googleads_account ?? existing?.composio_googleads_account ?? '').trim();
+    const aliasOk = body.composio_googleads_account == null || /^[A-Za-z0-9_-]{0,80}$/.test(rawGoogleadsAccount);
+    if (!aliasOk) return res.status(400).json({ error: 'composio_googleads_account has invalid characters.' });
     const next = {
       customer_id: body.customer_id != null ? digits(body.customer_id) : existing?.customer_id || '',
       composio_connected_account_id: body.composio_connected_account_id ?? existing?.composio_connected_account_id ?? '',
@@ -43,7 +46,7 @@ export function mountAds(api, db) {
       roas_green_from: toNum(body.roas_green_from, existing?.roas_green_from ?? 3),
       enabled: body.enabled != null ? (body.enabled ? 1 : 0) : existing?.enabled ?? 1,
       // Per-store Google Ads Composio account slug (read-only use, no activate/delete/exclude).
-      composio_googleads_account: KNOWN_GOOGLEADS_ACCOUNTS.includes(rawGoogleadsAccount) ? rawGoogleadsAccount : (existing?.composio_googleads_account || ''),
+      composio_googleads_account: rawGoogleadsAccount,
     };
     if (existing) {
       db.prepare(
@@ -90,7 +93,8 @@ export function mountAds(api, db) {
   api.post('/ads/detect-accounts/:store', async (req, res) => {
     const slug = req.params.store;
     const existing = getAccount(db, slug);
-    const composioAccount = String(req.body?.composio_googleads_account || existing?.composio_googleads_account || defaultComposioGoogleAdsAccount(slug)).trim();
+    const composioAccount = String(req.body?.composio_googleads_account || existing?.composio_googleads_account || '').trim();
+    if (!composioAccount) return res.status(400).json({ error: NOT_CONFIGURED_CONNECTION, not_configured: true });
     const key = (process.env.COMPOSIO_API_KEY || '').trim();
     if (!key) return res.status(400).json({ error: 'COMPOSIO_API_KEY is not set on the server.' });
     try {
@@ -107,6 +111,9 @@ export function mountAds(api, db) {
     const account = getAccount(db, slug);
     if (!account || !account.enabled || !account.customer_id) {
       return res.status(400).json({ error: 'Connect Google Ads in Ads settings first.' });
+    }
+    if (!String(account.composio_googleads_account || '').trim()) {
+      return res.status(400).json({ error: NOT_CONFIGURED_CONNECTION, not_configured: true });
     }
     const running = runningRun(db, slug);
     if (running && running.status === 'running') return res.json({ run: running });
@@ -129,7 +136,7 @@ export function mountAds(api, db) {
   });
 
   api.get('/ads/products', (req, res) => {
-    const store = String(req.query.store || 'adler-house');
+    const store = String(req.query.store || defaultStore(db));
     const result = queryProducts(db, {
       store,
       from: str(req.query.from),
@@ -148,7 +155,7 @@ export function mountAds(api, db) {
 
   // Pythago-exact CSV of all matched rows (no paging; Unmapped never becomes a row).
   api.get('/ads/export.csv', (req, res) => {
-    const store = String(req.query.store || 'adler-house');
+    const store = String(req.query.store || defaultStore(db));
     const result = queryProducts(db, {
       store,
       from: str(req.query.from),
@@ -176,7 +183,7 @@ export function mountAds(api, db) {
     const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
     if (!ids.length) return res.status(400).json({ error: 'Pick at least one product.' });
     try {
-      const results = await setDraft(db, String(body.store || 'adler-house'), ids);
+      const results = await setDraft(db, String(body.store || defaultStore(db)), ids);
       res.json({ results });
     } catch (error) {
       res.status(502).json({ error: error?.message || 'Draft failed.' });
@@ -192,7 +199,7 @@ export function mountAds(api, db) {
     // A live write needs an explicit confirm, same as Set to Draft. Preview first.
     if (!dryRun && body.confirm !== true) return res.status(400).json({ error: 'Preview, then confirm.' });
     try {
-      const result = await setExcluded(db, String(body.store || 'adler-house'), ids, {
+      const result = await setExcluded(db, String(body.store || defaultStore(db)), ids, {
         excluded: body.excluded !== false,
         dryRun,
       });
@@ -204,7 +211,7 @@ export function mountAds(api, db) {
 
   // Filter chips: built-in presets (read-only) followed by user-saved filters, each with a match count.
   api.get('/ads/filters', (req, res) => {
-    const store = String(req.query.store || 'adler-house');
+    const store = String(req.query.store || defaultStore(db));
     const range = { from: str(req.query.from), to: str(req.query.to) };
     const count = (params) => queryProducts(db, { store, ...range, limit: 1, ...params }).matched;
     const builtins = BUILTIN_PRESETS.map((preset) => ({

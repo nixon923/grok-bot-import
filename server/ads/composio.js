@@ -1,7 +1,7 @@
 // Composio client for Google Ads GAQL reads. No Google Ads writes anywhere.
 // Two transports: the Connect MCP (consumer `ck_` key, the default) and the
 // Platform REST API (an `ak_` project key). COMPOSIO_TRANSPORT=mcp|rest overrides.
-import { composioGoogleAdsAccount, mcpSearch } from './composioMcp.js';
+import { composioGoogleAdsAccount, mcpSearch, NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { adsToolArgs } from './googleAdsArgs.js';
 import { adsMockEnabled } from './mock.js';
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
@@ -15,7 +15,10 @@ export function adsError(message, code = '') {
 export async function execute(slug, args, account = {}, fetchImpl = fetch) {
   const base = process.env.COMPOSIO_BASE_URL || BASE_DEFAULT;
   const body = { arguments: adsToolArgs(args, account) };
-  if (String(slug || '').startsWith('GOOGLEADS_')) body.account = composioGoogleAdsAccount(account.composio_googleads_account || null, account.store_slug);
+  if (String(slug || '').startsWith('GOOGLEADS_')) {
+    body.account = composioGoogleAdsAccount(account.composio_googleads_account || null, account.store_slug || null);
+    if (!body.account) throw adsError(NOT_CONFIGURED_CONNECTION, 'not_configured');
+  }
   if (account.composio_connected_account_id) body.connected_account_id = account.composio_connected_account_id;
   const userId = account.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;

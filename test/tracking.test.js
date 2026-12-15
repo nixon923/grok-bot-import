@@ -18,6 +18,7 @@ function makeDb() {
   db.exec(`CREATE TABLE IF NOT EXISTS ads_accounts (
     store_slug TEXT, channel TEXT, customer_id TEXT,
     composio_connected_account_id TEXT DEFAULT '', composio_user_id TEXT DEFAULT '',
+    composio_googleads_account TEXT DEFAULT '',
     PRIMARY KEY(store_slug, channel)
   )`);
   db.exec(`CREATE TABLE IF NOT EXISTS stores (
@@ -533,6 +534,8 @@ test('processQueueRow: partial_failure_error in Composio response marks rejected
     `UPDATE tracking_config SET ads_customer_id = '123456', conversion_action_id = '999', enabled = 1, live = 1, kill_switch = 0, updated_at = ? WHERE store_slug = 'adler-house'`,
   ).run(now);
 
+  db.prepare(`INSERT OR IGNORE INTO ads_accounts (store_slug, channel) VALUES ('adler-house', 'google')`).run();
+  db.prepare(`UPDATE ads_accounts SET composio_googleads_account = 'googleads_coft-refall' WHERE store_slug = 'adler-house'`).run();
   const row = db.prepare('SELECT * FROM tracking_upload_queue WHERE order_id = ?').get('order-pf');
   const config = db.prepare('SELECT * FROM tracking_config WHERE store_slug = ?').get('adler-house');
 

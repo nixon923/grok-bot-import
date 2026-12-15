@@ -306,6 +306,7 @@ describe('metaFetch parsed-JSON response handling', () => {
     return async () => {
       const prev = process.env.META_ACCESS_TOKEN;
       process.env.META_ACCESS_TOKEN = 'test-token';
+      process.env.META_GLOBAL_TOKEN_STORES = 'test-store';
       try { await fn(); } finally {
         if (prev === undefined) delete process.env.META_ACCESS_TOKEN; else process.env.META_ACCESS_TOKEN = prev;
       }

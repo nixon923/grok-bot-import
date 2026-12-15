@@ -97,9 +97,9 @@ query RefundSweep($cursor: String, $filter: String!) {
 }`;
 
 // R85: time zone for any store. ads tz → PNL config (if the store is in it) → Vancouver.
-export function storeTimeZone(slug, account = null) {
+export function storeTimeZone(slug, account = null, db = null) {
   if (account?.ads_time_zone) return account.ads_time_zone;
-  try { return getStoreConfig(slug)?.timezone || 'America/Vancouver'; } catch { return 'America/Vancouver'; }
+  try { return getStoreConfig(slug, db)?.timezone || 'America/Vancouver'; } catch { return 'America/Vancouver'; }
 }
 
 /**
@@ -116,7 +116,7 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl, 
   // Get store + timezone
   const store = getStore(db, slug);
   const account = getAccount(db, slug);
-  const adsTz = storeTimeZone(slug, account);
+  const adsTz = storeTimeZone(slug, account, db);
 
   // Build graphql function if not injected
   const gql = graphqlFn || (store ? makeGraphql(db, store, { fetchImpl }) : null);

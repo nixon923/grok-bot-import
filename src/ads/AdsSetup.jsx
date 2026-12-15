@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api.js';
 
-const STORE_LABELS = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
+import { ComposioAccountSelect } from '../ComposioAccountSelect.jsx';
 
 // Ads settings sheet (spec §9.4.8): account fields, setup checklist, sync buttons.
 // The Composio key itself lives only in env; the sheet just says whether it's set.
@@ -110,11 +110,7 @@ export function AdsSetup({ store, info, account, syncing, onSync, onSaved }) {
           <input type="text" placeholder="ca_…" value={form.composio_connected_account_id} onChange={field('composio_connected_account_id')} />
         </label>
         <label className="sheet2-label">Google Ads Composio account
-          <select value={form.composio_googleads_account} onChange={field('composio_googleads_account')}>
-            <option value="">Default (env)</option>
-            <option value="googleads_coft-refall">googleads_coft-refall</option>
-            <option value="googleads_chest-damped">googleads_chest-damped</option>
-          </select>
+          <ComposioAccountSelect value={form.composio_googleads_account} onChange={(v) => setForm((f) => ({ ...f, composio_googleads_account: v }))} />
         </label>
         <label className="sheet2-label">Composio user ID (optional)
           <input type="text" value={form.composio_user_id} onChange={field('composio_user_id')} />

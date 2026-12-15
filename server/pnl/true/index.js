@@ -88,7 +88,7 @@ export async function runTrueDay(db, storeSlug, date, opts = {}) {
 
   ensureTrueSchema(db);
 
-  const cfg = getStoreConfig(storeSlug);
+  const cfg = getStoreConfig(storeSlug, db);
 
   // Adler Bay guard: no-op without sheetId
   if (!cfg.sheetId) {

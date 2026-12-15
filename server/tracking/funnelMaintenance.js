@@ -4,7 +4,7 @@
 import { classifyTouch, deriveAttrFields } from './attribution.js';
 import { dayInZone } from '../ads/shopify.js';
 import { getStoreInfo, writeSyncState } from '../metrics/entities.js';
-import { PNL_STORES } from '../pnl/config.js';
+import { getStores } from '../pnl/config.js';
 
 const DAY_MS = 86_400_000;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -334,7 +334,7 @@ export function pruneRawFunnel(db, { retentionDays = 120, now = Date.now(), roll
 // ── E4: job ─────────────────────────────────────────────────────────────────
 
 function maintenanceStores(db) {
-  return [...new Set([...PNL_STORES.map((s) => s.slug), ...listFunnelStores(db)])];
+  return [...new Set([...getStores(db).map((s) => s.slug), ...listFunnelStores(db)])];
 }
 
 export async function runFunnelBoot(db) {
@@ -398,7 +398,7 @@ export async function runFunnelHourly(db, state = {}) {
   }
   // Prune once per local day after 03:00 (owner tz of the first PNL store).
   try {
-    const tz = PNL_STORES[0]?.timezone || 'America/Vancouver';
+    const tz = getStores(db)[0]?.timezone || 'America/Vancouver';
     const nowIso = new Date().toISOString();
     const today = dayInZone(nowIso, tz);
     const hour = Number(new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', hourCycle: 'h23' }).format(new Date()));

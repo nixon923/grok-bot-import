@@ -1,7 +1,7 @@
 // Read-only: list Google Ads customers the Composio connection can see,
 // and expand manager (MCC) accounts to their client accounts so we can
 // auto-fill login_customer_id when a client is only reachable via a manager.
-import { mcpExecuteTool } from './composioMcp.js';
+import { mcpExecuteTool, NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { searchGaql } from './composio.js';
 import { digits } from './googleAdsArgs.js';
 
@@ -48,6 +48,11 @@ export async function listAccessibleAccounts({
   executeTool = mcpExecuteTool,
   search = searchGaql,
 } = {}) {
+  if (!String(composioAccount || '').trim()) {
+    const err = new Error(NOT_CONFIGURED_CONNECTION);
+    err.code = 'not_configured';
+    throw err;
+  }
   const result = await executeTool(
     'GOOGLEADS_LIST_ACCESSIBLE_CUSTOMERS',
     {},

@@ -18,38 +18,45 @@ export const INLINE = 24000; // first part rides along with the summary (tool lo
 
 export const DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT = 'googleads_coft-refall';
 
+export const NOT_CONFIGURED_CONNECTION = 'not_configured: missing Google Ads connection';
+
+// R86: migration source only. Runtime never reads this; the saved
+// ads_accounts.composio_googleads_account is the single source per store.
 export const STORE_GOOGLEADS_COMPOSIO_DEFAULTS = {
   'adler-house': 'googleads_coft-refall',
   'adler-bay': 'googleads_chest-damped',
 };
 
 export function defaultComposioGoogleAdsAccount(storeSlug) {
-  return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[String(storeSlug || '')] || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
+  return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[String(storeSlug || '')] || '';
+}
+
+/**
+ * R86: the one resolver. Saved ads_accounts.composio_googleads_account for the
+ * store, else ''. No slug defaults, no env fallback, never the Adler House login.
+ */
+export function googleAdsAccountForStore(db, slug) {
+  const row = db
+    .prepare(`SELECT composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`)
+    .get(String(slug || ''));
+  return String(row?.composio_googleads_account || '').trim();
 }
 
 /**
  * Connected-account alias for Google Ads.
- * Prefer a saved ads_accounts.composio_googleads_account override. If that is
- * empty, use the known default for the store slug (Adler Bay → chest-damped,
- * Adler House → coft-refall), then the env default.
+ * A saved override wins. With a store slug and no override: '' (blocked).
+ * Only a call with neither (legacy, store-less callers) uses the env default.
  */
 export function composioGoogleAdsAccount(accountOverride = null, storeSlug = null) {
   if (accountOverride && String(accountOverride).trim()) return String(accountOverride).trim();
-  if (storeSlug && STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug]) {
-    return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug];
-  }
+  if (storeSlug) return '';
   const value = (process.env.GOOGLEADS_COMPOSIO_ACCOUNT || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT).trim();
   return value || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
 }
 
-/**
- * R85: strict variant for tracking. Never falls back to the Adler House login:
- * returns the saved override, else the store's known default, else ''.
- */
-export function strictComposioGoogleAdsAccount(accountOverride = null, storeSlug = null) {
-  if (accountOverride && String(accountOverride).trim()) return String(accountOverride).trim();
-  if (storeSlug && STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug]) return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug];
-  return '';
+/** Tracking variant: saved override or ''. Same rule as the resolver, no slug defaults. */
+export function strictComposioGoogleAdsAccount(accountOverride = null) {
+  return accountOverride && String(accountOverride).trim() ? String(accountOverride).trim() : '';
 }
 
 const MARK = /MOAR<([\s\S]*?)>MOAR/;
@@ -376,6 +383,9 @@ function mapGoogleError(text) {
 
 // Generic GAQL read (small queries: customer, campaigns, setup checks). Full row objects.
 function pullAccountParams(account, extra = {}) {
+  if (!composioGoogleAdsAccount(account.composio_googleads_account || null, account.store_slug || null)) {
+    throw mcpError(NOT_CONFIGURED_CONNECTION, 'not_configured');
+  }
   const params = {
     ...extra,
     customer_id: String(account.customer_id || extra.customer_id || ''),

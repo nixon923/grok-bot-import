@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ComposioAccountSelect } from '../ComposioAccountSelect.jsx';
 import { api } from '../api.js';
 
 // R85: compact per-store setup card. Works for any store; status comes from /api/tracking/setup/:slug.
@@ -138,7 +139,7 @@ export function SetupCard({ store, storeName, themeSnippet, pixelLoader, onSaved
           <input className="input" style={input} value={fields.conversion_action_id} onChange={set('conversion_action_id')} placeholder="Purchase (Server) ID" />
         </label>
         <label style={field}>Composio Google Ads connection
-          <input className="input" style={input} value={fields.composio_googleads_account} onChange={set('composio_googleads_account')} placeholder="googleads_xxx-yyy" />
+          <ComposioAccountSelect className="input" style={input} value={fields.composio_googleads_account} onChange={(v) => setFields((f) => ({ ...f, composio_googleads_account: v }))} />
         </label>
         <button className="btn btn-sm" onClick={saveGoogle} disabled={busy === 'google'}>{busy === 'google' ? 'Saving…' : 'Save'}</button>
       </div>

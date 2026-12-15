@@ -87,7 +87,7 @@ export function startTrackingReconScheduler(db) {
     for (const slug of trackingSlugs(db)) {
       try {
         const account = getAccount(db, slug);
-        const adsTz = storeTimeZone(slug, account);
+        const adsTz = storeTimeZone(slug, account, db);
 
         // Check if local time ≥ 07:00 in the ads tz
         const nowIso = new Date().toISOString();

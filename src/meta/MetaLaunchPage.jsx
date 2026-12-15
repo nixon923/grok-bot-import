@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStores } from '../useStores.js';
 import { api } from '../api.js';
 
-const STORES = ['adler-house', 'adler-bay'];
-const STORE_NAMES = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
-const DEFAULT_COUNTRIES = { 'adler-house': 'US', 'adler-bay': 'GB' };
+const MARKET_COUNTRY = { US: 'US', UK: 'GB', DE: 'DE', CA: 'CA' };
 
 // ── Small helpers ──────────────────────────────────────────────────────────────
 
@@ -122,13 +121,13 @@ function InterestGroupInput({ label, store, interests, onChange }) {
 
 // ── Settings drawer ────────────────────────────────────────────────────────────
 
-function SettingsDrawer({ store, settings, onSave, onClose }) {
+function SettingsDrawer({ store, storeName, defaultCountry, settings, onSave, onClose }) {
   const [form, setForm] = useState({
     ad_account_id: settings?.ad_account_id || '',
     page_id: settings?.page_id || '',
     pixel_id: settings?.pixel_id || '',
     instagram_actor_id: settings?.instagram_actor_id || '',
-    default_country: settings?.default_country || DEFAULT_COUNTRIES[store] || '',
+    default_country: settings?.default_country || defaultCountry || '',
     default_budget_minor: settings?.default_budget_minor ?? 9000,
     default_primary_text: settings?.default_primary_text || '',
     default_headline: settings?.default_headline || '',
@@ -180,7 +179,7 @@ function SettingsDrawer({ store, settings, onSave, onClose }) {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-          <strong style={{ fontSize: 14 }}>Meta Settings — {STORE_NAMES[store] || store}</strong>
+          <strong style={{ fontSize: 14 }}>Meta Settings — {storeName || store}</strong>
           <button type="button" onClick={onClose} style={{ background: 'none', border: 'none', color: '#8b949e', fontSize: 18, cursor: 'pointer', lineHeight: 1 }}>×</button>
         </div>
         <div style={{ marginBottom: 10 }}>
@@ -235,7 +234,12 @@ function SettingsDrawer({ store, settings, onSave, onClose }) {
 // ── Main page ──────────────────────────────────────────────────────────────────
 
 export function MetaLaunchPage() {
-  const [store, setStore] = useState('adler-house');
+  const { stores: storeList, first: firstStore } = useStores();
+  const [storeSel, setStore] = useState('');
+  const store = storeSel || firstStore;
+  const STORES = storeList.map((s) => s.slug);
+  const STORE_NAMES = Object.fromEntries(storeList.map((s) => [s.slug, s.name]));
+  const DEFAULT_COUNTRIES = Object.fromEntries(storeList.map((s) => [s.slug, MARKET_COUNTRY[s.market] || 'US']));
   const [settings, setSettings] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
 
@@ -279,7 +283,7 @@ export function MetaLaunchPage() {
     setLaunchResult(null);
     setLaunchConfirm('');
     setPlanError('');
-    api(`/api/meta/settings/${store}`).then(setSettings).catch(() => {});
+    if (store) api(`/api/meta/settings/${store}`).then(setSettings).catch(() => {});
   }, [store]);
 
   // Sync country from settings
@@ -293,6 +297,7 @@ export function MetaLaunchPage() {
     clearTimeout(productDebounceRef.current);
     setProductSearching(true);
     productDebounceRef.current = setTimeout(async () => {
+      if (!store) { setProductSearching(false); return; }
       try {
         const data = await api(`/api/meta/products?store=${store}&q=${encodeURIComponent(productQuery)}`);
         setProductResults(data.results || []);
@@ -765,6 +770,8 @@ export function MetaLaunchPage() {
       {showSettings && (
         <SettingsDrawer
           store={store}
+          storeName={STORE_NAMES[store]}
+          defaultCountry={DEFAULT_COUNTRIES[store]}
           settings={settings}
           onSave={(saved) => { setSettings(saved); setShowSettings(false); }}
           onClose={() => setShowSettings(false)}

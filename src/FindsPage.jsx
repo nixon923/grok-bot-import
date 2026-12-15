@@ -7,7 +7,7 @@ export function FindsPage() {
   const [finds, setFinds] = useState(null);
   const [suppliers, setSuppliers] = useState([]);
   const [shops, setShops] = useState([]);
-  const [shop, setShop] = useState('adler-bay');
+  const [shop, setShop] = useState('');
   const [url, setUrl] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');

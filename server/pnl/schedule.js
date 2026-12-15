@@ -49,7 +49,7 @@ async function tick(db) {
   if (!process.env.PNL_ENABLED || process.env.PNL_ENABLED.trim() !== '1') return;
 
   const { runDay } = await import('./run.js');
-  const stores = getStores();
+  const stores = getStores(db);
 
   for (const cfg of stores) {
     const timezone = cfg.timezone || 'UTC';

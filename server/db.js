@@ -44,6 +44,7 @@ import { ensureAdsSchema } from './ads/schema.js';
 import { ensureCsSchema } from './cs/schema.js';
 import { ensureImportV2Schema, seedStoreRules } from './importv2/schema.js';
 import { ensureTrackingSchema, ensureTrackingForAllStores } from './tracking/schema.js';
+import { ensureAllStoreFeatures } from './storeFeatures.js';
 import { ensureLabelizerSchema } from './labelizer/schema.js';
 import { ensureLookupSchema } from './lookup/schema.js';
 import { ensureMetaSchema } from './meta/schema.js';
@@ -155,6 +156,7 @@ export function openDatabase(options = {}) {
   migrate(db);
   seed(db);
   ensureTrackingForAllStores(db);
+  ensureAllStoreFeatures(db); // R86: every store gets its per-store rows (INSERT OR IGNORE)
   return db;
 }
 

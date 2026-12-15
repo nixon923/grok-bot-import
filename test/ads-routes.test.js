@@ -74,7 +74,7 @@ test('POST /api/ads/setup-check returns the checklist in mock mode', async () =>
 });
 
 test('setup check fails soft when no customer id is configured', async () => {
-  db.prepare(`INSERT INTO ads_accounts (store_slug, channel, created_at, updated_at) VALUES ('adler-bay', 'google', ?, ?)`)
+  db.prepare(`INSERT OR IGNORE INTO ads_accounts (store_slug, channel, created_at, updated_at) VALUES ('adler-bay', 'google', ?, ?)`)
     .run(new Date().toISOString(), new Date().toISOString());
   const { status, body } = await call('POST', '/api/ads/setup-check/adler-bay', {});
   assert.equal(status, 200);
