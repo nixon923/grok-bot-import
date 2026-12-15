@@ -162,14 +162,39 @@ async function mintClientCredentials(domain, clientId, clientSecret, fetchImpl) 
   };
 }
 
+export function shopifyHttpTimeoutMs() {
+  const n = Number(process.env.SHOPIFY_HTTP_TIMEOUT_MS);
+  return Number.isFinite(n) && n > 0 ? n : 30_000;
+}
+
+/** Race a promise against a timer. Works even when the underlying fetch ignores AbortSignal. */
+export function withTimeout(promise, ms, label = 'Shopify request', onTimeout = null) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      try { onTimeout?.(); } catch { /* ignore */ }
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.code = 'ETIMEDOUT';
+      err.isTimeout = true;
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function shopifyAdminFetch(db, store, url, init = {}, { fetchImpl = fetch, attempt = 0 } = {}) {
-  const auth = await getShopifyAccessToken(db, store, { fetchImpl, force: attempt > 0 });
+  const auth = await withTimeout(getShopifyAccessToken(db, store, { fetchImpl, force: attempt > 0 }), shopifyHttpTimeoutMs(), 'Shopify token request');
   const headers = {
     'User-Agent': 'MOAR-Import/0.1',
     ...(init.headers || {}),
     'X-Shopify-Access-Token': auth.token,
   };
-  const response = await fetchImpl(url, { ...init, headers });
+  const timeoutMs = shopifyHttpTimeoutMs();
+  const controller = new AbortController();
+  const response = await withTimeout(
+    Promise.resolve(fetchImpl(url, { signal: controller.signal, ...init, headers })),
+    timeoutMs, 'Shopify request', () => controller.abort(),
+  );
   if (response.status === 401 && auth.mode === 'client' && attempt < 1) {
     clearCache(db, store.slug);
     return shopifyAdminFetch(db, store, url, init, { fetchImpl, attempt: 1 });

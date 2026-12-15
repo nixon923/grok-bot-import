@@ -48,6 +48,10 @@ const pnlSchedule = startPnlScheduler(db);
 startShopBackfillJob(db);
 const metricsSyncSchedule = startMetricsSyncScheduler(db);
 const funnelMaintenanceJob = startFunnelMaintenanceJob(db);
+if (process.env.IMPORT_V2_MOCK !== '1') {
+  // R87: recover jobs left on "pushing" by a restart, then watch for stuck pushes every minute.
+  import('./importv2/shopifyPush.js').then(({ startPushWatchdog }) => startPushWatchdog(db)).catch(() => {});
+}
 const port = Number(process.env.PORT) || 4317;
 const server = app.listen(port, '0.0.0.0', () => {
   console.log(`MOAR Import API  http://127.0.0.1:${port}`);

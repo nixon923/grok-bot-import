@@ -9,7 +9,7 @@
  */
 
 import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, fillTemplate, seoTitleBounds, shapeProductTitle, listingToCopy, geminiUrl, vertexUrl } from '../copy.js';
-import { R77_DESCRIPTION_SPEC } from '../copyPromptUpgrades.js';
+import { R77_DESCRIPTION_SPEC, R87_LENGTH_RULE, R87_LENGTH_MARKER, appendIfMissing } from '../copyPromptUpgrades.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
@@ -56,6 +56,7 @@ export function normalizeDescriptionAngle(raw) {
 export function descriptionPlainText(html) {
   if (!html) return '';
   return String(html)
+    .replace(/<table\b[\s\S]*?<\/table>/gi, ' ') // size chart is not part of the description length
     .replace(/<br\s*\/?>/gi, ' ')
     .replace(/<\/?(p|div|li|ul|ol|h[1-6])\b[^>]*>/gi, ' ')
     .replace(/<[^>]*>/g, '')
@@ -67,6 +68,69 @@ export function descriptionPlainText(html) {
     .replace(/&amp;/gi, '&')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const DESC_MIN = 650;
+const DESC_MAX = 950;
+const descDistance = (c) => (c < DESC_MIN ? DESC_MIN - c : c > DESC_MAX ? c - DESC_MAX : 0);
+
+/** Correction prompt for a description outside 650-950 (one call, includes the current text). */
+export function lengthCorrectionText(currentText, chars) {
+  const ask = chars > DESC_MAX
+    ? `Shorten the body and bullets only (keep the hook and the deciding-facts paragraph) so the plain text lands at 750-900 characters.`
+    : `Add useful factual detail to the body so the plain text lands at 750-900 characters.`;
+  return `Your description was ${chars} characters of plain text, outside the required 650-950. ${ask} Same structure, same facts, no size chart; return the full JSON again.\n\nCurrent description:\n${currentText}`;
+}
+
+// ---------------------------------------------------------------------------
+// R87: transient-error retry for Stage 1 / Stage 2 model calls
+// ---------------------------------------------------------------------------
+
+export const STAGE_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+
+export function isTransientModelError(err) {
+  const status = Number(err?.status || err?.statusCode);
+  if (status === 429 || status >= 500) return true;
+  if (err?.name === 'AbortError' || err?.name === 'TimeoutError') return true;
+  const msg = `${err?.code || ''} ${err?.message || ''}`;
+  return /\b(429|5\d\d)\b|timed? ?out|timeout|aborted|fetch failed|network|socket|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|resource[\s_-]?exhausted|rate[\s_-]?limit|unavailable|overloaded/i.test(msg);
+}
+
+export function isMalformedJsonError(err) {
+  return /No JSON found|JSON|Unexpected (token|end)|has no product_titles|not valid/i.test(String(err?.message || ''));
+}
+
+/**
+ * Run a model step, retrying transient errors up to 3 times (2 s, 5 s, 10 s) and
+ * malformed/missing JSON once. Throws an Error whose message names the step and try count.
+ */
+export async function withStageRetry(fn, { label = 'Model call', delaysMs = STAGE_RETRY_DELAYS_MS, sleepImpl } = {}) {
+  const wait = sleepImpl || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let transientUsed = 0;
+  let jsonUsed = 0;
+  let tries = 0;
+  for (;;) {
+    tries += 1;
+    try {
+      return await fn();
+    } catch (err) {
+      const transient = isTransientModelError(err);
+      const malformed = !transient && isMalformedJsonError(err);
+      if (transient && transientUsed < delaysMs.length) {
+        await wait(delaysMs[transientUsed]);
+        transientUsed += 1;
+        continue;
+      }
+      if (malformed && jsonUsed < 1) {
+        jsonUsed += 1;
+        continue;
+      }
+      const detail = String(err?.message || 'error').replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const wrapped = new Error(`${label} failed: ${detail}${tries > 1 ? ` after ${tries} tries` : ''}`);
+      wrapped.cause = err;
+      throw wrapped;
+    }
+  }
 }
 
 function pickAngleFromStats(toneStats) {
@@ -381,21 +445,21 @@ export async function runWrite({ stage1, store, storeRules, brandName, payload, 
   result.tokens_used = tokensFrom(data);
   result.product_type = productType;
 
-  // B4 length guard: measure plain-text description length, retry once if outside 600-1000
+  // R87 length guard: outside 650-950 -> one correction call (aim 750-900). Keep the closer result,
+  // preferring one inside the window. The soft description_length warning still shows if it stays outside.
   const isMock = process.env.IMPORT_V2_MOCK === '1';
   let chars = descriptionPlainText(result.description_html).length;
   result.description_chars = chars;
-  if (!isMock && (chars < 600 || chars > 1000)) {
+  if (!isMock && descDistance(chars) > 0) {
     try {
       const retryData = await callV2Model({
         ...callArgs,
         model: UNDERSTAND_MODEL,
-        parts: [{ text: `${user}\n\nYour description was ${chars} characters of plain text. Rewrite description and bullets to 650-950 characters, same structure; return the full JSON again.` }],
+        parts: [{ text: `${user}\n\n${lengthCorrectionText(descriptionPlainText(result.description_html), chars)}` }],
       });
       const retryResult = parseListingResult(textFrom(retryData), brandName, toneStats);
       const retryChars = descriptionPlainText(retryResult.description_html).length;
-      const dist = (c) => (c < 650 ? 650 - c : c > 950 ? c - 950 : 0);
-      if (dist(retryChars) < dist(chars)) {
+      if (descDistance(retryChars) < descDistance(chars)) {
         retryResult.tokens_used = (result.tokens_used || 0) + tokensFrom(retryData);
         retryResult.product_type = productType;
         retryResult.description_chars = retryChars;
@@ -578,6 +642,8 @@ export function buildV2ListingPrompt({
   // §2 gendered brand examples: replace the two example lines with gender-appropriate pool
   const gender = (payload?.tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t))?.toLowerCase() || product?.gender || 'women';
   systemText = injectGenderedBrandExamples(systemText, gender);
+  // R87: a prompt saved in the DB may predate the length rule; make sure the model always sees it.
+  systemText = appendIfMissing(systemText, R87_LENGTH_MARKER, R87_LENGTH_RULE);
 
   return { system: systemText, user: userText };
 }
@@ -1024,14 +1090,14 @@ Write description + bullets in the ${angle} angle. 650-950 plain-text characters
   let html = buildDescriptionBodyHtml(raw.description, raw.bullets, brandName);
   let chars = descriptionPlainText(html).length;
 
-  // B4 length guard: one retry on UNDERSTAND_MODEL if outside 600-1000
-  if (chars < 600 || chars > 1000) {
+  // R87 length guard: one correction call if outside 650-950; keep the closer result.
+  if (descDistance(chars) > 0) {
     try {
       const retryData = await callV2Model({
         vertex, geminiPool,
         model: UNDERSTAND_MODEL,
         systemText,
-        parts: [{ text: `${userText}\n\nYour description was ${chars} characters of plain text. Rewrite description and bullets to 650-950 characters, same structure; return the full JSON again.` }],
+        parts: [{ text: `${userText}\n\n${lengthCorrectionText(descriptionPlainText(html), chars)}` }],
         temperature: 0.7,
       });
       const retryMatch = String(textFrom(retryData) || '').match(/\{[\s\S]*\}/);
@@ -1039,9 +1105,7 @@ Write description + bullets in the ${angle} angle. 650-950 plain-text characters
         const retryRaw = JSON.parse(retryMatch[0]);
         const retryHtml = buildDescriptionBodyHtml(retryRaw.description, retryRaw.bullets, brandName);
         const retryChars = descriptionPlainText(retryHtml).length;
-        // Use retry only if it lands closer to the 650-950 window
-        const dist = (c) => (c < 650 ? 650 - c : c > 950 ? c - 950 : 0);
-        if (dist(retryChars) < dist(chars)) {
+        if (descDistance(retryChars) < descDistance(chars)) {
           html = retryHtml;
           chars = retryChars;
         }

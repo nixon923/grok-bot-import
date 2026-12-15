@@ -29,13 +29,17 @@ export const S14_LISTING_USER_APPENDIX = `Return JSON must include description, 
 
 export const R77_MARKER = 'R77_DESCRIPTION_SPEC';
 
-export const R77_DESCRIPTION_SPEC = `This description IS the Google Merchant Center description. Simprosys syncs the product description to GMC. Target 650\u2013950 characters of plain text (tags stripped, whitespace collapsed). The appended size chart is not counted. Do NOT return gmc_description or seo_description.
+export const R77_DESCRIPTION_SPEC = `This description IS the Google Merchant Center description. Simprosys syncs the product description to GMC. HARD LIMIT: the description (hook + paragraphs + bullets, plain text, size chart excluded) must be 650\u2013950 characters. AIM FOR 750\u2013900. SELF-CHECK: before returning, count the plain-text characters. If the count is over 900, shorten the body; if under 700, add one useful factual sentence. Count again. Do NOT return gmc_description or seo_description.
 
 Structure (use real newlines between blocks):
   1. Hook (own line, under ~90 chars): a punchy line a human wants to read. Clearest unique benefit or feeling.
   2. Deciding-facts paragraph (1\u20132 sentences, right after a blank line): what the product is, key material (evidenced), shape/cut/construction, who it is for, colour if only one colour. Hook + this paragraph together must put product type, audience and material inside the first ~160 characters.
   3. Body (1\u20132 short paragraphs, ~250\u2013400 chars total, after a blank line): real shopper language, no keyword stuffing. Work in the search phrases people type to find this product. Reach both cold (search intent) and warm (feel, styling) audiences. Cover at least two different angles of intent. Every claim must be supported by source text, attributes or the images.
   4. Bullets (4\u20136, factual, 3\u20139 words each, no trailing period): materials, construction, closure/hardware, dimensions/fit, care, capacity. Specs only, no fluff.`;
+
+/** R87: runtime length rule, appended when a saved (DB) listing prompt lacks it. */
+export const R87_LENGTH_MARKER = 'AIM FOR 750';
+export const R87_LENGTH_RULE = `HARD LIMIT: the description (hook + paragraphs + bullets, plain text, size chart excluded) must be 650\u2013950 characters. AIM FOR 750\u2013900. SELF-CHECK: before returning, count the plain-text characters. If the count is over 900, shorten the body; if under 700, add one useful factual sentence. Count again.`;
 
 export function appendIfMissing(text, marker, appendix) {
   const body = String(text || '');

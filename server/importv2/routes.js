@@ -25,7 +25,7 @@ import { recordLearnedDefault, learnedCategory } from './learnedDefaults.js';
 import { loadImageBuffer, mediaTokenFromUrl, planMaxCrop, writeReviewCrop } from './manualCrop.js';
 import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant, setColourVariantImage } from './variantEdit.js';
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
-import { enqueueShopifyPush, writePushLog, updatePushLog } from './shopifyPush.js';
+import { enqueueShopifyPush, writePushLog, updatePushLog, isPushActive, pushDeadlineMs } from './shopifyPush.js';
 import { readyCheck } from './readyCheck.js';
 import { getStore } from '../db.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
@@ -306,7 +306,10 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
     const pipelineError = /sharp is not defined|image_pipeline_failed/i.test(`${job.flags_json || ''} ${job.shopify_push_error || ''}`);
-    if (pipelineError || (!job.shopify_product_id && job.lane === 'failed')) {
+    // R87: same rule as the panel Retry. A push failure (error text or product id) retries only the push;
+    // a full reprocess runs only when the pipeline itself failed.
+    const pushFailed = !!job.shopify_push_error || !!job.shopify_product_id;
+    if (pipelineError || (job.lane === 'failed' && !pushFailed)) {
       req.params.id = job.id;
       return reprocessJob(req, res);
     }
@@ -315,14 +318,30 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   router.post('/v2/reprocess/:id', reprocessJob);
 
+  /**
+   * R87: what a reprocess of a FAILED job may reuse. AI images are always kept (handled in the pipeline).
+   * stage1/copy/gallery are reused only when the failed step came after them.
+   */
+  function reprocessReuse(job) {
+    if (job.lane !== 'failed') return null;
+    let codes = [];
+    try { codes = (JSON.parse(job.flags_json || '[]') || []).map((f) => f?.code).filter(Boolean); } catch { /* ignore */ }
+    const text = `${job.flags_json || ''} ${job.shopify_push_error || ''}`;
+    if (codes.includes('understand_failed') || codes.includes('pipeline_error')) return null;
+    if (codes.includes('write_failed')) return { stage1: true };
+    const imageFailed = /sharp is not defined|image_pipeline_failed/i.test(text);
+    return { stage1: true, copy: true, gallery: !imageFailed };
+  }
+
   function reprocessJob(req, res) {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
     const isMock = process.env.IMPORT_V2_MOCK === '1';
     const stamp = new Date().toISOString();
+    const reuseWork = reprocessReuse(job);
     db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', updated_at = ? WHERE id = ?").run(stamp, job.id);
     res.json({ reprocessing: true, id: job.id });
-    enqueueImportJob(db, job.id, { mock: isMock });
+    enqueueImportJob(db, job.id, { mock: isMock, ...(reuseWork ? { reuseWork } : {}) });
   }
 
   // ---- Review / Approve ----
@@ -388,7 +407,9 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
   function retryShopifyPush(req, res) {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
-    if (job.lane !== 'failed' && job.lane !== 'doubt') return res.status(400).json({ error: 'Job must be in failed or doubt state' });
+    const stuckPushing = job.lane === 'pushing' && !isPushActive(job.id)
+      && Date.now() - Date.parse(job.updated_at || 0) > pushDeadlineMs();
+    if (job.lane !== 'failed' && job.lane !== 'doubt' && !stuckPushing) return res.status(400).json({ error: 'Job must be in failed or doubt state' });
 
     const storeRow = getStore(db, job.store_slug);
     if (!storeRow) return res.status(404).json({ error: 'Store not found' });
