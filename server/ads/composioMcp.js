@@ -42,6 +42,16 @@ export function composioGoogleAdsAccount(accountOverride = null, storeSlug = nul
   return value || DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT;
 }
 
+/**
+ * R85: strict variant for tracking. Never falls back to the Adler House login:
+ * returns the saved override, else the store's known default, else ''.
+ */
+export function strictComposioGoogleAdsAccount(accountOverride = null, storeSlug = null) {
+  if (accountOverride && String(accountOverride).trim()) return String(accountOverride).trim();
+  if (storeSlug && STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug]) return STORE_GOOGLEADS_COMPOSIO_DEFAULTS[storeSlug];
+  return '';
+}
+
 const MARK = /MOAR<([\s\S]*?)>MOAR/;
 
 export function mcpError(message, code = 'MCP_ERROR') {

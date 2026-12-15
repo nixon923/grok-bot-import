@@ -3,10 +3,11 @@ import { api } from '../api.js';
 import { MetaCapiSection } from './MetaCapiSection.jsx';
 import { AttributionSection } from './AttributionSection.jsx';
 
-const STORES = ['adler-house', 'adler-bay'];
-const STORE_LABELS = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
-function storeLabel(slug) {
-  return STORE_LABELS[slug] || slug;
+import { SetupCard } from './SetupCard.jsx';
+
+const STORE_KEY = 'tracking.store';
+function savedStore() {
+  try { return window.localStorage.getItem(STORE_KEY) || ''; } catch { return ''; }
 }
 
 
@@ -67,7 +68,23 @@ function ToggleSwitch({ on, onClick, disabled, color }) {
 }
 
 export function TrackingPage() {
-  const [store, setStore] = useState('adler-house');
+  const [store, setStoreState] = useState(() => savedStore() || 'adler-house');
+  const [stores, setStores] = useState([]); // [{ slug, name }] from /api/stores
+  const storeLabel = (slug) => stores.find((x) => x.slug === slug)?.name || slug;
+  function setStore(slug) {
+    setStoreState(slug);
+    try { window.localStorage.setItem(STORE_KEY, slug); } catch { /* ignore */ }
+  }
+  useEffect(() => {
+    api('/api/stores').then((body) => {
+      const list = (body.stores || []).map((x) => ({ slug: x.slug, name: x.name }));
+      setStores(list);
+      setStoreState((cur) => {
+        if (list.some((x) => x.slug === cur)) return cur;
+        return (list.find((x) => x.slug === 'adler-house') || list[0])?.slug || cur;
+      });
+    }).catch(() => {});
+  }, []);
   const [config, setConfig] = useState(null);
   const [pixelLoader, setPixelLoader] = useState('');
   const [adsAccount, setAdsAccount] = useState(null);
@@ -371,13 +388,13 @@ export function TrackingPage() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 24 }}>
         <h1 style={{ margin: 0, fontSize: 18 }}>Tracking</h1>
         <div style={{ display: 'flex', gap: 4 }}>
-          {STORES.map((s) => (
+          {(stores.length ? stores : [{ slug: store, name: store }]).map((x) => (
             <button
-              key={s}
-              className={store === s ? 'btn btn-sm active' : 'btn btn-sm'}
-              onClick={() => setStore(s)}
+              key={x.slug}
+              className={store === x.slug ? 'btn btn-sm active' : 'btn btn-sm'}
+              onClick={() => setStore(x.slug)}
             >
-              {storeLabel(s)}
+              {x.name}
             </button>
           ))}
         </div>
@@ -405,6 +422,15 @@ export function TrackingPage() {
           Your main purchase goal is <b>{otherPrimaryPurchase.name}</b>. Purchase (Server) stays a secondary goal so sales are not counted twice.
         </div>
       )}
+
+      <SetupCard
+        store={store}
+        storeName={storeLabel(store)}
+        themeSnippet={themeSnippet}
+        pixelLoader={pixelLoader}
+        onSaved={loadConfig}
+        showToast={showToast}
+      />
 
       {/* Setup checklist — always first so it cannot be missed */}
       <div style={{ background: '#0d1117', border: '2px solid #1f6feb', borderRadius: 8, padding: '16px 18px', marginBottom: 24 }}>
@@ -753,7 +779,7 @@ export function TrackingPage() {
               </div>
 
               {(discovery.checks || []).map((check) => {
-                const otherStorePrefix = store === 'adler-house' ? 'adler bay' : 'adler house';
+                const otherStoreNames = stores.filter((x) => x.slug !== store).map((x) => String(x.name || '').toLowerCase()).filter(Boolean);
                 const purchaseActions = (check.actions || []).filter(a => a.category === 'PURCHASE');
                 const otherActions = (check.actions || []).filter(a => a.category !== 'PURCHASE');
                 const visibleActions = showAllActions ? check.actions : purchaseActions;
@@ -803,7 +829,7 @@ export function TrackingPage() {
                               </thead>
                               <tbody>
                                 {(visibleActions || []).map((a) => {
-                                  const isOtherStore = a.name.toLowerCase().includes(otherStorePrefix);
+                                  const isOtherStore = otherStoreNames.some((n) => a.name.toLowerCase().includes(n));
                                   return (
                                     <tr key={a.id} style={{ borderTop: '1px solid #21262d' }}>
                                       <td style={{ padding: '3px 8px 3px 0' }}>

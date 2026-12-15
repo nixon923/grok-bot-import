@@ -1,3 +1,12 @@
+// R85: every store that has a tracking_config row (created automatically per store).
+export function trackingSlugs(db) {
+  try {
+    return db.prepare('SELECT store_slug FROM tracking_config ORDER BY store_slug').all().map((r) => r.store_slug);
+  } catch {
+    return [];
+  }
+}
+
 // Optional 15-minute queue runner for server-side conversion tracking.
 // Gated by TRACKING_QUEUE_CRON env var — off by default.
 // Set TRACKING_QUEUE_CRON=1 (or any non-empty, non-'0' value) to enable.
@@ -19,7 +28,7 @@ export function startTrackingQueueScheduler(db) {
         return;
       }
     }
-    for (const slug of ['adler-house', 'adler-bay']) {
+    for (const slug of trackingSlugs(db)) {
       try {
         await runQueueFn(db, slug);
       } catch (err) {
@@ -72,14 +81,13 @@ export function startTrackingReconScheduler(db) {
 
     // Dynamic imports for timezone + account
     const { getAccount, yesterdayIn } = await import('../ads/sync.js');
-    const { getStoreConfig } = await import('../pnl/config.js');
+    const { storeTimeZone } = await import('./recon.js');
     const { dayInZone } = await import('../ads/shopify.js');
 
-    for (const slug of ['adler-house', 'adler-bay']) {
+    for (const slug of trackingSlugs(db)) {
       try {
-        const cfg = getStoreConfig(slug);
         const account = getAccount(db, slug);
-        const adsTz = account?.ads_time_zone || cfg?.timezone || 'America/Vancouver';
+        const adsTz = storeTimeZone(slug, account);
 
         // Check if local time ≥ 07:00 in the ads tz
         const nowIso = new Date().toISOString();
