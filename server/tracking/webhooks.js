@@ -8,7 +8,7 @@ import { getStore } from '../db.js';
 import { resolveConsent, orderRestatementValue } from './capture.js';
 import { evaluateOrder, insertEvaluation, updateEvaluation } from './ingest.js';
 
-const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
+export const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
 export const REQUIRED_SCOPES = ['read_orders'];
 
@@ -543,4 +543,20 @@ export async function listTrackingWebhooks(db, store, callbackBaseUrl, { fetchIm
     else missing.push({ topic, address });
   }
   return { webhooks, missing, ok: missing.length === 0, expected: [...WEBHOOK_TOPICS] };
+}
+
+// R85: fire-and-forget registration after a Shopify connection is saved.
+// Never throws; a webhook failure must never fail the save. Returns a summary.
+export async function autoRegisterWebhooks(db, store, { baseUrl, fetchImpl = fetch } = {}) {
+  const slug = store?.slug || '';
+  try {
+    if (!store?.shopify_domain) return { skipped: 'no_domain' };
+    const base = String(baseUrl || process.env.TRACKING_BASE_URL || 'https://moarbrands.com').replace(/\/$/, '');
+    const r = await registerWebhooksForStore(db, store, base, { fetchImpl });
+    console.log(`[tracking] webhooks ${slug}: registered ${r.registered.length}, existing ${r.existing.length}, errors ${r.errors.length ? JSON.stringify(r.errors) : 'none'}`);
+    return r;
+  } catch (err) {
+    console.log(`[tracking] webhooks ${slug}: registered 0, existing 0, errors ${String(err?.message || err).slice(0, 200)}`);
+    return { registered: [], existing: [], errors: [{ error: String(err?.message || err) }] };
+  }
 }

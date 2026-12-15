@@ -538,13 +538,6 @@ export function ensureTrackingSchema(db) {
   // R80: optional per-store ATC / IC forwarding to Meta CAPI (default OFF)
   addColumnIfMissing('tracking_meta_config', 'forward_atc', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing('tracking_meta_config', 'forward_ic', 'INTEGER NOT NULL DEFAULT 0');
-  // Seed meta config rows
-  for (const slug of ['adler-house', 'adler-bay']) {
-    try {
-      db.prepare(`INSERT OR IGNORE INTO tracking_meta_config (store_slug, updated_at) VALUES (?, ?)`).run(slug, new Date().toISOString());
-    } catch { /* exists */ }
-  }
-
   // R68: Meta CAPI event log
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_meta_events (
@@ -651,22 +644,38 @@ export function ensureTrackingSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_google_entities_lvl ON metrics_google_entities_daily(store_slug, level, date);
   `);
 
-  // Seed per-store rows so the UI can show config without an insert dance.
-  for (const slug of ['adler-house', 'adler-bay']) {
-    const existing = db.prepare('SELECT 1 FROM tracking_config WHERE store_slug = ?').get(slug);
-    if (!existing) {
-      const now = new Date().toISOString();
-      const pixelKey = randomBytes(32).toString('hex');
-      db.prepare(
-        `INSERT INTO tracking_config (store_slug, pixel_key, created_at, updated_at) VALUES (?, ?, ?, ?)`,
-      ).run(slug, pixelKey, now, now);
-    } else {
-      // Ensure pixel_key is set for existing rows.
-      const row = db.prepare('SELECT pixel_key FROM tracking_config WHERE store_slug = ?').get(slug);
-      if (!row?.pixel_key) {
-        db.prepare('UPDATE tracking_config SET pixel_key = ? WHERE store_slug = ?')
-          .run(randomBytes(32).toString('hex'), slug);
-      }
-    }
+  // R85: seed rows for every store that already exists (new stores call ensureTrackingForStore).
+  ensureTrackingForAllStores(db);
+}
+
+// R85: additive, idempotent. Creates the tracking_config + tracking_meta_config rows for one
+// store with safe defaults (disabled, not live). Never updates an existing row, except to fill
+// an empty pixel_key.
+export function ensureTrackingForStore(db, slug) {
+  const key = String(slug || '').trim();
+  if (!key) return false;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO tracking_config (store_slug, pixel_key, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+  ).run(key, randomBytes(32).toString('hex'), now, now);
+  const row = db.prepare('SELECT pixel_key FROM tracking_config WHERE store_slug = ?').get(key);
+  if (!row?.pixel_key) {
+    db.prepare('UPDATE tracking_config SET pixel_key = ? WHERE store_slug = ?')
+      .run(randomBytes(32).toString('hex'), key);
   }
+  db.prepare(`INSERT OR IGNORE INTO tracking_meta_config (store_slug, updated_at) VALUES (?, ?)`).run(key, now);
+  return true;
+}
+
+export function ensureTrackingForAllStores(db) {
+  let slugs;
+  try {
+    slugs = db.prepare('SELECT slug FROM stores').all().map((r) => r.slug);
+  } catch {
+    // No `stores` table yet (standalone schema init, as in unit tests): keep the original
+    // two seed rows so that path behaves exactly as before. Real databases always have stores.
+    slugs = ['adler-house', 'adler-bay'];
+  }
+  for (const slug of slugs) ensureTrackingForStore(db, slug);
+  return slugs.length;
 }

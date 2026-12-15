@@ -116,6 +116,8 @@ import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
+import { ensureTrackingForStore } from './tracking/schema.js';
+import { autoRegisterWebhooks } from './tracking/webhooks.js';
 import { mountMetrics, buildMetricsDeps } from './metrics/routes.js';
 import { mountMetricsAdmin } from './metrics/shopDay.js';
 import { mountMetricsSyncAdmin } from './metrics/syncAdmin.js';
@@ -172,6 +174,23 @@ function knownError(res, error) {
 
 export function createApp(db, opts = {}) {
   runIntakeMigrations(db);
+  // R85: after a Shopify connection is saved, make sure tracking rows exist and register webhooks
+  // in the background. Never throws and never delays or fails the save.
+  function afterShopifySaved(slug) {
+    try {
+      ensureTrackingForStore(db, slug);
+      if (process.env.NODE_ENV === 'test' && !opts.trackingFetch) return;
+      const store = getStore(db, slug);
+      const connected = store?.shopify_domain && ((store.shopify_client_id && store.shopify_client_secret) || store.access_token);
+      if (!connected) return;
+      autoRegisterWebhooks(db, store, {
+        baseUrl: process.env.TRACKING_BASE_URL || 'https://moarbrands.com',
+        fetchImpl: opts.trackingFetch || fetch,
+      }).catch(() => {});
+    } catch (err) {
+      console.log(`[tracking] webhooks ${slug}: registered 0, existing 0, errors ${String(err?.message || err).slice(0, 200)}`);
+    }
+  }
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', true);
@@ -380,6 +399,7 @@ export function createApp(db, opts = {}) {
     try {
       const saved = saveShopifyApp(db, req.params.slug, req.body || {});
       if (!saved) return res.status(404).json({ error: 'Store not found.' });
+      afterShopifySaved(req.params.slug);
       res.json(saved);
     } catch (error) {
       knownError(res, error);
@@ -777,6 +797,7 @@ export function createApp(db, opts = {}) {
     try {
       const draft = validateStoreDraft(req.body);
       const store = createStore(db, draft);
+      ensureTrackingForStore(db, store.slug); // R85: safe-default tracking rows (disabled, not live)
       res.status(201).json({ store: toPublicStore(store) });
     } catch (error) {
       knownError(res, error);
@@ -1492,6 +1513,7 @@ export function createApp(db, opts = {}) {
     try {
       const saved = saveShopifyApp(db, req.params.slug, req.body || {});
       if (!saved) return res.status(404).json({ error: 'Store not found.' });
+      afterShopifySaved(req.params.slug);
       res.json(saved);
     } catch (error) {
       knownError(res, error);
@@ -1509,7 +1531,7 @@ export function createApp(db, opts = {}) {
   }));
   mountAds(api, db);
   mountCs(api, db);
-  mountTracking(api, db);
+  mountTracking(api, db, { fetchImpl: opts.trackingFetch });
   mountLabelizer(api, db);
   mountLookup(api, db);
   mountMetaLaunch(api, db);

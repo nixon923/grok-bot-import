@@ -3,6 +3,7 @@
 import { buildOrderCandidates, pickBestClick, hashEmail, isPaidLikely, resolveConsent } from './capture.js';
 import { mergePixelClick, mergePixelHashes, latestClickForClient, latestClickForEmail, findPixelEvent } from './pixel.js';
 import { findStoredGoogleClick, rowEvidenceKind, hasIdentifierHashes } from './googleEvidence.js';
+import { trackingSlugs } from './schedule.js';
 
 // Re-merge a single queue row from local DB data.
 // Returns true if the row was promoted to 'queued', false otherwise.
@@ -166,7 +167,7 @@ export function startRecheckScheduler(db) {
   const INTERVAL_MS = 15 * 60 * 1000;
 
   async function tick() {
-    for (const slug of ['adler-house', 'adler-bay']) {
+    for (const slug of trackingSlugs(db)) {
       try {
         // Respect kill_switch
         const config = db.prepare('SELECT kill_switch FROM tracking_config WHERE store_slug = ?').get(slug);

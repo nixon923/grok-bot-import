@@ -181,8 +181,8 @@ describe('UI and workbench wiring', () => {
   it('Tracking page shows a Start here checklist and store names, not raw slugs', () => {
     const src = fs.readFileSync(path.join(import.meta.dirname, '../src/tracking/TrackingPage.jsx'), 'utf8');
     assert.match(src, /Start here: set up \{storeLabel\(store\)\}/);
-    assert.match(src, /Adler Bay/);
-    assert.match(src, /Adler House/);
+    // R85: store names come from /api/stores, not a hardcoded Adler list.
+    assert.match(src, /\/api\/stores/);
     assert.match(src, /login_customer_id/);
     assert.match(src, /raw_detail/);
     assert.match(src, /via manager/);

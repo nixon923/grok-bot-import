@@ -5,11 +5,12 @@ import express from 'express';
 import { createHash } from 'node:crypto';
 import { getStore, getStoreByShopifyDomain } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
-import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore, listTrackingWebhooks } from './webhooks.js';
-import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
+import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore, listTrackingWebhooks, WEBHOOK_TOPICS } from './webhooks.js';
+import { ensureTrackingForStore } from './schema.js';
+import { getTrackingConfig, notConfiguredReason, runQueue, queueStats, computeAlerts } from './queue.js';
 import { runBackfill, clampBackfillDays, runRepair } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
-import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
+import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
 import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
@@ -259,11 +260,13 @@ export function mountTrackingWebhooks(app, db) {
 
 // ── mountTracking: admin routes (under /api) ──────────────────────────────────
 
-export function mountTracking(api, db) {
+export function mountTracking(api, db, opts = {}) {
   // ── Config ────────────────────────────────────────────────────────────────
 
   api.get('/tracking/config/:slug', (req, res) => {
     const slug = req.params.slug;
+    // R85: a store without a config row gets one (404 only when the store itself is missing).
+    if (!getConfig(db, slug) && getStore(db, slug)) ensureTrackingForStore(db, slug);
     const cfg = getConfig(db, slug);
     if (!cfg) return res.status(404).json({ error: 'Store not found.' });
     const adsAccount = db.prepare('SELECT customer_id, composio_googleads_account, login_customer_id FROM ads_accounts WHERE store_slug = ? AND channel = ?')
@@ -280,6 +283,61 @@ export function mountTracking(api, db) {
       ads_account: adsAccount ? { customer_id: adsAccount.customer_id || '', composio_googleads_account: adsAccount.composio_googleads_account || '', login_customer_id: adsAccount.login_customer_id || '' } : null,
     });
   });
+
+  // R85: setup checklist for the selected store. Booleans and timestamps only — no tokens, no pixel_key.
+  api.get('/tracking/setup/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    ensureTrackingForStore(db, slug);
+    const cfg = getConfig(db, slug);
+    const ads = db.prepare('SELECT customer_id, composio_googleads_account FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
+    const meta = resolveMetaSettings(db, slug);
+    const shopifyConnected = Boolean(store.shopify_domain && ((store.shopify_client_id && store.shopify_client_secret) || store.access_token));
+
+    const baseUrl = (process.env.TRACKING_BASE_URL || 'https://moarbrands.com').replace(/\/$/, '');
+    let webhooks = { registered: [], missing: [...WEBHOOK_TOPICS], checked: false };
+    if (shopifyConnected && req.query.check_shopify !== '0') {
+      try {
+        const r = await listTrackingWebhooks(db, store, baseUrl, { fetchImpl: opts.fetchImpl || fetch });
+        webhooks = { registered: r.webhooks.map((w) => w.topic), missing: r.missing.map((m) => m.topic), checked: true };
+      } catch (err) {
+        webhooks = { registered: [], missing: [...WEBHOOK_TOPICS], checked: false, error: String(err?.message || err).slice(0, 160) };
+      }
+    }
+
+    const lastPixel = db.prepare('SELECT MAX(received_at) AS t FROM tracking_pixel_events WHERE store_slug = ?').get(slug)?.t || null;
+    const lastSnippet = db.prepare(
+      `SELECT MAX(COALESCE(NULLIF(order_created_at, ''), created_at)) AS t FROM tracking_upload_queue WHERE store_slug = ? AND click_source = 'cart_attr'`,
+    ).get(slug)?.t || null;
+    const lastWebhook = db.prepare('SELECT MAX(received_at) AS t FROM tracking_webhooks WHERE store_slug = ?').get(slug)?.t || null;
+    const weekAgo = Date.now() - 7 * 86_400_000;
+    const status = (t) => (!t ? 'not_installed' : (Date.parse(t) >= weekAgo ? 'installed' : 'stale'));
+    const lastEvent = [lastPixel, lastSnippet].filter(Boolean).sort().pop() || null;
+
+    res.json({
+      store: slug,
+      shopify_connected: shopifyConnected,
+      webhooks,
+      google_ads: {
+        customer_id_set: Boolean(cfg?.ads_customer_id || ads.customer_id),
+        conversion_action_id_set: Boolean(cfg?.conversion_action_id),
+        connection_set: Boolean(strictComposioGoogleAdsAccount(ads.composio_googleads_account || '', slug)),
+      },
+      meta: {
+        dataset_id_set: Boolean(meta.dataset_id),
+        token_set: Boolean(meta.token_configured),
+        live: Boolean(meta.live),
+      },
+      theme_snippet: { status: status(lastSnippet), last_seen_at: lastSnippet },
+      pixel: { status: status(lastPixel), last_seen_at: lastPixel },
+      last_event_seen_at: lastEvent,
+      last_webhook_at: lastWebhook,
+      not_configured: cfg ? (notConfiguredReason(db, slug, cfg) || null) : 'not_configured: no tracking config',
+      enabled: Boolean(cfg?.enabled),
+      live: Boolean(cfg?.live),
+    });
+  }));
 
   api.put('/tracking/config/:slug', (req, res) => {
     const slug = req.params.slug;
@@ -300,7 +358,7 @@ export function mountTracking(api, db) {
         if (exAcc) {
           db.prepare('UPDATE ads_accounts SET customer_id = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(id, now2, slug, 'google');
         } else {
-          db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', ?, \'\', 1, ?, ?)').run(slug, 'google', id, defaultComposioGoogleAdsAccount(slug), now2, now2);
+          db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', ?, \'\', 1, ?, ?)').run(slug, 'google', id, STORE_GOOGLEADS_COMPOSIO_DEFAULTS[slug] || '', now2, now2);
         }
       }
     }
@@ -368,6 +426,18 @@ export function mountTracking(api, db) {
         db.prepare('UPDATE ads_accounts SET login_customer_id = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(login, nowLogin, slug, 'google');
       } else {
         db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, ?, \'\', \'\', \'\', ?, 1, ?, ?)').run(slug, 'google', '', login, nowLogin, nowLogin);
+      }
+      loginUpdated = true;
+    }
+    // R85: per-store Composio Google Ads connection (alias such as googleads_xxx-yyy).
+    if (body.composio_googleads_account != null) {
+      const alias = String(body.composio_googleads_account).trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+      const nowAcc = new Date().toISOString();
+      const exAccC = db.prepare('SELECT store_slug FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google');
+      if (exAccC) {
+        db.prepare('UPDATE ads_accounts SET composio_googleads_account = ?, updated_at = ? WHERE store_slug = ? AND channel = ?').run(alias, nowAcc, slug, 'google');
+      } else {
+        db.prepare('INSERT INTO ads_accounts (store_slug, channel, customer_id, composio_connected_account_id, composio_user_id, composio_googleads_account, login_customer_id, enabled, created_at, updated_at) VALUES (?, ?, \'\', \'\', \'\', ?, \'\', 1, ?, ?)').run(slug, 'google', alias, nowAcc, nowAcc);
       }
       loginUpdated = true;
     }
@@ -633,11 +703,14 @@ export function mountTracking(api, db) {
       return res.status(400).json({ error: 'ads_customer_id must be set before creating a conversion action.' });
     }
 
+    if (!strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug)) {
+      return res.status(400).json({ error: 'not_configured: missing Google Ads connection' });
+    }
     const composioConfig = {
       ads_customer_id: customerId,
       composio_connected_account_id: adsAccount.composio_connected_account_id || '',
       composio_user_id: adsAccount.composio_user_id || '',
-      composio_googleads_account: composioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug),
+      composio_googleads_account: strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug),
       login_customer_id: adsAccount.login_customer_id || '',
     };
 
@@ -687,10 +760,9 @@ export function mountTracking(api, db) {
     if (!store) return res.status(404).json({ error: 'Store not found.' });
 
     const { getAccount, yesterdayIn } = await import('../ads/sync.js');
-    const { getStoreConfig } = await import('../pnl/config.js');
+    const { storeTimeZone } = await import('./recon.js');
     const account = getAccount(db, slug);
-    const cfg = getStoreConfig(slug);
-    const adsTz = account?.ads_time_zone || cfg?.timezone || 'America/Vancouver';
+    const adsTz = storeTimeZone(slug, account);
 
     const date = req.body?.date || yesterdayIn(adsTz);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {

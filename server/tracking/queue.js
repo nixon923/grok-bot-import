@@ -2,7 +2,7 @@
 // Runs validate_only first; goes live only when config.live = 1 and kill_switch = 0.
 // Exponential backoff; drops rows after 90 days since click.
 import { executeTracking, buildConversionPayload, buildAdjustmentPayload } from './composio.js';
-import { composioGoogleAdsAccount } from '../ads/composioMcp.js';
+import { strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { hasIdentifierHashes, rowHasGoogleEvidence } from './googleEvidence.js';
 
 // Backoff intervals in ms: 15m, 1h, 4h, 24h, 48h
@@ -28,6 +28,18 @@ function isExpired(row) {
 
 function adsAccountFor(db, slug) {
   return db.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
+}
+
+// R85: why can this store not upload yet? '' when fully configured.
+export function notConfiguredReason(db, slug, config = null) {
+  const cfg = config || getTrackingConfig(db, slug) || {};
+  const ads = adsAccountFor(db, slug);
+  if (!(cfg.ads_customer_id || ads.customer_id)) return 'not_configured: missing Google Ads customer ID';
+  if (!cfg.conversion_action_id) return 'not_configured: missing Google Ads conversion action ID';
+  if (!strictComposioGoogleAdsAccount(ads.composio_googleads_account || '', slug)) {
+    return 'not_configured: missing Google Ads connection';
+  }
+  return '';
 }
 
 // Composio can return `data` as a JSON string; normalise it once so every check
@@ -173,7 +185,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
     composio_user_id: adsAccount.composio_user_id || '',
     // Per-store Google Ads Composio account for the write path (mirrors the read path).
-    composio_googleads_account: composioGoogleAdsAccount(adsAccount.composio_googleads_account || '', row.store_slug),
+    composio_googleads_account: strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', row.store_slug),
     login_customer_id: adsAccount.login_customer_id || '',
     // R57: cart_data + customer_type config
     merchant_id: config.merchant_id || '',
@@ -184,8 +196,12 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     send_customer_type: config.send_customer_type ?? 1,
   };
 
-  if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {
-    return markRejected(db, row, 'Missing ads_customer_id or conversion_action_id in tracking config.', now);
+  const missing = notConfiguredReason(db, row.store_slug, config);
+  if (missing) {
+    // R85: incomplete setup is not a failure. Keep the row queued, retries untouched.
+    db.prepare(`UPDATE tracking_upload_queue SET error=?, updated_at=? WHERE id=?`)
+      .run(missing, now, row.id);
+    return 'not_configured';
   }
 
   const isAdjustment = row.event_type === 'retraction' || row.event_type === 'restatement';
@@ -302,6 +318,16 @@ export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
   const config = getTrackingConfig(db, slug);
   if (!config || !config.enabled || config.kill_switch) {
     return { processed: 0, skipped: config?.kill_switch ? 1 : 0, reason: config?.kill_switch ? 'kill_switch' : 'disabled' };
+  }
+
+  const missing = notConfiguredReason(db, slug, config);
+  if (missing) {
+    const t = new Date().toISOString();
+    db.prepare(
+      `UPDATE tracking_upload_queue SET error = ?, updated_at = ?
+       WHERE store_slug = ? AND status IN ('queued', 'retrying') AND error != ?`,
+    ).run(missing, t, slug, missing);
+    return { processed: 0, skipped: 0, reason: 'not_configured', message: missing };
   }
 
   const liveMode = config.live === 1 && config.kill_switch !== 1;
