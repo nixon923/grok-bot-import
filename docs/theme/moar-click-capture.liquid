@@ -1,10 +1,18 @@
 {% comment %}
-  MOAR Click Capture — cart attribute snippet for Google + Meta click tracking.
-  Install steps:
+  MOAR Click Capture (R84) — cart attribute snippet for Google + Meta click tracking.
+  - On every page view reads gclid / gbraid / wbraid from the URL (and _gcl_* cookies).
+  - Keeps the latest Google click for 90 days in a first-party cookie AND localStorage
+    (`moar_click`, value type:id:timestamp) plus a stable visitor id (`moar_vid`).
+  - Writes cart attributes (_gclid/_gbraid/_wbraid, _moar_click_ts, _moar_vid, _gad_source,
+    UTMs) so a later order — even days later in a new session — still carries the click.
+  - Consent: nothing is stored or written until marketing consent is allowed.
+  Install / re-paste steps:
   1. Shopify admin > Online Store > Themes > ⋯ > Edit code
-  2. Snippets > Add new snippet > name it "moar-click-capture" > paste this > Save
-  3. Open layout/theme.liquid, find </head>, add just above: {% render 'moar-click-capture' %}
-  4. Save. Test: visit ?gclid=TEST123 → browser console: fetch('/cart.js').then(r=>r.json()).then(c=>console.log(c.attributes))
+  2. Snippets > "moar-click-capture" (or Add new snippet with that name) > replace everything with this > Save
+  3. layout/theme.liquid must contain, just above </head>: {% render 'moar-click-capture' %}
+  4. Save. Test: visit ?gbraid=TEST1234567890123456789 → browser console:
+     fetch('/cart.js').then(r=>r.json()).then(c=>console.log(c.attributes))
+     You should see _gbraid, _moar_click_ts and _moar_vid.
 {% endcomment %}
 <script>
 (function(){
@@ -13,6 +21,10 @@
     var GCL_MAP = { '_gcl_aw': 'gclid', '_gcl_dc': 'gclid', '_gcl_gb': 'gbraid', '_gcl_ag': 'wbraid', '_gcl_wb': 'wbraid' };
     var UTM_PARAMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id'];
     var SENT_KEY = 'moar_cart_sent';
+    var CLICK_KEY = 'moar_click';
+    var VID_KEY = 'moar_vid';
+    var TTL_MS = 90 * 86400 * 1000;
+    var MAX_AGE = 90 * 86400;
 
     function parseGcl(val) {
       if (!val) return null;
@@ -31,61 +43,88 @@
       var m = document.cookie.match(new RegExp('(?:^|;)\\s*' + name + '=([^;]*)'));
       return m ? decodeURIComponent(m[1]) : '';
     }
+    function setCookie(name, value) {
+      // Raw value (click IDs / visitor ids are URL-safe) so the pixel can split "type:id:ts".
+      document.cookie = name + '=' + String(value).replace(/[^A-Za-z0-9_.:-]/g, '') + '; Max-Age=' + MAX_AGE + '; Path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+    }
+    function lsGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
+    function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+    // moar_click is stored as "type:id:ts" (same format the Customer Events pixel reads).
+    function parseStored(v) {
+      if (!v) return null;
+      try { if (v.charAt(0) === '{') { var o = JSON.parse(v); v = (o.last ? o.last.type + ':' + o.last.id + ':' + o.last.ts : ''); } } catch (e) { return null; }
+      var p = String(v).split(':');
+      if (p.length < 3 || !p[1] || CLICK_PARAMS.indexOf(p[0]) < 0) return null;
+      var ts = Number(p[2]) || 0;
+      if (!ts || Date.now() - ts > TTL_MS) return null;
+      return { type: p[0], id: p[1], ts: ts };
+    }
+
+    function visitorId() {
+      var vid = getCookie(VID_KEY) || lsGet(VID_KEY);
+      if (!vid) {
+        try { vid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : ''; } catch (e) { vid = ''; }
+        if (!vid) vid = 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+      }
+      setCookie(VID_KEY, vid);
+      lsSet(VID_KEY, vid);
+      return vid;
+    }
 
     function run() {
       var params = new URLSearchParams(location.search);
-      var best = null, bestType = '';
+      var best = null;
 
-      // URL params (Google click IDs)
+      // 1. URL params (Google click IDs) — this page view
       for (var i = 0; i < CLICK_PARAMS.length; i++) {
         var v = params.get(CLICK_PARAMS[i]);
-        if (v) { best = { id: v, ts: Date.now() }; bestType = CLICK_PARAMS[i]; break; }
+        if (v) { best = { type: CLICK_PARAMS[i], id: v, ts: Date.now() }; break; }
       }
 
-      // GCL cookies
+      // 2. GCL cookies
       var cookieNames = Object.keys(GCL_MAP);
       for (var c = 0; c < cookieNames.length; c++) {
-        var cv = getCookie(cookieNames[c]);
-        if (cv) {
-          var parsed = parseGcl(cv);
-          if (parsed && (!best || parsed.ts > best.ts)) {
-            best = parsed; bestType = GCL_MAP[cookieNames[c]];
-          }
-        }
+        var parsed = parseGcl(getCookie(cookieNames[c]));
+        if (parsed && (!best || parsed.ts > best.ts)) best = { type: GCL_MAP[cookieNames[c]], id: parsed.id, ts: parsed.ts };
       }
 
-      // fbclid from URL
-      var fbclidVal = params.get('fbclid') || '';
+      // 3. Stored click (cookie, then localStorage) — survives sessions for 90 days
+      var stored = parseStored(getCookie(CLICK_KEY)) || parseStored(lsGet(CLICK_KEY));
+      if (stored && (!best || stored.ts > best.ts)) best = stored;
 
-      // UTM params
+      // Persist the latest click in both stores
+      if (best && best.id) {
+        var packed = best.type + ':' + best.id + ':' + best.ts;
+        setCookie(CLICK_KEY, packed);
+        lsSet(CLICK_KEY, packed);
+      }
+      var vid = visitorId();
+
+      var fbclidVal = params.get('fbclid') || '';
+      var gadSource = params.get('gad_source') || '';
       var utmAttrs = {};
       for (var u = 0; u < UTM_PARAMS.length; u++) {
         var uv = params.get(UTM_PARAMS[u]);
         if (uv) utmAttrs['_' + UTM_PARAMS[u]] = uv;
       }
 
-      // Need either a click ID, fbclid, or UTMs to send
-      var hasAnything = (best && best.id) || fbclidVal || Object.keys(utmAttrs).length > 0;
-      if (!hasAnything) return;
+      // Write once per (cart, click, visitor): a new cart after an order gets the attrs again.
+      var sentVal = [getCookie('cart'), best ? best.type + ':' + best.id : '', fbclidVal, gadSource, vid, JSON.stringify(utmAttrs)].join('|');
+      if (lsGet(SENT_KEY) === sentVal) return;
 
-      var sentVal = (bestType || 'fb') + ':' + (best ? best.id : fbclidVal);
-      try { if (localStorage.getItem(SENT_KEY) === sentVal) return; } catch (e) {}
-
-      var attrs = {};
-      // Set the found Google click id; clear the other two
-      for (var j = 0; j < CLICK_PARAMS.length; j++) {
-        attrs['_' + CLICK_PARAMS[j]] = (best && CLICK_PARAMS[j] === bestType) ? best.id : '';
+      var attrs = { _moar_vid: vid };
+      if (best && best.id) {
+        // Exactly one Google click attribute set; clear the other two
+        for (var j = 0; j < CLICK_PARAMS.length; j++) attrs['_' + CLICK_PARAMS[j]] = CLICK_PARAMS[j] === best.type ? best.id : '';
+        attrs['_moar_click_ts'] = String(best.ts);
       }
-      if (best && best.ts) attrs['_moar_click_ts'] = String(best.ts);
       attrs['_moar_landing'] = location.pathname;
-
-      // fbclid
+      if (gadSource) attrs['_gad_source'] = gadSource;
       if (fbclidVal) {
         attrs['_fbclid'] = fbclidVal;
         attrs['_fbclid_ts'] = String(Date.now());
       }
-
-      // UTMs
       for (var uk in utmAttrs) {
         if (utmAttrs.hasOwnProperty(uk)) attrs[uk] = utmAttrs[uk];
       }
@@ -94,16 +133,20 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ attributes: attrs })
-      }).then(function () {
-        try { localStorage.setItem(SENT_KEY, sentVal); } catch (e) {}
-      }).catch(function () {});
+      }).then(function () { lsSet(SENT_KEY, sentVal); }).catch(function () {});
     }
 
-    // Consent gate
+    // Consent gate: store / write nothing until marketing is allowed.
     function tryRun() {
       if (window.Shopify && Shopify.customerPrivacy) {
         if (Shopify.customerPrivacy.marketingAllowed && !Shopify.customerPrivacy.marketingAllowed()) {
-          document.addEventListener('visitorConsentCollected', function () { run(); });
+          document.addEventListener('visitorConsentCollected', function (ev) {
+            try {
+              var d = ev && ev.detail;
+              if (d && d.marketingAllowed === false) return;
+            } catch (e) {}
+            run();
+          });
           return;
         }
       }

@@ -2,9 +2,9 @@
 // Does not upload to Google Ads. runQueue later decides validate-only vs live.
 import { getStore } from '../db.js';
 import { makeGraphql } from '../ads/shopify.js';
-import { captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent, orderNetValue, onlineStoreSkipReason, parseClickIds, hashEmail, isPaidLikely, extractCartItems, extractNewCustomer } from './capture.js';
-import { mergePixelClick, mergePixelHashes } from './pixel.js';
+import { parseClickIds } from './capture.js';
 import { attributeAndStore } from './attribution.js';
+import { evaluateOrder, insertEvaluation, updateEvaluation } from './ingest.js';
 
 export const BACKFILL_MAX_DAYS = 90;
 export const BACKFILL_DEFAULT_DAYS = 7;
@@ -30,8 +30,8 @@ query TrackingBackfill($cursor: String, $filter: String!) {
       currentTotalTaxSet       { shopMoney { amount } }
       customAttributes { key value }
       customerJourneySummary {
-        firstVisit { landingPage occurredAt utmParameters { source medium campaign } }
-        lastVisit  { landingPage occurredAt utmParameters { source medium campaign } }
+        firstVisit { landingPage referrerUrl occurredAt utmParameters { source medium campaign } }
+        lastVisit  { landingPage referrerUrl occurredAt utmParameters { source medium campaign } }
       }
       lineItems(first: 50) {
         nodes {
@@ -44,11 +44,12 @@ query TrackingBackfill($cursor: String, $filter: String!) {
         }
       }
       customer {
+        id
         email phone firstName lastName
         numberOfOrders
         emailMarketingConsent { marketingState }
         smsMarketingConsent   { marketingState }
-        defaultAddress { country zip }
+        defaultAddress { country countryCodeV2 zip }
       }
     }
   }
@@ -100,24 +101,6 @@ export function isClickTooOld(order, capture, now = Date.now(), maxDays = BACKFI
   return (now - clickTime.getTime()) > maxDays * 86_400_000;
 }
 
-function toGoogleDateTime(iso, storeTimeZone = 'UTC') {
-  if (!iso) return '';
-  try {
-    const d = new Date(iso);
-    const tz = storeTimeZone || 'UTC';
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      timeZoneName: 'longOffset',
-    }).formatToParts(d);
-    const p = Object.fromEntries(parts.map((pt) => [pt.type, pt.value]));
-    const offset = (p.timeZoneName || 'UTC').replace('GMT', '').trim() || '+00:00';
-    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}${offset}`;
-  } catch {
-    return '';
-  }
-}
-
 export function existingConversion(db, slug, orderId) {
   return db.prepare(
     `SELECT id, status FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
@@ -131,110 +114,107 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
     return 'skipped';
   }
   if (existingConversion(db, store.slug, orderId)) return 'already_in_queue';
-  const channelReason = onlineStoreSkipReason(order);
-  if (channelReason) {
-    console.warn(`[tracking] skipped ${store.slug}/${orderId}: ${channelReason}`);
+
+  // R84: shared evaluator (Shop-app rule, 90-day stored click, evidence-gated hashed-only).
+  const ev = evaluateOrder(db, store, order, { now, tooOldCheck: isClickTooOld });
+  if (ev.result === 'too_old') return 'too_old';
+  if (ev.result !== 'ok') {
+    console.warn(`[tracking] skipped ${store.slug}/${orderId}: ${ev.reason}`);
     return 'skipped';
   }
-  const { value, currency } = orderNetValue(order);
-  if (value <= 0) {
-    console.warn(`[tracking] skipped ${store.slug}/${orderId}: zero_value`);
-    return 'skipped';
-  }
-
-  // Build full candidate list and use pickBestClick
-  const orderCandidates = buildOrderCandidates(order);
-  const orderTimeMs = order.processedAt ? new Date(order.processedAt).getTime() : now;
-  const capture = captureFromOrder(order);
-  if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
-
-  const orderEmail = order?.customer?.email || '';
-  const emailHash = orderEmail ? hashEmail(orderEmail) : '';
-  const pixelMerge = mergePixelClick(db, store, order, capture, { hashedEmail: emailHash });
-  const pixelConsent = pixelMerge?.pixelConsent || null;
-
-  // Combine candidates
-  const allCandidates = [...orderCandidates];
-  if (pixelMerge?.candidates) allCandidates.push(...pixelMerge.candidates);
-
-  const pick = pickBestClick(allCandidates, orderTimeMs);
-  if (pick.click_id && (!capture.click_id || pick.click_ts > (capture.click_ts || 0))) {
-    capture.click_id = pick.click_id;
-    capture.click_id_type = pick.click_id_type;
-    capture.click_source = pick.click_source;
-    capture.click_ts = pick.click_ts;
-    capture.sources_agreeing = pick.sources_agreeing;
-    capture.first_click_id = pick.first_click_id;
-    capture.first_click_ts = pick.first_click_ts;
-  }
-
-  if (capture.click_id && isClickTooOld(order, capture, now)) return 'too_old';
-
-  const market = String(store?.market || '').toUpperCase();
-  const cookieSeen = pixelMerge?.pixelRow?.cookie_seen || '';
-  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen });
-  const storeCountry = market === 'UK' ? 'GB' : market;
-  let userDataHash = buildUserDataHashes(order, consent, storeCountry);
-  if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
-  if (pixelMerge?.pixelRow && consent.ad_user_data !== 'DENIED') {
-    userDataHash = mergePixelHashes(userDataHash, pixelMerge.pixelRow);
-  }
-  const conversionTime = toGoogleDateTime(order.processedAt, store.ads_time_zone || 'UTC');
-  const consentBasis = consent.consent_basis || '';
-
-  const pixelLandingParams = pixelMerge?.pixelRow?.landing_params || '';
-  const paidLikely = isPaidLikely(order, capture, pixelLandingParams) ? 1 : 0;
-  const orderCreatedAt = order.processedAt || order.createdAt || '';
-  const recheckUntil = new Date(orderTimeMs + 72 * 3600_000).toISOString();
-
-  let status;
-  if (capture.click_id) {
-    const isEea = market === 'UK' || market === 'DE' || market === 'EU';
-    status = (isEea && consent.consent_basis === 'none') ? 'no_consent' : 'queued';
-  } else {
-    // R57 §6: hashed_only_fallback — queue click-less orders when user hashes exist
-    const hasHashes = userDataHash !== '{}' && Object.keys(JSON.parse(userDataHash || '{}')).length > 0;
-    const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);
-    if (hasHashes && trackingCfg?.hashed_only_fallback) {
-      status = 'queued';
-    } else {
-      status = 'no_click_id';
-    }
-  }
-  const iso = new Date(now).toISOString();
-  const captureSources = JSON.stringify(capture.sources_agreeing || []);
-  const clickTsStr = capture.click_ts ? String(capture.click_ts) : '';
-
-  db.prepare(
-    `INSERT INTO tracking_upload_queue
-       (store_slug, order_id, order_name, event_type, click_id_type, click_id, click_source,
-        conversion_time, value, currency, consent_ad_user_data, consent_ad_personalization,
-        user_data_hash_json, status, webhook_id,
-        click_ts, capture_sources, first_click_id, first_click_ts,
-        consent_basis, order_created_at, paid_likely, recheck_until,
-        cart_json, new_customer,
-        created_at, updated_at)
-     VALUES (?,?,?,'conversion',?,?,?,?,?,?,?,?,?,?,?, ?,?,?,?, ?,?,?,?, ?,?, ?,?)`,
-  ).run(
-    store.slug, orderId, order.name || '',
-    capture.click_id_type, capture.click_id, capture.click_source,
-    conversionTime, value, currency,
-    consent.ad_user_data, consent.ad_personalization, userDataHash,
-    status, '',
-    clickTsStr, captureSources, capture.first_click_id || '', capture.first_click_ts ? String(capture.first_click_ts) : '',
-    consentBasis, orderCreatedAt, paidLikely,
-    (status === 'no_click_id' || status === 'no_consent') ? recheckUntil : '',
-    (() => { const items = extractCartItems(order); return items.length ? JSON.stringify(items) : ''; })(),
-    extractNewCustomer(order),
-    iso, iso,
-  );
+  insertEvaluation(db, store, ev, { nowIso: new Date(now).toISOString() });
 
   // R68: Attribution (try/catch — never blocks backfill)
   try {
-    attributeAndStore(db, store, order, { pixelRow: pixelMerge?.pixelRow || null });
+    attributeAndStore(db, store, order, { pixelRow: ev.pixelRow || null });
   } catch { /* attribution failure must not block backfill */ }
 
-  return status;
+  return ev.status;
+}
+
+// ── R84: repair mode ─────────────────────────────────────────────────────────
+// Existing rows that are not accepted (retrying / rejected / no_click_id / no_consent /
+// expired / other_channel) are re-evaluated with the R84 rules and re-queued with retries
+// reset. Accepted rows are never touched. Orders missing from the queue (e.g. Shop-app
+// orders that used to be skipped) are added. Dedupe: one row per order (unique index).
+export const REPAIRABLE_STATUSES = new Set(['retrying', 'rejected', 'no_click_id', 'no_consent', 'expired', 'other_channel']);
+
+export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = true } = {}) {
+  const orderId = orderNumericId(order);
+  const base = { order_id: orderId, order_name: order?.name || '' };
+  if (!orderId) return { ...base, action: 'skip', reason: 'missing_order_id' };
+  const existing = db.prepare(
+    `SELECT id, status, click_id_type, error, retries FROM tracking_upload_queue
+     WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`,
+  ).get(store.slug, orderId) || null;
+
+  if (existing?.status === 'accepted') return { ...base, current: 'accepted', action: 'untouched', reason: 'accepted' };
+  if (existing && !REPAIRABLE_STATUSES.has(existing.status)) {
+    return { ...base, current: existing.status, action: 'untouched', reason: `pending:${existing.status}` };
+  }
+
+  const ev = evaluateOrder(db, store, order, { now, readOnly: dryRun, tooOldCheck: isClickTooOld });
+  if (ev.result !== 'ok') {
+    return { ...base, current: existing?.status || 'none', action: 'skip', reason: ev.reason };
+  }
+  const plan = {
+    ...base,
+    current: existing?.status || 'none',
+    new_status: ev.status,
+    click_id_type: ev.fields.click_id_type || '',
+    upload: ev.fields.click_id ? ev.fields.click_id_type : (ev.status === 'queued' ? 'hashed_only' : ''),
+    evidence: ev.evidence?.kind || '',
+    reason: ev.reason || '',
+  };
+  // Nothing new to send and nothing changed → leave it.
+  if (existing && ev.status === existing.status && ev.status !== 'queued') {
+    return { ...plan, action: 'unchanged' };
+  }
+  plan.action = existing ? (ev.status === 'queued' ? 'requeue' : 'update') : (ev.status === 'queued' ? 'queue' : 'add');
+  if (!dryRun) {
+    const nowIso = new Date(now).toISOString();
+    if (existing) updateEvaluation(db, store, ev, { nowIso });
+    else insertEvaluation(db, store, ev, { nowIso });
+    try { attributeAndStore(db, store, order, { pixelRow: ev.pixelRow || null }); } catch { /* never blocks */ }
+  }
+  return plan;
+}
+
+export async function runRepairWithStore(db, store, { days = BACKFILL_MAX_DAYS, dryRun = true, fetchImpl = fetch, now = Date.now(), mock = false, graphql: graphqlFn } = {}) {
+  if (!store?.shopify_domain && !graphqlFn) {
+    const err = new Error('This store has no Shopify domain configured.');
+    err.code = 'NO_SHOP';
+    throw err;
+  }
+  const windowDays = clampBackfillDays(days);
+  const filter = backfillFilter(windowDays, new Date(now));
+  const graphql = graphqlFn || makeGraphql(db, store, { fetchImpl, mock });
+  const orders = [];
+  const counts = { found: 0, queue: 0, requeue: 0, update: 0, add: 0, unchanged: 0, untouched: 0, skip: 0 };
+  let cursor = null;
+  for (;;) {
+    const data = await graphql(BACKFILL_QUERY, { cursor, filter });
+    const page = data.orders || { nodes: [], pageInfo: {} };
+    for (const order of page.nodes || []) {
+      counts.found += 1;
+      const plan = planRepairOrder(db, store, order, { now, dryRun });
+      counts[plan.action] = (counts[plan.action] || 0) + 1;
+      orders.push(plan);
+    }
+    if (!page.pageInfo?.hasNextPage) break;
+    cursor = page.pageInfo.endCursor;
+  }
+  return { store: store.slug, days: windowDays, dry_run: dryRun, since: backfillSinceDate(windowDays, new Date(now)), counts, orders };
+}
+
+export async function runRepair(db, slug, opts = {}) {
+  const store = getStore(db, slug);
+  if (!store) {
+    const err = new Error(`Store "${slug}" not found.`);
+    err.code = 'NOT_FOUND';
+    throw err;
+  }
+  return runRepairWithStore(db, store, opts);
 }
 
 export function formatBackfillLine(counts) {

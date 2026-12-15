@@ -507,7 +507,7 @@ describe('ingestBackfillOrder — pixel click integration', () => {
     db.prepare(
       `INSERT INTO tracking_pixel_events (store_slug, order_id, click_ids_json, hashed_email, hashed_phone, received_at, click_id_type, click_id, checkout_token, cookie_seen)
        VALUES (?,?,?,?,?,?,?,?,?,?)`,
-    ).run('adler-bay', orderId, '{}', '', '', new Date().toISOString(), 'gclid', 'PIXEL_CLICK', '', '_gcl_aw');
+    ).run('adler-bay', orderId, '{}', '', '', new Date().toISOString(), 'gclid', 'PIXEL_CLICK_0123456789abcdef', '', '_gcl_aw');
 
     const result = ingestBackfillOrder(db, store, order);
     assert.equal(result, 'queued');

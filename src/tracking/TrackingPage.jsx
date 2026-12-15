@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { MetaCapiSection } from './MetaCapiSection.jsx';
 import { AttributionSection } from './AttributionSection.jsx';
@@ -216,7 +216,7 @@ export function TrackingPage() {
     try {
       const body = await api(`/api/tracking/config/${store}`, { method: 'PUT', body: patch });
       setConfig(body.config);
-      showToast(`${flag.replace('_', ' ')} ${!current ? 'on' : 'off'}`);
+      showToast(`${flag.replace(/_/g, ' ')} ${!current ? 'on' : 'off'}`);
     } catch (err) {
       setError(err.message || 'Update failed.');
     }
@@ -873,6 +873,7 @@ export function TrackingPage() {
               { key: 'enabled', label: 'Enabled', help: 'Queue incoming orders for upload.' },
               { key: 'live', label: 'Live uploads', help: 'Send validated conversions to Google Ads (secondary action only).' },
               { key: 'kill_switch', label: 'Kill switch', help: 'Stop all uploads immediately. Queue continues to fill.' },
+              { key: 'allow_google_referrer_evidence', label: 'Count Google referrer', help: 'A bare google.com referrer (no click ID, no earlier Google click) counts as Google evidence for hashed-only uploads.' },
             ].map(({ key, label, help }) => (
               <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 14, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
                 <button
@@ -1006,7 +1007,7 @@ export function TrackingPage() {
               onClick={async () => {
                 setReconRunning(true);
                 try {
-                  await api(`/api/tracking/recon/${store}/run`, { method: 'POST', body: {} });
+                  await api(`/api/tracking/recon/${store}/run`, { method: 'POST', body: { days: 14 } });
                   loadRecon();
                 } catch (err) {
                   setError(String(err?.message || err));
@@ -1021,33 +1022,52 @@ export function TrackingPage() {
           </div>
 
           {reconData && reconData.length > 0 ? (
-            <div style={{ fontSize: 12 }}>
-              {reconData.map((row) => {
-                const statusColor = row.status === 'ok' ? '#3fb950' : row.status === 'warn' ? '#d29922' : '#8b949e';
-                const textColor = row.status === 'warn' ? '#f85149' : row.status === 'error' ? '#8b949e' : '#e6edf3';
-                return (
-                  <div key={row.date} style={{
-                    padding: '6px 0', borderBottom: '1px solid #21262d', color: textColor,
-                    display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap',
-                  }}>
-                    <span style={{ color: statusColor, fontWeight: 600, minWidth: 32 }}>
-                      {row.status === 'ok' ? '✓' : row.status === 'warn' ? '⚠' : '✗'}
-                    </span>
-                    <span style={{ minWidth: 70 }}>{row.date?.slice(5)}</span>
-                    <span>Shopify {row.shopify_orders}</span>
-                    <span>tracker {row.tracker_orders}</span>
-                    <span>click {row.with_click}</span>
-                    <span>uploaded {row.accepted + row.uploaded_pending}</span>
-                    <span>capture {row.capture_pct != null ? `${row.capture_pct}%` : '—'}</span>
-                    {row.missing_from_tracker > 0 && (
-                      <span style={{ color: '#f85149' }}>missing {row.missing_from_tracker}</span>
-                    )}
-                    {row.error && (
-                      <span style={{ color: '#8b949e', fontSize: 11 }}>{row.error.slice(0, 60)}</span>
-                    )}
-                  </div>
-                );
-              })}
+            <div style={{ fontSize: 12, overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ color: '#8b949e', textAlign: 'right' }}>
+                    {['', 'Day', 'Shopify', 'Google', 'Uploaded', 'Accepted', 'Missed'].map((h, i) => (
+                      <th key={h || i} style={{ fontWeight: 500, padding: '4px 8px', textAlign: i < 2 ? 'left' : 'right' }}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {reconData.map((row) => {
+                    const statusColor = row.status === 'ok' ? '#3fb950' : row.status === 'warn' ? '#d29922' : '#8b949e';
+                    const missedList = row.missed_list || [];
+                    const cell = { padding: '4px 8px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' };
+                    return (
+                      <Fragment key={row.date}>
+                        <tr style={{ borderTop: '1px solid #21262d' }}>
+                          <td style={{ ...cell, textAlign: 'left', color: statusColor, width: 20 }}>
+                            {row.status === 'ok' ? '✓' : row.status === 'warn' ? '⚠' : '✗'}
+                          </td>
+                          <td style={{ ...cell, textAlign: 'left' }}>{row.date?.slice(5)}</td>
+                          <td style={cell}>{row.error ? '—' : row.shopify_orders}</td>
+                          <td style={cell}>{row.error ? '—' : row.with_evidence}</td>
+                          <td style={cell}>{row.error ? '—' : row.uploaded}</td>
+                          <td style={cell}>{row.error ? '—' : row.accepted}</td>
+                          <td style={{ ...cell, color: row.missed > 0 ? '#f85149' : '#8b949e' }}>{row.error ? '—' : row.missed}</td>
+                        </tr>
+                        {row.error && (
+                          <tr><td colSpan={7} style={{ padding: '0 8px 6px 36px', color: '#8b949e', fontSize: 11 }}>{row.error.slice(0, 80)}</td></tr>
+                        )}
+                        {missedList.length > 0 && (
+                          <tr>
+                            <td colSpan={7} style={{ padding: '0 8px 6px 36px', color: '#8b949e', fontSize: 11 }}>
+                              {missedList.map((m) => (
+                                <div key={`${m.name}-${m.reason}`}>
+                                  <span style={{ color: '#e6edf3' }}>{m.name}</span> · {m.reason}
+                                </div>
+                              ))}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           ) : (
             <div style={{ color: '#8b949e', fontSize: 13 }}>No reconciliation data yet. Press "Run check now" to start.</div>

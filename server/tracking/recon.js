@@ -5,10 +5,11 @@ import { getStoreConfig } from '../pnl/config.js';
 import { getAccount } from '../ads/sync.js';
 import { dayInZone } from '../ads/shopify.js';
 import { makeGraphql } from '../ads/shopify.js';
-import { onlineStoreSkipReason, orderNetValue } from './capture.js';
+import { onlineStoreSkipReason, orderNetValue, hasOrderGoogleSignal, isShopAppReason } from './capture.js';
+import { rowHasGoogleEvidence, hasGoogleReferrer } from './googleEvidence.js';
 
 // Minimal query — reuses BACKFILL_QUERY fields minus customer PII.
-// We only need enough to identify orders and check skip reasons + refunds.
+// R84: + customAttributes / customerJourneySummary for click IDs and Google evidence.
 const RECON_ORDER_QUERY = `
 query ReconOrders($cursor: String, $filter: String!) {
   orders(first: 50, after: $cursor, query: $filter) {
@@ -27,9 +28,50 @@ query ReconOrders($cursor: String, $filter: String!) {
       app { name }
       currentSubtotalPriceSet { shopMoney { amount currencyCode } }
       currentTotalTaxSet       { shopMoney { amount } }
+      customAttributes { key value }
+      customerJourneySummary {
+        firstVisit { landingPage referrerUrl occurredAt utmParameters { source medium campaign } }
+        lastVisit  { landingPage referrerUrl occurredAt utmParameters { source medium campaign } }
+      }
     }
   }
 }`;
+
+const PENDING_STATUSES = new Set(['queued', 'validated', 'retrying']);
+
+/**
+ * R84: classify one Shopify order against its queue row (pure).
+ * Returns { evidence, uploaded, accepted, missed, reason }.
+ * Reasons: gbraid_retrying | wbraid_retrying | retrying | shop_app_skipped | not_in_tracker |
+ *          no_click_id | no_consent | no_evidence | rejected: <google error> | not_live | pending |
+ *          expired | other_channel.
+ */
+export function classifyReconOrder(order, row, { live = false, allowReferrer = false } = {}) {
+  let evidence = Boolean((row && rowHasGoogleEvidence(row)) || hasOrderGoogleSignal(order));
+  const weakReferrer = !evidence && hasGoogleReferrer(order, null);
+  if (weakReferrer && allowReferrer) evidence = true;
+  const accepted = row?.status === 'accepted';
+  const uploaded = Boolean(row && (accepted || PENDING_STATUSES.has(row.status)));
+  if (accepted || (!evidence && !weakReferrer)) return { evidence, uploaded, accepted, missed: false, reason: '' };
+  if (!evidence) return { evidence, uploaded, accepted, missed: true, reason: 'no_evidence' };
+
+  let reason;
+  if (!row) {
+    reason = isShopAppReason(onlineStoreSkipReason(order)) ? 'shop_app_skipped' : 'not_in_tracker';
+  } else {
+    switch (row.status) {
+      case 'retrying':
+        reason = (row.click_id_type === 'gbraid' || row.click_id_type === 'wbraid') ? `${row.click_id_type}_retrying` : 'retrying';
+        break;
+      case 'rejected': reason = `rejected: ${String(row.error || 'unknown').slice(0, 160)}`; break;
+      case 'queued': case 'validated': reason = live ? 'pending' : 'not_live'; break;
+      case 'no_consent': reason = 'no_consent'; break;
+      case 'no_click_id': reason = 'no_click_id'; break;
+      default: reason = row.status || 'unknown';
+    }
+  }
+  return { evidence, uploaded, accepted, missed: true, reason };
+}
 
 // Refund sweep query — orders updated in last 30 days that have been refunded/cancelled.
 const REFUND_SWEEP_QUERY = `
@@ -62,7 +104,7 @@ query RefundSweep($cursor: String, $filter: String!) {
  * @param {object} opts - { graphql?, fetchImpl? }
  * @returns {object} recon row
  */
-export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl } = {}) {
+export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl, skipRefundSweep = false } = {}) {
   const now = new Date().toISOString();
 
   // Get store + timezone
@@ -95,6 +137,7 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl }
       with_click: 0, paid_likely: 0, paid_likely_with_click: 0,
       capture_pct: null, accepted: 0, uploaded_pending: 0,
       rejected: 0, no_consent: 0, no_click_id: 0,
+      with_evidence: 0, uploaded: 0, missed: 0, missed_json: '[]',
       status: 'error', error: shopifyError, refunds_synced_through: '',
       created_at: now,
     };
@@ -104,7 +147,7 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl }
 
   // Get tracker conversion rows for this date
   const trackerRows = db.prepare(
-    `SELECT order_id, click_id, status, paid_likely
+    `SELECT order_id, click_id, click_id_type, status, paid_likely, error, capture_sources
      FROM tracking_upload_queue
      WHERE store_slug = ? AND event_type = 'conversion'`,
   ).all(slug);
@@ -157,6 +200,20 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl }
     }
   }
 
+  // R84: Google evidence / uploaded / accepted / missed (+ reason per missed order).
+  const tcfg = db.prepare('SELECT live, kill_switch, allow_google_referrer_evidence FROM tracking_config WHERE store_slug = ?').get(slug) || {};
+  const live = tcfg.live === 1 && tcfg.kill_switch !== 1;
+  const allowReferrer = Boolean(tcfg.allow_google_referrer_evidence);
+  let withEvidence = 0, uploadedCount = 0;
+  const missedList = [];
+  for (const order of shopifyOrders) {
+    const row = trackerByOrderId.get(numericId(order.id)) || null;
+    const c = classifyReconOrder(order, row, { live, allowReferrer });
+    if (c.evidence) withEvidence++;
+    if (c.uploaded) uploadedCount++;
+    if (c.missed) missedList.push({ name: order.name || `#${numericId(order.id)}`, reason: c.reason });
+  }
+
   const capturePct = paidLikely > 0
     ? Math.round((paidLikelyWithClick / paidLikely) * 10000) / 100
     : null;
@@ -166,7 +223,7 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl }
 
   // Refund sweep — sync last 30 days of refunds into tracking_refund_log
   let refundsSyncedThrough = '';
-  if (gql) {
+  if (gql && !skipRefundSweep) {
     try {
       refundsSyncedThrough = await runRefundSweep(db, slug, gql, trackerByOrderId);
     } catch (err) {
@@ -187,6 +244,8 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl }
     capture_pct: capturePct,
     accepted, uploaded_pending: uploadedPending,
     rejected, no_consent: noConsent, no_click_id: noClickId,
+    with_evidence: withEvidence, uploaded: uploadedCount,
+    missed: missedList.length, missed_json: JSON.stringify(missedList.slice(0, 50)),
     status, error: '',
     refunds_synced_through: refundsSyncedThrough,
     created_at: now,
@@ -223,8 +282,9 @@ function upsertReconRow(db, row) {
        (store_slug, date, shopify_orders, tracker_orders, missing_from_tracker,
         missing_order_names_json, with_click, paid_likely, paid_likely_with_click,
         capture_pct, accepted, uploaded_pending, rejected, no_consent, no_click_id,
-        status, error, refunds_synced_through, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        status, error, refunds_synced_through, created_at,
+        with_evidence, uploaded, missed, missed_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.store_slug, row.date, row.shopify_orders, row.tracker_orders,
     row.missing_from_tracker, row.missing_order_names_json,
@@ -232,6 +292,7 @@ function upsertReconRow(db, row) {
     row.capture_pct, row.accepted, row.uploaded_pending,
     row.rejected, row.no_consent, row.no_click_id,
     row.status, row.error, row.refunds_synced_through, row.created_at,
+    row.with_evidence || 0, row.uploaded || 0, row.missed || 0, row.missed_json || '[]',
   );
 }
 
@@ -263,8 +324,8 @@ async function fetchPaidOrders(graphql, date, adsTz) {
       const orderDate = dayInZone(ts, adsTz);
       if (orderDate !== date) continue;
 
-      // Online store orders only
-      if (onlineStoreSkipReason(order) !== null) continue;
+      // Online store orders only (R84: + Shop-app orders that carry a Google click / paid params)
+      if (onlineStoreSkipReason(order, { allowShopWithGoogle: true }) !== null) continue;
 
       // Not test
       if (order.test) continue;

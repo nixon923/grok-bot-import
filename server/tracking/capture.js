@@ -353,6 +353,10 @@ export function buildUserDataHashes(order, consent, storeCountry = '') {
   if (customer.firstName) hashes.firstName = hashName(customer.firstName);
   if (customer.lastName) hashes.lastName = hashName(customer.lastName);
   if (addr.country) hashes.country = String(addr.country).toUpperCase().trim();
+  // R84: ISO 3166-1 alpha-2 for Google address_info (country name is not accepted).
+  const cc = String(addr.countryCodeV2 || addr.countryCode || addr.country_code || '').toUpperCase().trim();
+  if (/^[A-Z]{2}$/.test(cc)) hashes.countryCode = cc;
+  else if (/^[A-Z]{2}$/.test(hashes.country || '')) hashes.countryCode = hashes.country;
   if (addr.zip) hashes.postalCode = String(addr.zip).trim();
 
   return JSON.stringify(hashes);
@@ -448,9 +452,79 @@ const EXCLUDED_CHANNEL_OR_APP_NAMES = new Set([
   'draft order',
 ]);
 
+// R84: does the order itself carry a Google ad signal? Pure (no DB).
+// Any gclid/gbraid/wbraid (attributes `_gclid`/`_gbraid`/`_wbraid`, plain keys, journey,
+// landing site) or Google paid params (utm_source=google + cpc|paid|shopping, gad_source).
+export function hasOrderGoogleSignal(order) {
+  if (!order) return false;
+  if (buildOrderCandidates(order).some((c) => CLICK_ID_PARAMS.includes(c.type) && c.id)) return true;
+  return Boolean(orderGoogleParamEvidence(order));
+}
+
+const GOOGLE_PAID_EVIDENCE_MEDIUMS = new Set(['cpc', 'paid', 'shopping']);
+
+// Strong Google params on the order (journey / attributes / landing site). Pure.
+// Returns 'utm_google_paid' | 'gad_source' | null.
+export function orderGoogleParamEvidence(order) {
+  if (!order) return null;
+  const pairs = [];
+  const journey = order.customerJourneySummary;
+  for (const visit of [journey?.lastVisit, journey?.firstVisit]) {
+    if (!visit) continue;
+    const u = visit.utmParameters || {};
+    pairs.push({ source: u.source, medium: u.medium });
+    pairs.push(urlParamsOf(visit.landingPage));
+  }
+  const attrs = [...(order.customAttributes || []), ...(order.noteAttributes || [])];
+  const attr = (k) => attrs.find((a) => (a.key || a.name) === k)?.value || '';
+  pairs.push({ source: attr('_utm_source'), medium: attr('_utm_medium'), gad_source: attr('_gad_source') });
+  pairs.push(urlParamsOf(order.landingSite));
+  for (const p of pairs) {
+    if (!p) continue;
+    const src = String(p.source || '').toLowerCase().trim();
+    const med = String(p.medium || '').toLowerCase().trim();
+    if (src === 'google' && GOOGLE_PAID_EVIDENCE_MEDIUMS.has(med)) return 'utm_google_paid';
+  }
+  for (const p of pairs) {
+    if (p && String(p.gad_source || '').trim()) return 'gad_source';
+  }
+  return null;
+}
+
+function urlParamsOf(url) {
+  if (!url) return null;
+  let params;
+  try {
+    const full = String(url).startsWith('http') ? String(url) : `https://x.com${String(url).startsWith('/') ? '' : '/'}${url}`;
+    params = new URL(full).searchParams;
+  } catch {
+    params = new URLSearchParams(String(url).split('?').slice(1).join('?'));
+  }
+  return { source: params.get('utm_source') || '', medium: params.get('utm_medium') || '', gad_source: params.get('gad_source') || '' };
+}
+
+const SHOP_APP_NAMES = new Set(['shop']);
+
 // Why an order is not an Online Store sale, or null if it should be tracked.
 // Reasons are log-safe (no PII): test_order, cancelled, excluded_channel:, excluded_app:, excluded_source:.
-export function onlineStoreSkipReason(order) {
+// R84: opts.allowShopWithGoogle — Shop-app orders are kept when the order carries a Google
+// click ID / paid params, or when opts.googleEvidence is true (DB evidence found by the caller).
+// POS and draft orders stay excluded. Meta CAPI / attribution call it without opts (unchanged).
+export function onlineStoreSkipReason(order, opts = {}) {
+  const reason = baseSkipReason(order);
+  if (reason && opts.allowShopWithGoogle && isShopAppReason(reason)) {
+    if (opts.googleEvidence || hasOrderGoogleSignal(order)) return null;
+  }
+  return reason;
+}
+
+// 'excluded_app:shop' / 'excluded_channel:shop'
+export function isShopAppReason(reason) {
+  const m = /^excluded_(?:app|channel):(.*)$/.exec(String(reason || ''));
+  return Boolean(m && SHOP_APP_NAMES.has(m[1]));
+}
+
+function baseSkipReason(order) {
   if (!order) return 'no_order';
   if (order.test) return 'test_order';
   if (order.cancelledAt && order.displayFinancialStatus !== 'PAID') return 'cancelled';
