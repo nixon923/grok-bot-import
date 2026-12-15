@@ -2,7 +2,7 @@
 // One sync per store at a time (in-memory lock). Re-pulled days replace that day's rows.
 import { getStore } from '../db.js';
 import { gaqlDaily, searchGaql, parseGaqlRow, parseItemId, mapPermissionError, composioTransport } from './composio.js';
-import { mcpShoppingDays } from './composioMcp.js';
+import { mcpShoppingDays, NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { ensureFx } from './fx.js';
 import { adsMockEnabled, mockFetch } from './mock.js';
 import { makeGraphql, fetchShop, fetchProducts, fetchOrders, dayInZone } from './shopify.js';
@@ -40,6 +40,11 @@ export function yesterdayIn(timeZone) {
 export async function syncStore(db, slug, { days, backfill = false, kind, fetchImpl } = {}) {
   const account = getAccount(db, slug);
   if (!account || !account.enabled) throw new Error(`No enabled ads account for ${slug}.`);
+  if (!String(account.composio_googleads_account || '').trim()) {
+    const err = new Error(NOT_CONFIGURED_CONNECTION);
+    err.code = 'not_configured';
+    throw err;
+  }
   const running = runningRun(db, slug);
   if (running && running.status === 'running') return { run: running, already: true };
 

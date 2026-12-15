@@ -1,6 +1,6 @@
 // R80 Attribution table: Channel → Campaign → Ad set → Ad with spend, funnel and
 // attributed purchases for one store or All Stores (USD). Read-only; no AI.
-import { PNL_STORES } from '../pnl/config.js';
+import { getStores } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
 import { fetchFxRates } from './sources.js';
 import { getStoreInfo } from './entities.js';
@@ -32,7 +32,7 @@ const isPaid = (ch) => ch === 'google' || ch === 'meta';
 
 // ── Query ────────────────────────────────────────────────────────────────────
 
-export function parseAttributionQuery(query = {}) {
+export function parseAttributionQuery(query = {}, db = null) {
   const { range, from, to, store, model, currency, nocache } = query;
   let preset = null; let cFrom = null; let cTo = null;
   if (from != null || to != null) {
@@ -46,7 +46,7 @@ export function parseAttributionQuery(query = {}) {
     if (!RANGE_PRESETS.includes(preset)) throw new CommandQueryError(`range must be one of ${RANGE_PRESETS.join(', ')}`);
   }
   const storeSel = store || 'all';
-  if (storeSel !== 'all' && !PNL_STORES.some((s) => s.slug === storeSel)) throw new CommandQueryError(`Unknown store: ${storeSel}`);
+  if (storeSel !== 'all' && !getStores(db).some((s) => s.slug === storeSel)) throw new CommandQueryError(`Unknown store: ${storeSel}`);
   const m = model || 'last_paid';
   if (!MODELS.includes(m)) throw new CommandQueryError(`model must be one of ${MODELS.join(', ')}`);
   const cur = String(currency || 'native').toLowerCase();
@@ -361,7 +361,7 @@ function buildTotals(channelNodes) {
 const caches = new WeakMap();
 
 export async function buildAttributionTable(db, query = {}, deps = {}) {
-  const q = parseAttributionQuery(query);
+  const q = parseAttributionQuery(query, db);
   const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
   const key = JSON.stringify({ ...q, nocache: undefined, nowIso: deps.nowIso ? nowIso : undefined });
   let cache = caches.get(db);
@@ -371,7 +371,7 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   }
 
-  const slugs = q.store === 'all' ? PNL_STORES.map((s) => s.slug) : [q.store];
+  const slugs = q.store === 'all' ? getStores(db).map((s) => s.slug) : [q.store];
   const settled = await Promise.allSettled(slugs.map((slug) => buildStore(db, slug, q, deps, nowIso)));
   const warnings = [];
   const addW = (w) => { if (!warnings.includes(w)) warnings.push(w); };
@@ -404,7 +404,7 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
   const rows = channelNodes.map(finalize).filter(Boolean);
 
   const names = {};
-  const available = PNL_STORES.map((s) => {
+  const available = getStores(db).map((s) => {
     let name = s.slug;
     try { name = db.prepare('SELECT name FROM stores WHERE slug = ?').get(s.slug)?.name || s.slug; } catch { /* fallback */ }
     names[s.slug] = name;

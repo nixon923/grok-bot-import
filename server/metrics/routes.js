@@ -5,7 +5,7 @@
 //   GET /metrics/v1/stores
 //   GET /metrics/v1/:store?from=&to=&cogs_pct=&fx=&nocache=
 import { keysMatch } from '../crypto.js';
-import { PNL_STORES, getStoreConfig } from '../pnl/config.js';
+import { getStores, getStoreConfig } from '../pnl/config.js';
 import { getAccount, yesterdayIn } from '../ads/sync.js';
 import { dayInZone, makeGraphql, makeGraphqlWithErrors } from '../ads/shopify.js';
 import {
@@ -79,7 +79,7 @@ export function mountMetrics(app, db, deps = {}) {
   app.get('/metrics/v1/stores', (req, res) => {
     noStore(res);
     try {
-      const stores = listMetricStores(PNL_STORES, db);
+      const stores = listMetricStores(getStores(db), db);
       res.json(stores);
     } catch (err) {
       res.status(500).json({ error: err.message });
@@ -92,7 +92,7 @@ export function mountMetrics(app, db, deps = {}) {
     const nowIso = new Date().toISOString();
     const storesResult = [];
 
-    for (const cfg of PNL_STORES) {
+    for (const cfg of getStores(db)) {
       try {
         const account = getAccount(db, cfg.slug);
         const tz = account?.ads_time_zone || cfg.timezone || 'America/Vancouver';
@@ -214,7 +214,7 @@ export function mountMetrics(app, db, deps = {}) {
     // Validate store
     let cfg;
     try {
-      cfg = getStoreConfig(store);
+      cfg = getStoreConfig(store, db);
     } catch {
       return res.status(404).json({ error: `Unknown store: ${store}` });
     }

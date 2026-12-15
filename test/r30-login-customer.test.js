@@ -201,8 +201,9 @@ describe('per-store Composio Google Ads defaults', () => {
   it('Adler Bay defaults to chest-damped and Adler House to coft-refall', () => {
     assert.equal(defaultComposioGoogleAdsAccount('adler-bay'), 'googleads_chest-damped');
     assert.equal(defaultComposioGoogleAdsAccount('adler-house'), 'googleads_coft-refall');
-    assert.equal(composioGoogleAdsAccount('', 'adler-bay'), 'googleads_chest-damped');
-    assert.equal(composioGoogleAdsAccount(null, 'adler-house'), 'googleads_coft-refall');
+    // R86: no runtime slug defaults. A store with nothing saved is blocked (''), never Adler House.
+    assert.equal(composioGoogleAdsAccount('', 'adler-bay'), '');
+    assert.equal(composioGoogleAdsAccount(null, 'adler-house'), '');
     assert.equal(composioGoogleAdsAccount('googleads_coft-refall', 'adler-bay'), 'googleads_coft-refall');
   });
 

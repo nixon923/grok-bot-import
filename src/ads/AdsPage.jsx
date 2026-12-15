@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStores } from '../useStores.js';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { AdsCards } from './AdsCards.jsx';
@@ -11,7 +12,9 @@ const PAGE = 100;
 
 export function AdsPage() {
   const [info, setInfo] = useState(null);
-  const [store, setStore] = useState('adler-house');
+  const { stores: storeList, name: storeName, first: firstStore } = useStores();
+  const [storeSel, setStore] = useState('');
+  const store = storeSel || firstStore;
   const [data, setData] = useState(null);
   const [rows, setRows] = useState([]);
   const [error, setError] = useState('');
@@ -43,7 +46,7 @@ export function AdsPage() {
         if (stop) return;
         setInfo(body);
         const configured = body.accounts?.filter((row) => row.enabled && row.customer_id) || [];
-        if (configured.length && !configured.some((row) => row.store_slug === 'adler-house')) {
+        if (configured.length && !configured.some((row) => row.store_slug === firstStore)) {
           setStore(configured[0].store_slug);
         }
       })
@@ -236,7 +239,7 @@ export function AdsPage() {
   }
 
   // All known stores — always show both tabs so Adler Bay can be set up even before it has a customer ID.
-  const KNOWN_STORES = ['adler-house', 'adler-bay'];
+  const KNOWN_STORES = storeList.map((s) => s.slug);
   const allStoreSlugs = [...new Set([...KNOWN_STORES, ...(info?.accounts?.map((r) => r.store_slug) || [])])];
   // Only accounts with a customer_id are "configured" for data display / sync.
   const accounts = info?.accounts?.filter((row) => row.enabled && row.customer_id) || [];
@@ -283,7 +286,7 @@ export function AdsPage() {
         <Seg
           label="Store"
           value={store}
-          options={allStoreSlugs.map((s) => [s, s === 'adler-house' ? 'Adler House' : s === 'adler-bay' ? 'Adler Bay' : s])}
+          options={allStoreSlugs.map((s) => [s, storeName(s)])}
           onChange={(next) => { setStore(next); setPicked(new Set()); }}
         />
       ) : null}

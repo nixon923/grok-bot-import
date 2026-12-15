@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { defaultStore } from './storeFeatures.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dataDirectory, readMediaFile } from './media.js';
@@ -117,6 +118,8 @@ import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { ensureTrackingForStore } from './tracking/schema.js';
+import { ensureStoreFeatures } from './storeFeatures.js';
+import { buildSetupChecklist, listGoogleAdsAccounts } from './storeSetup.js';
 import { autoRegisterWebhooks } from './tracking/webhooks.js';
 import { mountMetrics, buildMetricsDeps } from './metrics/routes.js';
 import { mountMetricsAdmin } from './metrics/shopDay.js';
@@ -178,7 +181,7 @@ export function createApp(db, opts = {}) {
   // in the background. Never throws and never delays or fails the save.
   function afterShopifySaved(slug) {
     try {
-      ensureTrackingForStore(db, slug);
+      ensureStoreFeatures(db, slug); // R86: includes tracking rows
       if (process.env.NODE_ENV === 'test' && !opts.trackingFetch) return;
       const store = getStore(db, slug);
       const connected = store?.shopify_domain && ((store.shopify_client_id && store.shopify_client_secret) || store.access_token);
@@ -530,7 +533,7 @@ export function createApp(db, opts = {}) {
   });
   bot.post('/spy/approve', asyncRoute(async (req, res) => {
     try {
-      const result = await approveSpyProduct(db, Number(req.body?.product_id), String(req.body?.store || 'adler-house'));
+      const result = await approveSpyProduct(db, Number(req.body?.product_id), String(req.body?.store || defaultStore(db)));
       res.status(201).json({
         product_id: result.product_id,
         candidate_id: result.candidate.id,
@@ -793,11 +796,19 @@ export function createApp(db, opts = {}) {
   api.get('/stores', (_req, res) => {
     res.json({ stores: listStores(db).map(toPublicStore), market_defaults: MARKETS });
   });
+  api.get('/stores/:slug/setup-checklist', (req, res) => {
+    const checklist = buildSetupChecklist(db, req.params.slug);
+    if (!checklist) return res.status(404).json({ error: 'Store not found.' });
+    res.json(checklist);
+  });
+  api.get('/composio/googleads-accounts', asyncRoute(async (_req, res) => {
+    res.json(await listGoogleAdsAccounts(db));
+  }));
   api.post('/stores', (req, res) => {
     try {
       const draft = validateStoreDraft(req.body);
       const store = createStore(db, draft);
-      ensureTrackingForStore(db, store.slug); // R85: safe-default tracking rows (disabled, not live)
+      ensureStoreFeatures(db, store.slug); // R85 tracking rows + R86 importer/labels/ads/P&L rows
       res.status(201).json({ store: toPublicStore(store) });
     } catch (error) {
       knownError(res, error);
@@ -1237,7 +1248,7 @@ export function createApp(db, opts = {}) {
     }
   });
   api.get('/spy/finds', (req, res) => {
-    const store = getStore(db, String(req.query.store || 'adler-house'));
+    const store = getStore(db, String(req.query.store || defaultStore(db)));
     const statusFilter = String(req.query.status || 'new');
     const sortSource = String(req.query.sort_source || '');
     const finds = listSpyFinds(db, { status: statusFilter, sort_source: sortSource }).map((find) => {
@@ -1296,7 +1307,7 @@ export function createApp(db, opts = {}) {
   });
   api.post('/spy/finds/:id/import', (req, res) => {
     try {
-      const result = importSpyFind(db, Number(req.params.id), String(req.body?.store || 'adler-house'));
+      const result = importSpyFind(db, Number(req.params.id), String(req.body?.store || defaultStore(db)));
       res.status(201).json({
         find_id: result.find_id,
         candidate_id: result.candidate.id,
@@ -1309,7 +1320,7 @@ export function createApp(db, opts = {}) {
   });
   api.post('/spy/products/:id/approve', asyncRoute(async (req, res) => {
     try {
-      const result = await approveSpyProduct(db, Number(req.params.id), String(req.body?.store || 'adler-house'));
+      const result = await approveSpyProduct(db, Number(req.params.id), String(req.body?.store || defaultStore(db)));
       res.status(201).json({ candidate_id: result.candidate.id, store: result.candidate.store_slug });
     } catch (error) {
       knownError(res, error);

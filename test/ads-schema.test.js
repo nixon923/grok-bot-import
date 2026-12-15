@@ -48,6 +48,7 @@ test('ads schema seeds adler-house once with customer 5957841942 / CAD', () => {
   assert.equal(rows[0].channel, 'google');
   assert.equal(rows[0].exclude_label_index, 4);
   assert.equal(rows[0].exclude_label_value, 'exclude');
-  const all = db.prepare('SELECT COUNT(*) AS n FROM ads_accounts').get();
-  assert.equal(all.n, 1, 'nothing else is seeded');
+  // R86: every other store only gets an empty row (no customer, no Composio login).
+  const others = db.prepare(`SELECT * FROM ads_accounts WHERE store_slug != 'adler-house'`).all();
+  for (const row of others) assert.equal(row.customer_id, '', 'no other customer is seeded');
 });

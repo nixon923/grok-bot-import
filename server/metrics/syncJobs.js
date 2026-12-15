@@ -2,7 +2,7 @@
 // One failing store or job never stops the others and never throws out of a tick.
 
 import { getToken, redactToken } from '../meta/routes.js';
-import { PNL_STORES } from '../pnl/config.js';
+import { getStores } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
@@ -111,7 +111,7 @@ export async function runMetricsSyncForStore(db, slug, opts = {}) {
 }
 
 export function listSyncStores(db) {
-  const slugs = new Set(PNL_STORES.map((s) => s.slug));
+  const slugs = new Set(getStores(db).map((s) => s.slug));
   try {
     for (const r of db.prepare("SELECT store_slug FROM meta_launch_settings WHERE ad_account_id != ''").all()) slugs.add(r.store_slug);
   } catch { /* table missing */ }

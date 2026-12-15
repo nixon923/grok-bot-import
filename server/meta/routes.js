@@ -23,9 +23,19 @@ import { buildLaunchPlan, normalizeAdAccountId } from './plan.js';
 // ── Token helpers (env only — never stored in DB or returned to browser) ────────
 
 /** Slug "adler-bay" → env key "META_ACCESS_TOKEN_ADLER_BAY" */
+// R86: the global META_ACCESS_TOKEN is a fallback only for stores that used it before
+// (the Adlers), or a store that opts in with META_GLOBAL_TOKEN_STORES=slug,slug.
+export const GLOBAL_TOKEN_STORES = ['adler-house', 'adler-bay'];
+export function globalTokenAllowed(storeSlug) {
+  const slug = String(storeSlug || '');
+  if (GLOBAL_TOKEN_STORES.includes(slug)) return true;
+  return (process.env.META_GLOBAL_TOKEN_STORES || '').split(',').map((s) => s.trim()).filter(Boolean).includes(slug);
+}
 export function getToken(storeSlug) {
   const key = String(storeSlug || '').toUpperCase().replace(/-/g, '_');
-  return (process.env[`META_ACCESS_TOKEN_${key}`] || process.env.META_ACCESS_TOKEN || '').trim();
+  const own = (process.env[`META_ACCESS_TOKEN_${key}`] || '').trim();
+  if (own) return own;
+  return globalTokenAllowed(storeSlug) ? (process.env.META_ACCESS_TOKEN || '').trim() : '';
 }
 
 export function metaApiVersion() {

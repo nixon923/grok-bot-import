@@ -1,4 +1,5 @@
 // Minimal P&L daily run panel.
+import { useStores } from './useStores.js';
 import { useEffect, useState } from 'react';
 import { api } from './api.js';
 
@@ -26,7 +27,9 @@ function RunRow({ run }) {
 }
 
 export function PnlPanel() {
-  const [store, setStore] = useState('adler-house');
+  const { stores, first } = useStores();
+  const [storeSel, setStore] = useState('');
+  const store = storeSel || first;
   const [date, setDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 1);
@@ -77,8 +80,7 @@ export function PnlPanel() {
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: '0.8rem', color: 'var(--fg2)' }}>
           Store
           <select value={store} onChange={(e) => setStore(e.target.value)} style={{ minWidth: 160 }}>
-            <option value="adler-house">Adler House</option>
-            <option value="adler-bay">Adler Bay</option>
+            {stores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
           </select>
         </label>
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: '0.8rem', color: 'var(--fg2)' }}>

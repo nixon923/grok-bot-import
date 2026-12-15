@@ -11,7 +11,7 @@
 
 import { dayInZone } from '../ads/shopify.js';
 import { runShopifyQL, fetchDayRevenueAdmin } from '../pnl/shopify.js';
-import { PNL_STORES } from '../pnl/config.js';
+import { getStores, findStoreConfig } from '../pnl/config.js';
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
 
@@ -220,7 +220,7 @@ export async function refreshShopDays(db, { slug, from, to, force = false }) {
     return stats;
   }
 
-  const storeCfg = PNL_STORES.find((s) => s.slug === slug);
+  const storeCfg = findStoreConfig(slug, db);
   const shopTz = storeCfg?.timezone || storeRow.timezone || 'UTC';
   const graphql = makeGraphql(db, storeRow);
 
@@ -299,7 +299,7 @@ export function mountMetricsAdmin(api, db) {
 
     const slugs = store
       ? [store]
-      : PNL_STORES.map((s) => s.slug);
+      : getStores(db).map((s) => s.slug);
 
     const yesterday = (() => {
       const d = new Date(Date.now() - 86400000);
@@ -341,7 +341,7 @@ export function mountMetricsAdmin(api, db) {
     ).all();
 
     // Count finalized rows per store
-    const storeSummary = PNL_STORES.map((cfg) => {
+    const storeSummary = getStores(db).map((cfg) => {
       const finalRow = db.prepare(
         `SELECT COUNT(*) as cnt FROM metrics_shop_daily WHERE store_slug = ? AND schema_v = 2 AND finalized = 1`,
       ).get(cfg.slug);
@@ -391,7 +391,7 @@ export function startShopBackfillJob(db) {
       return d.toISOString().slice(0, 10);
     })();
 
-    for (const cfg of PNL_STORES) {
+    for (const cfg of getStores(db)) {
       try {
         const stats = await refreshShopDays(db, {
           slug: cfg.slug,

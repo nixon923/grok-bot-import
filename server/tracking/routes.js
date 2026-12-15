@@ -762,7 +762,7 @@ export function mountTracking(api, db, opts = {}) {
     const { getAccount, yesterdayIn } = await import('../ads/sync.js');
     const { storeTimeZone } = await import('./recon.js');
     const account = getAccount(db, slug);
-    const adsTz = storeTimeZone(slug, account);
+    const adsTz = storeTimeZone(slug, account, db);
 
     const date = req.body?.date || yesterdayIn(adsTz);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {

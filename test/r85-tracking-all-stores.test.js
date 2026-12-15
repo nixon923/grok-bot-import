@@ -195,8 +195,9 @@ describe('R85 schedulers and setup', () => {
   it('a new store never uses the Adler House Composio login; Adler stores keep theirs', () => {
     assert.equal(strictComposioGoogleAdsAccount('', 'urban-parker'), '');
     assert.equal(strictComposioGoogleAdsAccount(null, 'ava-greene'), '');
-    assert.equal(strictComposioGoogleAdsAccount('', 'adler-house'), 'googleads_coft-refall');
-    assert.equal(strictComposioGoogleAdsAccount('', 'adler-bay'), 'googleads_chest-damped');
+    // R86: Adler logins now come from the saved ads_accounts row (migration), not a slug default.
+    assert.equal(strictComposioGoogleAdsAccount('', 'adler-house'), '');
+    assert.equal(strictComposioGoogleAdsAccount('googleads_coft-refall', 'adler-house'), 'googleads_coft-refall');
     assert.equal(strictComposioGoogleAdsAccount('googleads_own-1', 'urban-parker'), 'googleads_own-1');
   });
 

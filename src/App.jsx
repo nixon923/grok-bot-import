@@ -147,7 +147,7 @@ export function App() {
       {section === 'support-settings' && <SupportSettings />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
-      {section === 'settings' && <SettingsPage />}
+      {section === 'settings' && <SettingsPage route={route.parts} />}
     </Shell>
   );
 }

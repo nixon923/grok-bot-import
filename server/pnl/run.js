@@ -173,7 +173,7 @@ export async function runDay(db, storeSlug, date, { dryRun = true, rebuildTab = 
 
   let errorMsg = '';
   try {
-    const cfg = getStoreConfig(storeSlug);
+    const cfg = getStoreConfig(storeSlug, db);
     const { graphql, adsSearch, metaGet, sheetClient } = buildClients(db, cfg, { fetchImpl, dryRun });
 
     // 1. Assert store identity

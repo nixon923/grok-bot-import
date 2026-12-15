@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { describe, it } from 'node:test';
 import { openDatabase } from '../server/db.js';
-import { buildMultiExecuteArgs, composioGoogleAdsAccount, DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT } from '../server/ads/composioMcp.js';
+import { buildMultiExecuteArgs, composioGoogleAdsAccount, DEFAULT_GOOGLEADS_COMPOSIO_ACCOUNT, STORE_GOOGLEADS_COMPOSIO_DEFAULTS } from '../server/ads/composioMcp.js';
 import { buildConversionPayload, executeTracking, ALLOW_LIST } from '../server/tracking/composio.js';
 import { processQueueRow, runQueue, nextRetryAt } from '../server/tracking/queue.js';
 import { ensureTrackingSchema } from '../server/tracking/schema.js';
@@ -50,7 +50,7 @@ function makeFullDb() {
   return openDatabase({ dataDir: dir });
 }
 
-function insertAdsAccount(db, slug, { customer_id = '', composio_googleads_account = '' } = {}) {
+function insertAdsAccount(db, slug, { customer_id = '', composio_googleads_account = STORE_GOOGLEADS_COMPOSIO_DEFAULTS[slug] || '' } = {}) {
   const now = new Date().toISOString();
   db.prepare(`INSERT OR REPLACE INTO ads_accounts
     (store_slug, channel, customer_id, composio_googleads_account, created_at, updated_at)

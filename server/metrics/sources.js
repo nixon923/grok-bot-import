@@ -765,7 +765,7 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
     // Get store config for fee estimate
     let disputeFeeEstimate = 15;
     try {
-      const cfg = getStoreConfig(slug);
+      const cfg = getStoreConfig(slug, db);
       disputeFeeEstimate = cfg.disputeFee ?? 15;
     } catch { /* unknown store — use default */ }
 
@@ -851,7 +851,7 @@ export async function loadDisputesForStore(db, slug, deps = {}) {
       });
       // R71: warn on currency mismatch per dispute
       let storeCfgForWarning = null;
-      try { storeCfgForWarning = getStoreConfig(slug); } catch {}
+      try { storeCfgForWarning = getStoreConfig(slug, db); } catch {}
       if (storeCfgForWarning) {
         for (const disp of disputes) {
           if (disp.currency && disp.currency !== storeCfgForWarning.currency) {

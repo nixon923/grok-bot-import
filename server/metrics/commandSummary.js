@@ -1,5 +1,5 @@
 // R79 Command Center: all-stores summary built on buildStoreDays.
-import { PNL_STORES, getStoreConfig } from '../pnl/config.js';
+import { getStores, getStoreConfig } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
 import { fetchFxRates } from './sources.js';
 import { buildStoreDays, dateAdd, dateRange, daysBetween } from './storeDays.js';
@@ -17,7 +17,7 @@ const MONEY = ['revenue_net', 'gross', 'refunds', 'chargebacks', 'chargeback_fee
 export class CommandQueryError extends Error {}
 
 /** Validate query → { preset, from, to, stores:[cfg], nocache }. Throws CommandQueryError (400). */
-export function parseCommandQuery(query = {}) {
+export function parseCommandQuery(query = {}, db = null) {
   const { range, from, to, stores, nocache } = query;
   let preset = null;
   let cFrom = null;
@@ -32,11 +32,11 @@ export function parseCommandQuery(query = {}) {
     preset = range || 'today';
     if (!RANGE_PRESETS.includes(preset)) throw new CommandQueryError(`range must be one of ${RANGE_PRESETS.join(', ')}`);
   }
-  let cfgs = PNL_STORES;
+  let cfgs = getStores(db);
   if (stores) {
     const slugs = String(stores).split(',').map((s) => s.trim()).filter(Boolean);
     cfgs = slugs.map((slug) => {
-      try { return getStoreConfig(slug); } catch { throw new CommandQueryError(`Unknown store: ${slug}`); }
+      try { return getStoreConfig(slug, db); } catch { throw new CommandQueryError(`Unknown store: ${slug}`); }
     });
   }
   return { preset, from: cFrom, to: cTo, stores: cfgs, nocache: nocache === '1' || nocache === 'true' };
@@ -344,7 +344,7 @@ function storeName(db, slug) {
 const caches = new WeakMap();
 
 export async function buildCommandSummary(db, query = {}, deps = {}) {
-  const q = parseCommandQuery(query);
+  const q = parseCommandQuery(query, db);
   const key = [q.preset || '', q.from || '', q.to || '', q.stores.map((s) => s.slug).join(',')].join('|');
   let cache = caches.get(db);
   if (!cache) { cache = new Map(); caches.set(db, cache); }

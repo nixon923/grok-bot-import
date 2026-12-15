@@ -56,7 +56,7 @@ function insertAds(db, slug) {
   db.prepare(`INSERT OR REPLACE INTO ads_accounts
     (store_slug, channel, customer_id, composio_googleads_account, created_at, updated_at)
     VALUES (?, 'google', ?, ?, ?, ?)`
-  ).run(slug, '1234567890', '', now, now);
+  ).run(slug, '1234567890', slug === 'adler-bay' ? 'googleads_chest-damped' : 'googleads_coft-refall', now, now);
 }
 
 function insertRow(db, slug, overrides = {}) {

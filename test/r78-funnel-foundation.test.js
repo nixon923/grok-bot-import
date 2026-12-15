@@ -538,8 +538,8 @@ describe('R78 D: Meta entities', () => {
 // ── 10: Google entities ─────────────────────────────────────────────────────
 
 function enableGoogle(db, slug, { currency = 'CAD', enabled = 1, customer = '123' } = {}) {
-  db.prepare(`INSERT INTO ads_accounts (store_slug, channel, customer_id, ads_currency, enabled, created_at, updated_at)
-              VALUES (?, 'google', ?, ?, ?, '', '')
+  db.prepare(`INSERT INTO ads_accounts (store_slug, channel, customer_id, ads_currency, enabled, composio_googleads_account, created_at, updated_at)
+              VALUES (?, 'google', ?, ?, ?, 'googleads_test', '', '')
               ON CONFLICT(store_slug, channel) DO UPDATE SET customer_id = excluded.customer_id,
                 ads_currency = excluded.ads_currency, enabled = excluded.enabled`).run(slug, customer, currency, enabled);
 }

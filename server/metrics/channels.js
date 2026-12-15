@@ -3,7 +3,7 @@
 
 import { getToken, metaFetch, redactToken } from '../meta/routes.js';
 import { normalizeAdAccountId } from '../meta/plan.js';
-import { PNL_STORES } from '../pnl/config.js';
+import { findStoreConfig } from '../pnl/config.js';
 import { fetchFxRates } from './sources.js';
 import { getStoreInfo } from './entities.js';
 import { dayInZone } from '../ads/shopify.js';
@@ -18,7 +18,7 @@ export function resolveMetaAdAccount(db, slug) {
   try {
     raw = db.prepare('SELECT ad_account_id FROM meta_launch_settings WHERE store_slug = ?').get(slug)?.ad_account_id || '';
   } catch { raw = ''; }
-  if (!String(raw).trim()) raw = PNL_STORES.find((s) => s.slug === slug)?.metaAdAccountId || '';
+  if (!String(raw).trim()) raw = findStoreConfig(slug, db)?.metaAdAccountId || '';
   const id = normalizeAdAccountId(String(raw || '').trim());
   return /^act_\d+$/.test(id) ? id : '';
 }

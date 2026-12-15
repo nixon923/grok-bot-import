@@ -58,7 +58,7 @@ test('executeTracking (ck_ key) calls COMPOSIO_MULTI_EXECUTE_TOOL over MCP', asy
   useMcpKey();
   const { calls, fetchImpl } = fakeConnect();
   const args = { customer_id: '1', conversions: [], validate_only: true, partial_failure: true };
-  const data = await executeTracking('GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', args, {}, fetchImpl);
+  const data = await executeTracking('GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', args, { composio_googleads_account: 'googleads_coft-refall' }, fetchImpl);
   assert.equal(calls[0].body.params.name, 'COMPOSIO_MULTI_EXECUTE_TOOL');
   assert.deepEqual(calls[0].body.params.arguments.tools[0], { tool_slug: 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS', arguments: args, account: 'googleads_coft-refall' });
   assert.deepEqual(data, { ok: 1 });

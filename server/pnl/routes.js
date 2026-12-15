@@ -99,7 +99,7 @@ export function mountPnl(api, db) {
    * Returns configured PNL stores.
    */
   api.get('/pnl/stores', (_req, res) => {
-    const stores = getStores().map(({ slug, currency, timezone, sheetId }) => ({
+    const stores = getStores(db).map(({ slug, currency, timezone, sheetId }) => ({
       slug,
       currency,
       timezone,

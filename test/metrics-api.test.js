@@ -55,8 +55,8 @@ function withToken(token) {
 // ── Seed helpers ──────────────────────────────────────────────────────────────
 
 function seedAdsAccount(db, slug, { adsCurrency = 'CAD', adsTz = 'America/Vancouver', lastSynced = '2026-12-03' } = {}) {
-  db.prepare(`INSERT OR REPLACE INTO ads_accounts (store_slug, channel, customer_id, ads_currency, ads_time_zone, last_synced_through, enabled, created_at, updated_at)
-    VALUES (?, 'google', '5957841942', ?, ?, ?, 1, datetime('now'), datetime('now'))`)
+  db.prepare(`INSERT OR REPLACE INTO ads_accounts (store_slug, channel, customer_id, ads_currency, ads_time_zone, last_synced_through, enabled, composio_googleads_account, created_at, updated_at)
+    VALUES (?, 'google', '5957841942', ?, ?, ?, 1, 'googleads_test', datetime('now'), datetime('now'))`)
     .run(slug, adsCurrency, adsTz, lastSynced);
 }
 
@@ -491,7 +491,7 @@ test('12: purchases_by_purchase_date null + warning when Q3 fails', async () => 
     };
   };
 
-  const account = { store_slug: `test-q3-${Date.now()}`, customer_id: '5957841942', composio_connected_account_id: null };
+  const account = { store_slug: `test-q3-${Date.now()}`, customer_id: '5957841942', composio_connected_account_id: null, composio_googleads_account: 'googleads_test' };
 
   const result = await fetchGaql(account, '2026-12-01', '2026-12-03', { nocache: true, fetchImpl: mockFetch });
 
@@ -567,7 +567,7 @@ test('15: GAQL cache — same params uses cache (no second fetch)', async () => 
   };
 
   const slug = `cache-test-${Date.now()}`;
-  const account = { store_slug: slug, customer_id: '5957841942', composio_connected_account_id: null };
+  const account = { store_slug: slug, customer_id: '5957841942', composio_connected_account_id: null, composio_googleads_account: 'googleads_test' };
   gaqlCacheClear(slug, '2026-12-01', '2026-12-03');
 
   // First call

@@ -2,6 +2,12 @@ import { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { Banner, Field } from './ui.jsx';
 import { BackgroundPicker } from './ProductPanel.jsx';
+import { StoreSetupPage } from './StoreSetupPage.jsx';
+import { resetStoresCache } from './useStores.js';
+
+function slugify(text) {
+  return String(text || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
 
 function StoreRulesSection({ slug }) {
   const [rules, setRules] = useState(null);
@@ -109,7 +115,7 @@ function StoreSheet({ store, draft, patch, onSaved, onError, busy }) {
 
   return (
     <fieldset className="sheet" id={`sheet-${store.slug}`}>
-      <legend>{store.name}{store.launch_active ? ' · Launch' : ''}</legend>
+      <legend>{store.name}{store.launch_active ? ' · Launch' : ''} · <a href={`#settings/setup/${store.slug}`}>Setup</a></legend>
       <p className="sheet-group">Pricing</p>
       <div className="sheet-grid">
         <label title="Shop market">Market<select value={draft.market} onChange={(event) => set('market', event.target.value)}>{['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}</select></label>
@@ -299,7 +305,7 @@ function storeSaveBody(draft) {
   };
 }
 
-export function SettingsPage() {
+export function SettingsPage({ route = [] } = {}) {
   const [settings, setSettings] = useState(null);
   const [stores, setStores] = useState([]);
   const [drafts, setDrafts] = useState({});
@@ -312,7 +318,8 @@ export function SettingsPage() {
   const [project, setProject] = useState('');
   const [location, setLocation] = useState('us-central1');
   const [baseUrl, setBaseUrl] = useState('');
-  const [newShop, setNewShop] = useState({ slug: '', name: '', market: 'US' });
+  const [newShop, setNewShop] = useState({ slug: '', name: '', market: 'US', shop_domain: '', client_id: '', client_secret: '' });
+  const [slugTouched, setSlugTouched] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState('');
@@ -491,10 +498,17 @@ export function SettingsPage() {
     setBusy('new');
     setError('');
     try {
-      await api('/api/stores', { method: 'POST', body: newShop });
-      setNewShop({ slug: '', name: '', market: 'US' });
-      setNotice('Shop added with that market’s language, currency, and cost defaults.');
+      const { shop_domain, client_id, client_secret, ...draft } = newShop;
+      draft.slug = draft.slug || slugify(draft.name);
+      await api('/api/stores', { method: 'POST', body: draft });
+      if (shop_domain.trim()) {
+        await api(`/api/stores/${draft.slug}/shopify`, { method: 'PUT', body: { shop_domain: shop_domain.trim(), client_id, client_secret } });
+      }
+      setNewShop({ slug: '', name: '', market: 'US', shop_domain: '', client_id: '', client_secret: '' });
+      setSlugTouched(false);
+      resetStoresCache();
       await load();
+      window.location.hash = `#settings/setup/${draft.slug}`; // R86: straight to the Setup checklist
     } catch (err) {
       setError(err.message);
     } finally {
@@ -515,6 +529,8 @@ export function SettingsPage() {
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
   const curlKey = settings?.bot_api_key_source === 'settings' ? settings.bot_api_key : '$BOT_API_KEY';
+
+  if (route[1] === 'setup' && route[2]) return <StoreSetupPage slug={route[2]} />;
 
   return (
     <div>
@@ -850,15 +866,24 @@ export function SettingsPage() {
             <p className="muted">A new shop gets the market’s language, currency, and cost defaults, plus a starter brand voice.</p>
             <div className="form-grid">
               <Field label="Slug">
-                <input value={newShop.slug} placeholder="adler-nord" onChange={(event) => setNewShop((current) => ({ ...current, slug: event.target.value }))} />
+                <input value={newShop.slug} placeholder="adler-nord" onChange={(event) => { setSlugTouched(true); setNewShop((current) => ({ ...current, slug: event.target.value })); }} />
               </Field>
               <Field label="Name">
-                <input value={newShop.name} placeholder="Adler Nord" onChange={(event) => setNewShop((current) => ({ ...current, name: event.target.value }))} />
+                <input value={newShop.name} placeholder="Adler Nord" onChange={(event) => setNewShop((current) => ({ ...current, name: event.target.value, slug: slugTouched ? current.slug : slugify(event.target.value) }))} />
               </Field>
               <Field label="Market">
                 <select value={newShop.market} onChange={(event) => setNewShop((current) => ({ ...current, market: event.target.value }))}>
                   {['US', 'CA', 'UK', 'DE'].map((code) => <option key={code}>{code}</option>)}
                 </select>
+              </Field>
+              <Field label="Shopify domain (optional)">
+                <input value={newShop.shop_domain} placeholder="store.myshopify.com" onChange={(event) => setNewShop((current) => ({ ...current, shop_domain: event.target.value }))} />
+              </Field>
+              <Field label="Shopify client ID (optional)">
+                <input value={newShop.client_id} onChange={(event) => setNewShop((current) => ({ ...current, client_id: event.target.value }))} />
+              </Field>
+              <Field label="Shopify client secret (optional)">
+                <input type="password" autoComplete="off" value={newShop.client_secret} onChange={(event) => setNewShop((current) => ({ ...current, client_secret: event.target.value }))} />
               </Field>
             </div>
             <button className="btn" type="submit" disabled={busy === 'new'}>Add shop</button>

@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useStores } from '../useStores.js';
 import { api } from '../api.js';
 
-const STORES = ['adler-house', 'adler-bay'];
-const STORE_NAMES = { 'adler-house': 'Adler House', 'adler-bay': 'Adler Bay' };
 const STALENESS_MS = 15 * 60 * 1000; // 15 min
 
 const STATUS_COLORS = {
@@ -52,13 +51,10 @@ function minsAgo(iso) {
   return `${Math.round(hrs / 24)} d ago`;
 }
 
-function shopifyAdminUrl(storeSlug, productId) {
-  const domains = {
-    'adler-house': 'adlerhouse',
-    'adler-bay': 'adlerbay',
-  };
-  const shop = domains[storeSlug] || storeSlug;
-  return `https://admin.shopify.com/store/${shop}/products/${productId}`;
+// Admin URL from the store's own Shopify domain (handle = domain without .myshopify.com).
+function shopifyAdminUrl(store, productId) {
+  const handle = String(store?.shopify_domain || '').replace(/\.myshopify\.com$/i, '') || store?.slug || '';
+  return `https://admin.shopify.com/store/${handle}/products/${productId}`;
 }
 
 function copyText(text) {
@@ -66,6 +62,9 @@ function copyText(text) {
 }
 
 export function LookupPage() {
+  const { stores } = useStores();
+  const STORES = stores.map((s) => s.slug);
+  const STORE_NAMES = Object.fromEntries(stores.map((s) => [s.slug, s.name]));
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [storeFilter, setStoreFilter] = useState('');
@@ -281,7 +280,9 @@ export function LookupPage() {
 }
 
 function ProductRow({ row, copied, onCopy }) {
-  const adminUrl = shopifyAdminUrl(row.store_slug, row.shopify_product_id);
+  const { stores } = useStores();
+  const store = stores.find((s) => s.slug === row.store_slug);
+  const adminUrl = shopifyAdminUrl(store || { slug: row.store_slug }, row.shopify_product_id);
   const copyKey = `${row.store_slug}-${row.shopify_product_id}`;
 
   return (
@@ -297,7 +298,7 @@ function ProductRow({ row, copied, onCopy }) {
           {row.title || '(no title)'}
         </div>
         <div style={{ fontSize: 11, color: '#8b949e', marginTop: 2, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <span>{STORE_NAMES[row.store_slug] || row.store_slug}</span>
+          <span>{store?.name || row.store_slug}</span>
           {row.vendor && <span>· {row.vendor}</span>}
           {row.skus && <span style={{ fontFamily: 'monospace' }}>· {row.skus.split(' ').slice(0, 3).join(', ')}{row.skus.split(' ').length > 3 ? '…' : ''}</span>}
         </div>

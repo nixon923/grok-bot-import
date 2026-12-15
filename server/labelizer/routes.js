@@ -1,4 +1,5 @@
 import { computePerfLabel, aggregateVariantStats, applySticky, shouldInherit, effectiveSeason } from './engine.js';
+import { defaultStore } from '../storeFeatures.js';
 import { merchantExecute } from './merchant.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { runScan } from './scan.js';
@@ -317,13 +318,13 @@ export function mountLabelizer(api, db) {
   // ── Settings ──────────────────────────────────────────────────────────────
 
   api.get('/labelizer/settings', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const row = getSettings(db, store);
     res.json({ settings: publicSettings(row) });
   });
 
   api.put('/labelizer/settings', (req, res) => {
-    const store = String(req.query.store || req.body?.store || 'adler-bay');
+    const store = String(req.query.store || req.body?.store || defaultStore(db));
     const existing = getSettings(db, store);
     if (!existing) return res.status(404).json({ error: 'Store not found.' });
 
@@ -392,7 +393,7 @@ export function mountLabelizer(api, db) {
   // ── Scan (Phase 0) ────────────────────────────────────────────────────────
 
   api.post('/labelizer/scan', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
     if (!settings.merchant_id || !settings.composio_connected_account_id) {
@@ -414,7 +415,7 @@ export function mountLabelizer(api, db) {
   });
 
   api.post('/labelizer/scan/confirm', (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
 
@@ -440,7 +441,7 @@ export function mountLabelizer(api, db) {
   // ── Create supplemental data source (once only) ───────────────────────────
 
   api.post('/labelizer/ds/create', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
     if (settings.supplemental_ds_id) {
@@ -490,7 +491,7 @@ export function mountLabelizer(api, db) {
 
   // Select-all-filtered: every product_id matching the current filters, across all pages.
   api.get('/labelizer/items/ids', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const product_ids = getFilteredProductIds(db, store, {
       q: req.query.q || '',
       season: req.query.season || '',
@@ -503,7 +504,7 @@ export function mountLabelizer(api, db) {
   });
 
   api.get('/labelizer/items', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const opts = {
       q: req.query.q || '',
       season: req.query.season || '',
@@ -520,7 +521,7 @@ export function mountLabelizer(api, db) {
 
   // Set season at parent level (all variants inherit unless overridden)
   api.put('/labelizer/season', (req, res) => {
-    const { store = 'adler-bay', product_id, season } = req.body || {};
+    const { store = defaultStore(db), product_id, season } = req.body || {};
     if (!product_id) return res.status(400).json({ error: 'product_id required.' });
     if (!['Evergreen', 'Summer', 'Winter'].includes(season)) {
       return res.status(400).json({ error: 'season must be Evergreen, Summer, or Winter.' });
@@ -548,7 +549,7 @@ export function mountLabelizer(api, db) {
 
   // Set season override on a specific variant
   api.put('/labelizer/season/override', (req, res) => {
-    const { store = 'adler-bay', item_id, season } = req.body || {};
+    const { store = defaultStore(db), item_id, season } = req.body || {};
     if (!item_id) return res.status(400).json({ error: 'item_id required.' });
 
     if (season !== null && !['Evergreen', 'Summer', 'Winter'].includes(season)) {
@@ -575,7 +576,7 @@ export function mountLabelizer(api, db) {
 
   // Set performance label manually (auto-locks)
   api.put('/labelizer/perf', (req, res) => {
-    const { store = 'adler-bay', item_id, label } = req.body || {};
+    const { store = defaultStore(db), item_id, label } = req.body || {};
     if (!item_id) return res.status(400).json({ error: 'item_id required.' });
 
     const validLabels = ['new', 'zombie', 'champion', 'waster', 'potential', 'sleeper'];
@@ -601,7 +602,7 @@ export function mountLabelizer(api, db) {
 
   // Unlock performance label (returns item to auto on next engine run)
   api.post('/labelizer/perf/unlock', (req, res) => {
-    const { store = 'adler-bay', item_ids } = req.body || {};
+    const { store = defaultStore(db), item_ids } = req.body || {};
     if (!Array.isArray(item_ids) || !item_ids.length) {
       return res.status(400).json({ error: 'item_ids array required.' });
     }
@@ -616,7 +617,7 @@ export function mountLabelizer(api, db) {
 
   // Bulk operations
   api.post('/labelizer/bulk', (req, res) => {
-    const { store = 'adler-bay', action, item_ids: rawItemIds, product_ids, season, perf_label } = req.body || {};
+    const { store = defaultStore(db), action, item_ids: rawItemIds, product_ids, season, perf_label } = req.body || {};
     const stamp = now();
     // Selections can span pages (select-all-filtered), so item-level actions may
     // send product_ids only; expand them to every variant item_id server-side.
@@ -716,7 +717,7 @@ export function mountLabelizer(api, db) {
   // ── Engine ────────────────────────────────────────────────────────────────
 
   api.post('/labelizer/engine/run', (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const dry_run = Boolean(req.body?.dry_run);
     const result = runEngine(db, store, dry_run);
     if (result.error) return res.status(400).json({ error: result.error });
@@ -726,7 +727,7 @@ export function mountLabelizer(api, db) {
   // ── Queue ─────────────────────────────────────────────────────────────────
 
   api.get('/labelizer/queue', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const settings = getSettings(db, store);
     const queued = db.prepare(
       `SELECT * FROM push_queue WHERE store = ? AND status = 'queued' ORDER BY source DESC, created_at ASC`,
@@ -749,7 +750,7 @@ export function mountLabelizer(api, db) {
   });
 
   api.post('/labelizer/queue/push', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
 
@@ -767,7 +768,7 @@ export function mountLabelizer(api, db) {
   });
 
   api.post('/labelizer/queue/undo/:batchId', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const batchId = req.params.batchId;
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
@@ -783,14 +784,14 @@ export function mountLabelizer(api, db) {
   // ── History ───────────────────────────────────────────────────────────────
 
   api.get('/labelizer/history', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
     const batches = listBatches(db, store, limit);
     res.json({ batches });
   });
 
   api.get('/labelizer/history/:batchId', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const changes = db.prepare(
       `SELECT * FROM label_changes WHERE store = ? AND batch_id = ? ORDER BY id ASC`,
     ).all(store, req.params.batchId);
@@ -800,7 +801,7 @@ export function mountLabelizer(api, db) {
   // ── Health ────────────────────────────────────────────────────────────────
 
   api.get('/labelizer/health', (req, res) => {
-    const store = String(req.query.store || 'adler-bay');
+    const store = String(req.query.store || defaultStore(db));
     const rows = db.prepare(
       `SELECT * FROM gmc_health WHERE store = ? ORDER BY checked_at DESC LIMIT 20`,
     ).all(store);
@@ -816,7 +817,7 @@ export function mountLabelizer(api, db) {
   // Called by ads sync or manual import to seed the item_labels table.
 
   api.post('/labelizer/items/upsert', (req, res) => {
-    const { store = 'adler-bay', items } = req.body || {};
+    const { store = defaultStore(db), items } = req.body || {};
     if (!Array.isArray(items) || !items.length) {
       return res.status(400).json({ error: 'items array required.' });
     }
@@ -861,7 +862,7 @@ export function mountLabelizer(api, db) {
 
   // Shopify first_seen_at via Admin GraphQL
   api.post('/labelizer/items/sync-shopify', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const { getStore: getStoreRow } = await import('../db.js');
     const { shopifyAdminFetch } = await import('../shopifyAuth.js');
     const storeRow = getStoreRow(db, store);
@@ -933,7 +934,7 @@ export function mountLabelizer(api, db) {
 
   // Ads stats fill from ads_daily per item
   api.post('/labelizer/items/sync-ads', (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
     const window_days = Number(req.body?.window_days || settings.window_days || 30);
@@ -993,7 +994,7 @@ export function mountLabelizer(api, db) {
 
   // Fix 8 — Next-day verification
   api.post('/labelizer/verify', async (req, res) => {
-    const store = String(req.body?.store || 'adler-bay');
+    const store = String(req.body?.store || defaultStore(db));
     const settings = getSettings(db, store);
     if (!settings) return res.status(404).json({ error: 'Store not found.' });
 

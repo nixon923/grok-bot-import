@@ -3,7 +3,7 @@
 // Never import the ads read-client here; keep these two clients separate.
 
 import { composioTransport } from '../ads/composio.js';
-import { composioGoogleAdsAccount, mcpExecuteTool } from '../ads/composioMcp.js';
+import { NOT_CONFIGURED_CONNECTION, strictComposioGoogleAdsAccount, mcpExecuteTool } from '../ads/composioMcp.js';
 import { adsToolArgs } from '../ads/googleAdsArgs.js';
 
 const BASE_DEFAULT = 'https://backend.composio.dev/api/v3.1';
@@ -61,6 +61,11 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
     guardMutateConversionActions(args);
   }
 
+  // R86: never fall back to another store's Google login.
+  if (!strictComposioGoogleAdsAccount(config.composio_googleads_account || '')) {
+    throw trackingError(NOT_CONFIGURED_CONNECTION, 'not_configured');
+  }
+
   args = adsToolArgs(args, config);
 
   // Consumer ck_ keys only work over Composio Connect MCP, which runs app tools
@@ -85,7 +90,7 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
 
   const body = { arguments: args };
   // Use per-store Composio account override when set.
-  body.account = composioGoogleAdsAccount(config.composio_googleads_account || null);
+  body.account = strictComposioGoogleAdsAccount(config.composio_googleads_account || '');
   if (config.composio_connected_account_id) body.connected_account_id = config.composio_connected_account_id;
   const userId = config.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;

@@ -26,6 +26,10 @@ export async function runSetupCheck(db, slug, { fetchImpl } = {}) {
     return { checks, mock };
   }
   checks.push(item('customer_id', 'Customer ID', 'ok', account.customer_id));
+  if (!String(account.composio_googleads_account || '').trim()) {
+    checks.push(item('connection', 'Google Ads connection', 'fail', 'not_configured: missing Google Ads connection'));
+    return { checks, mock };
+  }
 
   // 1. Account basics; store currency and time zone.
   try {
