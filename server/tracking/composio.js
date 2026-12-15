@@ -123,20 +123,36 @@ export function buildConversionPayload(row, config, validateOnly = false) {
     order_id: String(row.order_id),
   };
 
-  if (row.click_id_type === 'gclid') conversion.gclid = row.click_id;
-  else if (row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
-  else if (row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
+  // Exactly one click field: gclid OR gbraid OR wbraid — never combined.
+  if (row.click_id && row.click_id_type === 'gclid') conversion.gclid = row.click_id;
+  else if (row.click_id && row.click_id_type === 'gbraid') conversion.gbraid = row.click_id;
+  else if (row.click_id && row.click_id_type === 'wbraid') conversion.wbraid = row.click_id;
 
   // User data (Enhanced Conversions) — user_identifiers work with gclid or hashed-only (no click ID).
-  // Braid-only → Google ignores identifiers, so don't send them.
-  // Only email + phone; no address_info (Google: not supported for click-conversion user identifiers).
+  // Braid-only → Google ignores identifiers, so don't send them (exactly one click field, no extras).
+  // R84: email + phone always (consent allowing); address_info (hashed first/last name, country,
+  // postal code) only when complete and not stripped — if Google rejects it, queue.js retries
+  // without it (config._noAddress), same safety net as cart_data.
   const isGclid = row.click_id_type === 'gclid';
   const isHashedOnly = !row.click_id;
-  const hashes = JSON.parse(row.user_data_hash_json || '{}');
+  let hashes = {};
+  try { hashes = JSON.parse(row.user_data_hash_json || '{}') || {}; } catch { hashes = {}; }
   if ((isGclid || isHashedOnly) && Object.keys(hashes).length && row.consent_ad_user_data !== 'DENIED') {
     const identifiers = [];
     if (hashes.email) identifiers.push({ hashed_email: hashes.email });
     if (hashes.phone) identifiers.push({ hashed_phone_number: hashes.phone });
+    const sendAddress = config.send_address_info !== 0 && !config._noAddress;
+    if (sendAddress && identifiers.length && hashes.firstName && hashes.lastName && hashes.postalCode
+      && /^[A-Z]{2}$/.test(String(hashes.countryCode || ''))) {
+      identifiers.push({
+        address_info: {
+          hashed_first_name: hashes.firstName,
+          hashed_last_name: hashes.lastName,
+          country_code: hashes.countryCode,
+          postal_code: hashes.postalCode,
+        },
+      });
+    }
     if (identifiers.length) {
       conversion.user_identifiers = identifiers;
       // Google requires user_identifier_source when providing identifiers

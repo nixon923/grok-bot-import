@@ -49,7 +49,7 @@ function rawBay(db) {
   return db.prepare('SELECT * FROM stores WHERE slug = ?').get('adler-bay');
 }
 
-function paidOrderPayload(orderId, { gclid = 'CLICK123' } = {}) {
+function paidOrderPayload(orderId, { gclid = 'CjwKCAiA_CLICK123_hydrated_0123456789' } = {}) {
   const landing = gclid
     ? `https://adlerbay.com/products/boot?gclid=${gclid}`
     : 'https://adlerbay.com/products/boot';

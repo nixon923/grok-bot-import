@@ -505,6 +505,24 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_order_attribution', 'attr_v2', 'INTEGER NOT NULL DEFAULT 0');
   db.exec(`CREATE INDEX IF NOT EXISTS idx_touchpoints_store_ts ON tracking_touchpoints(store_slug, ts)`);
 
+  // R84: WeTracked / Triple Whale parity — additive only.
+  // fallback_done = 1 once a click upload was converted to a hashed-only upload (never loops).
+  addColumnIfMissing('tracking_upload_queue', 'fallback_done', 'INTEGER NOT NULL DEFAULT 0');
+  // Weak evidence (bare google.com referrer, no click ID) counts only when Tony turns this on.
+  addColumnIfMissing('tracking_config', 'allow_google_referrer_evidence', 'INTEGER NOT NULL DEFAULT 0');
+  // Stable first-party visitor id (moar_vid) from the pixel / theme snippet.
+  addColumnIfMissing('tracking_touchpoints', 'visitor_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'visitor_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_identity', 'visitor_id', "TEXT NOT NULL DEFAULT ''");
+  try { db.exec(`CREATE INDEX idx_touchpoints_visitor ON tracking_touchpoints(store_slug, visitor_id) WHERE visitor_id != ''`); } catch { /* exists */ }
+  try { db.exec(`CREATE INDEX idx_pixel_events_visitor ON tracking_pixel_events(store_slug, visitor_id) WHERE visitor_id != ''`); } catch { /* exists */ }
+  try { db.exec(`CREATE INDEX idx_touchpoints_google_click ON tracking_touchpoints(store_slug, click_type, ts) WHERE click_id != ''`); } catch { /* exists */ }
+  // Recon: per-day Google evidence / missed breakdown.
+  addColumnIfMissing('tracking_recon_daily', 'with_evidence', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_recon_daily', 'uploaded', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_recon_daily', 'missed', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_recon_daily', 'missed_json', "TEXT NOT NULL DEFAULT '[]'");
+
   // R68: Meta CAPI config per store
   db.exec(`
     CREATE TABLE IF NOT EXISTS tracking_meta_config (

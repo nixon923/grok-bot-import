@@ -3,10 +3,11 @@
 // Exponential backoff; drops rows after 90 days since click.
 import { executeTracking, buildConversionPayload, buildAdjustmentPayload } from './composio.js';
 import { composioGoogleAdsAccount } from '../ads/composioMcp.js';
+import { hasIdentifierHashes, rowHasGoogleEvidence } from './googleEvidence.js';
 
 // Backoff intervals in ms: 15m, 1h, 4h, 24h, 48h
 const BACKOFF_MS = [15 * 60_000, 60 * 60_000, 4 * 60 * 60_000, 24 * 60 * 60_000, 48 * 60 * 60_000];
-const MAX_RETRIES = BACKOFF_MS.length;
+export const MAX_RETRIES = BACKOFF_MS.length;
 const MAX_AGE_DAYS = 90;
 
 // Exported for testing.
@@ -38,15 +39,27 @@ function asObject(data) {
   return data ?? {};
 }
 
+// Raw partial_failure_error text (Google's real message), trimmed to 400 chars.
+export function partialFailureText(data) {
+  const obj = asObject(data);
+  const pfe = obj?.partial_failure_error ?? obj?.partialFailureError;
+  if (pfe == null || pfe === '') return '';
+  let msg = '';
+  if (typeof pfe === 'string') msg = pfe;
+  else if (typeof pfe?.message === 'string' && pfe.message) {
+    // Google's Status: keep message + first error code/details for the log.
+    const details = pfe.details ? ` ${JSON.stringify(pfe.details)}` : '';
+    msg = `${pfe.message}${details}`;
+  } else msg = JSON.stringify(pfe);
+  return String(msg || '').slice(0, 400);
+}
+
 // Check partial_failure_error in Composio response data.
-// Returns 'rejected' for permanent errors, 'retrying' for transient, or null if no error.
+// Returns 'accepted' (duplicate), 'rejected' (permanent), 'retrying' (transient) or null.
 function checkPartialFailure(data) {
-  // Parse string data if Composio returned it as a string
-  if (typeof data === 'string') {
-    try { data = JSON.parse(data); } catch { return null; }
-  }
-  if (!data) return null;
-  const pfe = data.partial_failure_error || data.partialFailureError;
+  const obj = asObject(data);
+  if (!obj) return null;
+  const pfe = obj.partial_failure_error || obj.partialFailureError;
   if (!pfe) return null;
   const msg = typeof pfe === 'string' ? pfe : JSON.stringify(pfe);
   // DUPLICATE_ORDER_ID / "already exists" → treat as accepted (safe dedupe)
@@ -63,7 +76,88 @@ function checkPartialFailure(data) {
   return 'retrying';
 }
 
-// Process a single queue row. Returns 'accepted' | 'validated' | 'retrying' | 'rejected' | 'expired'.
+// R57/R84 safety net: optional fields Google may refuse. Returns a stripped config, or null.
+const CART_FIELD_RE = /cart_data|customer_type|CartData|product_id/i;
+const ADDRESS_FIELD_RE = /address_info|addressInfo|AddressInfo|hashed_first_name|hashed_last_name|postal_code|country_code/i;
+function stripOptionalFields(msg, cfg) {
+  const next = { ...cfg };
+  let changed = false;
+  if (CART_FIELD_RE.test(msg) && (cfg.merchant_id || cfg.send_cart_data || cfg.send_customer_type)) {
+    Object.assign(next, { merchant_id: '', send_cart_data: 0, send_customer_type: 0 });
+    changed = true;
+  }
+  if (ADDRESS_FIELD_RE.test(msg) && !cfg._noAddress) {
+    next._noAddress = true;
+    changed = true;
+  }
+  if (!changed) return null;
+  next._stripped = true;
+  return next;
+}
+
+// Errors that say nothing about the click (account / action / transport) never trigger the fallback.
+const CONFIG_ERROR_RE = /PERMISSION_DENIED|UNAUTHENTICATED|SLUG_BLOCKED|NO_KEY|conversion[_ ]?action|CUSTOMER_NOT|NOT_ADS_USER|AUTHORIZATION/i;
+const CLICK_ERROR_RE = /gbraid|wbraid|gclid|click|UNPARSEABLE|EXPIRED_EVENT|INVALID_CLICK/i;
+
+// R84: can this click row fall back once to a hashed-only enhanced conversion?
+// kind 'cap'       — partial-failure retries hit MAX_RETRIES (any Google click type);
+// kind 'permanent' — Google permanently rejected a gbraid/wbraid (invalid / expired braid).
+function canFallbackToHashedOnly(row, msg, kind) {
+  if (row.event_type && row.event_type !== 'conversion') return false;
+  if (!row.click_id || row.fallback_done) return false;
+  if (row.consent_ad_user_data === 'DENIED') return false;
+  if (!hasIdentifierHashes(row.user_data_hash_json)) return false;
+  if (!rowHasGoogleEvidence(row)) return false;
+  if (CONFIG_ERROR_RE.test(msg)) return false;
+  if (kind === 'permanent') {
+    return (row.click_id_type === 'gbraid' || row.click_id_type === 'wbraid') && CLICK_ERROR_RE.test(msg);
+  }
+  return kind === 'cap';
+}
+
+function convertToHashedOnly(db, row, msg, now) {
+  let sources = [];
+  try { sources = JSON.parse(row.capture_sources || '[]'); } catch { sources = []; }
+  if (!Array.isArray(sources)) sources = [];
+  if (!sources.some((x) => String(x).startsWith('evidence:'))) sources.push('evidence:click_id');
+  sources.push(`fallback_from:${row.click_id_type}`);
+  const error = `fallback_hashed_only after ${row.click_id_type} failed: ${msg}`.slice(0, 400);
+  console.warn(`[tracking] fallback ${row.store_slug}/${row.order_id}: ${row.click_id_type} → hashed-only (${String(msg).slice(0, 200)})`);
+  db.prepare(
+    `UPDATE tracking_upload_queue SET click_id = '', click_id_type = '', click_source = 'hashed_fallback',
+       capture_sources = ?, fallback_done = 1, status = 'queued', retries = 0, next_retry_at = '',
+       cart_json = '', error = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(JSON.stringify(sources), error, now, row.id);
+  return 'fallback';
+}
+
+function markRejected(db, row, error, now, retries = row.retries || 0) {
+  warnFailed(row, error);
+  db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
+    .run(String(error).slice(0, 400), retries, now, row.id);
+  return 'rejected';
+}
+
+// Partial failure classified 'retrying': back off, capped at MAX_RETRIES like thrown errors.
+function partialFailureRetry(db, row, msg, now) {
+  const retries = (row.retries || 0) + 1;
+  if (retries > MAX_RETRIES) {
+    if (canFallbackToHashedOnly(row, msg, 'cap')) return convertToHashedOnly(db, row, msg, now);
+    return markRejected(db, row, msg, now, retries);
+  }
+  db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
+    .run(String(msg).slice(0, 400), retries, nextRetryAt(retries), now, row.id);
+  return 'retrying';
+}
+
+function partialFailureReject(db, row, msg, now) {
+  if (canFallbackToHashedOnly(row, msg, 'permanent')) return convertToHashedOnly(db, row, msg, now);
+  return markRejected(db, row, msg, now);
+}
+
+// Process a single queue row.
+// Returns 'accepted' | 'validated' | 'retrying' | 'rejected' | 'expired' | 'fallback'.
 export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   const now = new Date().toISOString();
 
@@ -73,7 +167,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   }
 
   const adsAccount = adsAccountFor(db, row.store_slug);
-  let composioConfig = {
+  const composioConfig = {
     ads_customer_id: config.ads_customer_id || adsAccount.customer_id || '',
     conversion_action_id: config.conversion_action_id || '',
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
@@ -91,81 +185,50 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   };
 
   if (!composioConfig.ads_customer_id || !composioConfig.conversion_action_id) {
-    warnRejected(row, 'Missing ads_customer_id or conversion_action_id in tracking config.');
-    db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-      .run('Missing ads_customer_id or conversion_action_id in tracking config.', now, row.id);
-    return 'rejected';
+    return markRejected(db, row, 'Missing ads_customer_id or conversion_action_id in tracking config.', now);
   }
 
   const isAdjustment = row.event_type === 'retraction' || row.event_type === 'restatement';
   const uploadSlug = isAdjustment
     ? 'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS'
     : 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS';
+  const build = (cfg, validateOnly) => (isAdjustment
+    ? buildAdjustmentPayload(row, cfg, validateOnly)
+    : buildConversionPayload(row, cfg, validateOnly));
 
   const liveMode = config.live === 1 && config.kill_switch !== 1;
 
-  // Always validate first (validate_only=true).
-  try {
-    const validateArgs = isAdjustment
-      ? buildAdjustmentPayload(row, composioConfig, true)
-      : buildConversionPayload(row, composioConfig, true);
-
-    const validateResult = asObject(await executeTracking(uploadSlug, validateArgs, composioConfig, fetchImpl));
-
-    // Check for partial_failure_error in validation response.
-    const pfOutcome = checkPartialFailure(validateResult);
-    if (pfOutcome === 'rejected') {
-      const pfErrMsg = `partial_failure_error in validate: ${String(JSON.stringify(validateResult?.partial_failure_error || validateResult?.partialFailureError) || '').slice(0, 400)}`;
-      warnRejected(row, pfErrMsg);
-      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-        .run(pfErrMsg, now, row.id);
-      return 'rejected';
-    }
-    if (pfOutcome === 'retrying') {
-      const retries = (row.retries || 0) + 1;
-      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
-        .run(`partial_failure transient in validate`, retries, nextRetryAt(retries), now, row.id);
-      return 'retrying';
-    }
-
-    db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='', updated_at=? WHERE id=?`).run(now, row.id);
-  } catch (err) {
-    const msg = String(err?.message || err);
-
-    // R57 safety net: if error mentions cart_data/customer_type fields, retry without them
-    if (!isAdjustment && /cart_data|customer_type|CartData|product_id/i.test(msg)) {
-      console.warn('[tracking] optional fields dropped');
-      try {
-        const strippedConfig = { ...composioConfig, merchant_id: '', send_cart_data: 0, send_customer_type: 0 };
-        const retryArgs = buildConversionPayload(row, strippedConfig, true);
-        const retryResult = asObject(await executeTracking(uploadSlug, retryArgs, composioConfig, fetchImpl));
-        const retryPf = checkPartialFailure(retryResult);
-        if (retryPf === 'rejected') {
-          const strippedPfMsg = `partial_failure (stripped): ${JSON.stringify(retryResult?.partial_failure_error || '').slice(0, 400)}`;
-          warnRejected(row, strippedPfMsg);
-          db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-            .run(strippedPfMsg, now, row.id);
-          return 'rejected';
+  // Always validate first (validate_only=true). At most two strip passes (cart, address).
+  let cfg = composioConfig;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const validateResult = asObject(await executeTracking(uploadSlug, build(cfg, true), composioConfig, fetchImpl));
+      const pfOutcome = checkPartialFailure(validateResult);
+      if (pfOutcome === 'rejected' || pfOutcome === 'retrying') {
+        const msg = partialFailureText(validateResult);
+        const stripped = !isAdjustment && attempt < 2 ? stripOptionalFields(msg, cfg) : null;
+        if (stripped) {
+          console.warn('[tracking] optional fields dropped');
+          cfg = stripped;
+          continue;
         }
-        db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='optional_fields_dropped', updated_at=? WHERE id=?`).run(now, row.id);
-        // Continue to live upload below (without optional fields — set flag)
-        composioConfig._stripped = true;
-      } catch (retryErr) {
-        const retryMsg = String(retryErr?.message || retryErr);
-        warnRejected(row, `validate_only failed (stripped): ${retryMsg.slice(0, 200)}`);
-        db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, updated_at=? WHERE id=?`)
-          .run(`validate_only failed (stripped): ${retryMsg.slice(0, 400)}`, now, row.id);
-        return 'rejected';
+        if (pfOutcome === 'rejected') return partialFailureReject(db, row, `partial_failure_error in validate: ${msg}`, now);
+        return partialFailureRetry(db, row, `partial_failure in validate: ${msg}`, now);
       }
-    } else {
-      const isPermanent = isPermError(msg);
+      db.prepare(`UPDATE tracking_upload_queue SET status='validated', error=?, updated_at=? WHERE id=?`)
+        .run(cfg._stripped ? 'optional_fields_dropped' : '', now, row.id);
+      break;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      const stripped = !isAdjustment && attempt < 2 ? stripOptionalFields(msg, cfg) : null;
+      if (stripped) {
+        console.warn('[tracking] optional fields dropped');
+        cfg = stripped;
+        continue;
+      }
       const retries = (row.retries || 0) + 1;
-
-      if (isPermanent || retries > MAX_RETRIES) {
-        warnRejected(row, `validate_only failed: ${msg.slice(0, 200)}`);
-        db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
-          .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, now, row.id);
-        return 'rejected';
+      if (cfg._stripped || isPermError(msg) || retries > MAX_RETRIES) {
+        return markRejected(db, row, `validate_only failed${cfg._stripped ? ' (stripped)' : ''}: ${msg.slice(0, 400)}`, now, retries);
       }
       db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
         .run(`validate_only failed: ${msg.slice(0, 400)}`, retries, nextRetryAt(retries), now, row.id);
@@ -177,14 +240,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   if (!liveMode) return 'validated';
 
   try {
-    const liveConfig = composioConfig._stripped
-      ? { ...composioConfig, merchant_id: '', send_cart_data: 0, send_customer_type: 0 }
-      : composioConfig;
-    const liveArgs = isAdjustment
-      ? buildAdjustmentPayload(row, liveConfig, false)
-      : buildConversionPayload(row, liveConfig, false);
-
-    const result = asObject(await executeTracking(uploadSlug, liveArgs, composioConfig, fetchImpl));
+    const result = asObject(await executeTracking(uploadSlug, build(cfg, false), composioConfig, fetchImpl));
 
     // Check for partial_failure_error in live response.
     const pfOutcome = checkPartialFailure(result);
@@ -195,17 +251,10 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       return 'accepted';
     }
     if (pfOutcome === 'rejected') {
-      const pfMsg = String(JSON.stringify(result?.partial_failure_error || result?.partialFailureError) || '').slice(0, 400);
-      warnRejected(row, `partial_failure_error: ${pfMsg.slice(0, 200)}`);
-      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
-        .run(`partial_failure_error: ${pfMsg}`, row.retries || 0, now, row.id);
-      return 'rejected';
+      return partialFailureReject(db, row, `partial_failure_error: ${partialFailureText(result)}`, now);
     }
     if (pfOutcome === 'retrying') {
-      const retries = (row.retries || 0) + 1;
-      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
-        .run('partial_failure transient in live upload', retries, nextRetryAt(retries), now, row.id);
-      return 'retrying';
+      return partialFailureRetry(db, row, `partial_failure in live upload: ${partialFailureText(result)}`, now);
     }
 
     const responseText = typeof result === 'object' ? JSON.stringify(result).slice(0, 1000) : String(result || '').slice(0, 1000);
@@ -225,10 +274,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     const retries = (row.retries || 0) + 1;
 
     if (isPermanent || retries > MAX_RETRIES) {
-      warnRejected(row, msg.slice(0, 200));
-      db.prepare(`UPDATE tracking_upload_queue SET status='rejected', error=?, retries=?, updated_at=? WHERE id=?`)
-        .run(msg.slice(0, 400), retries, now, row.id);
-      return 'rejected';
+      return markRejected(db, row, msg.slice(0, 400), now, retries);
     }
     db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
       .run(msg.slice(0, 400), retries, nextRetryAt(retries), now, row.id);
@@ -236,8 +282,8 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
   }
 }
 
-function warnRejected(row, error) {
-  console.warn(`[tracking] rejected ${row.store_slug}/${row.order_id}: ${String(error).slice(0, 200)}`);
+function warnFailed(row, error) {
+  console.warn(`[tracking] failed ${row.store_slug}/${row.order_id}: ${String(error).slice(0, 200)}`);
 }
 
 // Is this error type a permanent failure (don't retry)?
@@ -272,7 +318,7 @@ export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
          ORDER BY created_at ASC LIMIT ?`,
       ).all(slug, now, limit);
 
-  const results = { processed: 0, accepted: 0, validated: 0, retrying: 0, rejected: 0, expired: 0 };
+  const results = { processed: 0, accepted: 0, validated: 0, retrying: 0, rejected: 0, expired: 0, fallback: 0 };
   for (const row of rows) {
     try {
       const outcome = await processQueueRow(db, row, config, fetchImpl || fetch);

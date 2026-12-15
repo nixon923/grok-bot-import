@@ -2,6 +2,7 @@
 // Runs (a) when a checkout_completed pixel post arrives, and (b) every 15 min.
 import { buildOrderCandidates, pickBestClick, hashEmail, isPaidLikely, resolveConsent } from './capture.js';
 import { mergePixelClick, mergePixelHashes, latestClickForClient, latestClickForEmail, findPixelEvent } from './pixel.js';
+import { findStoredGoogleClick, rowEvidenceKind, hasIdentifierHashes } from './googleEvidence.js';
 
 // Re-merge a single queue row from local DB data.
 // Returns true if the row was promoted to 'queued', false otherwise.
@@ -76,16 +77,44 @@ export function recheckRow(db, row, store) {
       }
     } catch { /* attribution lookup failure — fall through */ }
 
-    // R57 §6: hashed_only_fallback — promote no_click_id rows with user hashes
-    if (row.status === 'no_click_id' && row.user_data_hash_json && row.user_data_hash_json !== '{}') {
-      const trackingCfg = db.prepare('SELECT hashed_only_fallback FROM tracking_config WHERE store_slug = ?').get(store.slug);
-      if (trackingCfg?.hashed_only_fallback) {
-        const now = new Date().toISOString();
-        db.prepare(
-          `UPDATE tracking_upload_queue SET status='queued', error='', retries=0, next_retry_at='', updated_at=? WHERE id=?`,
-        ).run(now, row.id);
-        return true;
-      }
+    // R84: 90-day stored Google click for this visitor / customer / email / phone.
+    const isEea = ['UK', 'DE', 'EU'].includes(String(store.market || '').toUpperCase());
+    const consentBlocked = row.status === 'no_consent' || (isEea && row.consent_basis === 'none');
+    let hashes = {};
+    try { hashes = JSON.parse(row.user_data_hash_json || '{}') || {}; } catch { hashes = {}; }
+    const orderTs = row.order_created_at ? new Date(row.order_created_at).getTime() : Date.now();
+    const stored = findStoredGoogleClick(db, store.slug, {
+      clientIds: pixelRow?.client_id ? [pixelRow.client_id] : [],
+      visitorIds: pixelRow?.visitor_id ? [pixelRow.visitor_id] : [],
+      customerId: pixelRow?.customer_id || '',
+      emailHash: hashes.email || pixelRow?.hashed_email || '',
+      phoneHash: hashes.phone || pixelRow?.hashed_phone || '',
+      orderTs: Number.isNaN(orderTs) ? Date.now() : orderTs,
+    });
+    if (stored && !consentBlocked) {
+      const now = new Date().toISOString();
+      let sources = [];
+      try { sources = JSON.parse(row.capture_sources || '[]'); } catch { sources = []; }
+      if (!Array.isArray(sources)) sources = [];
+      sources = [...sources.filter((x) => !String(x).startsWith('evidence:')), 'stored_click', 'evidence:stored_click'];
+      db.prepare(
+        `UPDATE tracking_upload_queue SET
+           click_id_type=?, click_id=?, click_source='stored_click', click_ts=?,
+           capture_sources=?, status='queued', error='', retries=0, next_retry_at='', updated_at=?
+         WHERE id=?`,
+      ).run(stored.type, stored.id, String(stored.ts || ''), JSON.stringify(sources), now, row.id);
+      return true;
+    }
+
+    // Hashed-only: only with Google evidence recorded on the row (never organic/direct),
+    // identifiers present and consent not denied — whatever hashed_only_fallback says.
+    if (row.status === 'no_click_id' && rowEvidenceKind(row) && hasIdentifierHashes(row.user_data_hash_json)
+      && row.consent_ad_user_data !== 'DENIED' && !consentBlocked) {
+      const now = new Date().toISOString();
+      db.prepare(
+        `UPDATE tracking_upload_queue SET status='queued', error='', retries=0, next_retry_at='', updated_at=? WHERE id=?`,
+      ).run(now, row.id);
+      return true;
     }
     return false;
   }

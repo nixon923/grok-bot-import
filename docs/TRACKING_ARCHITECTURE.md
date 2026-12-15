@@ -1,6 +1,6 @@
 # Tracking Architecture — ITP / Safari / Cross-domain
 
-No server-set cookie or app proxy (the app is not a Shopify app proxy host; a moarbrands.com cookie would be third-party and blocked by Safari).
+No server-set cookie or app proxy (the app is not a Shopify app proxy host; a moarbrands.com cookie would be third-party and blocked by Safari). R84 checked again: there is still no app proxy, so no server-set cookie was added. Persistence relies on first-party storage written on the store's own domain (theme snippet + Customer Events pixel), cart attributes, and the server-side click store below.
 
 ## How Safari ITP (7-day JS cookie cap) is handled
 
@@ -21,15 +21,48 @@ When `send_customer_type=1`, conversions include `customer_type` = `NEW` (first 
 
 A safety net catches Google validation errors mentioning `cart_data` or `customer_type` and retries without those optional fields, preventing orders from getting stuck.
 
-## Click-less orders / hashed_only_fallback (R57 §6)
+## Click-less orders / hashed-only uploads (R57 §6, changed in R84)
 
-When `hashed_only_fallback=1` on tracking_config, orders without a click ID (gclid/gbraid/wbraid) but with valid user data hashes (email/phone) are queued for upload instead of staying at `no_click_id`. Google Enhanced Conversions can match these using hashed PII alone. This improves capture rate for organic-looking orders where the click cookie expired or was blocked.
+R84: a click-less order is uploaded hashed-only (email/phone, identifiers only, no click field) **only when there is Google evidence**. Orders with no click ID and no Google evidence are never uploaded, even if `hashed_only_fallback=1`.
 
-The recheck scheduler also promotes existing `no_click_id` rows that have hashes when the fallback is enabled.
+Google evidence (`server/tracking/googleEvidence.js`, recorded as `evidence:<kind>` in `capture_sources`):
+
+- `click_id` — any gclid/gbraid/wbraid on the order, journey, landing site or cart attributes
+- `utm_google_paid` — `utm_source=google` with `utm_medium=cpc|paid|shopping`
+- `gad_source` — present on the landing URL / cart attribute
+- `stored_click` — an earlier Google click within 90 days for the same visitor id, client id, customer id, email hash or phone hash (the click itself is then uploaded)
+- `google_referrer` — weak: a bare google.* referrer with nothing else. Counts only when the per-store `allow_google_referrer_evidence` toggle is on (default off; Config tab → "Count Google referrer").
+
+Consent rules are unchanged: DENIED → no identifiers (UK/EEA with no consent evidence stay `no_consent`).
+
+## Upload queue retries and braid fallback (R84)
+
+- Exactly one click field per conversion (`gclid` OR `gbraid` OR `wbraid`); braids never carry `user_identifiers` or `cart_data`.
+- Every partial-failure branch stores Google's real `partial_failure_error` text (400 chars) in `error`.
+- Partial-failure `retrying` is capped at `MAX_RETRIES` (5) like thrown errors. After the cap — or when Google permanently rejects a gbraid/wbraid (invalid/expired) — the row is converted **once** to a hashed-only enhanced conversion (click fields cleared, same `order_id`, `fallback_done=1`) if email/phone hashes exist and consent allows; otherwise it is `rejected` with the real error. Account/config errors (PERMISSION_DENIED, conversion action not found…) never fall back.
+- Every final failure logs `[tracking] failed <slug>/<order_id>: <reason>`.
+- gclid and hashed-only uploads include hashed email + phone, plus `address_info` (hashed first/last name, country code, postal code) when complete. If Google rejects address fields, validation is retried without them (same safety net as `cart_data`).
+
+## Shop-app orders (R84)
+
+Shop-app orders are skipped (`excluded_app:shop`) unless they carry a Google click ID (`_gclid`/`_gbraid`/`_wbraid`, plain keys, journey, landing site), Google paid params, or a stored Google click (DB evidence). POS and draft orders stay excluded. Meta CAPI and attribution keep the old rule.
+
+## Triple Whale-style persistence (R84)
+
+1. **Theme snippet** (`docs/theme/moar-click-capture.liquid`) — on every page view reads `gclid`/`gbraid`/`wbraid` from the URL and `_gcl_*` cookies, keeps the newest click for 90 days in a first-party cookie **and** localStorage (`moar_click`, `type:id:ts`), creates a stable visitor id (`moar_vid`), and writes cart attributes `_gclid`/`_gbraid`/`_wbraid`, `_moar_click_ts`, `_moar_vid`, `_gad_source` and UTMs. A new cart after an order gets the stored click again.
+2. **Customer Events pixel** — reads `moar_vid` (cookie → localStorage → new id) and sends `visitor_id` on every post.
+3. **Server store** — `visitor_id` is saved on `tracking_pixel_events`, `tracking_touchpoints` and `tracking_identity` (additive columns). Click touches are keyed by client id and visitor id, and linked to customer id / email hash / phone hash through `tracking_identity`.
+4. **Recovery** — an order with no click ID looks up the latest Google click for its visitor / customer / email / phone within **90 days** before the order (`findStoredGoogleClick`). The attribution window (default 7 days) is not used for click recovery.
+
+**Re-paste step (Tony, once per store):** Shopify admin → Online Store → Themes → ⋯ → Edit code → Snippets → `moar-click-capture` → replace everything with the current `docs/theme/moar-click-capture.liquid` (also shown on the Tracking page) → Save. Then Settings → Customer events → MOAR pixel → replace with the current pixel code from the Tracking page → Save → Connect.
+
+## One-time repair (R84)
+
+`POST /api/tracking/repair/:slug` with `{ "days": 90, "dry_run": true }` (dry run is the default) lists, per order, the planned action: `requeue` (stuck `retrying`/`rejected`/`no_click_id`/… row re-evaluated with the R84 rules, retries reset), `queue`/`add` (order missing from the queue, e.g. Shop-app orders), `unchanged`, or `untouched` (accepted / already pending). Accepted rows are never touched; one row per order (unique index), and Google `DUPLICATE_ORDER_ID` counts as accepted. Send `"dry_run": false` to apply. Run it after deploy; the queue then validates (and uploads only when live=1 and the kill switch is off).
 
 ## Daily reconciliation (R57 §4)
 
-A daily recon job compares Shopify paid orders against the tracker for each date. It computes capture % (tracker orders / Shopify orders), identifies missing orders, and stores results in `tracking_recon_daily`. A refund sweep syncs the last 30 days of refunds into `tracking_refund_log`.
+A daily recon job compares Shopify paid orders against the tracker for each date. R84 adds, per day: orders with Google evidence, uploaded, accepted and missed, with a reason for each missed order (`gbraid_retrying`, `shop_app_skipped`, `not_in_tracker`, `no_click_id`, `no_consent`, `no_evidence`, `rejected: <google error>`, `not_live`, `pending`). The Tracking page Recon tab shows the last 14 days; "Run check now" re-checks all 14. It computes capture % (tracker orders / Shopify orders), identifies missing orders, and stores results in `tracking_recon_daily`. A refund sweep syncs the last 30 days of refunds into `tracking_refund_log`.
 
 When capture drops below 90% or orders are missing, a webhook alert is posted. The recon scheduler runs every 15 minutes, checking yesterday once local time passes 07:00, and fills missed days of the last 3 days. Gated by `TRACKING_RECON_ENABLED` env var.
 

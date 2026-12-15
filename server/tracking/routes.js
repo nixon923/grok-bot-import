@@ -7,7 +7,7 @@ import { getStore, getStoreByShopifyDomain } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore, listTrackingWebhooks } from './webhooks.js';
 import { getTrackingConfig, runQueue, queueStats, computeAlerts } from './queue.js';
-import { runBackfill, clampBackfillDays } from './backfill.js';
+import { runBackfill, clampBackfillDays, runRepair } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { defaultComposioGoogleAdsAccount, composioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
@@ -125,6 +125,7 @@ function publicConfig(row) {
     live: Boolean(row.live),
     kill_switch: Boolean(row.kill_switch),
     hashed_only_fallback: Boolean(row.hashed_only_fallback),
+    allow_google_referrer_evidence: Boolean(row.allow_google_referrer_evidence),
     merchant_id: row.merchant_id || '',
     feed_country_code: row.feed_country_code || '',
     feed_language_code: row.feed_language_code || 'en',
@@ -326,6 +327,7 @@ export function mountTracking(api, db) {
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
     if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
     if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
+    if (body.allow_google_referrer_evidence != null) patch.allow_google_referrer_evidence = body.allow_google_referrer_evidence ? 1 : 0;
 
     // R57: merchant / cart_data / customer_type config
     if (body.merchant_id != null) {
@@ -559,6 +561,23 @@ export function mountTracking(api, db) {
     }
   }));
 
+  // R84: one-time repair. Re-evaluates stuck / skipped / no-click rows with the R84 rules
+  // and re-queues them (never touches accepted rows). Dry run by default; Tony runs it.
+  api.post('/tracking/repair/:slug', asyncRoute(async (req, res) => {
+    const slug = req.params.slug;
+    const store = getStore(db, slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const days = clampBackfillDays(req.body?.days ?? 90);
+    const dryRun = req.body?.dry_run !== false && req.body?.dry_run !== 'false' && req.body?.dry_run !== 0;
+    try {
+      const result = await runRepair(db, slug, { days, dryRun });
+      res.json(result);
+    } catch (err) {
+      const status = err?.code === 'NO_SHOP' ? 400 : 500;
+      res.status(status).json({ error: String(err?.message || err) });
+    }
+  }));
+
   // ── Webhook status (read-only) + registration ─────────────────────────────
 
   api.get('/tracking/webhooks/:slug', asyncRoute(async (req, res) => {
@@ -654,7 +673,11 @@ export function mountTracking(api, db) {
     const days = Math.min(60, Math.max(1, parseInt(req.query.days || '14', 10) || 14));
     const rows = db.prepare(
       `SELECT * FROM tracking_recon_daily WHERE store_slug = ? ORDER BY date DESC LIMIT ?`,
-    ).all(slug, days);
+    ).all(slug, days).map((r) => {
+      let missedList = [];
+      try { missedList = JSON.parse(r.missed_json || '[]'); } catch { missedList = []; }
+      return { ...r, missed_list: Array.isArray(missedList) ? missedList : [] };
+    });
     res.json({ store: slug, days, rows });
   });
 
@@ -674,8 +697,16 @@ export function mountTracking(api, db) {
       return res.status(400).json({ error: 'date must be YYYY-MM-DD' });
     }
 
-    const result = await runRecon(db, slug, date);
-    res.json({ ok: true, result });
+    // R84: { days: N } re-checks the N days ending at `date` (max 14). Refund sweep runs once.
+    const nDays = Math.min(14, Math.max(1, parseInt(req.body?.days || '1', 10) || 1));
+    let result = null;
+    for (let i = 0; i < nDays; i++) {
+      const d = new Date(`${date}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - i);
+      const r = await runRecon(db, slug, d.toISOString().slice(0, 10), { skipRefundSweep: i > 0 });
+      if (i === 0) result = r;
+    }
+    res.json({ ok: true, result, days: nDays });
   }));
 
   // ── R68: Meta CAPI admin routes ────────────────────────────────────────────

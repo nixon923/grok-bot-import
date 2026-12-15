@@ -19,6 +19,7 @@ export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
+// R84: moar_vid visitor id + 90-day gclid/gbraid/wbraid persistence (cookie + localStorage)
 // R78: adds product_added_to_cart + checkout value
 // R80: adds fbp/fbc to add-to-cart + checkout events
 // MOAR Tracking pixel — paste into Shopify > Settings > Customer events > custom pixel.
@@ -27,6 +28,7 @@ try {
 var POST_URL = 'https://moarbrands.com/tracking/pixel';
 var STORAGE_KEY = 'moar_click';
 var COOKIE_KEY = 'moar_click';
+var VID_KEY = 'moar_vid';
 var TTL = 90 * 86400 * 1000;
 var SESSION_MS = 30 * 60 * 1000;
 var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid', 'fbclid'];
@@ -169,6 +171,26 @@ function saveTouches(consentOk) {
     if (_firstTouch) browser.localStorage.setItem(FIRST_TOUCH_KEY, JSON.stringify(_firstTouch)).catch(function () {});
     if (_lastTouch) browser.localStorage.setItem(LAST_TOUCH_KEY, JSON.stringify(_lastTouch)).catch(function () {});
   } catch (e) {}
+}
+
+// ── Visitor id (R84): stable first-party id shared with the theme snippet ──
+var _vid = '';
+function newVid() {
+  try { if (crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
+  return 'v' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+}
+async function loadVid() {
+  try { var ck = await browser.cookie.get(VID_KEY); if (ck) _vid = String(ck).slice(0, 100); } catch (e) {}
+  if (!_vid) {
+    try { var ls = await browser.localStorage.getItem(VID_KEY); if (ls) _vid = String(ls).slice(0, 100); } catch (e) {}
+  }
+  if (!_vid) _vid = newVid();
+  return _vid;
+}
+async function saveVid(consentOk) {
+  if (!consentOk || !_vid) return;
+  try { await browser.localStorage.setItem(VID_KEY, _vid); } catch (e) {}
+  try { await browser.cookie.set(VID_KEY + '=' + _vid + '; Max-Age=7776000; Path=/; SameSite=Lax; Secure'); } catch (e) {}
 }
 
 // ── Storage ──
@@ -320,6 +342,8 @@ async function captureClicks(event) {
 
   var consentOk = isConsentGranted();
   await saveState(consentOk);
+  if (!_vid) await loadVid();
+  await saveVid(consentOk);
 
   return { last: _lastClick, first: _firstClick, cookiesSeen: cookiesSeen, urlHasClick: candidates.some(function(c){ return c.source === 'url'; }) };
 }
@@ -367,6 +391,11 @@ async function postEvent(eventName, event, capture) {
     try { chkCurrency = String(checkout.totalPrice.currencyCode || ''); } catch (e) { chkCurrency = ''; }
     if (chkValue === 'undefined' || chkValue === 'null') chkValue = '';
     var order_id = (order && order.id) ? String(order.id).replace(/\\D/g, '') : '';
+    var attrVid = '';
+    try {
+      var cattrs = (checkout && checkout.attributes) || [];
+      for (var ai = 0; ai < cattrs.length; ai++) { if (cattrs[ai].key === '_moar_vid') attrVid = String(cattrs[ai].value || ''); }
+    } catch (e) {}
     var email = (checkout && checkout.email) || (order && order.email) || '';
     var phone = (checkout && checkout.phone)
       || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
@@ -398,6 +427,7 @@ async function postEvent(eventName, event, capture) {
       checkout_token: checkout_token,
       order_id: order_id,
       client_id: event.clientId || '',
+      visitor_id: attrVid || _vid || '',
       click_id_type: last.type || '',
       click_id: last.id || '',
       click_ts: String(last.ts || ''),
@@ -470,6 +500,7 @@ async function postFunnelEvent(eventName, event, capture, extra) {
       event: eventName,
       event_id: String((event && event.id) || ''),
       client_id: (event && event.clientId) || '',
+      visitor_id: _vid || '',
       product_id: x.product_id || '',
       variant_id: x.variant_id || '',
       quantity: x.quantity || 0,
@@ -511,6 +542,7 @@ async function postFunnelEvent(eventName, event, capture, extra) {
 
 // ── Init ──
 loadState();
+loadVid();
 
 // ── Event subscriptions (literal calls required by Shopify) ──
 analytics.subscribe('page_viewed', async function (event) {
@@ -739,6 +771,8 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const landingPath = String(body.landing_path || '').slice(0, 500);
   const firstTouchJson = String(body.first_touch_json || '{}').slice(0, 2000);
   const lastTouchJson = String(body.last_touch_json || '{}').slice(0, 2000);
+  // R84: stable first-party visitor id (moar_vid). URL-safe chars only.
+  const visitorId = String(body.visitor_id || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 100);
 
   const now = new Date().toISOString();
   const incoming = {
@@ -749,7 +783,7 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     consentMarketing, consentAnalytics,
     landingParams, referrerHost, cartId, cookieSeen, pageUrlHasClick,
     fbp, fbc, fbclid, fbclidAt, clientIp, clientUserAgent, sourceUrl,
-    customerId, landingPath, firstTouchJson, lastTouchJson,
+    customerId, landingPath, firstTouchJson, lastTouchJson, visitorId,
     now, eventName,
   };
 
@@ -869,6 +903,7 @@ function updatePixelEvent(db, existingRow, incoming) {
        customer_id = CASE WHEN customer_id = '' THEN ? ELSE customer_id END,
        first_touch_json = CASE WHEN first_touch_json = '{}' OR first_touch_json = '' THEN ? ELSE first_touch_json END,
        last_touch_json = CASE WHEN ? != '{}' AND ? != '' THEN ? ELSE last_touch_json END,
+       visitor_id = CASE WHEN visitor_id = '' THEN ? ELSE visitor_id END,
        received_at = ?
      WHERE id = ?`,
   ).run(
@@ -889,6 +924,7 @@ function updatePixelEvent(db, existingRow, incoming) {
     incoming.sourceUrl, incoming.customerId,
     incoming.firstTouchJson,
     incoming.lastTouchJson, incoming.lastTouchJson, incoming.lastTouchJson,
+    incoming.visitorId || '',
     incoming.now, existingRow.id,
   );
 }
@@ -907,8 +943,8 @@ function insertPixelEvent(db, slug, incoming) {
         cookie_seen, page_url_has_click,
         fbp, fbc, fbclid, fbclid_at, client_ip, client_user_agent,
         source_url, customer_id, first_touch_json, last_touch_json,
-        received_at, joined_at)
-     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?,?,?,?,?, ?,?,?,?, ?,?)`,
+        received_at, joined_at, visitor_id)
+     VALUES (?,?,?,?, '{}',?,?,?, ?,?,?, ?,?, ?,?, ?,?, ?,?, ?,?,?, ?,?, ?,?,?,?,?,?, ?,?,?,?, ?,?,?)`,
   ).run(
     slug, incoming.orderId, incoming.checkoutToken, incoming.clientId,
     incoming.clickIdType, incoming.clickId, incoming.clickTs,
@@ -923,7 +959,7 @@ function insertPixelEvent(db, slug, incoming) {
     incoming.clientIp, incoming.clientUserAgent,
     incoming.sourceUrl, incoming.customerId,
     incoming.firstTouchJson, incoming.lastTouchJson,
-    incoming.now, '',
+    incoming.now, '', incoming.visitorId || '',
   );
 }
 
@@ -953,7 +989,8 @@ export function latestClickForEmail(db, slug, hashedEmail, sinceMs) {
 // ── mergePixelClick ──────────────────────────────────────────────────────────
 // Extended join: order_id → checkout_token → client_id → cart_token/cart_id → hashed email.
 // Mutates capture in-place. Returns { pixelRow, pixelConsent, candidates } or null.
-export function mergePixelClick(db, store, order, capture, { hashedEmail = '' } = {}) {
+// R84: readOnly = true never writes (repair dry run).
+export function mergePixelClick(db, store, order, capture, { hashedEmail = '', readOnly = false } = {}) {
   const orderId = String(order?.id || '').replace(/\D/g, '');
   const checkoutToken = String(order?.checkoutToken || '');
   const cartToken = String(order?.cartToken || '');
@@ -988,8 +1025,8 @@ export function mergePixelClick(db, store, order, capture, { hashedEmail = '' } 
 
   // Record the join
   const now = new Date().toISOString();
-  db.prepare(`UPDATE tracking_pixel_events SET joined_at = ? WHERE id = ?`).run(now, pixelRow.id);
-  if (orderId && !pixelRow.order_id) {
+  if (!readOnly) db.prepare(`UPDATE tracking_pixel_events SET joined_at = ? WHERE id = ?`).run(now, pixelRow.id);
+  if (!readOnly && orderId && !pixelRow.order_id) {
     try {
       db.prepare(`UPDATE tracking_pixel_events SET order_id = ? WHERE id = ?`).run(orderId, pixelRow.id);
     } catch { /* unique conflict */ }
@@ -1091,8 +1128,8 @@ function insertTouchpointIfVisit(db, store, incoming) {
       `INSERT OR IGNORE INTO tracking_touchpoints
         (store_slug, client_id, ts, kind, channel, click_type, click_id,
          utm_source, utm_medium, utm_campaign, utm_content, utm_term, utm_id,
-         referrer_host, landing_path, created_at)
-       VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?)`,
+         referrer_host, landing_path, created_at, visitor_id)
+       VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?)`,
     ).run(
       store.slug, incoming.clientId, nowMs, 'visit', channel,
       incoming.clickIdType || (incoming.fbclid ? 'fbclid' : ''),
@@ -1100,7 +1137,7 @@ function insertTouchpointIfVisit(db, store, incoming) {
       utm.source || '', utm.medium || '', utm.campaign || '',
       utm.content || '', utm.term || '', utm.id || '',
       incoming.referrerHost || '', incoming.landingPath || '',
-      incoming.now,
+      incoming.now, incoming.visitorId || '',
     );
   } catch (err) {
     // UNIQUE constraint = idempotent, fine
@@ -1227,10 +1264,11 @@ function upsertIdentity(db, slug, incoming) {
   const now = incoming.now;
   try {
     db.prepare(
-      `INSERT INTO tracking_identity (store_slug, client_id, customer_id, email_hash, phone_hash, first_seen, last_seen)
-       VALUES (?,?,?,?,?,?,?)
-       ON CONFLICT(store_slug, client_id, customer_id, email_hash, phone_hash) DO UPDATE SET last_seen = ?`,
-    ).run(slug, incoming.clientId, custId, emailHash, phoneHash, now, now, now);
+      `INSERT INTO tracking_identity (store_slug, client_id, customer_id, email_hash, phone_hash, first_seen, last_seen, visitor_id)
+       VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(store_slug, client_id, customer_id, email_hash, phone_hash) DO UPDATE SET last_seen = ?,
+         visitor_id = CASE WHEN visitor_id = '' THEN excluded.visitor_id ELSE visitor_id END`,
+    ).run(slug, incoming.clientId, custId, emailHash, phoneHash, now, now, incoming.visitorId || '', now);
   } catch {
     // constraint violation — ignore
   }
