@@ -866,7 +866,7 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
   async function doRetry() {
     setRetrying(true);
     try {
-      const pipelineFailed = job.stage === 'failed' && !job.shopify_push_error;
+      const pipelineFailed = job.stage === 'failed' && !job.shopify_push_error && !job.shopify_product_id;
       if (pipelineFailed || job.lane === 'doubt') {
         await api(`/api/v2/reprocess/${job.id}`, { method: 'POST' });
       } else {
@@ -917,7 +917,10 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
           <button type="button" className="iv2-head-nav" onClick={onNext} disabled={index >= total - 1} aria-label="Next">›</button>
           <button type="button" className="iv2-head-delete" onClick={doDelete} title="Delete import">Delete</button>
           {job.lane === 'pushing' ? (
-            <button type="button" className="ui-btn solid iv2-panel-approve" disabled>Pushing…</button>
+            <>
+              {job.shopify_product_id ? <a className="ui-btn iv2-panel-approve" href={shopAdminUrl(store, job.shopify_product_id)} target="_blank" rel="noreferrer">Open in Shopify</a> : null}
+              <button type="button" className="ui-btn solid iv2-panel-approve" disabled>{job.shopify_product_id ? 'Finishing in Shopify…' : 'Pushing…'}</button>
+            </>
           ) : job.lane === 'done' && job.shopify_product_id ? (<>
             <a className="ui-btn iv2-panel-approve" href={shopAdminUrl(store, job.shopify_product_id)} target="_blank" rel="noreferrer">Open in Shopify</a>
             {onApprove ? <button type="button" className="ui-btn solid iv2-panel-approve" disabled={busy} onClick={onApprove} title="Create a new Shopify draft">Re-push</button> : null}

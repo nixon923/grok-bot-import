@@ -8,7 +8,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
-import { shopifyAdminFetch } from '../shopifyAuth.js';
+import { shopifyAdminFetch, shopifyHttpTimeoutMs, withTimeout } from '../shopifyAuth.js';
 import { getStore } from '../db.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import { translateVariant } from './locale.js';
@@ -40,10 +40,17 @@ const API_VERSION = SHOPIFY_API_VERSION;
 
 // Per-store promise queues for sequential push (different stores run in parallel)
 const _storeQueues = new Map();
+// Job ids currently queued or running in this process (used by the stuck-push watchdog).
+const _activePushes = new Set();
+
+export function isPushActive(jobId) {
+  return _activePushes.has(jobId);
+}
 
 /** Clear all store queues (for tests). */
 export function resetStoreQueues() {
   _storeQueues.clear();
+  _activePushes.clear();
 }
 
 /**
@@ -63,7 +70,10 @@ export function enqueueShopifyPush(db, jobId, storeRow, options = {}) {
     } catch { /* the push itself already records failures */ }
     throw err;
   });
+  _activePushes.add(jobId);
   const next = existing.then(run, run);
+  const done = () => { _activePushes.delete(jobId); };
+  next.then(done, done);
   _storeQueues.set(slug, next.catch(() => {}));
   return next;
 }
@@ -360,7 +370,13 @@ async function gqlV2(db, store, query, variables, fetchImpl, { maxRetries = 3 } 
       continue;
     }
 
-    const text = await response.text();
+    let text;
+    try {
+      text = await withTimeout(Promise.resolve(response.text()), shopifyHttpTimeoutMs(), 'Shopify response');
+    } catch (readErr) {
+      lastError = readErr;
+      continue;
+    }
 
     // Retry on 429 (rate limit) or 5xx (server error)
     if (response.status === 429 || response.status >= 500) {
@@ -1414,6 +1430,8 @@ async function fixAndVerify(db, storeRow, {
   const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { db, jobId });
   console.log(`[push] price job=${jobId} store=${storeSlug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
+  saveProductId(db, jobId, productId);
+
   // Use productSet with the existing product id to fix any mismatches
   try {
     await gqlV2(db, storeRow, SET_MUTATION, {
@@ -1481,7 +1499,7 @@ async function fixAndVerify(db, storeRow, {
     finalizePushedImportJob(db, jobId, productId, { dataDir });
   } else {
     db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
-      .run(productId, verifyErrors.join('; '), stamp(), jobId);
+      .run(productId, verifyFailureMessage(verifyErrors), stamp(), jobId);
   }
 
   return {
@@ -1548,9 +1566,63 @@ async function liveShopifyProductId(db, job, store, offerId, fetchImpl) {
   return found?.id || '';
 }
 
+export function pushDeadlineMs() {
+  const n = Number(process.env.SHOPIFY_PUSH_DEADLINE_MS);
+  return Number.isFinite(n) && n > 0 ? n : 6 * 60_000;
+}
+
+/**
+ * Push a job with an overall deadline. When it passes, the job ends as failed
+ * ("Push timed out at <step>") and keeps any product id already created, so Retry
+ * runs fixAndVerify on the same draft instead of creating a second one.
+ */
 export async function pushV2Job(db, jobId, storeRow, options = {}) {
+  const ctx = { step: 'start', aborted: false };
+  const deadlineMs = options.deadlineMs ?? pushDeadlineMs();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      ctx.aborted = true;
+      const err = new Error(`Push timed out at ${ctx.step}`);
+      err.isPushDeadline = true;
+      reject(err);
+    }, deadlineMs);
+  });
+  try {
+    return await Promise.race([pushV2JobInner(db, jobId, storeRow, options, ctx), deadline]);
+  } catch (err) {
+    if (err?.isPushDeadline) {
+      try {
+        db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=? AND lane='pushing'")
+          .run(safeErr(err.message), new Date().toISOString(), jobId);
+      } catch { /* best effort */ }
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function saveProductId(db, jobId, productId) {
+  if (!productId) return;
+  try {
+    db.prepare('UPDATE intake_jobs SET shopify_product_id=?, updated_at=? WHERE id=?').run(productId, new Date().toISOString(), jobId);
+  } catch { /* best effort */ }
+}
+
+function verifyFailureMessage(errors) {
+  const reason = (Array.isArray(errors) ? errors : [errors]).filter(Boolean).join('; ') || 'verify_failed';
+  return `Draft created in Shopify, check: ${reason}`.slice(0, 600);
+}
+
+async function pushV2JobInner(db, jobId, storeRow, options = {}, ctx = { step: '', aborted: false }) {
   const isMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
-  const fetchImpl = options.fetchImpl || fetch;
+  const baseFetch = options.fetchImpl || fetch;
+  const fetchImpl = (...args) => {
+    if (ctx.aborted) throw new Error('Push aborted after deadline');
+    return baseFetch(...args);
+  };
+  const setStep = (name) => { ctx.step = name; };
   const dataDir = options.dataDir || dataDirectory();
   const stamp = () => new Date().toISOString();
 
@@ -1585,10 +1657,25 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
   const isRepush = Array.isArray(pushHistory) && pushHistory.length > 0;
 
   try {
+    // A repush normally creates a NEW product. If that new product was already created
+    // (id saved on the job by an interrupted push), finish it instead of creating another.
+    if (isRepush && job.shopify_product_id) {
+      setStep('checking saved draft');
+      const saved = await readProductBack(db, storeRow, job.shopify_product_id, fetchImpl).catch(() => null);
+      if (saved?.id) {
+        setStep('fixing saved draft');
+        return await fixAndVerify(db, storeRow, {
+          jobId, storeSlug: job.store_slug, productId: saved.id, productHandle: saved.handle || '',
+          payload, copy, stage1, offerId, uploadedMedia: [], dataDir,
+        }, fetchImpl, stamp);
+      }
+    }
     if (!isRepush) {
       // First push: check for existing product (idempotency).
+      setStep('checking existing product');
       const liveId = await liveShopifyProductId(db, job, storeRow, offerId, fetchImpl);
       if (liveId) {
+        setStep('fixing existing product');
         return await fixAndVerify(db, storeRow, {
           jobId,
           storeSlug: job.store_slug,
@@ -1606,6 +1693,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       // Idempotency: check if product already exists on this store
       const existing = await findExistingProduct(db, storeRow, offerId, fetchImpl);
       if (existing) {
+        setStep('fixing existing product');
         return await fixAndVerify(db, storeRow, {
           jobId,
           storeSlug: job.store_slug,
@@ -1657,6 +1745,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     }
 
     // Create product via productSet
+    setStep('creating product');
     const { data: setData } = await gqlV2(db, storeRow, SET_MUTATION, {
       synchronous: true,
       input: productSetInput,
@@ -1669,9 +1758,11 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     const created = setData?.productSet?.product;
     if (!created?.id) throw new Error('productSet returned no product id');
     const productId = created.id;
+    saveProductId(db, jobId, productId);
 
+    setStep('sales channels');
     try {
-      await publishDefaultChannels(db, storeRow, productId, storeRules.default_channels, fetchImpl);
+      await withTimeout(publishDefaultChannels(db, storeRow, productId, storeRules.default_channels, fetchImpl), 45_000, 'Publishing channels');
     } catch (channelErr) {
       const message = publicationScopeMissing(channelErr)
         ? 'Sales channels were not set. The Shopify token needs read_publications and write_publications.'
@@ -1679,6 +1770,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       recordPushWarning(db, jobId, message);
     }
 
+    setStep('category');
     const storedTaxonomy = job.suggested_taxonomy_gid
       || payload.suggested_taxonomy_gid
       || payload.copy?.suggested_taxonomy_gid
@@ -1697,6 +1789,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     }
 
     // Upload Review-order media sequentially (gallery hero first, then generated colour shots)
+    setStep('uploading images');
     const uploadedMedia = hasReviewMedia
       ? await uploadReviewMediaSequential(db, storeRow, productId, reviewMediaQueue, dataDir, fetchImpl)
       : [];
@@ -1716,6 +1809,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
 
     // Poll READY before linking — Shopify rejects productVariantAppendMedia for non-ready media
     if (uploadedMedia.length > 0) {
+      setStep('waiting for images');
       const { allReady, failed: failedMedia } = await pollMediaReady(db, storeRow, productId, fetchImpl);
       if (!allReady) {
         const reason = failedMedia.length ? `media_failed: ${failedMedia.join(', ')}` : 'media_timeout';
@@ -1724,6 +1818,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       }
     }
 
+    setStep('linking variant images');
     if (singleColour) {
       try {
         await linkFirstMediaToVariants(db, storeRow, productId, variantNodes, orderedIds[0], fetchImpl);
@@ -1749,6 +1844,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     }
 
     // Verify (status, SEO title, SKUs, image order, variant thumbnails)
+    setStep('verifying');
     const { verified, verifyErrors, mediaTokensToDelete } = await verifyProduct(
       db, storeRow, productId, { copy, variantInputs, uploadedMedia, expectFiles: (productSetInput.files || []).length, colourToMediaId, colorLabel, jobId }, fetchImpl,
     );
@@ -1767,11 +1863,12 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       ...(copy.product_type ? String(copy.product_type).split(/[\s/>]+/) : []),
     ].filter(Boolean);
     const gqlForCollections = (q, v) => gqlV2(db, storeRow, q, v, fetchImpl);
+    setStep('collections');
     try {
-      const { added: colAdded } = await addProductToCollections(gqlForCollections, job.store_slug, productId, {
+      const { added: colAdded } = await withTimeout(addProductToCollections(gqlForCollections, job.store_slug, productId, {
         categoryTokens,
         autoGmcCollection: storeRulesFull.auto_gmc_collection || '',
-      });
+      }), 45_000, 'Adding collections');
       if (colAdded.length > 0) {
         db.prepare(`UPDATE intake_jobs SET collections_added_json=?, updated_at=? WHERE id=?`)
           .run(JSON.stringify(colAdded), stamp(), jobId);
@@ -1786,7 +1883,7 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
       }
       finalizePushedImportJob(db, jobId, productId, { dataDir });
     } else {
-      const errMsg = [...verifyErrors, ...pushExtraErr].filter(Boolean).join('; ') || 'verify_failed';
+      const errMsg = verifyFailureMessage([...verifyErrors, pushExtraErr]);
       db.prepare(`UPDATE intake_jobs SET shopify_product_id=?, lane='failed', shopify_push_error=?, updated_at=? WHERE id=?`)
         .run(productId, errMsg, stamp(), jobId);
     }
@@ -1820,11 +1917,79 @@ export async function pushV2Job(db, jobId, storeRow, options = {}) {
     };
 
   } catch (err) {
+    if (ctx.aborted) throw err; // the deadline wrapper records the failure
     const reason = safeErr(err.message);
     db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=?")
       .run(reason, stamp(), jobId);
     throw err;
   }
+}
+
+// ── Stuck "pushing" recovery ─────────────────────────────────────────────────
+
+export const PUSH_INTERRUPTED_MESSAGE = 'Push was interrupted by a restart — press Retry';
+
+/**
+ * Recover jobs left on lane='pushing' (restart, deploy, hung push).
+ * - Has a product id, or the draft is found on Shopify: re-enqueue the push (fixAndVerify, no new product).
+ * - Otherwise: lane='failed' with a retryable message.
+ * @param {number} staleMs  only jobs not updated for this long (0 = all, used at boot)
+ */
+export async function recoverStuckPushes(db, { staleMs = 0, fetchImpl, dataDir, enqueue = enqueueShopifyPush } = {}) {
+  const cutoff = new Date(Date.now() - staleMs).toISOString();
+  let rows = [];
+  try {
+    rows = db.prepare("SELECT * FROM intake_jobs WHERE lane='pushing' AND updated_at <= ?").all(cutoff);
+  } catch { return { requeued: [], failed: [] }; }
+  const requeued = [];
+  const failed = [];
+  const stamp = () => new Date().toISOString();
+  const failJob = (id, message) => {
+    db.prepare("UPDATE intake_jobs SET lane='failed', shopify_push_error=?, updated_at=? WHERE id=? AND lane='pushing'").run(message, stamp(), id);
+    failed.push(id);
+  };
+  for (const job of rows) {
+    if (isPushActive(job.id)) continue;
+    const storeRow = getStore(db, job.store_slug);
+    if (!storeRow) { failJob(job.id, 'Store not found'); continue; }
+    let hasProduct = !!job.shopify_product_id;
+    if (!hasProduct) {
+      let history = [];
+      try { history = JSON.parse(job.push_history_json || '[]'); } catch { /* ignore */ }
+      const isRepush = Array.isArray(history) && history.length > 0;
+      if (!isRepush) {
+        try {
+          const payload = JSON.parse(job.payload_json || '{}');
+          const offerId = String(payload.spuCode || payload.offer_id || payload.id || job.id);
+          const found = await withTimeout(
+            findExistingProduct(db, storeRow, offerId, fetchImpl || fetch),
+            shopifyHttpTimeoutMs() * 2, 'Shopify lookup',
+          );
+          if (found?.id) {
+            saveProductId(db, job.id, found.id);
+            hasProduct = true;
+          }
+        } catch { /* fall through to failed */ }
+      }
+    }
+    if (!hasProduct) { failJob(job.id, PUSH_INTERRUPTED_MESSAGE); continue; }
+    requeued.push(job.id);
+    console.warn(`[push-recovery] re-enqueue push for job ${job.id}`);
+    enqueue(db, job.id, storeRow, { dataDir, fetchImpl }).catch((err) => {
+      console.warn(`[push-recovery] push failed for ${job.id}: ${safeErr(err?.message)}`);
+    });
+  }
+  return { requeued, failed };
+}
+
+/** Run recovery at boot, then every minute for jobs stuck longer than the deadline + 2 min. */
+export function startPushWatchdog(db, { dataDir, intervalMs = 60_000, fetchImpl } = {}) {
+  const run = (staleMs) => recoverStuckPushes(db, { staleMs, dataDir, fetchImpl })
+    .catch((err) => console.warn('[push-recovery]', safeErr(err?.message)));
+  void run(0);
+  const timer = setInterval(() => { void run(pushDeadlineMs() + 120_000); }, intervalMs);
+  timer.unref?.();
+  return timer;
 }
 
 // ── activateShopifyProduct ──────────────────────────────────────────────────

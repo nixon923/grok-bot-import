@@ -16,10 +16,10 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model, descriptionPlainText } from './copyV2.js';
+import { withStageRetry, stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model, descriptionPlainText } from './copyV2.js';
 import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
-import { generateV2Images } from './imageGen.js';
+import { generateV2Images, supplierColourOptions } from './imageGen.js';
 import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { productSku, variantSku, v2Metafields } from './locale.js';
 import { deriveProductType, resolveTaxonomyGid } from './categories.js';
@@ -531,7 +531,13 @@ export async function processV2Job(db, jobId, options = {}) {
   const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
 
   // Stage 1 — Understand
-  let stage1 = options.stage1 || null;
+  // R87: on a retry after a failure, reuse the saved stage1/copy only when the failed step came after them.
+  const reuseWork = options.reuseWork || {};
+  const reusableStage1 = reuseWork.stage1 && payload.stage1 && typeof payload.stage1 === 'object' && !payload.stage1._error && payload.stage1.keyword_phrase
+    ? payload.stage1 : null;
+  const reusableCopy = reuseWork.copy && reusableStage1 && payload.copy?.title && payload.copy?.description_html
+    ? payload.copy : null;
+  let stage1 = options.stage1 || reusableStage1 || null;
   if (hasRealKeys && !stage1) {
     // Pick the hero + first detail image for understanding
     const images = payload.images || [];
@@ -543,7 +549,7 @@ export async function processV2Job(db, jobId, options = {}) {
     const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
 
     try {
-      stage1 = await runUnderstand({
+      stage1 = await withStageRetry(() => runUnderstand({
         imageUrls,
         product: payload,
         storeRules,
@@ -551,10 +557,10 @@ export async function processV2Job(db, jobId, options = {}) {
         learnRules,
         vertex: options.vertex,
         geminiPool: options.geminiPool,
-      });
+      }), { label: 'Stage 1 (understand)', delaysMs: options.retryDelaysMs });
     } catch (err) {
       // Stage 1 failure — mark failed and bail out
-      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 200);
       const stamp = now();
       db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
         .run(JSON.stringify([{ type: 'hard', code: 'understand_failed', message: safeMsg }]), stamp, jobId);
@@ -674,7 +680,9 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Stage 2 — Write
   let copyResult;
-  if (hasRealKeys) {
+  if (reusableCopy && !options.copyResult) {
+    copyResult = reusableCopy;
+  } else if (hasRealKeys) {
     const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
     const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
     const toneRows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(storeSlug, stage1.category);
@@ -682,7 +690,7 @@ export async function processV2Job(db, jobId, options = {}) {
     const houseRules = storeRules?.return_note || '';
 
     try {
-      copyResult = await runWrite({
+      copyResult = await withStageRetry(() => runWrite({
         stage1,
         payload,
         productType,
@@ -696,10 +704,10 @@ export async function processV2Job(db, jobId, options = {}) {
         copyPrompts,
         vertex: options.vertex,
         geminiPool: options.geminiPool,
-      });
+      }), { label: 'Stage 2 (copy)', delaysMs: options.retryDelaysMs });
     } catch (err) {
       // Write failure — mark failed and bail out
-      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 120);
+      const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 200);
       const stamp = now();
       db.prepare("UPDATE intake_jobs SET lane = 'failed', stage = 'failed', flags_json = ?, updated_at = ? WHERE id = ?")
         .run(JSON.stringify([{ type: 'hard', code: 'write_failed', message: safeMsg }]), stamp, jobId);
@@ -942,6 +950,11 @@ export async function processV2Job(db, jobId, options = {}) {
     imageResult = { gallery: gallerySnapshot.gallery || [], flags: [], reused: true };
     payload.image_pipeline = imageResult;
   }
+  // R87: retry after a non-image failure keeps the already processed gallery.
+  if (!imageResult && reuseWork.gallery && Array.isArray(payload.image_pipeline?.gallery) && payload.image_pipeline.gallery.length) {
+    imageResult = { ...payload.image_pipeline, reused: true };
+    payload.image_pipeline = imageResult;
+  }
   if (!imageResult && !useMock) {
     try {
       const sharp = (await import('sharp')).default;
@@ -1005,18 +1018,56 @@ export async function processV2Job(db, jobId, options = {}) {
   // the group/snapshot either has no AI images yet, or generation is requested fresh.
   // Even if imageResult.reused (group snapshot), still run Kie when generate=true and no
   // AI images exist yet — the first store's import may have run without Kie configured.
+  // R87: never call Kie for colours that already have an AI image (group row, snapshot or this job's
+  // own payload.generated_images, including the user's crops and edits). Only missing colours are made,
+  // and they are appended to the existing images.
   const inheritedHasGenerated = Array.isArray(imageResult?.generated) && imageResult.generated.length > 0;
+  const existingGenerated = inheritedHasGenerated
+    ? imageResult.generated
+    : (Array.isArray(gallerySnapshot?.generated) && gallerySnapshot.generated.length
+      ? gallerySnapshot.generated
+      : (Array.isArray(payload.generated_images) ? payload.generated_images.filter((g) => g?.url) : []));
   let kieImages = null;
-  if (!useMock && options.kiePool && (payload.settings?.generate || payload.generate) && (!imageResult?.reused || !inheritedHasGenerated)) {
+  const wantsGenerate = !useMock && options.kiePool && (payload.settings?.generate || payload.generate);
+  if (wantsGenerate) {
     try {
-      kieImages = await generateV2Images({
-        db,
-        stage1,
-        payload,
-        kiePool: options.kiePool,
-        storeRules,
-        storeSlug,
-      });
+      let onlyColours = null;
+      if (existingGenerated.length) {
+        const have = new Set(existingGenerated.map((g) => normColour(g.colour)).filter(Boolean));
+        let missing = (supplierColourOptions(payload) || []).filter((c) => !have.has(normColour(c)));
+        const maxColours = parseInt(process.env.AI_COLOUR_IMAGE_MAX || '0', 10);
+        if (maxColours > 0) missing = missing.slice(0, Math.max(0, maxColours - have.size));
+        // Home / single-image listings carry no colour: nothing is missing.
+        if (!have.size || !missing.length) missing = [];
+        onlyColours = missing;
+      }
+      if (onlyColours && !onlyColours.length) {
+        kieImages = null; // everything already generated: keep the existing images untouched
+      } else {
+        const fresh = await generateV2Images({
+          db,
+          stage1,
+          payload,
+          kiePool: options.kiePool,
+          storeRules,
+          storeSlug,
+          ...(onlyColours ? { onlyColours } : {}),
+        });
+        if (onlyColours) {
+          const made = new Set((fresh.images || []).map((g) => normColour(g.colour)));
+          const stillMissing = onlyColours.filter((c) => !made.has(normColour(c)));
+          kieImages = fresh.images?.length
+            ? {
+              ...fresh,
+              images: [...existingGenerated, ...fresh.images],
+              urls: [...existingGenerated.map((g) => g.url), ...(fresh.urls || [])],
+              skipped: stillMissing,
+            }
+            : { ...fresh, images: [], urls: [], skipped: stillMissing };
+        } else {
+          kieImages = fresh;
+        }
+      }
     } catch (err) {
       kieImages = { urls: [], errors: [err.message] };
     }
@@ -1080,6 +1131,9 @@ export async function processV2Job(db, jobId, options = {}) {
   // seo_title_lint: soft if at least one candidate has a title (partial pass), hard if no candidates at all
   const seoHasAnyCandidates = (copyResult?.seo_titles || []).some((t) => t);
   const seoLintFlagType = seoHasAnyCandidates ? 'soft' : 'hard';
+  // generatedImages is declared further down; count the images that exist now (R87: fixes a TDZ error here).
+  const madeCount = kieImages?.images?.length
+    || (inheritedGenerated.length ? inheritedGenerated.length : (payload.generated_images || []).length);
   const allFlags = [
     ...pipelineImageFlags,
     ...(hasCost ? [] : spyRetail
@@ -1092,7 +1146,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(copyResult?.seo_lint_failed ? [{ type: seoLintFlagType, code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
     ...(payload._needs_supplier_images ? [{ type: 'soft', code: 'needs_supplier_images', message: 'Using competitor reference images — replace with supplier or generated images before push' }] : []),
     ...(payload.cogs_estimated ? [{ type: 'soft', code: 'estimated_cogs', message: 'COGS is estimated — confirm real supplier cost' }] : []),
-    ...(kieImages?.skipped?.length ? [{ type: 'soft', code: 'ai_images_partial', message: `AI images made for ${generatedImages.length} of ${generatedImages.length + kieImages.skipped.length} colours — missing: ${kieImages.skipped.join(', ')}` }] : []),
+    ...(kieImages?.skipped?.length ? [{ type: 'soft', code: 'ai_images_partial', message: `AI images made for ${madeCount} of ${madeCount + kieImages.skipped.length} colours — missing: ${kieImages.skipped.join(', ')}` }] : []),
     ...(() => {
       if (!copyResult?.description_html) return [];
       const descChars = copyResult.description_chars || descriptionPlainText(copyResult.description_html).length;
