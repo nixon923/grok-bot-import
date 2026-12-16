@@ -45,6 +45,16 @@ function guardMutateConversionActions(args) {
   if (c.primary_for_goal !== false) {
     throw trackingError('primary_for_goal must be false.', 'INVALID_MUTATE');
   }
+  if (c.type !== 'UPLOAD_CLICKS') {
+    throw trackingError(`Type must be UPLOAD_CLICKS, got "${c.type}".`, 'INVALID_MUTATE');
+  }
+  if (c.status !== 'ENABLED') {
+    throw trackingError(`Status must be ENABLED, got "${c.status}".`, 'INVALID_MUTATE');
+  }
+  // R88: MANY_PER_CLICK — Google refuses gbraid/wbraid on one-per-click actions.
+  if (c.counting_type !== 'MANY_PER_CLICK') {
+    throw trackingError(`counting_type must be MANY_PER_CLICK, got "${c.counting_type}".`, 'INVALID_MUTATE');
+  }
 }
 
 // Execute a tracking write. Throws if slug is not in ALLOW_LIST.
@@ -135,9 +145,9 @@ export function buildConversionPayload(row, config, validateOnly = false) {
 
   // User data (Enhanced Conversions) — user_identifiers work with gclid or hashed-only (no click ID).
   // Braid-only → Google ignores identifiers, so don't send them (exactly one click field, no extras).
-  // R84: email + phone always (consent allowing); address_info (hashed first/last name, country,
-  // postal code) only when complete and not stripped — if Google rejects it, queue.js retries
-  // without it (config._noAddress), same safety net as cart_data.
+  // R88: only hashed_email / hashed_phone_number (consent allowing). Google rejects address_info on
+  // click uploads ("user identifiers are not supported"), so it is never sent. The hashes stay stored;
+  // config.send_address_info is ignored.
   const isGclid = row.click_id_type === 'gclid';
   const isHashedOnly = !row.click_id;
   let hashes = {};
@@ -146,18 +156,6 @@ export function buildConversionPayload(row, config, validateOnly = false) {
     const identifiers = [];
     if (hashes.email) identifiers.push({ hashed_email: hashes.email });
     if (hashes.phone) identifiers.push({ hashed_phone_number: hashes.phone });
-    const sendAddress = config.send_address_info !== 0 && !config._noAddress;
-    if (sendAddress && identifiers.length && hashes.firstName && hashes.lastName && hashes.postalCode
-      && /^[A-Z]{2}$/.test(String(hashes.countryCode || ''))) {
-      identifiers.push({
-        address_info: {
-          hashed_first_name: hashes.firstName,
-          hashed_last_name: hashes.lastName,
-          country_code: hashes.countryCode,
-          postal_code: hashes.postalCode,
-        },
-      });
-    }
     if (identifiers.length) {
       conversion.user_identifiers = identifiers;
       // Google requires user_identifier_source when providing identifiers
@@ -262,7 +260,8 @@ export function buildAdjustmentPayload(row, config, validateOnly = false) {
 }
 
 // Create a conversion action via GOOGLEADS_MUTATE_CONVERSION_ACTIONS.
-// Allowed only for one specific shape: "Purchase (Server)", PURCHASE, ENABLED, ONE_PER_CLICK, secondary.
+// Allowed only for one specific shape: "Purchase (Server)", UPLOAD_CLICKS, PURCHASE, ENABLED,
+// MANY_PER_CLICK (R88: braids need it), secondary.
 export function buildMutateConversionActionArgs(customerId, confirmName, { validateOnly = false } = {}) {
   if (confirmName !== 'Purchase (Server)') {
     throw trackingError(
@@ -280,7 +279,7 @@ export function buildMutateConversionActionArgs(customerId, confirmName, { valid
           type: 'UPLOAD_CLICKS',
           category: 'PURCHASE',
           status: 'ENABLED',
-          counting_type: 'ONE_PER_CLICK',
+          counting_type: 'MANY_PER_CLICK',
           primary_for_goal: false,
         },
       },

@@ -90,7 +90,8 @@ function checkPartialFailure(data) {
 
 // R57/R84 safety net: optional fields Google may refuse. Returns a stripped config, or null.
 const CART_FIELD_RE = /cart_data|customer_type|CartData|product_id/i;
-const ADDRESS_FIELD_RE = /address_info|addressInfo|AddressInfo|hashed_first_name|hashed_last_name|postal_code|country_code/i;
+// R88: + Google's "user identifiers are not supported … only hashed email or phone" answer.
+const ADDRESS_FIELD_RE = /address_info|addressInfo|AddressInfo|hashed_first_name|hashed_last_name|postal_code|country_code|user identifiers are not supported|only hashed email or phone|USER_IDENTIFIER/i;
 function stripOptionalFields(msg, cfg) {
   const next = { ...cfg };
   let changed = false;
@@ -108,18 +109,32 @@ function stripOptionalFields(msg, cfg) {
 }
 
 // Errors that say nothing about the click (account / action / transport) never trigger the fallback.
-const CONFIG_ERROR_RE = /PERMISSION_DENIED|UNAUTHENTICATED|SLUG_BLOCKED|NO_KEY|conversion[_ ]?action|CUSTOMER_NOT|NOT_ADS_USER|AUTHORIZATION/i;
+// R88: only real conversion-action config errors (not found / not enabled / removed) — the
+// one-per-click braid refusal mentions "conversion actions" but is fixable by hashed-only.
+const CONFIG_ERROR_RE = /PERMISSION_DENIED|UNAUTHENTICATED|SLUG_BLOCKED|NO_KEY|CUSTOMER_NOT|NOT_ADS_USER|AUTHORIZATION|INVALID_CONVERSION_ACTION|CONVERSION_ACTION_NOT_(FOUND|ENABLED)|conversion[_ ]?action[^.]*?(not found|not enabled|disabled|removed|does not exist)/i;
 const CLICK_ERROR_RE = /gbraid|wbraid|gclid|click|UNPARSEABLE|EXPIRED_EVENT|INVALID_CLICK/i;
+// R88: "Conversion actions that use one-per-click counting can't be used with gbraid or wbraid parameters."
+export const ONE_PER_CLICK_BRAID_RE = /one[- ]per[- ]click/i;
+// R88: Google refused the identifiers block (address_info). Recovered on boot.
+export const UNSUPPORTED_IDENTIFIERS_RE = /user identifiers are not supported/i;
 
 // R84: can this click row fall back once to a hashed-only enhanced conversion?
 // kind 'cap'       — partial-failure retries hit MAX_RETRIES (any Google click type);
 // kind 'permanent' — Google permanently rejected a gbraid/wbraid (invalid / expired braid).
+// kind 'braid_counting' — R88: the conversion action counts one-per-click, so Google refuses braids.
+function isBraid(row) {
+  return row.click_id_type === 'gbraid' || row.click_id_type === 'wbraid';
+}
+function isBraidCountingError(row, msg) {
+  return isBraid(row) && ONE_PER_CLICK_BRAID_RE.test(String(msg || ''));
+}
 function canFallbackToHashedOnly(row, msg, kind) {
   if (row.event_type && row.event_type !== 'conversion') return false;
   if (!row.click_id || row.fallback_done) return false;
   if (row.consent_ad_user_data === 'DENIED') return false;
   if (!hasIdentifierHashes(row.user_data_hash_json)) return false;
   if (!rowHasGoogleEvidence(row)) return false;
+  if (kind === 'braid_counting') return isBraidCountingError(row, msg);
   if (CONFIG_ERROR_RE.test(msg)) return false;
   if (kind === 'permanent') {
     return (row.click_id_type === 'gbraid' || row.click_id_type === 'wbraid') && CLICK_ERROR_RE.test(msg);
@@ -153,6 +168,8 @@ function markRejected(db, row, error, now, retries = row.retries || 0) {
 
 // Partial failure classified 'retrying': back off, capped at MAX_RETRIES like thrown errors.
 function partialFailureRetry(db, row, msg, now) {
+  // R88: one-per-click braid refusal never fixes itself — fall back now or reject with Google's message.
+  if (isBraidCountingError(row, msg)) return partialFailureReject(db, row, msg, now);
   const retries = (row.retries || 0) + 1;
   if (retries > MAX_RETRIES) {
     if (canFallbackToHashedOnly(row, msg, 'cap')) return convertToHashedOnly(db, row, msg, now);
@@ -164,6 +181,7 @@ function partialFailureRetry(db, row, msg, now) {
 }
 
 function partialFailureReject(db, row, msg, now) {
+  if (canFallbackToHashedOnly(row, msg, 'braid_counting')) return convertToHashedOnly(db, row, msg, now);
   if (canFallbackToHashedOnly(row, msg, 'permanent')) return convertToHashedOnly(db, row, msg, now);
   return markRejected(db, row, msg, now);
 }
@@ -242,6 +260,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         cfg = stripped;
         continue;
       }
+      if (isBraidCountingError(row, msg)) return partialFailureReject(db, row, `validate_only failed: ${msg}`, now);
       const retries = (row.retries || 0) + 1;
       if (cfg._stripped || isPermError(msg) || retries > MAX_RETRIES) {
         return markRejected(db, row, `validate_only failed${cfg._stripped ? ' (stripped)' : ''}: ${msg.slice(0, 400)}`, now, retries);
@@ -286,6 +305,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         .run(row.retries || 0, now, row.id);
       return 'accepted';
     }
+    if (isBraidCountingError(row, msg)) return partialFailureReject(db, row, msg.slice(0, 400), now);
     const isPermanent = isPermError(msg);
     const retries = (row.retries || 0) + 1;
 
@@ -311,6 +331,30 @@ function isPermError(msg) {
   // DUPLICATE_ORDER_ID / "already exists" → treat as accepted
   if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) return false;
   return /INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED|SLUG_BLOCKED|conversion_action.*not found/i.test(msg);
+}
+
+// R88: startup recovery. Requeue conversion rows stuck on the two R84 upload bugs
+// (address_info refused, one-per-click braid refusal). Accepted rows are never touched;
+// rows older than 90 days stay as they are (the queue expires them). Idempotent.
+export function recoverStuckUploads(db, slug, { log = true } = {}) {
+  const cutoff = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString();
+  const rows = db.prepare(
+    `SELECT id, error FROM tracking_upload_queue
+     WHERE store_slug = ? AND event_type = 'conversion' AND status IN ('retrying', 'rejected')
+       AND (created_at = '' OR created_at IS NULL OR created_at >= ?)`,
+  ).all(slug, cutoff);
+  const ids = rows
+    .filter((r) => ONE_PER_CLICK_BRAID_RE.test(r.error || '') || UNSUPPORTED_IDENTIFIERS_RE.test(r.error || ''))
+    .map((r) => r.id);
+  const now = new Date().toISOString();
+  const upd = db.prepare(
+    `UPDATE tracking_upload_queue SET status = 'queued', retries = 0, next_retry_at = '', updated_at = ?
+     WHERE id = ? AND status IN ('retrying', 'rejected')`,
+  );
+  let requeued = 0;
+  for (const id of ids) requeued += upd.run(now, id).changes;
+  if (log) console.log(`[tracking] recovery ${slug}: requeued=${requeued}`);
+  return requeued;
 }
 
 // Run the queue for one store. Processes up to `limit` rows per call.

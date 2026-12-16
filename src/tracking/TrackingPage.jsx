@@ -1052,7 +1052,7 @@ export function TrackingPage() {
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead>
                   <tr style={{ color: '#8b949e', textAlign: 'right' }}>
-                    {['', 'Day', 'Shopify', 'Google', 'Uploaded', 'Accepted', 'Missed'].map((h, i) => (
+                    {['', 'Day', 'Shopify', 'Captured', 'Sent to Google', 'Missed'].map((h, i) => (
                       <th key={h || i} style={{ fontWeight: 500, padding: '4px 8px', textAlign: i < 2 ? 'left' : 'right' }}>{h}</th>
                     ))}
                   </tr>
@@ -1071,7 +1071,6 @@ export function TrackingPage() {
                           <td style={{ ...cell, textAlign: 'left' }}>{row.date?.slice(5)}</td>
                           <td style={cell}>{row.error ? '—' : row.shopify_orders}</td>
                           <td style={cell}>{row.error ? '—' : row.with_evidence}</td>
-                          <td style={cell}>{row.error ? '—' : row.uploaded}</td>
                           <td style={cell}>{row.error ? '—' : row.accepted}</td>
                           <td style={{ ...cell, color: row.missed > 0 ? '#f85149' : '#8b949e' }}>{row.error ? '—' : row.missed}</td>
                         </tr>
