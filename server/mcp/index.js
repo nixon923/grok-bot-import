@@ -32,6 +32,7 @@ import {
   listFinds,
   promoteFinds,
 } from './tools.js';
+import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
 
 /** SHA-256 digest of a string as a Buffer. */
 function sha256(s) {
@@ -340,6 +341,43 @@ function registerTools(server, db, opts = {}) {
     },
     async ({ store, find_ids }) => {
       try { return ok(promoteFinds(db, { store, find_ids })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── cs_list_pending_drafts ─────────────────────────────────────────────────
+  server.tool(
+    'cs_list_pending_drafts',
+    'Customer support: list tickets waiting for a Claude draft (oldest first) with thread, order facts, the policy decision, store persona and the playbook. Read-only apart from marking them claimed. Never sends anything.',
+    {
+      store: z.string().optional().describe('Store slug, e.g. adler-house'),
+      limit: z.number().int().min(1).max(50).optional().describe('Max tickets (default 20)'),
+    },
+    async ({ store, limit }) => {
+      try { return ok(listPendingForClaude(db, { store, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── cs_submit_draft ────────────────────────────────────────────────────────
+  server.tool(
+    'cs_submit_draft',
+    'Customer support: save a drafted reply for a ticket. The draft waits for human review; this tool cannot send, approve, mark spam or change the offer.',
+    {
+      ticket_id: z.number().int().positive(),
+      body: z.string().min(1).max(8000).describe('Plain-text email reply, no placeholders'),
+      intent: z.string().max(40).optional(),
+      is_spam: z.boolean().optional(),
+      confidence: z.number().min(0).max(1).optional(),
+      customer_language: z.string().max(40).optional(),
+      customer_translation_en: z.string().max(8000).optional(),
+      draft_translation_en: z.string().max(8000).optional(),
+      needs_manager: z.boolean().optional(),
+      manager_reason: z.string().max(500).optional(),
+      supplier_note: z.string().max(2000).optional(),
+    },
+    async ({ ticket_id, ...payload }) => {
+      try { return ok(submitClaudeDraft(db, ticket_id, payload)); }
       catch (e) { return err(e.message); }
     },
   );

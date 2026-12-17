@@ -67,6 +67,32 @@ function initials(name) {
   return (words.length > 1 ? words.map((w) => w[0]).join('') : String(name || '?').slice(0, 2)).slice(0, 2).toUpperCase();
 }
 
+// Claude drafting queue: who wrote the draft, and how long until Gemini takes over.
+function minutesLeft(ticket, fallback) {
+  const queued = Date.parse(ticket.claude_queued_at);
+  if (!Number.isFinite(queued)) return fallback;
+  return Math.max(0, Math.ceil(fallback - (Date.now() - queued) / 60000));
+}
+
+function isNonEnglish(ticket, locale) {
+  const lang = String(ticket?.customer_language || '').trim().toLowerCase();
+  if (lang && !lang.startsWith('en')) return true;
+  return Boolean(locale) && !String(locale).toLowerCase().startsWith('en');
+}
+
+function DraftBadges({ ticket, source, fallback }) {
+  const waiting = ticket.draft_status === 'pending_claude';
+  return (
+    <>
+      {waiting ? <span className="cs-tag cs-wait" title={`Gemini takes over after ${fallback} min`}>Waiting for Claude… {minutesLeft(ticket, fallback)}m</span> : null}
+      {!waiting && source === 'claude' ? <span className="cs-tag">Drafted by Claude</span> : null}
+      {!waiting && (source === 'gemini' || source === 'template') ? <span className="cs-tag cs-dim">Drafted by Gemini</span> : null}
+      {ticket.needs_manager ? <span className="cs-tag cs-risk" title={ticket.manager_reason || ''}>Needs manager</span> : null}
+      {ticket.claude_is_spam ? <span className="cs-tag cs-risk">Claude: looks like spam</span> : null}
+    </>
+  );
+}
+
 function slaLabel(sla) {
   if (!sla || sla.state === 'ok' || sla.state === 'done') return '';
   return sla.state === 'overdue' ? 'overdue' : 'due soon';
@@ -97,6 +123,7 @@ export function SupportPage() {
   const [detail, setDetail] = useState(null);
   const [context, setContext] = useState(null);
   const [macros, setMacros] = useState([]);
+  const [fallback, setFallback] = useState(30);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
@@ -111,6 +138,7 @@ export function SupportPage() {
 
   const loadSummary = useCallback(() => api('/api/cs/summary').then(setSummary).catch(() => {}), []);
   const loadStores = useCallback(() => api('/api/cs/stores').then(setStoreData).catch(() => {}), []);
+  useEffect(() => { api('/api/cs/claude-queue/status').then((body) => setFallback(body.fallback_minutes || 30)).catch(() => {}); }, []);
 
   const load = useCallback(() => {
     const id = ++seq.current;
@@ -131,6 +159,7 @@ export function SupportPage() {
   }, [store, preset, intent, q]);
 
   useEffect(() => { loadSummary(); loadStores(); }, [loadSummary, loadStores]);
+
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     const timer = setTimeout(() => setQ(search.trim()), 250);
@@ -165,6 +194,14 @@ export function SupportPage() {
     await Promise.all([load(), loadSummary()]);
     if (keepOpen) reloadDetail();
   }, [load, loadSummary, reloadDetail]);
+
+  // While the open ticket waits for Claude, check every 30 s so the draft appears without a reload.
+  const waitingOpen = detail?.ticket?.draft_status === 'pending_claude';
+  useEffect(() => {
+    if (!waitingOpen) return undefined;
+    const timer = setInterval(() => { reloadDetail(); load(); }, 30000);
+    return () => clearInterval(timer);
+  }, [waitingOpen, reloadDetail, load]);
 
   // POST helper: every button on this page goes through here (one place that handles busy + errors).
   async function post(pathname, body, done) {
@@ -381,6 +418,7 @@ export function SupportPage() {
                     <p className="cs3-badges">
                       <span className={`cs-store-badge cs-sb-${storeIndex(ticket.store_slug) % 4}`} title={storeName(ticket.store_slug)}>{initials(storeName(ticket.store_slug))}</span>
                       <span className={`cs-status cs-${ticket.status}`}>{ticket.status.replace('_', ' ')}</span>
+                      <DraftBadges ticket={ticket} source={ticket.draft_source} fallback={fallback} />
                       {ticket.intent ? <span className="cs-tag">{ticket.intent}</span> : null}
                       {ticket.action_type && ticket.action_type !== 'none' ? <span className="cs-tag cs-dim">{actionLabel(ticket)}</span> : null}
                       {slaLabel(ticket.sla) ? <span className={`cs-sla cs-sla-${ticket.sla.state}`}>{slaLabel(ticket.sla)}</span> : null}
@@ -400,6 +438,7 @@ export function SupportPage() {
               detail={detail}
               busy={busy}
               mock={Boolean(summary?.mock)}
+              fallback={fallback}
               editorRef={editorRef}
               macros={macros}
               siblings={siblings}
@@ -412,6 +451,7 @@ export function SupportPage() {
               onEscalate={() => post(`/api/cs/tickets/${openId}/reject`, { escalate: true, note: 'escalated from desk' }, 'Escalated')}
               onSpam={() => post(`/api/cs/tickets/${openId}/spam`, {}, 'Marked spam')}
               onRedraft={async (instruction) => { if (await post(`/api/cs/tickets/${openId}/redraft`, { instruction }, 'New draft')) loadContext(openId); }}
+              onQueueClaude={(instruction) => post(`/api/cs/tickets/${openId}/queue-claude`, { instruction }, 'Queued for Claude')}
               onMove={async (slug) => { if (await post(`/api/cs/tickets/${openId}/move`, { store_slug: slug }, 'Moved')) loadContext(openId, true); }}
               onNote={(text) => post(`/api/cs/tickets/${openId}/notes`, { body: text, author: 'desk' })}
             />
@@ -438,11 +478,12 @@ export function SupportPage() {
   );
 }
 
-function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailboxes, storeIndex, onBack, onApproveSend, onApprove, onReject, onEscalate, onSpam, onRedraft, onMove, onNote }) {
+function Conversation({ detail, busy, mock, fallback, editorRef, macros, siblings, mailboxes, storeIndex, onBack, onApproveSend, onApprove, onReject, onEscalate, onSpam, onRedraft, onQueueClaude, onMove, onNote }) {
   const ticket = detail?.ticket;
   const [body, setBody] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [regen, setRegen] = useState(false);
+  const [regenMode, setRegenMode] = useState('gemini');
   const [instruction, setInstruction] = useState('');
   const [note, setNote] = useState('');
 
@@ -456,6 +497,8 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
   const edited = body !== (detail.draft?.body || '');
   const done = CLOSED.has(ticket.status);
   const held = ticket.status === 'qa_hold';
+  const waiting = ticket.draft_status === 'pending_claude';
+  const nonEnglish = isNonEnglish(ticket, store.locale);
   const unresolved = body.match(/\{\{\w+\}\}/g) || [];
   const sendAs = mailboxes.flatMap((m) => m.send_as?.addresses || []).find((a) => a.store_slug === ticket.store_slug);
   const aliasMissing = sendAs?.status === 'missing';
@@ -490,9 +533,16 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
 
   function submitRegen(event) {
     event.preventDefault();
-    onRedraft(instruction.trim());
+    if (regenMode === 'claude') onQueueClaude(instruction.trim());
+    else onRedraft(instruction.trim());
     setRegen(false);
     setInstruction('');
+  }
+
+  function openRegen(mode) {
+    if (regen && regenMode === mode) { setRegen(false); return; }
+    setRegenMode(mode);
+    setRegen(true);
   }
 
   function submitNote(event) {
@@ -524,6 +574,14 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
         ) : null}
       </header>
 
+      {nonEnglish ? (
+        <details className="cs3-translation" open={typeof window === 'undefined' || window.innerWidth >= 800}>
+          <summary>English translation</summary>
+          <p className="cs-dim">Customer (English)</p>
+          <pre>{ticket.customer_translation_en || 'No translation yet.'}</pre>
+        </details>
+      ) : null}
+
       <div className="cs3-thread">
         {items.map((item) => (item.kind === 'msg' ? (
           <article key={`m${item.m.id}`} className={`cs3-bubble cs3-bubble-${item.m.direction}`}>
@@ -545,7 +603,8 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
       {detail.draft && !done ? (
         <div className="cs3-composer">
           <p className="cs-dim cs3-draft-meta">
-            Draft v{detail.draft.version} · {detail.draft.model}
+            Draft v{detail.draft.version} · {detail.draft.model}{' '}
+            <DraftBadges ticket={ticket} source={detail.draft.draft_source} fallback={fallback} />
             {detail.draft.qa_ok ? ' · QA ok' : <span className="cs-risk"> · QA: {detail.draft.qa_reasons || 'flagged'}</span>}
           </p>
           <p className={`cs3-from ${aliasMissing ? 'cs3-from-warn' : ''}`}>
@@ -558,11 +617,17 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
             </div>
           ) : null}
           <textarea ref={editorRef} rows={11} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Draft reply" />
+          {nonEnglish ? (
+            <details className="cs3-translation" open={typeof window === 'undefined' || window.innerWidth >= 800}>
+              <summary>Draft (English)</summary>
+              <pre>{detail.draft.draft_translation_en || 'No translation yet.'}</pre>
+            </details>
+          ) : null}
           {unresolved.length ? <p className="cs3-unresolved">Fill in {[...new Set(unresolved)].join(' ')} before sending.</p> : null}
           {regen ? (
             <form className="cs3-regen" onSubmit={submitRegen}>
               <input type="text" autoFocus value={instruction} placeholder="e.g. shorter, firmer, friendlier" aria-label="Regenerate instruction" onChange={(event) => setInstruction(event.target.value)} />
-              <button type="submit" className="spy2-text" disabled={busy}>Regenerate</button>
+              <button type="submit" className="spy2-text" disabled={busy}>{regenMode === 'claude' ? 'Queue for Claude' : 'Regenerate'}</button>
               <button type="button" className="ghost" onClick={() => setRegen(false)}>Cancel</button>
             </form>
           ) : null}
@@ -578,14 +643,30 @@ function Conversation({ detail, busy, mock, editorRef, macros, siblings, mailbox
               {primary}{store.support_email ? ` · ${store.support_email}` : ''}
             </button>
             {!held ? <button type="button" className="ghost" disabled={busy} onClick={() => onApprove(edited ? body : undefined)}>{edited ? 'Edit & approve' : 'Approve'}</button> : null}
-            <button type="button" className="ghost" disabled={busy} onClick={() => setRegen((v) => !v)}>Regenerate</button>
+            <button type="button" className="ghost" disabled={busy} onClick={() => openRegen('gemini')}>Regenerate</button>
+            <button type="button" className="ghost" disabled={busy || done} onClick={() => openRegen('claude')}>Queue for Claude</button>
             <button type="button" className="ghost" disabled={busy} onClick={onReject}>Reject</button>
             <button type="button" className="ghost" disabled={busy} onClick={onEscalate}>Escalate</button>
             <button type="button" className="ghost cs-danger" disabled={busy} onClick={onSpam}>Spam</button>
           </div>
         </div>
       ) : (
-        <p className="spy2-empty">{done ? `This ticket is ${ticket.status}.` : 'No draft.'}</p>
+        <>
+          <p className="spy2-empty">
+            {done ? `This ticket is ${ticket.status}.` : waiting ? `Waiting for Claude… Gemini takes over after ${minutesLeft(ticket, fallback)} min.` : 'No draft.'}
+          </p>
+          {!done ? (
+            <div className="cs-actions cs3-actions">
+              {regen ? (
+                <form className="cs3-regen" onSubmit={submitRegen}>
+                  <input type="text" autoFocus value={instruction} placeholder="Optional style note" aria-label="Queue instruction" onChange={(event) => setInstruction(event.target.value)} />
+                  <button type="submit" className="spy2-text" disabled={busy}>Queue for Claude</button>
+                  <button type="button" className="ghost" onClick={() => setRegen(false)}>Cancel</button>
+                </form>
+              ) : <button type="button" className="ghost" disabled={busy} onClick={() => openRegen('claude')}>Queue for Claude</button>}
+            </div>
+          ) : null}
+        </>
       )}
     </div>
   );
@@ -682,12 +763,12 @@ function ContextPane({ detail, context, onRefresh }) {
           </section>
         ) : null}
 
-        {context?.supplier_note ? (
+        {(ticket.claude_supplier_note || context?.supplier_note) ? (
           <section className="cs3-card">
             <h3>Supplier note</h3>
-            <pre className="cs3-supplier">{context.supplier_note}</pre>
+            <pre className="cs3-supplier">{ticket.claude_supplier_note || context.supplier_note}</pre>
             <div className="cs3-supplier-row">
-              <Copy text={context.supplier_note} />
+              <Copy text={ticket.claude_supplier_note || context.supplier_note} />
               <span className="cs-dim">Send it yourself in WhatsApp.</span>
             </div>
           </section>

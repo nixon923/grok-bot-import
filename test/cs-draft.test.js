@@ -98,7 +98,7 @@ test('mock mode drafts are labeled mock, pass QA, and never call the network', a
     assert.equal(draft.is_mock, 1);
     assert.equal(draft.model, 'mock');
     assert.equal(draft.qa_ok, 1);
-    assert.equal(draft.prompt_version, 'v2');
+    assert.equal(draft.prompt_version, 'v3');
     assert.equal(called, 0);
   } finally {
     globalThis.fetch = originalFetch;

@@ -3577,6 +3577,12 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 .cc-fun small { color: var(--ink-3); font-size: 11px; }
 .cc-empty { padding: 24px; text-align: center; color: var(--ink-3); font-size: 13px; }
 
+/* R90 Claude drafting queue */
+.cs-wait { color: var(--ink); }
+.cs3-translation { margin: 0 0 8px; padding: 6px 8px; background: rgba(255,255,255,0.04); }
+.cs3-translation summary { cursor: pointer; font-size: 12px; color: var(--soft); }
+.cs3-translation pre { margin: 6px 0 0; white-space: pre-wrap; font: inherit; font-size: 13px; }
+
 /* R80 attribution */
 .at { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; min-width: 0; }
 .at-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

@@ -1,6 +1,7 @@
 // Pull mail, triage, route to a store, look up the order, decide, draft. One run
 // per MAILBOX at a time (a shared Google Workspace inbox can serve several
 // stores). Idempotent by Gmail thread + message id. Never sends anything.
+import { enqueueForClaude, shouldQueueForClaude } from './claudeQueue.js';
 import { draftReply } from './draft.js';
 import { realGmailAdapter } from './gmail.js';
 import { identify, parseSender } from './identify.js';
@@ -93,7 +94,7 @@ export async function runStore(db, storeSlug, options = {}) {
 
 // runMailbox(db, mailboxSlug, { now, gmail, lookup, lookupFor, newerThanDays, poll })
 //   lookup: one order-lookup function for every store (tests); lookupFor(slug): per store.
-export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, lookup, lookupFor, newerThanDays, poll = false } = {}) {
+export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, lookup, lookupFor, newerThanDays, poll = false, claudeQueue = false } = {}) {
   const owner = getCsStore(db, mailboxSlug);
   if (!owner) throw new Error(`Unknown CS store ${mailboxSlug}.`);
   if (!owner.enabled) return { skipped: 'disabled' };
@@ -121,7 +122,7 @@ export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, loo
   const total = emptyStats();
   const perStore = new Map(stores.map((s) => [s.store_slug, emptyStats()]));
   const ctx = {
-    db, stores, adapter, findOrderFor, now, mock,
+    db, stores, adapter, findOrderFor, now, mock, claudeQueue,
     ownEmails: mailboxEmails(db, mailboxSlug),
     mailboxSlug,
   };
@@ -180,7 +181,7 @@ function senderEmail(message) {
 }
 
 // Returns the store slug the thread was filed under (for per-store stats).
-async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, stats, mock, ownEmails, mailboxSlug }) {
+async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, stats, mock, ownEmails, mailboxSlug, claudeQueue }) {
   const thread = await adapter.getThread(threadId);
   if (!thread?.messages?.length) return null;
   const messages = thread.messages;
@@ -280,8 +281,8 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, 
   const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
   const threadText = messages.map((m) => `${m.from}: ${m.bodyText}`).join('\n---\n');
   const decision = decide({ text, facts, store, now });
-  const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso });
-  if (!mock && draft.model !== 'template-fallback') stats.vertex_calls += 1;
+  const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue }) });
+  if (!mock && !draft.queued && draft.model !== 'template-fallback') stats.vertex_calls += 1;
   stats.drafted += 1;
   return store.store_slug;
 }
@@ -308,12 +309,22 @@ function recordMessages(db, ticket, messages, isOwn, nowIso) {
 }
 
 // Draft + persist decision for a ticket. Shared by ingest, redraft and move.
-async function writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, instruction = '' }) {
-  const draft = await draftReply(db, { store, decision, facts, thread: threadText, instruction });
-  const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
-  db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(ticket.id, version, draft.body, draft.model, draft.prompt_version, draft.qa_ok, draft.qa_reasons || null, draft.is_mock, nowIso);
+// queue=true: save the decision and facts only; a Claude session writes the words
+// (Gemini takes over after the fallback window). Redraft and move always call Gemini.
+async function writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, instruction = '', queue = false }) {
+  let draft = { queued: true };
+  if (!queue) {
+    draft = await draftReply(db, { store, decision, facts, thread: threadText, instruction });
+    const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
+    db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, draft_source, draft_translation_en, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ticket.id, version, draft.body, draft.model, draft.prompt_version, draft.qa_ok, draft.qa_reasons || null, draft.is_mock, draft.draft_source || (draft.is_mock ? 'mock' : 'gemini'), draft.draft_translation_en || null, nowIso);
+    if (draft.customer_translation_en) {
+      db.prepare('UPDATE cs_tickets SET customer_translation_en = ? WHERE id = ?').run(String(draft.customer_translation_en).slice(0, 8000), ticket.id);
+    }
+    // A manual Gemini redraft settles a ticket that was waiting for Claude.
+    if (ticket.draft_status === 'pending_claude') db.prepare(`UPDATE cs_tickets SET draft_status = 'drafted' WHERE id = ?`).run(ticket.id);
+  }
 
   const status = decision.escalate ? 'escalated' : decision.action_type === 'ask_order_number' ? 'needs_info' : 'drafted';
   const inboundAt = isoDate(latest?.date, ticket.last_inbound_at || nowIso);
@@ -339,6 +350,7 @@ async function writeDraft(db, { ticket, store, decision, facts, threadText, pars
       ticket.id,
     );
   event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'drafted', detail: `${decision.intent} ${decision.template_key}` });
+  if (queue) enqueueForClaude(db, ticket.id, { request: db.prepare('SELECT 1 FROM cs_drafts WHERE ticket_id = ?').get(ticket.id) ? 'redraft' : 'new', now: Date.parse(nowIso) });
   return draft;
 }
 
