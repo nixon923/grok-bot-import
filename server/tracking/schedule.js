@@ -7,6 +7,23 @@ export function trackingSlugs(db) {
   }
 }
 
+// R88: once per boot, per store — requeue rows stuck on the R84 upload bugs.
+export async function runTrackingStartupRecovery(db) {
+  let recover;
+  try {
+    ({ recoverStuckUploads: recover } = await import('./queue.js'));
+  } catch {
+    return;
+  }
+  for (const slug of trackingSlugs(db)) {
+    try {
+      recover(db, slug);
+    } catch (err) {
+      console.error(`[tracking] recovery ${slug} failed:`, err?.message || err);
+    }
+  }
+}
+
 // Optional 15-minute queue runner for server-side conversion tracking.
 // Gated by TRACKING_QUEUE_CRON env var — off by default.
 // Set TRACKING_QUEUE_CRON=1 (or any non-empty, non-'0' value) to enable.

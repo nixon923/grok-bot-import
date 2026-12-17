@@ -249,7 +249,7 @@ describe('Shop-app orders', () => {
 // ── 4. Enhanced conversions on gclid uploads ────────────────────────────────
 
 describe('enhanced conversions', () => {
-  it('gclid upload includes hashed email + phone (+ address_info when complete)', () => {
+  it('gclid upload includes hashed email + phone, never address_info (R88)', () => {
     const db = tempDb();
     const order = makeOrder({ customAttributes: [{ key: '_gclid', value: GCLID }] });
     ingestBackfillOrder(db, STORE, order, { now: Date.parse('2026-12-11T00:00:00Z') });
@@ -258,13 +258,13 @@ describe('enhanced conversions', () => {
     assert.equal(conv.gclid, GCLID);
     assert.ok(conv.user_identifiers.some((u) => u.hashed_email === hashEmail('buyer@example.com')));
     assert.ok(conv.user_identifiers.some((u) => u.hashed_phone_number));
-    const addr = conv.user_identifiers.find((u) => u.address_info)?.address_info;
-    assert.equal(addr.country_code, 'US');
-    assert.equal(addr.postal_code, '98101');
-    assert.match(addr.hashed_first_name, /^[0-9a-f]{64}$/);
+    assert.ok(!conv.user_identifiers.some((u) => u.address_info), 'R88: address_info is never sent');
+    // Address hashes are still stored.
+    const stored = JSON.parse(row.user_data_hash_json);
+    assert.match(stored.firstName, /^[0-9a-f]{64}$/);
   });
 
-  it('if Google rejects address_info, validate is retried without it', async () => {
+  it('address_info is never sent, so validate passes first time (R88)', async () => {
     const db = tempDb();
     const hashes = { email: 'e'.repeat(64), phone: 'p'.repeat(64), firstName: 'f'.repeat(64), lastName: 'l'.repeat(64), countryCode: 'US', postalCode: '98101' };
     const row = insertRow(db, { click_id_type: 'gclid', click_id: GCLID, user_data_hash_json: JSON.stringify(hashes) });

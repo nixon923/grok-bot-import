@@ -223,7 +223,9 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl, 
     ? Math.round((paidLikelyWithClick / paidLikely) * 10000) / 100
     : null;
 
+  // R88: warn too when any Google-evidence order was not accepted by Google.
   const status = missing.length > 0 || (paidLikely > 0 && capturePct != null && capturePct < 90)
+    || missedList.length > 0
     ? 'warn' : 'ok';
 
   // Refund sweep — sync last 30 days of refunds into tracking_refund_log
@@ -262,7 +264,7 @@ export async function runRecon(db, slug, date, { graphql: graphqlFn, fetchImpl, 
   if (status === 'warn') {
     const webhookUrl = (process.env.PNL_RECAP_WEBHOOK_URL || '').trim();
     if (webhookUrl) {
-      const text = `${slug} ${date}: Shopify ${shopifyOrders.length} · tracker ${trackerForDate.length} · click ${withClick} · capture ${capturePct ?? '?'}%`;
+      const text = `${slug} ${date}: Shopify ${shopifyOrders.length} · tracker ${trackerForDate.length} · click ${withClick} · capture ${capturePct ?? '?'}% · sent ${accepted} · missed ${missedList.length}`;
       try {
         const f = fetchImpl || globalThis.fetch;
         await f(webhookUrl, {
