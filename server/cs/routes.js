@@ -4,6 +4,7 @@
 // bulk-send and approve-send, both human clicks, both through send.js, and both
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
 import { getStore } from '../db.js';
+import { maybeAutoSend } from './autoSend.js';
 import { ClaudeQueueError, claudeQueueStatus, listPendingForClaude, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
@@ -14,8 +15,7 @@ import { supportMockEnabled } from './mock.js';
 import { redraftTicket, runAllStores, runStore, runningRun } from './run.js';
 import { getCsStore, listCsStores, mailboxSlugFor, shipsFrom, storeDisplayName } from './schema.js';
 import { SENDABLE, sendBody, sendTicket } from './send.js';
-
-const MONEY_ACTIONS = new Set(['offer_partial_refund_30', 'offer_partial_refund_50', 'issue_refund', 'cancel_order']);
+import { clearSchedule, denyVa, isManagerActor, logEvent, MANAGER_ERROR, MONEY_ACTIONS, mountWorkflow, needsManagerSql, resolveActor } from './workflow.js';
 
 const EDITABLE_STORE_FIELDS = [
   'enabled', 'agent_name', 'signature', 'support_email', 'return_address', 'refund_policy_url',
@@ -23,7 +23,7 @@ const EDITABLE_STORE_FIELDS = [
   'ladder_first_pct', 'ladder_label_pct', 'cancel_window_hours', 'processing_days_max',
   'return_window_days', 'delay_comp_threshold_days', 'vip_order_value', 'duty_mode',
   'ai_disclosure_mode', 'qa_sample_rate', 'tone_profile',
-  'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting',
+  'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting', 'auto_send_low_risk',
 ];
 
 const LOCALES = new Set(['en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'nl-NL', 'it-IT']);
@@ -106,8 +106,14 @@ function holdReason(ticket) {
 }
 
 export function mountCs(api, db, { random = Math.random, gmailFactory = realGmailAdapter, now = () => Date.now(), checkSendAsImpl, lookupFor, ordersFor } = {}) {
+  // Working-as role for every CS route (X-CS-Agent). A workflow role, not a security boundary.
+  api.use('/cs', (req, _res, next) => {
+    req.csActor = resolveActor(db, req);
+    next();
+  });
   mountMacros(api, db);
   mountContext(api, db, { now, lookupFor, ordersFor });
+  mountWorkflow(api, db, { now });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {
@@ -120,6 +126,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     sla_hours: store.sla_hours,
     mailbox_slug: store.mailbox_slug || null,
     claude_drafting: store.claude_drafting ?? 1,
+    auto_send_low_risk: store.auto_send_low_risk ?? 0,
+    timezone: store.timezone,
   } : null);
   const withSla = (ticket) => computeSla(ticket, storeOf(ticket.store_slug)?.sla_hours, now());
 
@@ -137,13 +145,30 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const open = db.prepare(`SELECT t.status, t.sla_due_at, t.last_inbound_at, s.sla_hours FROM cs_tickets t LEFT JOIN cs_stores s ON s.store_slug = t.store_slug
       WHERE t.status NOT IN ('sent', 'closed', 'spam')`).all();
     const overdue = open.filter((row) => computeSla({ status: row.status, due_at: row.sla_due_at, last_inbound_at: row.last_inbound_at }, row.sla_hours, now()).state === 'overdue').length;
-    res.json({ mock: supportMockEnabled(), counts, last_run: lastRun ? { ...lastRun } : null, ready_to_send: ready, needs_review: needsReview, overdue });
+    const stamp = new Date(now()).toISOString();
+    const one = (sql, ...args) => db.prepare(sql).get(...args).n;
+    const views = {
+      needs_manager: one(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${needsManagerSql('t')} AND (t.snoozed_until IS NULL OR t.snoozed_until <= ?)`, stamp),
+      snoozed: one(`SELECT COUNT(*) AS n FROM cs_tickets WHERE snoozed_until > ? AND status NOT IN ('sent', 'closed', 'spam')`, stamp),
+      scheduled: one(`SELECT COUNT(*) AS n FROM cs_tickets WHERE scheduled_send_at IS NOT NULL AND status IN ('approved', 'qa_approved')`),
+      likely_spam: one(`SELECT COUNT(*) AS n FROM cs_tickets WHERE claude_is_spam = 1 AND status NOT IN ('sent', 'closed', 'spam')`),
+    };
+    res.json({ mock: supportMockEnabled(), counts, last_run: lastRun ? { ...lastRun } : null, ready_to_send: ready, needs_review: needsReview, overdue, views });
   });
 
   api.get('/cs/tickets', (req, res) => {
-    const { store, status, intent, action, q, from, to } = req.query;
+    const { store, status, intent, action, q, from, to, assigned, view, snoozed } = req.query;
     const where = [];
     const args = [];
+    const stamp = new Date(now()).toISOString();
+    if (view === 'snoozed') { where.push(`t.snoozed_until > ? AND t.status NOT IN ('sent', 'closed', 'spam')`); args.push(stamp); }
+    else if (snoozed !== 'include') { where.push('(t.snoozed_until IS NULL OR t.snoozed_until <= ?)'); args.push(stamp); }
+    if (view === 'needs_manager') where.push(needsManagerSql('t'));
+    if (view === 'likely_spam') where.push(`t.claude_is_spam = 1 AND t.status NOT IN ('sent', 'closed', 'spam')`);
+    if (view === 'scheduled') where.push(`t.scheduled_send_at IS NOT NULL AND t.status IN ('approved', 'qa_approved')`);
+    if (assigned === 'unassigned') where.push('t.assigned_to IS NULL');
+    else if (assigned === 'me') { where.push('t.assigned_to = ?'); args.push(req.csActor?.id ?? -1); }
+    else if (assigned && Number.isInteger(Number(assigned))) { where.push('t.assigned_to = ?'); args.push(Number(assigned)); }
     if (store) { where.push('t.store_slug = ?'); args.push(store); }
     if (status) {
       const list = String(status).split(',').map((s) => s.trim()).filter(Boolean);
@@ -161,7 +186,9 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     if (to) { where.push('t.last_inbound_at <= ?'); args.push(`${to}~`); }
     const rows = db.prepare(`
       SELECT t.*, (SELECT body FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_body,
-        (SELECT draft_source FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_source
+        (SELECT draft_source FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_source,
+        (SELECT name FROM cs_agents a WHERE a.id = t.assigned_to) AS assignee_name,
+        (SELECT 1 FROM cs_events e WHERE e.ticket_id = t.id AND e.kind = 'auto_sent' LIMIT 1) AS auto_sent
       FROM cs_tickets t
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY t.last_inbound_at DESC
@@ -188,6 +215,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     res.json({
       ticket: { ...ticket, action: safeJson(ticket.action_json), facts: safeJson(ticket.order_facts_json) },
       messages,
+      agent: req.csActor?.agent ? { id: req.csActor.agent.id, name: req.csActor.agent.name, role: req.csActor.agent.role } : null,
       draft: drafts[0] || null,
       drafts,
       reviews,
@@ -220,6 +248,10 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const ticket = getTicket(db, req.params.id);
     if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
     const { edited_body: editedBody, qa_confirm: qaConfirm, reviewer } = req.body || {};
+    // VAs handle standard replies; money actions and QA-hold confirmations are manager work.
+    if (!isManagerActor(req.csActor) && (MONEY_ACTIONS.has(ticket.action_type) || ticket.status === 'qa_hold')) {
+      return res.status(403).json({ error: MANAGER_ERROR });
+    }
     if (['drafted', 'needs_info', 'escalated'].includes(ticket.status)) {
       const result = approveTicket(db, ticket, { editedBody, reviewer, random });
       if (result.error) return res.status(400).json({ error: result.error });
@@ -237,10 +269,45 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     } else {
       return res.status(400).json({ error: `Cannot approve & send from '${ticket.status}'.` });
     }
+    clearSchedule(db, ticket.id); // sending now supersedes any send-later
     const result = await sendTicket(db, ticket.id, { adapterFor: gmailFactory });
     const fresh = getTicket(db, ticket.id);
     if (result.error) return res.status(502).json({ error: result.error, status: fresh.status, sent: false, ticket: fresh });
     res.json({ status: fresh.status, sent: result.sent, ...(result.warning ? { warning: result.warning } : {}), ticket: fresh });
+  });
+
+  // Send later: the same approval as approve-send, without sending. The tick in
+  // scheduledSend.js sends it through sendTicket once it is due and still unchanged.
+  api.post('/cs/tickets/:id/schedule-send', (req, res) => {
+    const ticket = getTicket(db, req.params.id);
+    if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
+    const at = Date.parse(String(req.body?.at || ''));
+    if (!Number.isFinite(at)) return res.status(400).json({ error: 'at must be an ISO date-time.' });
+    if (at <= now()) return res.status(400).json({ error: 'at must be in the future.' });
+    if (at > now() + 14 * 86400000) return res.status(400).json({ error: 'Send later is 14 days at most.' });
+    if (!isManagerActor(req.csActor) && MONEY_ACTIONS.has(ticket.action_type)) return res.status(403).json({ error: MANAGER_ERROR });
+    const { edited_body: editedBody, reviewer } = req.body || {};
+    if (['drafted', 'needs_info', 'escalated'].includes(ticket.status)) {
+      const result = approveTicket(db, ticket, { editedBody, reviewer, random });
+      if (result.error) return res.status(400).json({ error: result.error });
+      if (result.status === 'qa_hold') {
+        return res.json({ status: 'qa_hold', scheduled: false, reason: holdReason(ticket), ticket: getTicket(db, ticket.id) });
+      }
+    } else if (ticket.status === 'qa_hold') {
+      return res.json({ status: 'qa_hold', scheduled: false, reason: `${holdReason(ticket)}; a manager must confirm QA first`, ticket });
+    } else if (SENDABLE.has(ticket.status)) {
+      if (editedBody) {
+        db.prepare(`INSERT INTO cs_reviews (ticket_id, draft_id, role, decision, edited_body, note, reviewer, created_at)
+          VALUES (?, ?, 'va', 'approve', ?, NULL, ?, ?)`).run(ticket.id, latestDraft(db, ticket.id)?.id || null, editedBody, reviewer || null, nowIso());
+      }
+    } else {
+      return res.status(400).json({ error: `Cannot schedule from '${ticket.status}'.` });
+    }
+    db.prepare('UPDATE cs_tickets SET scheduled_send_at = ?, scheduled_by = ?, scheduled_draft_id = ?, updated_at = ? WHERE id = ?')
+      .run(new Date(at).toISOString(), req.csActor?.id ?? null, latestDraft(db, ticket.id)?.id ?? null, nowIso(), ticket.id);
+    logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'schedule_set', detail: new Date(at).toISOString(), now: now() });
+    const fresh = getTicket(db, ticket.id);
+    res.json({ status: fresh.status, scheduled: true, ticket: fresh });
   });
 
   api.post('/cs/tickets/:id/redraft', async (req, res) => {
@@ -273,9 +340,11 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     res.json(listPendingForClaude(db, { store: req.query.store ? String(req.query.store) : undefined, limit: req.query.limit, now: now() }));
   });
 
-  api.post('/cs/claude-queue/:ticketId/draft', (req, res) => {
+  api.post('/cs/claude-queue/:ticketId/draft', async (req, res) => {
     try {
-      res.json(submitClaudeDraft(db, req.params.ticketId, req.body || {}, { now: now() }));
+      const result = submitClaudeDraft(db, req.params.ticketId, req.body || {}, { now: now() });
+      const auto = await maybeAutoSend(db, result.ticket_id, { now: now(), adapterFor: gmailFactory }).catch(() => null); // off by default per store
+      res.json(auto?.sent ? { ...result, auto_sent: true, sent: true } : result);
     } catch (error) {
       sendQueueError(res, error);
     }
@@ -309,6 +378,9 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
     if (!['drafted', 'needs_info', 'escalated', 'qa_hold'].includes(ticket.status)) {
       return res.status(400).json({ error: `Cannot approve a ticket in '${ticket.status}'.` });
+    }
+    if (!isManagerActor(req.csActor) && (MONEY_ACTIONS.has(ticket.action_type) || ticket.status === 'qa_hold')) {
+      return res.status(403).json({ error: MANAGER_ERROR });
     }
     const result = approveTicket(db, ticket, { editedBody: req.body?.edited_body, reviewer: req.body?.reviewer, random });
     if (result.error) return res.status(400).json({ error: result.error });
@@ -345,6 +417,10 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
         results.push({ id, skipped: ticket ? ticket.status : 'missing' });
         continue;
       }
+      if (!isManagerActor(req.csActor) && MONEY_ACTIONS.has(ticket.action_type)) {
+        results.push({ id, skipped: 'manager_required', error: MANAGER_ERROR });
+        continue;
+      }
       const result = approveTicket(db, ticket, { reviewer: req.body?.reviewer, random });
       results.push({ id, status: result.status || null, error: result.error });
     }
@@ -354,11 +430,20 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   api.post('/cs/tickets/bulk-send', async (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isFinite) : [];
     const results = [];
-    for (const id of ids) results.push(await sendTicket(db, id, { adapterFor: gmailFactory }));
+    for (const id of ids) {
+      const ticket = getTicket(db, id);
+      if (ticket && !isManagerActor(req.csActor) && MONEY_ACTIONS.has(ticket.action_type)) {
+        results.push({ id, error: MANAGER_ERROR });
+        continue;
+      }
+      if (ticket) clearSchedule(db, ticket.id);
+      results.push(await sendTicket(db, id, { adapterFor: gmailFactory }));
+    }
     res.json({ results });
   });
 
   api.post('/cs/tickets/:id/qa', (req, res) => {
+    if (denyVa(req, res)) return;
     const ticket = getTicket(db, req.params.id);
     if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
     if (ticket.status !== 'qa_hold') return res.status(400).json({ error: `Ticket is not in QA hold ('${ticket.status}').` });
@@ -474,13 +559,14 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const body = req.body || {};
     const check = validateStoreFields(body, store.store_slug);
     if (check.error) return res.status(400).json({ error: check.error });
+    if (body.auto_send_low_risk !== undefined && (body.auto_send_low_risk ? 1 : 0) !== (store.auto_send_low_risk ? 1 : 0) && denyVa(req, res)) return;
     const sets = [];
     const args = [];
     for (const field of EDITABLE_STORE_FIELDS) {
       if (body[field] === undefined) continue; // unknown / missing keys are ignored
       sets.push(`${field} = ?`);
       let value = body[field];
-      if (field === 'enabled' || field === 'claude_drafting') value = value ? 1 : 0;
+      if (field === 'enabled' || field === 'claude_drafting' || field === 'auto_send_low_risk') value = value ? 1 : 0;
       else if (field === 'mailbox_slug') value = value ? String(value) : null;
       else if (field === 'sla_hours') value = Math.round(Number(value));
       args.push(value);

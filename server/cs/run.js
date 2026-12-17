@@ -1,6 +1,7 @@
 // Pull mail, triage, route to a store, look up the order, decide, draft. One run
 // per MAILBOX at a time (a shared Google Workspace inbox can serve several
 // stores). Idempotent by Gmail thread + message id. Never sends anything.
+import { maybeAutoSend } from './autoSend.js';
 import { enqueueForClaude, shouldQueueForClaude } from './claudeQueue.js';
 import { draftReply } from './draft.js';
 import { realGmailAdapter } from './gmail.js';
@@ -11,6 +12,7 @@ import { decide } from './policy.js';
 import { getCsStore, listCsStores, mailboxSlugFor } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
+import { onCustomerReply } from './workflow.js';
 
 const locks = new Map(); // mailbox slug -> owner run id
 const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
@@ -240,6 +242,7 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, 
   }
 
   recordMessages(db, ticket, messages, isOwn, nowIso);
+  if (existing) onCustomerReply(db, existing, { now }); // wakes a snooze, drops a send-later, reopens manager review
 
   // Header/bounce triage needs no order; pitch and thank-you rules want to know
   // whether the sender is a customer, so look the order up in between.
@@ -284,6 +287,7 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, 
   const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue }) });
   if (!mock && !draft.queued && draft.model !== 'template-fallback') stats.vertex_calls += 1;
   stats.drafted += 1;
+  if (!draft.queued) await maybeAutoSend(db, ticket.id, { now, adapterFor: () => adapter }).catch(() => {}); // off by default per store
   return store.store_slug;
 }
 
@@ -321,6 +325,8 @@ async function writeDraft(db, { ticket, store, decision, facts, threadText, pars
       .run(ticket.id, version, draft.body, draft.model, draft.prompt_version, draft.qa_ok, draft.qa_reasons || null, draft.is_mock, draft.draft_source || (draft.is_mock ? 'mock' : 'gemini'), draft.draft_translation_en || null, nowIso);
     if (draft.customer_translation_en) {
       db.prepare('UPDATE cs_tickets SET customer_translation_en = ? WHERE id = ?').run(String(draft.customer_translation_en).slice(0, 8000), ticket.id);
+      db.prepare(`UPDATE cs_messages SET translation_en = ? WHERE id = (SELECT MAX(id) FROM cs_messages WHERE ticket_id = ? AND direction = 'in')`)
+        .run(String(draft.customer_translation_en).slice(0, 8000), ticket.id);
     }
     // A manual Gemini redraft settles a ticket that was waiting for Claude.
     if (ticket.draft_status === 'pending_claude') db.prepare(`UPDATE cs_tickets SET draft_status = 'drafted' WHERE id = ?`).run(ticket.id);
@@ -350,6 +356,10 @@ async function writeDraft(db, { ticket, store, decision, facts, threadText, pars
       ticket.id,
     );
   event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'drafted', detail: `${decision.intent} ${decision.template_key}` });
+  if (ticket.scheduled_send_at) {
+    db.prepare('UPDATE cs_tickets SET scheduled_send_at = NULL, scheduled_by = NULL, scheduled_draft_id = NULL WHERE id = ?').run(ticket.id);
+    event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'schedule_dropped', detail: 'redrafted' });
+  }
   if (queue) enqueueForClaude(db, ticket.id, { request: db.prepare('SELECT 1 FROM cs_drafts WHERE ticket_id = ?').get(ticket.id) ? 'redraft' : 'new', now: Date.parse(nowIso) });
   return draft;
 }
