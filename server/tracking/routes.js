@@ -13,6 +13,7 @@ import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './
 import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
+import { buildReconciliation, buildHealth } from './health.js';
 import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
 import { runMetaBackfill } from './metaBackfill.js';
 import { attributionSummary } from '../metrics/channels.js';
@@ -639,8 +640,14 @@ export function mountTracking(api, db, opts = {}) {
     if (!store) return res.status(404).json({ error: 'Store not found.' });
     const days = clampBackfillDays(req.body?.days ?? 90);
     const dryRun = req.body?.dry_run !== false && req.body?.dry_run !== 'false' && req.body?.dry_run !== 0;
+    const asList = (v) => (Array.isArray(v) ? v : (v == null ? [] : null));
+    const orderIds = asList(req.body?.order_ids);
+    const orderNames = asList(req.body?.order_names);
+    if (!orderIds || !orderNames) return res.status(400).json({ error: 'order_ids and order_names must be arrays.' });
+    if (orderIds.length + orderNames.length > 100) return res.status(400).json({ error: 'Too many orders (max 100).' });
+    const protectConsent = req.body?.protect_consent === true || req.body?.protect_consent === 'true';
     try {
-      const result = await runRepair(db, slug, { days, dryRun });
+      const result = await runRepair(db, slug, { days, dryRun, orderIds, orderNames, protectConsent });
       res.json(result);
     } catch (err) {
       const status = err?.code === 'NO_SHOP' ? 400 : 500;
@@ -752,6 +759,18 @@ export function mountTracking(api, db, opts = {}) {
       return { ...r, missed_list: Array.isArray(missedList) ? missedList : [] };
     });
     res.json({ store: slug, days, rows });
+  });
+
+  // R89: per-order reconciliation (read-only, DB only; never returns click IDs or hashes).
+  api.get('/tracking/reconciliation/:slug', (req, res) => {
+    const slug = req.params.slug;
+    if (!getStore(db, slug)) return res.status(404).json({ error: 'Store not found.' });
+    res.json(buildReconciliation(db, slug, req.query.days));
+  });
+
+  // R89: all-stores health strip (read-only, DB only).
+  api.get('/tracking/health', (req, res) => {
+    res.json(buildHealth(db, req.query.days));
   });
 
   api.post('/tracking/recon/:slug/run', asyncRoute(async (req, res) => {
