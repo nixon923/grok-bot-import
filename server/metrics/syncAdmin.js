@@ -3,6 +3,10 @@
 //   GET  /api/metrics/sync-status  ?store=
 
 import { runMetricsSyncForStore, listSyncStores, SYNC_JOBS } from './syncJobs.js';
+import { refreshRecentSnapshots, latestSyncedAt } from './snapshots.js';
+
+export const REFRESH_COOLDOWN_MS = 60_000;
+const lastRefresh = new WeakMap();
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 31;
@@ -61,6 +65,42 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
       }
     }
     res.json({ results });
+  }));
+
+  // R92: the ONE refresh control. 60 s cooldown; refreshes today + yesterday snapshots.
+  api.post('/metrics/refresh', wrap(async (req, res) => {
+    const store = String(req.body?.store || req.query?.store || '').trim();
+    const key = store || '*';
+    const nowMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
+    let state = lastRefresh.get(db);
+    if (!state) { state = new Map(); lastRefresh.set(db, state); }
+    const slugs = store ? [store] : null;
+    const last = store ? Math.max(state.get(key) || 0, state.get('*') || 0) : Math.max(0, ...state.values());
+    if (last && nowMs - last < REFRESH_COOLDOWN_MS) {
+      return res.json({
+        ok: true, status: 'cooldown',
+        retry_after_sec: Math.max(1, Math.ceil((REFRESH_COOLDOWN_MS - (nowMs - last)) / 1000)),
+        synced_at: latestSyncedAt(db, slugs),
+      });
+    }
+    state.set(key, nowMs);
+    const snapshotDeps = {
+      searchGaql: deps.searchGaqlImpl || deps.searchGaql,
+      fetchImpl: deps.fetchImpl,
+      fxFetchImpl: deps.fxFetchImpl,
+      makeGraphql: deps.makeGraphql,
+      makeGraphqlWithErrors: deps.makeGraphqlWithErrors,
+      loadDisputesForStore: deps.loadDisputesForStore,
+      ...(deps.snapshotDeps || {}),
+    };
+    const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
+    const run = () => refreshRecentSnapshots(db, { lookbackDays: 1, deps: snapshotDeps, slugs, nowIso });
+    if (req.query?.wait === '1') {
+      const results = await run();
+      return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results });
+    }
+    run().catch((err) => console.warn(`[metrics-refresh] ${String(err?.message || err).slice(0, 200)}`));
+    return res.status(202).json({ ok: true, status: 'started', synced_at: latestSyncedAt(db, slugs) });
   }));
 
   api.get('/metrics/sync-status', wrap(async (req, res) => {

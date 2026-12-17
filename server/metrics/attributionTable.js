@@ -6,6 +6,7 @@ import { fetchFxRates } from './sources.js';
 import { getStoreInfo } from './entities.js';
 import { RANGE_PRESETS, resolveRange, CommandQueryError, dayStartMs } from './commandSummary.js';
 import { dateAdd, daysBetween, dateRange } from './storeDays.js';
+import { readSnapshots, latestSyncedAt } from './snapshots.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_MS = 20_000;
@@ -20,6 +21,7 @@ const ENTITY_TABLES = { google: 'metrics_google_entities_daily', meta: 'metrics_
 const LEVELS = ['campaign', 'adset', 'ad'];
 const LEVEL_NAMES = { campaign: 'Campaign', adset: 'Ad set', ad: 'Ad' };
 const SYNTH_NAMES = { campaign: '(no campaign)', adset: '(no ad set)', ad: '(no ad)' };
+const UNALLOCATED = '(unallocated spend)';
 const FIELDS = ['spend', 'clicks', 'platform_value', 'platform_purchases', 'sessions', 'atc', 'ic', 'purchases', 'revenue', 'refunds'];
 
 export { CommandQueryError };
@@ -134,6 +136,51 @@ function addAtPath(ctx, channel, campaign, adset, ad, delta) {
     ctx.index.set(idx, cn);
   }
   addAcc(cn.acc, delta);
+}
+
+/**
+ * R92: channel spend must equal Command Center spend to the penny. The canonical daily
+ * spend lives in metrics_daily_snapshot; any gap versus the entity rows (days before the
+ * entity sync, campaigns without entity rows) becomes an "(unallocated spend)" child.
+ */
+function reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor) {
+  const snaps = readSnapshots(db, slug, from, to);
+  if (!snaps.length) return;
+  for (const [channel, field] of [['google', 'google_spend'], ['meta', 'meta_spend']]) {
+    let target = 0;
+    for (const r of snaps) {
+      const rate = rateFor(r.date);
+      if (rate == null) continue;
+      target += (r[field] || 0) * rate;
+    }
+    const ch = ctx.channels.get(channel);
+    const have = ch?.acc.spend || 0;
+    const diff = target - have;
+    if (diff <= 0.004) continue;
+    const node = ch || channelNode(ctx, channel);
+    const key = `${node.key}/unallocated`;
+    const child = makeNode(ctx, { level: 'campaign', channel, id: '', name: UNALLOCATED, parent: node, unattributed: true });
+    node.children.delete(child.key);
+    child.key = `${key}|${slug}`;
+    node.children.set(child.key, child);
+    child.unallocated = true;
+    addAcc(child.acc, { spend: diff });
+    addAcc(node.acc, { spend: diff });
+  }
+}
+
+/** Earliest tracked order day (store tz) across stores, or null. */
+function earliestTrackedDay(db, slugs) {
+  let best = null;
+  for (const slug of slugs) {
+    try {
+      const row = db.prepare('SELECT MIN(order_ts) m FROM tracking_order_attribution WHERE store_slug = ?').get(slug);
+      if (!row?.m) continue;
+      const day = dayInZone(new Date(row.m).toISOString(), getStoreInfo(db, slug).timezone);
+      if (best == null || day < best) best = day;
+    } catch { /* skip */ }
+  }
+  return best;
 }
 
 // ── Per-store build ──────────────────────────────────────────────────────────
@@ -267,6 +314,7 @@ async function buildStore(db, slug, q, deps, nowIso) {
 
   const ctx = { slug, channels: new Map(), index: new Map(), entityChannels: new Set() };
   loadEntities(db, slug, from, to, ctx, rateFor, warn);
+  reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor);
 
   // Orders (order-cohort basis; refunds regardless of refund date)
   const lo = new Date(`${from}T00:00:00Z`).getTime() - DAY_MS;
@@ -328,6 +376,7 @@ function finalize(node) {
   };
   if (node.unmatched) out.unmatched = true;
   if (node.unattributed) out.unattributed = true;
+  if (node.unallocated) out.unallocated = true;
   Object.assign(out, {
     spend: r2(a.spend), clicks: a.clicks, cpc: r2(ratio(a.spend, a.clicks)),
     sessions: googleAdLevel ? null : a.sessions, atc: googleAdLevel ? null : a.atc, ic: googleAdLevel ? null : a.ic,
@@ -411,8 +460,17 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
     return { slug: s.slug, name, currency: s.currency };
   });
 
+  let coverageWarning = null;
+  const earliest = earliestTrackedDay(db, included);
+  const rangeFrom = Object.values(perStore).map((r) => r.from).sort()[0];
+  if (earliest && rangeFrom && rangeFrom < earliest) {
+    coverageWarning = `Tracked orders start ${earliest} — earlier days in this range have spend only`;
+  }
+
   const value = {
     generated_at: nowIso,
+    synced_at: latestSyncedAt(db, included),
+    coverage_warning: coverageWarning,
     store: q.store,
     model: q.model,
     currency: currency || (q.currency === 'USD' ? 'USD' : (getStoreInfo(db, q.store).currency)),

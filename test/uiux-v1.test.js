@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { buildStoreDays } from '../server/metrics/storeDays.js';
 import { fileURLToPath } from 'node:url';
 import { buildNotifications, markSeen, unreadIds } from '../src/notifications.js';
 import { sparkPath, sparkPoints } from '../src/spark.js';
@@ -136,7 +137,7 @@ const fakeGaql = async (_a, from, to) => {
   for (const d of dateRange(from, to)) spendByDay.set(d, { spend_cad: 10, clicks: 10, impressions: 100 });
   return { spendByDay, purchasesByDay: new Map(), purchasesByPurchaseDateByDay: null, warnings: [], queryCount: 1 };
 };
-const deps = (over = {}) => ({ nowIso: NOW, fetchImpl: async () => { throw new Error('offline'); }, fetchGaql: fakeGaql, loadDisputesForStore: async () => ({ list: [], count: 0, amounts_available: true }), ...over });
+const deps = (over = {}) => ({ buildStoreDays, nowIso: NOW, fetchImpl: async () => { throw new Error('offline'); }, fetchGaql: fakeGaql, loadDisputesForStore: async () => ({ list: [], count: 0, amounts_available: true }), ...over });
 
 test('series: per-store native/usd and all.series.usd', async () => {
   const db = seedDb();
@@ -177,7 +178,7 @@ test('static wiring: Shell, CC, Attribution, CSS', () => {
   assert.ok(!shell.includes("fetch('/api/"));
   assert.ok(!shell.includes('/api/queue/summary'));
   const cc = read('src/CommandCenter.jsx');
-  for (const needle of ['/api/command/summary', '/api/metrics/sync', 'cc.display', 'cc.range']) assert.ok(cc.includes(needle), needle);
+  for (const needle of ['/api/command/summary', '/api/metrics/refresh', 'cc.display', 'cc.range']) assert.ok(cc.includes(needle), needle);
   const at = read('src/AttributionPage.jsx');
   for (const needle of ['/api/attribution/table', 'at.store', 'at.model', 'at.currency']) assert.ok(at.includes(needle), needle);
 

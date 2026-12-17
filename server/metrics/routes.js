@@ -20,6 +20,7 @@ import {
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
 import { buildStoreDays, dateAdd, daysBetween, dateRange, isProvisional, zonedMidnightToUtc } from './storeDays.js';
+import { buildWidgetPayload } from './snapshots.js';
 import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend, sumMetaSpendStore } from './channels.js';
 
 /**
@@ -74,6 +75,18 @@ export function mountMetrics(app, db, deps = {}) {
 
   // Auth all metrics routes
   app.use('/metrics/v1', metricsAuth);
+
+  // GET /metrics/v1/widget — R92 phone-widget feed (<2 KB, SQLite snapshot only, no external calls)
+  app.get('/metrics/v1/widget', (req, res) => {
+    noStore(res);
+    try {
+      const active = req.query?.active_only === '1' || req.query?.active_only === 'true';
+      const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
+      res.json(buildWidgetPayload(db, { activeOnly: active, nowIso }));
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err).slice(0, 200) });
+    }
+  });
 
   // GET /metrics/v1/stores
   app.get('/metrics/v1/stores', (req, res) => {

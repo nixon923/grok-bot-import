@@ -7,8 +7,9 @@ import { dayInZone } from '../ads/shopify.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
 import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
+import { refreshRecentSnapshots, refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
 
-export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup'];
+export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup', 'daily_snapshot'];
 const DEFAULT_JOBS = ['meta_spend', 'meta_entities', 'google_entities'];
 const shortErr = (err) => redactToken(String(err?.message || err || 'error')).slice(0, 200);
 
@@ -66,6 +67,20 @@ export async function runMetaBackfill30(db, slug, { fetchImpl, fxFetchImpl, now 
   return { status, rows, from, to, errors };
 }
 
+/** R92: one-time Google entities history backfill (Nov 1 → today), 31-day chunks. */
+export async function runGoogleEntitiesBackfill(db, slug, { searchGaqlImpl, fetchImpl, fxFetchImpl, adsMock, now = new Date(), from = SNAPSHOT_START } = {}) {
+  const done = db.prepare("SELECT status FROM metrics_sync_state WHERE store_slug = ? AND job = 'google_entities_backfill'").get(slug);
+  if (done?.status === 'ok') return { status: 'done_already' };
+  const { to } = defaultSyncWindow(db, slug, now);
+  const res = await syncGoogleEntities(db, slug, from, to, { searchGaqlImpl, fetchImpl, fxFetchImpl, adsMock });
+  if (res.status === 'skipped') return { status: 'skipped', reason: res.reason };
+  const ok = res.ok !== false && res.status !== 'error';
+  writeSyncState(db, slug, 'google_entities_backfill', {
+    status: ok ? 'ok' : 'error', detail: ok ? `${from}..${to}` : String(res.reason || 'error').slice(0, 200), rows: res.rows || 0,
+  });
+  return { status: ok ? 'ok' : 'error', rows: res.rows || 0, from, to };
+}
+
 export async function runMetricsSyncForStore(db, slug, opts = {}) {
   const {
     jobs = DEFAULT_JOBS, fetchImpl, fxFetchImpl, searchGaqlImpl, adsMock, catchUp = true,
@@ -87,9 +102,24 @@ export async function runMetricsSyncForStore(db, slug, opts = {}) {
     }
   }
 
+  if (catchUp && jobs.includes('google_entities')) {
+    try {
+      const gb = await runGoogleEntitiesBackfill(db, slug, { searchGaqlImpl, fetchImpl, fxFetchImpl, adsMock });
+      if (gb.status !== 'done_already' && gb.status !== 'skipped') results.google_entities_backfill = gb;
+    } catch (err) {
+      results.google_entities_backfill = { status: 'error', reason: shortErr(err) };
+    }
+  }
+
   for (const job of jobs) {
     try {
-      if (job === 'meta_spend') {
+      if (job === 'daily_snapshot') {
+        results[job] = await refreshDailySnapshots(db, slug, {
+          from, to: to > from ? to : from,
+          deps: { searchGaql: searchGaqlImpl, fetchImpl, fxFetchImpl, ...(opts.snapshotDeps || {}) },
+        });
+        writeSyncState(db, slug, 'daily_snapshot', { status: 'ok', detail: `${results[job].google}`, rows: results[job].rows });
+      } else if (job === 'meta_spend') {
         results[job] = await runMetaSpendSync(db, slug, { from, to, fetchImpl, fxFetchImpl });
       } else if (job === 'meta_entities') {
         results[job] = await syncMetaEntities(db, slug, from, to, { fetchImpl, fxFetchImpl });
@@ -139,25 +169,51 @@ export function startMetricsSyncScheduler(db) {
   if (process.env.NODE_ENV === 'test') return { stop() {} };
   if ((process.env.METRICS_SYNC_CRON || '').trim() === '0') return { stop() {} };
   let running = false;
+  let fastRunning = false;
   async function tick() {
     if (running) return;
     running = true;
     try {
       await runMetricsSyncTick(db);
+      // 7-day snapshot refresh rides the hourly tick.
+      await refreshRecentSnapshots(db, { lookbackDays: 6 });
     } catch (err) {
       console.warn(`[metrics-sync] tick failed: ${shortErr(err)}`);
     } finally {
       running = false;
     }
   }
+  // R92: every 15 min refresh today + yesterday (1 GAQL query per store).
+  async function fast() {
+    if (fastRunning || running) return;
+    fastRunning = true;
+    try {
+      await refreshRecentSnapshots(db, { lookbackDays: 1 });
+    } catch (err) {
+      console.warn(`[metrics-sync] snapshot refresh failed: ${shortErr(err)}`);
+    } finally {
+      fastRunning = false;
+    }
+  }
   const boot = setTimeout(tick, 45_000);
   boot.unref?.();
+  const bootFast = setTimeout(fast, 30_000);
+  bootFast.unref?.();
+  const bootBackfill = setTimeout(() => {
+    backfillDailySnapshots(db).catch((err) => console.warn(`[metrics-sync] snapshot backfill failed: ${shortErr(err)}`));
+  }, 60_000);
+  bootBackfill.unref?.();
   const timer = setInterval(tick, 60 * 60 * 1000);
   timer.unref?.();
+  const fastTimer = setInterval(fast, 15 * 60 * 1000);
+  fastTimer.unref?.();
   return {
     stop() {
       clearTimeout(boot);
+      clearTimeout(bootFast);
+      clearTimeout(bootBackfill);
       clearInterval(timer);
+      clearInterval(fastTimer);
     },
   };
 }

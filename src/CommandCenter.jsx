@@ -52,25 +52,6 @@ function syncTitle(sync) {
   return `sync ${sync?.status}${sync?.last_ran_at ? ` · ${timeAgo(sync.last_ran_at)}` : ''}${failing ? ` · ${failing}` : ''}`;
 }
 
-function RoasCard({ label, m }) {
-  return (
-    <div className="cc-roas-card">
-      <div className="cc-roas-title">{label}</div>
-      <div className="cc-roas-cells">
-        {[['Today', 'd1'], ['3d', 'd3'], ['7d', 'd7']].map(([t, k]) => {
-          const w = m?.[k];
-          return (
-            <div key={k} className="cc-roas-cell" title={w ? `value ${w.value} / spend ${w.spend}` : 'unavailable'}>
-              <RoasPill value={w?.roas ?? null} />
-              <small>{t}</small>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 function Pair({ k, v, cls, sub, total }) {
   return (
     <>
@@ -93,20 +74,21 @@ export function CommandCenter() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [coolUntil, setCoolUntil] = useState(0);
+  const [showInactive, setShowInactive] = useState(false);
   const [, setTick] = useState(0);
   const seq = useRef(0);
   const lastLoad = useRef(0);
   const loadRef = useRef(null);
 
-  const load = useCallback(async (nocache = false) => {
+  // Reads the fast SQLite snapshot endpoint. Previous data stays on screen while it loads.
+  const load = useCallback(async () => {
     const id = ++seq.current;
     const qs = new URLSearchParams();
     if (range === 'custom') {
       if (!from || !to) return;
       qs.set('from', from); qs.set('to', to);
     } else qs.set('range', range);
-    if (nocache) qs.set('nocache', '1');
     setLoading(true);
     try {
       const res = await api(`/api/command/summary?${qs}`);
@@ -120,15 +102,13 @@ export function CommandCenter() {
   }, [range, from, to]);
   loadRef.current = load;
 
-  useEffect(() => { load(false); }, [load]);
+  useEffect(() => { load(); }, [load]);
 
+  // No auto-reload. Only the relative "Synced Xm ago" label ticks; a stale tab re-reads on focus.
   useEffect(() => {
-    const iv = setInterval(() => {
-      setTick((n) => n + 1);
-      if (!document.hidden) loadRef.current(false);
-    }, 60000);
+    const iv = setInterval(() => setTick((n) => n + 1), 30000);
     const onVis = () => {
-      if (!document.hidden && Date.now() - lastLoad.current > 60000) loadRef.current(false);
+      if (!document.hidden && Date.now() - lastLoad.current > 5 * 60000) loadRef.current();
     };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
@@ -141,15 +121,23 @@ export function CommandCenter() {
   const pickScope = (v) => { setScope(v); writeLs('cc.scope', v); };
   const pickDisplay = (v) => { setDisplay(v); writeLs('cc.display', v); };
 
-  const syncNow = async () => {
-    setSyncing(true);
+  const cooling = coolUntil > Date.now();
+  useEffect(() => {
+    if (!coolUntil) return undefined;
+    const t = setTimeout(() => setCoolUntil(0), Math.max(0, coolUntil - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [coolUntil]);
+
+  const refresh = async () => {
+    if (cooling) return;
+    setCoolUntil(Date.now() + 60000);
     try {
-      await api('/api/metrics/sync', { method: 'POST', body: {} });
-      await load(true);
+      const res = await api('/api/metrics/refresh', { method: 'POST', body: {} });
+      if (res?.status === 'cooldown') setCoolUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
+      else setTimeout(() => loadRef.current(), 3000);
     } catch (e) {
-      setError(`Sync failed: ${e.message || e}`);
-    } finally {
-      setSyncing(false);
+      setError(`Refresh failed: ${e.message || e}`);
+      setCoolUntil(0);
     }
   };
 
@@ -218,80 +206,90 @@ export function CommandCenter() {
       const pct = deltaPct(pts, pick);
       return pct == null ? null : <Delta pct={pct} inverse={inverse} title={range === 'today' ? 'vs previous day · today is partial' : 'vs previous day'} />;
     };
-    const aov = (p) => div(p.revenue_net, p.orders);
-    const cac = (p) => div(p.ad_cost, p.orders);
-    const approx = t.profit_days_missing > 0;
-    const cacTotal = div(t.ad_cost, t.orders);
-    const mom = view.mom;
+    const est = t.cogs_is_estimate || t.fees_is_estimate;
+    const mom = view.mom?.google;
     const fun = view.funnel || {};
     const steps = [['Sessions', fun.sessions], ['ATC', fun.atc], ['IC', fun.ic], ['Purchases', fun.purchases]];
     const chTotal = CHANNELS.reduce((s, [c]) => s + (view.channels[c]?.orders || 0), 0);
+    const mer = t.mer ?? div(t.revenue_net, t.ad_cost);
+    const gRoas = t.google_server_roas ?? mom?.d3?.roas ?? null;
 
-    const rows = [{ key: 'all', name: 'All stores', cur: 'USD', totals: all?.totals, mom: all?.momentum, sync: null }];
-    for (const s of stores) {
-      if (s.error) { rows.push({ key: s.slug, error: s.error, name: s.slug }); continue; }
-      const usd = display === 'usd' && s.totals.usd;
-      rows.push({ key: s.slug, name: s.name, cur: usd ? 'USD' : s.currency, totals: usd ? s.totals.usd : s.totals.native, mom: usd ? s.momentum.usd : s.momentum.native, sync: s.sync });
+    const rows = [];
+    for (const st of stores) {
+      if (st.error) { rows.push({ key: st.slug, error: st.error, name: st.slug }); continue; }
+      const u = st.totals.usd || st.totals.native;
+      const usdOk = !!st.totals.usd;
+      rows.push({
+        key: st.slug, name: st.name, currency: st.currency, totals: u, native: st.currency !== 'USD' ? st.totals.native : null,
+        nativeCur: st.currency, cur: usdOk ? 'USD' : st.currency, sync: st.sync,
+        mom: (usdOk ? st.momentum.usd : st.momentum.native)?.google,
+        inactive: !(u.orders > 0 || u.ad_cost > 0),
+      });
     }
-    const roas3 = (m) => ({ tip: `Today ${fmtRoas(m?.d1?.roas)} · 3d ${fmtRoas(m?.d3?.roas)} · 7d ${fmtRoas(m?.d7?.roas)}`, v: m?.d3?.roas ?? null });
+    const inactiveCount = rows.filter((r) => r.inactive).length;
+    const shownRows = rows.filter((r) => r.error || showInactive || !r.inactive || r.key === slug);
 
     return (
       <>
         <div className="cc-kpis">
-          <KpiCard label="Sales" value={fmt(t.revenue_net)} values={pts.map((p) => p.revenue_net)} dates={dates} format={fmt} delta={dp((p) => p.revenue_net)} />
+          <KpiCard label="Net revenue" value={fmt(t.revenue_net)} values={pts.map((p) => p.revenue_net)} dates={dates} format={fmt} delta={dp((p) => p.revenue_net)} />
+          <KpiCard label="Orders" value={fmtInt(t.orders)} sub={t.aov != null ? `AOV ${fmt(t.aov)}` : null} values={pts.map((p) => p.orders)} dates={dates} format={fmtInt} delta={dp((p) => p.orders)} />
+          <KpiCard label="Ad spend" value={fmt(t.ad_cost)} sub={`G ${fmt(t.google_spend)} · M ${fmt(t.meta_spend)}`} values={pts.map((p) => p.ad_cost)} dates={dates} format={fmt} delta={dp((p) => p.ad_cost, true)} />
           <KpiCard
-            label="Net Profit"
-            value={`${approx ? '~' : ''}${fmt(t.profit)}`}
+            label={est ? 'Net profit · est.' : 'Net profit'}
+            value={fmt(t.profit)}
             valueTone={t.profit < 0 ? 'neg' : ''}
             sub={t.margin_pct == null ? null : `${(t.margin_pct * 100).toFixed(1)}%`}
-            title={approx ? 'some days incomplete' : undefined}
+            title={est ? 'COGS and/or payment fees are estimates for some days' : undefined}
             values={pts.map((p) => p.profit)} dates={dates} format={fmt} delta={dp((p) => p.profit)}
           />
-          <KpiCard label="Orders" value={fmtInt(t.orders)} values={pts.map((p) => p.orders)} dates={dates} format={fmtInt} delta={dp((p) => p.orders)} />
-          <KpiCard label="AOV" value={fmt(t.aov)} values={pts.map(aov)} dates={dates} format={fmt} delta={dp(aov)} />
-          <KpiCard label="Ad Spend" value={fmt(t.ad_cost)} title={`Google ${fmt(t.google_spend)} · Meta ${fmt(t.meta_spend)}`} values={pts.map((p) => p.ad_cost)} dates={dates} format={fmt} delta={dp((p) => p.ad_cost, true)} />
-          <KpiCard
-            label="Blended CAC"
-            value={cacTotal == null ? '—' : fmt(cacTotal)}
-            title="Total ad spend ÷ orders (all customers; new-customer split not available)"
-            values={pts.map(cac)} dates={dates} format={fmt} delta={dp(cac, true)}
-          />
-        </div>
-
-        <div className="cc-roas">
-          <RoasCard label="Google server ROAS" m={mom?.google} />
-          <RoasCard label="Meta server ROAS" m={mom?.meta} />
+          <KpiCard label="MER" value={mer == null ? '—' : `${mer.toFixed(2)}x`} title="Net revenue ÷ ad spend" values={pts.map((p) => div(p.revenue_net, p.ad_cost))} dates={dates} format={(v) => `${Number(v).toFixed(2)}x`} />
+          <section className="ux-kpi" title="Google server ROAS">
+            <div className="ux-kpi-row"><span className="ux-kpi-label">Google server ROAS</span></div>
+            <b className="ux-kpi-value">{fmtRoas(gRoas)}</b>
+            <div className="cc-pills">
+              {[['Today', 'd1'], ['3d', 'd3'], ['7d', 'd7']].map(([lbl, k]) => (
+                <span key={k} className="cc-pill" title={mom?.[k] ? `value ${mom[k].value} / spend ${mom[k].spend}` : 'unavailable'}>{lbl} <RoasPill value={mom?.[k]?.roas ?? null} /></span>
+              ))}
+            </div>
+          </section>
         </div>
 
         <div className="cc-panel cc-stores">
-          <div className="cc-panel-head"><span>Stores</span></div>
+          <div className="cc-panel-head">
+            <span>Stores · USD</span>
+            {inactiveCount > 0 ? (
+              <button type="button" className="cc-link" onClick={() => setShowInactive((v) => !v)}>{showInactive ? 'Hide inactive' : `Show inactive (${inactiveCount})`}</button>
+            ) : null}
+          </div>
           <div className="cc-scroll">
             <table className="cc-table">
               <thead>
-                <tr><th>Store</th><th>Sales</th><th>Net profit</th><th>Orders</th><th>AOV</th><th>Ad spend</th><th>Google ROAS</th><th>Meta ROAS</th></tr>
+                <tr><th>Store</th><th>Net revenue</th><th>Orders</th><th>Ad spend</th><th>Net profit</th><th>Margin</th><th>MER</th><th>Google ROAS</th></tr>
               </thead>
               <tbody>
-                {rows.map((r) => {
+                {shownRows.map((r) => {
                   if (r.error) return <tr key={r.key} className="cc-err-row"><td colSpan={8}>{r.name}: {r.error}</td></tr>;
-                  if (!r.totals) return null;
                   const f = (v) => fmtMoney(v, r.cur);
-                  const g = roas3(r.mom?.google); const m = roas3(r.mom?.meta);
-                  const selected = (r.key === 'all' && slug === 'all') || r.key === slug;
+                  const nf = (v) => fmtMoney(v, r.nativeCur);
+                  const rt = r.totals;
+                  const rMer = rt.mer ?? div(rt.revenue_net, rt.ad_cost);
+                  const sub = (field) => (r.native ? <small className="cc-native">{nf(r.native[field])}</small> : null);
                   return (
-                    <tr key={r.key} aria-selected={selected} onClick={() => pickScope(r.key)}>
+                    <tr key={r.key} aria-selected={r.key === slug} onClick={() => pickScope(r.key === slug ? 'all' : r.key)}>
                       <td>
                         <span className="cc-name">
                           {r.sync ? <Dot kind={SYNC_KIND[r.sync.status] || 'idle'} title={syncTitle(r.sync)} /> : null}
-                          {r.name}<span className="cc-cur">{r.cur}</span>
+                          {r.name}
                         </span>
                       </td>
-                      <td>{f(r.totals.revenue_net)}</td>
-                      <td className={r.totals.profit < 0 ? 'cc-neg' : ''}>{f(r.totals.profit)}</td>
-                      <td>{fmtInt(r.totals.orders)}</td>
-                      <td>{f(r.totals.aov)}</td>
-                      <td>{f(r.totals.ad_cost)}</td>
-                      <td title={g.tip}><RoasPill value={g.v} /></td>
-                      <td title={m.tip}><RoasPill value={m.v} /></td>
+                      <td>{f(rt.revenue_net)}{sub('revenue_net')}</td>
+                      <td>{fmtInt(rt.orders)}</td>
+                      <td>{f(rt.ad_cost)}{sub('ad_cost')}</td>
+                      <td className={rt.profit < 0 ? 'cc-neg' : ''}>{f(rt.profit)}{sub('profit')}</td>
+                      <td>{rt.margin_pct == null ? '—' : `${(rt.margin_pct * 100).toFixed(1)}%`}</td>
+                      <td>{rMer == null ? '—' : `${rMer.toFixed(2)}x`}</td>
+                      <td><RoasPill value={rt.google_server_roas ?? r.mom?.d3?.roas ?? null} /></td>
                     </tr>
                   );
                 })}
@@ -301,14 +299,22 @@ export function CommandCenter() {
         </div>
 
         <div className="cc-break">
-          <Disclosure title="Profit bridge" meta={`${approx ? '~' : ''}${fmt(t.profit)}`}>
+          <Disclosure title="Profit bridge" meta={fmt(t.profit)}>
             <dl className="cc-kv">
-              <Pair k="Sales" v={fmt(t.revenue_net)} />
-              <Pair k="Refunds & chargebacks" v={`−${fmt(t.refunds_chargebacks)}`} sub={`CB ${fmt(t.chargebacks)} · fees ${fmt(t.chargeback_fees)}`} />
-              <Pair k="COGS" v={`−${fmt(t.cogs)}`} />
-              <Pair k="Ad cost" v={`−${fmt(t.ad_cost)}`} sub={`Google ${fmt(t.google_spend)} · Meta ${fmt(t.meta_spend)}`} />
-              <Pair k="Net profit" v={`${approx ? '~' : ''}${fmt(t.profit)}`} cls={t.profit < 0 ? 'cc-neg' : ''} total />
+              <Pair k="Gross sales" v={fmt(t.gross)} />
+              <Pair k="− Discounts" v={fmt(t.discounts)} />
+              <Pair k="− Refunds" v={fmt(t.refunds)} />
+              <Pair k="− Chargebacks" v={fmt(t.chargebacks)} />
+              <Pair k="= Net revenue" v={fmt(t.revenue_net)} total />
+              <Pair k={`− COGS${t.cogs_is_estimate ? ' (est.)' : ''}`} v={fmt(t.cogs)} />
+              <Pair k={`− Payment fees${t.fees_is_estimate ? ' (est.)' : ''}`} v={fmt(t.fees)} />
+              <Pair k="− Google spend" v={fmt(t.google_spend)} />
+              <Pair k="− Meta spend" v={fmt(t.meta_spend)} />
+              <Pair k="− Media buyer fee" v={fmt(t.mb_fee)} />
+              <Pair k="− Chargeback fees" v={fmt(t.chargeback_fees)} />
+              <Pair k="= Net profit" v={fmt(t.profit)} cls={t.profit < 0 ? 'cc-neg' : ''} total />
             </dl>
+            <p className="cc-foot">Includes Online Store + Shop App · refunds by refund date</p>
           </Disclosure>
           <Disclosure title="Channels" meta={`${fmtInt(chTotal)} orders`}>
             <div className="cc-chan">
@@ -322,7 +328,7 @@ export function CommandCenter() {
             </div>
           </Disclosure>
           <Disclosure title="Funnel" meta={`${fmtInt(fun.sessions)} sessions`}>
-            <div className="cc-fun">
+            <div className="cc-fun cc-fun-row">
               {steps.map(([label, v], i) => {
                 const prev = i ? steps[i - 1][1] : null;
                 const conv = i && prev > 0 ? `${((v / prev) * 100).toFixed(1)}%` : i ? '—' : null;
@@ -340,8 +346,10 @@ export function CommandCenter() {
     );
   };
 
+  const synced = data?.synced_at ? `Synced ${timeAgo(data.synced_at)}` : (data ? 'Not synced yet' : '');
+
   return (
-    <div className="hub-page cc">
+    <div className={`hub-page cc${loading && data ? ' cc-updating' : ''}`}>
       <div className="cc-toolbar">
         <div className="cc-tl">
           <DatePill
@@ -354,7 +362,7 @@ export function CommandCenter() {
             <option value="all">All stores · USD</option>
             {okStores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
           </select>
-          {store ? (
+          {store && store.currency !== 'USD' ? (
             <div className="ux-seg" role="radiogroup" aria-label="Currency">
               {[['native', store.currency], ['usd', 'USD']].map(([id, text]) => (
                 <button key={id} type="button" role="radio" aria-checked={display === id} className={display === id ? 'on' : ''} onClick={() => pickDisplay(id)}>{text}</button>
@@ -363,9 +371,9 @@ export function CommandCenter() {
           ) : null}
         </div>
         <div className="cc-tr">
-          <span className="cc-updated">{data ? `updated ${timeAgo(data.generated_at)}` : loading ? 'loading…' : ''}</span>
-          <IconButton icon="refresh" label="Refresh" busy={loading} onClick={() => load(true)} />
-          <IconButton icon="sync" label="Sync now" busy={syncing} onClick={syncNow} disabled={syncing} />
+          {loading && data ? <span className="cc-dot" title="updating" /> : null}
+          <span className="cc-updated">{cooling ? 'Refreshing…' : synced}</span>
+          <IconButton icon="refresh" label={cooling ? 'Refreshing…' : 'Refresh'} busy={cooling} onClick={refresh} disabled={cooling} />
         </div>
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}

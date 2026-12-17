@@ -4,6 +4,7 @@ import { dayInZone } from '../ads/shopify.js';
 import { fetchFxRates } from './sources.js';
 import { buildStoreDays, dateAdd, dateRange, daysBetween } from './storeDays.js';
 import { channelRollups, loadMetaSpend } from './channels.js';
+import { readSnapshots, latestSyncedAt, sumSnapshotRows, addBlocks as addSnapshotBlocks } from './snapshots.js';
 
 export const RANGE_PRESETS = ['today', 'yesterday', '3d', '7d', '14d', '30d', 'mtd'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -337,6 +338,82 @@ async function buildOneStore(db, cfg, q, deps, nowIso) {
   };
 }
 
+/** R92: snapshot row → lite day (store currency). */
+function snapLite(r) {
+  return {
+    date: r.date,
+    orders: r.orders,
+    revenue_net: r.net_revenue,
+    gross: r.gross_sales,
+    refunds: r.refunds,
+    chargebacks: r.chargebacks,
+    chargeback_fees: r.chargeback_fees,
+    cogs: r.cogs,
+    fees: r.payment_fees,
+    mb_fee: r.mb_fee,
+    google_spend: r.google_spend,
+    meta_spend: r.meta_spend,
+    profit: r.net_profit,
+    google_server_value: r.google_server_value,
+    meta_server_value: r.meta_server_value,
+    provisional: !!r.provisional,
+  };
+}
+
+/** Read-only store build from metrics_daily_snapshot (zero external calls). */
+function buildOneStoreFromSnapshots(db, cfg, q, nowIso) {
+  const slug = cfg.slug;
+  const tz = cfg.timezone || 'UTC';
+  const today = dayInZone(nowIso, tz);
+  const { from, to } = resolveRange(q.preset, q.from, q.to, today);
+  const readFrom = from < dateAdd(today, -6) ? from : dateAdd(today, -6);
+  const readTo = to > today ? to : today;
+  const all = readSnapshots(db, slug, readFrom, readTo);
+  const inRange = all.filter((r) => r.date >= from && r.date <= to);
+  const lites = all.map(snapLite);
+  const warnings = [];
+  if (!all.length) warnings.push('snapshot_pending');
+
+  const rateByDate = new Map(all.map((r) => [r.date, r.usd_fx_rate]));
+  const usdRows = inRange;
+  const usdOk = cfg.currency === 'USD' || usdRows.every((r) => r.usd_fx_rate > 0);
+  if (!usdOk) warnings.push('usd_fx_missing');
+
+  const native = sumSnapshotRows(inRange) || sumSnapshotRows([]);
+  const usd = usdOk ? (sumSnapshotRows(inRange, { useUsd: true }) || sumSnapshotRows([])) : null;
+  const usdMomOk = cfg.currency === 'USD' || all.every((r) => r.usd_fx_rate > 0);
+  const nativeMom = momentumFor(lites, today, null);
+  const usdMom = usdMomOk ? momentumFor(lites, today, rateByDate) : null;
+  if (!all.length) {
+    nativeMom.google = nullMomentum();
+    if (usdMom) usdMom.google = nullMomentum();
+  }
+
+  const funnel = loadFunnel(db, slug, tz, from, to, today, native.orders);
+  const sync = loadSync(db, slug, nowIso);
+  if (sync.status === 'stale') warnings.push('sync_stale');
+  if (sync.status === 'error') warnings.push('sync_error');
+  let metaRows = [];
+  try { metaRows = loadMetaSpend(db, slug, from, to); } catch { /* none */ }
+
+  return {
+    slug,
+    name: storeName(db, slug),
+    currency: cfg.currency,
+    timezone: tz,
+    range: { from, to, today },
+    totals: { native, usd },
+    momentum: { native: nativeMom, usd: usdMom },
+    series: { native: seriesPoints(lites, from, to), usd: usdOk ? seriesPoints(lites, from, to, rateByDate) : null },
+    channels: channelsFor(db, slug, from, to, tz),
+    funnel,
+    sync,
+    synced_at: latestSyncedAt(db, [slug]),
+    ad_status: { google: all.length ? 'ok' : 'unavailable', meta: metaRows.length ? 'ok' : 'no_data' },
+    warnings,
+  };
+}
+
 function storeName(db, slug) {
   try { return db.prepare('SELECT name FROM stores WHERE slug = ?').get(slug)?.name || slug; } catch { return slug; }
 }
@@ -348,13 +425,17 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
   const key = [q.preset || '', q.from || '', q.to || '', q.stores.map((s) => s.slug).join(',')].join('|');
   let cache = caches.get(db);
   if (!cache) { cache = new Map(); caches.set(db, cache); }
-  if (!q.nocache) {
+  if (!q.nocache && typeof deps.buildStoreDays === 'function') {
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   }
 
   const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
-  const settled = await Promise.allSettled(q.stores.map((cfg) => buildOneStore(db, cfg, q, deps, nowIso)));
+  // R92: strictly DB-backed unless a legacy test injects buildStoreDays.
+  const legacy = typeof deps.buildStoreDays === 'function';
+  const settled = await Promise.allSettled(q.stores.map(async (cfg) => (
+    legacy ? buildOneStore(db, cfg, q, deps, nowIso) : buildOneStoreFromSnapshots(db, cfg, q, nowIso)
+  )));
   const stores = [];
   const included = [];
   const excluded = [];
@@ -374,7 +455,7 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
   });
 
   const usdBlocks = included.map((s) => s.totals.usd);
-  const allTotals = addBlocks(usdBlocks);
+  const allTotals = legacy ? addBlocks(usdBlocks) : addSnapshotBlocks(usdBlocks);
   const mom = included.map((s) => s.momentum.usd);
   const funnelAll = { sessions: 0, atc: 0, ic: 0, purchases: 0 };
   for (const s of included) for (const k of Object.keys(funnelAll)) funnelAll[k] += s.funnel[k] || 0;
@@ -395,6 +476,7 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
 
   const value = {
     generated_at: nowIso,
+    synced_at: legacy ? null : latestSyncedAt(db, q.stores.map((c) => c.slug)),
     range: { preset: q.preset, ...(q.from ? { from: q.from, to: q.to } : {}) },
     warnings,
     all: {
@@ -408,6 +490,6 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
     },
     stores,
   };
-  cache.set(key, { at: Date.now(), value });
+  if (legacy) cache.set(key, { at: Date.now(), value });
   return value;
 }

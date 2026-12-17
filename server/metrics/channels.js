@@ -209,10 +209,17 @@ const CHANNELS = ['google', 'meta', 'email', 'organic', 'direct', 'shop_app', 'o
 
 export function channelRollups(db, slug, from, to, timezone) {
   // Both models: last_click and last_paid_click
-  const rows = db.prepare(
+  // R92: widen the SQL scan by -1/+2 days, then bucket every row by the STORE's
+  // calendar day so late-evening local orders never leak into the next UTC day.
+  const tz = timezone || 'UTC';
+  const scanned = db.prepare(
     `SELECT * FROM tracking_order_attribution
      WHERE store_slug = ? AND order_ts >= ? AND order_ts < ?`,
-  ).all(slug, new Date(`${from}T00:00:00Z`).getTime(), new Date(`${to}T00:00:00Z`).getTime() + 86_400_000);
+  ).all(slug, new Date(`${from}T00:00:00Z`).getTime() - 86_400_000, new Date(`${to}T00:00:00Z`).getTime() + 2 * 86_400_000);
+  const rows = scanned.filter((row) => {
+    const day = dayInZone(new Date(row.order_ts).toISOString(), tz);
+    return day >= from && day <= to;
+  });
 
   const result = { last_click: {}, last_paid_click: {} };
   for (const ch of CHANNELS) {
