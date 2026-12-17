@@ -4,6 +4,8 @@ import { MetaCapiSection } from './MetaCapiSection.jsx';
 import { AttributionSection } from './AttributionSection.jsx';
 
 import { SetupCard } from './SetupCard.jsx';
+import { HealthStrip, OnePerClickBanner } from './HealthStrip.jsx';
+import { ReconciliationPanel } from './ReconciliationPanel.jsx';
 
 const STORE_KEY = 'tracking.store';
 function savedStore() {
@@ -125,6 +127,8 @@ export function TrackingPage() {
   // R52: theme snippet + diagnostics
   const [themeSnippet, setThemeSnippet] = useState('');
   const [diag, setDiag] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [healthKey, setHealthKey] = useState(0);
 
   function showToast(msg) {
     setToast(msg);
@@ -409,6 +413,9 @@ export function TrackingPage() {
           </span>
         )}
       </div>
+
+      <HealthStrip store={store} onSelect={setStore} refreshKey={healthKey} onHealth={setHealth} />
+      <OnePerClickBanner health={health} store={store} />
 
       {error && (
         <div style={{ background: '#160b0b', border: '1px solid #da3633', borderRadius: 6, padding: '10px 14px', marginBottom: 16, color: '#ff7b72' }}>
@@ -1097,6 +1104,12 @@ export function TrackingPage() {
           ) : (
             <div style={{ color: '#8b949e', fontSize: 13 }}>No reconciliation data yet. Press "Run check now" to start.</div>
           )}
+
+          <ReconciliationPanel
+            store={store}
+            refreshKey={healthKey}
+            onChanged={() => { loadRecon(); loadLog(); loadStats(); setHealthKey((k) => k + 1); }}
+          />
         </div>
       )}
 

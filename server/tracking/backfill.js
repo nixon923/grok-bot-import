@@ -5,6 +5,7 @@ import { makeGraphql } from '../ads/shopify.js';
 import { parseClickIds } from './capture.js';
 import { attributeAndStore } from './attribution.js';
 import { evaluateOrder, insertEvaluation, updateEvaluation } from './ingest.js';
+import { classifyMissReason } from './health.js';
 
 export const BACKFILL_MAX_DAYS = 90;
 export const BACKFILL_DEFAULT_DAYS = 7;
@@ -139,7 +140,7 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
 // orders that used to be skipped) are added. Dedupe: one row per order (unique index).
 export const REPAIRABLE_STATUSES = new Set(['retrying', 'rejected', 'no_click_id', 'no_consent', 'expired', 'other_channel']);
 
-export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = true } = {}) {
+export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = true, protectConsent = false } = {}) {
   const orderId = orderNumericId(order);
   const base = { order_id: orderId, order_name: order?.name || '' };
   if (!orderId) return { ...base, action: 'skip', reason: 'missing_order_id' };
@@ -149,6 +150,7 @@ export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = t
   ).get(store.slug, orderId) || null;
 
   if (existing?.status === 'accepted') return { ...base, current: 'accepted', action: 'untouched', reason: 'accepted' };
+  if (protectConsent && existing?.status === 'no_consent') return { ...base, current: 'no_consent', action: 'untouched', reason: 'no_consent' };
   if (existing && !REPAIRABLE_STATUSES.has(existing.status)) {
     return { ...base, current: existing.status, action: 'untouched', reason: `pending:${existing.status}` };
   }
@@ -180,7 +182,18 @@ export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = t
   return plan;
 }
 
-export async function runRepairWithStore(db, store, { days = BACKFILL_MAX_DAYS, dryRun = true, fetchImpl = fetch, now = Date.now(), mock = false, graphql: graphqlFn } = {}) {
+function normName(n) { return String(n || '').trim().replace(/^#/, '').toLowerCase(); }
+
+// R89: attach plain-English category/label/explanation to a plan.
+function annotatePlan(db, store, plan) {
+  const row = plan.order_id
+    ? db.prepare(`SELECT status, click_id_type, error, capture_sources FROM tracking_upload_queue WHERE store_slug = ? AND order_id = ? AND event_type = 'conversion'`).get(store.slug, plan.order_id)
+    : null;
+  const c = classifyMissReason(row || { status: plan.current === 'none' ? '' : plan.current });
+  return { ...plan, category: c.category, label: c.label, explanation: c.explanation };
+}
+
+export async function runRepairWithStore(db, store, { days = BACKFILL_MAX_DAYS, dryRun = true, fetchImpl = fetch, now = Date.now(), mock = false, graphql: graphqlFn, orderIds = null, orderNames = null, protectConsent = false } = {}) {
   if (!store?.shopify_domain && !graphqlFn) {
     const err = new Error('This store has no Shopify domain configured.');
     err.code = 'NO_SHOP';
@@ -191,20 +204,37 @@ export async function runRepairWithStore(db, store, { days = BACKFILL_MAX_DAYS, 
   const graphql = graphqlFn || makeGraphql(db, store, { fetchImpl, mock });
   const orders = [];
   const counts = { found: 0, queue: 0, requeue: 0, update: 0, add: 0, unchanged: 0, untouched: 0, skip: 0 };
+  const wantIds = new Set((orderIds || []).map((x) => String(x).replace(/\D/g, '')).filter(Boolean));
+  const wantNames = new Set((orderNames || []).map(normName).filter(Boolean));
+  const scoped = wantIds.size > 0 || wantNames.size > 0;
+  const seenIds = new Set();
+  const seenNames = new Set();
   let cursor = null;
   for (;;) {
     const data = await graphql(BACKFILL_QUERY, { cursor, filter });
     const page = data.orders || { nodes: [], pageInfo: {} };
     for (const order of page.nodes || []) {
+      if (scoped) {
+        const id = orderNumericId(order);
+        const nm = normName(order?.name);
+        if (!wantIds.has(id) && !wantNames.has(nm)) continue;
+        seenIds.add(id); seenNames.add(nm);
+      }
       counts.found += 1;
-      const plan = planRepairOrder(db, store, order, { now, dryRun });
+      const plan = annotatePlan(db, store, planRepairOrder(db, store, order, { now, dryRun, protectConsent }));
       counts[plan.action] = (counts[plan.action] || 0) + 1;
       orders.push(plan);
     }
     if (!page.pageInfo?.hasNextPage) break;
     cursor = page.pageInfo.endCursor;
   }
-  return { store: store.slug, days: windowDays, dry_run: dryRun, since: backfillSinceDate(windowDays, new Date(now)), counts, orders };
+  if (scoped) {
+    for (const id of wantIds) if (!seenIds.has(id)) orders.push({ order_id: id, order_name: '', action: 'not_found', reason: 'not_in_window' });
+    for (const n of wantNames) if (!seenNames.has(n)) orders.push({ order_id: '', order_name: `#${n.toUpperCase()}`, action: 'not_found', reason: 'not_in_window' });
+    counts.not_found = orders.filter((o) => o.action === 'not_found').length;
+  }
+  const eligible = orders.filter((o) => (o.action === 'queue' || o.action === 'requeue') && o.new_status === 'queued').length;
+  return { store: store.slug, days: windowDays, dry_run: dryRun, since: backfillSinceDate(windowDays, new Date(now)), counts, eligible, orders };
 }
 
 export async function runRepair(db, slug, opts = {}) {
