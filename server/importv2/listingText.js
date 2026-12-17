@@ -3,6 +3,7 @@
  * dictionary-translate anything that is still CJK before copy runs.
  */
 import { translateVariant } from './locale.js';
+import { inferOptionName } from './variantOptions.js';
 
 const CJK = /[\u3400-\u9fff]/;
 
@@ -65,6 +66,10 @@ export function englishizeListing(payload, lang = 'en') {
     const next = hasCjk(payload.title) ? translateVariant(payload.title, lang) : payload.title;
     if (next) payload.title = next;
   }
+  (payload.shopifyOptions || []).forEach((opt, index) => {
+    // CJK option names (型号, 规格, 颜色...) become Model / Style / Color before values are filtered.
+    if (hasCjk(opt.name)) opt.name = inferOptionName([], index, opt.name);
+  });
   for (const opt of payload.shopifyOptions || []) {
     for (const value of opt.values || []) {
       const name = value?.name || value?.value || '';

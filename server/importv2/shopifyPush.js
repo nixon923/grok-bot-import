@@ -15,6 +15,7 @@ import { translateVariant, isColorOptionName, isSizeOptionName, canonicalEnVaria
 import { quoteFromCogsV2 } from '../pricing.js';
 import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
+import { repairPayloadOptions, splitVariantLabel } from './variantOptions.js';
 import { detectShoeListing, expandShoeVariants } from './shoeSizes.js';
 import { shoeChartForListing } from './shoeSizeChartHtml.js';
 import { isClothingProduct, applyShiftDown, sizeChartHtmlForListing } from './sizeChart.js';
@@ -432,7 +433,11 @@ function variantPriceFromGroups(payload, variant) {
 }
 
 function parseVariants(payload, stage1, lang = 'en') {
-  if (payload) filterPayloadToSelectedVariants(payload);
+  if (payload) {
+    filterPayloadToSelectedVariants(payload);
+    // Rebuild any option axis (Model, Style...) that variantCombinations carries but shopifyOptions lost.
+    repairPayloadOptions(payload);
+  }
   const colourRenames = payload?._colourRenames || {};
   const renameColour = (raw) => {
     const key = String(raw || '').trim();
@@ -516,7 +521,7 @@ function parseVariants(payload, stage1, lang = 'en') {
     let size = String(v.size || '').trim();
 
     if (!color && !size && v.name) {
-      const parts = String(v.name).split(/\s*\/\s*/);
+      const parts = splitVariantLabel(v.name, { expectedCount: 2 });
       color = parts[0]?.trim() || '';
       size = parts[1]?.trim() || '';
     }
@@ -580,6 +585,8 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const categoryBlob = [stage1?.category, stage1?.department, payload?.category, payload?.category_path].filter(Boolean).join(' ');
   const locale = store?.locale || store?.lang || store?._lang || '';
   const shoeChart = shoeChartForListing({ tags, category: categoryBlob, market, locale });
+  // Clothing/shoe size logic only runs when the listing really has a Size axis (never on Model/Style).
+  const hasSizeAxis = variants.some((v) => v.size);
   let shoeListing = detectShoeListing(tags) || Boolean(shoeChart);
 
   // Shoe size expansion: EU/CN → US or UK labels per market
@@ -591,13 +598,13 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     // S15: shoe size option label — "Size (US)" or "Size (UK)" per market
     const isUkMarket = market === 'UK' || String(locale).toLowerCase().includes('en-gb');
     // Only English stores get the "Size (US/UK)" label; other languages keep their own size label.
-    if (normalizeLang(lang) === 'en' || normalizeLang(lang) === 'en-GB') sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
+    if (hasSizeAxis && (normalizeLang(lang) === 'en' || normalizeLang(lang) === 'en-GB')) sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
     if (!shoeGender) {
       // Cannot expand without knowing gender — will be surfaced as a doubt upstream.
       // Still append the women's chart as a fallback.
       extraChartHtml = shoeChart || shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market, locale });
     } else {
-      if (!payload._shoe_market) {
+      if (hasSizeAxis && !payload._shoe_market) {
         // Only re-expand if the pipeline hasn't already done shoe size expansion.
         // When _shoe_market is set, variantCombinations already has US/UK sizes; re-expanding
         // would clobber user edits (deleted/renamed sizes).
@@ -612,7 +619,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     // If the shopifyOptions Size values already match the shifted labels, skip to avoid double-shift.
     const rawSizes = variants.map((v) => v.size);
     const shifted = applyShiftDown(rawSizes, payload);
-    const alreadyShifted = rawSizes.length > 0 && rawSizes.every((s, i) => s === shifted[i]);
+    const alreadyShifted = !hasSizeAxis || rawSizes.length > 0 && rawSizes.every((s, i) => s === shifted[i]);
     if (!alreadyShifted) {
       variants = variants.map((v, i) => ({ ...v, size: shifted[i] ?? v.size }));
     }

@@ -17,6 +17,7 @@ import { landedFieldValue, landedFromField } from './landed.js';
 import { deriveSupplierTray, swatchUrlForColour } from '../../server/importv2/colourMatch.js';
 import { addOptionValue, removeOptionValue, removeVariant, renameOptionValue, setComboImage, updateVariantFields } from '../../server/importv2/variantEdit.js';
 import { sortUniqueSizeValues } from '../../server/importv2/variantSort.js';
+import { reconcileOptionsFromVariants } from '../../server/importv2/variantOptions.js';
 import { shoeChartForListing } from '../../server/importv2/shoeSizeChartHtml.js';
 import { importHash, importRouteFromHash } from './importRoute.js';
 import { cropEditorSrc, cropImageSrc, displayImageUrl, imageFallbackUrl, nextCandidateImage, swapToFallbackImage } from '../../server/importv2/imageProxy.js';
@@ -1927,16 +1928,6 @@ function NeedsYourEye({ jobId, flags, onRefresh }) {
   );
 }
 
-function optionNames(payload, kind) {
-  const idx = (payload.shopifyOptions || []).findIndex((o) => (
-    kind === 'size'
-      ? /size|größe|groesse|grosse|taille|pointure|talla|tamaño|taglia|maat|tamanho|storlek|størrelse|rozmiar|尺码|尺寸|码号/i.test(o.name || '')
-      : /colou?r|couleur|coloris|farbe|farbton|kleur|colore|färg|farve|kolor|颜色|色彩|\b(?:shade|tone|wash|cor)\b/i.test(o.name || '')
-  ));
-  if (idx < 0) return [];
-  return (payload.shopifyOptions[idx].values || []).map((v) => (typeof v === 'string' ? v : (v.name || v.value || ''))).filter(Boolean);
-}
-
 function groupPrice(payload, skuId) {
   const groups = payload.variant_pricing?.groups || [];
   const hit = groups.find((g) => (g.sku_ids || []).map(String).includes(String(skuId || '')));
@@ -1974,8 +1965,21 @@ function VariantChips({ job, payload, onRefresh }) {
   const [regen, setRegen] = useState('');
   const view = editing && draft ? draft : payload;
   const gallery = buildPanelImages(payload, job.id);
-  const colours = optionNames(view, 'colour');
-  const sizes = optionNames(view, 'size');
+  // Every real option axis (Colour, Size, Model, Style...) — rebuilt from the variant rows if shopifyOptions lost one.
+  const axes = reconcileOptionsFromVariants(view).options;
+  const colourAxis = axes.find((a) => a.isColor);
+  const sizeAxis = axes.find((a) => a.isSize && !a.isColor);
+  const colours = colourAxis ? colourAxis.values : [];
+  const sizes = sizeAxis ? sizeAxis.values : [];
+  const otherAxes = axes.filter((a) => a !== colourAxis && a !== sizeAxis);
+  // Edit rows: each real axis; offer an empty Size row only when no second axis exists yet.
+  const editRows = axes.map((a) => ({
+    key: a.isColor ? 'colour' : a.isSize ? 'size' : a.name,
+    label: a.isColor ? 'Colour' : a.isSize ? 'Size' : a.name,
+    values: a.isSize && !a.isColor ? sortUniqueSizeValues(a.values, { shoe: a.values.every((n) => /^-?\d+(\.\d+)?$/.test(String(n).trim())) }) : a.values,
+  }));
+  if (!colourAxis && !axes.length) editRows.push({ key: 'colour', label: 'Colour', values: [] });
+  if (!sizeAxis && axes.length < 2) editRows.push({ key: 'size', label: 'Size', values: [] });
   const combos = view.variantCombinations || [];
 
   useEffect(() => {
@@ -2112,9 +2116,7 @@ function VariantChips({ job, payload, onRefresh }) {
       {variantError ? <p className="iv2-eye-error">{variantError}</p> : null}
       {editing ? (
         <>
-          {['colour', 'size'].map((kind) => {
-            const values = kind === 'size' ? sizePills : colours;
-            const label = kind === 'size' ? 'Size' : 'Colour';
+          {editRows.map(({ key: kind, label, values }) => {
             return (
               <div key={kind} className="iv2-opt-row">
                 <span className="iv2-opt-k">{label}</span>
@@ -2213,7 +2215,7 @@ function VariantChips({ job, payload, onRefresh }) {
         </>
       ) : (
         <div className="iv2-variant-pills">
-          {colours.length > 1 || (colours.length === 1 && !sizePills.length) ? (
+          {colours.length > 1 || (colours.length === 1 && !sizePills.length && !otherAxes.length) ? (
             <div className="iv2-variant-group">
               <span className="iv2-field-label">
                 Colour
@@ -2285,6 +2287,14 @@ function VariantChips({ job, payload, onRefresh }) {
               </div>
             </div>
           ) : null}
+          {otherAxes.map((axis) => (
+            <div key={axis.name} className="iv2-variant-group">
+              <span className="iv2-field-label">{axis.name}</span>
+              <div className="iv2-variant-chips">
+                {axis.values.map((name) => <span key={name} className="iv2-variant-chip size">{name}</span>)}
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>
