@@ -13,13 +13,32 @@ export function startCsScheduler(db) {
   async function fallback() {
     try {
       const { runClaudeFallback } = await import('./claudeQueue.js');
-      await runClaudeFallback(db);
+      const { maybeAutoSend } = await import('./autoSend.js');
+      // Off by default per store; only simple tracking replies that pass every guard ever go out.
+      await runClaudeFallback(db, { onDrafted: (id) => maybeAutoSend(db, id).catch(() => {}) });
     } catch (error) {
       console.error('Support Claude fallback failed', error?.message || error);
     }
   }
   const fallbackTimer = setInterval(fallback, 5 * 60 * 1000);
   fallbackTimer.unref?.();
+
+  // Send-later: sends replies a human approved and scheduled, once due and unchanged. Idempotent.
+  let sending = false;
+  async function scheduledSends() {
+    if (sending) return;
+    sending = true;
+    try {
+      const { runScheduledSends } = await import('./scheduledSend.js');
+      await runScheduledSends(db);
+    } catch (error) {
+      console.error('Support scheduled sends failed', error?.message || error);
+    } finally {
+      sending = false;
+    }
+  }
+  const scheduledTimer = setInterval(scheduledSends, 5 * 60 * 1000);
+  scheduledTimer.unref?.();
 
   let lastKey = '';
   async function runNow(reason) {
@@ -85,6 +104,7 @@ export function startCsScheduler(db) {
     stop() {
       clearInterval(timer);
       clearInterval(fallbackTimer);
+      clearInterval(scheduledTimer);
       if (pollTimer) clearInterval(pollTimer);
       clearTimeout(boot);
     },

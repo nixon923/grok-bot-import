@@ -1,6 +1,8 @@
-// The one send pipeline. sendTicket is only ever reached from an explicit HTTP
-// call that a human triggered (Approve & Send, QA approve & send, Send approved).
-// No scheduler, poll, run, draft, macro or webhook imports or calls this.
+// The one send pipeline. sendTicket is reached from explicit human clicks (Approve & Send,
+// QA approve & send, Send approved) and, since R91, from two guarded callers that act only
+// on human-approved or explicitly opted-in tickets: the send-later tick (scheduledSend.js)
+// and the off-by-default per-store low-risk auto-send (autoSend.js).
+// No poll, run, macro or webhook calls this.
 import { gmailAccount, realGmailAdapter } from './gmail.js';
 import { isOwnAddress } from './inbox.js';
 import { supportMockEnabled } from './mock.js';

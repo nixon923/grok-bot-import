@@ -32,6 +32,7 @@ import {
   listFinds,
   promoteFinds,
 } from './tools.js';
+import { maybeAutoSend } from '../cs/autoSend.js';
 import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -377,7 +378,11 @@ function registerTools(server, db, opts = {}) {
       supplier_note: z.string().max(2000).optional(),
     },
     async ({ ticket_id, ...payload }) => {
-      try { return ok(submitClaudeDraft(db, ticket_id, payload)); }
+      try {
+        const result = submitClaudeDraft(db, ticket_id, payload);
+        const auto = await maybeAutoSend(db, result.ticket_id).catch(() => null); // off by default per store
+        return ok(auto?.sent ? { ...result, auto_sent: true, sent: true } : result);
+      }
       catch (e) { return err(e.message); }
     },
   );

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../api.js';
+import { api, csAgentId, setCsAgentId } from '../api.js';
 import { Seg } from '../Sheet.jsx';
+import { QaDashboard } from './QaDashboard.jsx';
+import { inDays, inHours, localInputToIso, tomorrowAt, whenLabel } from './time.js';
 
 const PRESETS = [
   ['review', 'Needs review', 'drafted,needs_info'],
@@ -11,6 +13,17 @@ const PRESETS = [
   ['closed', 'Closed', 'closed,sent'],
   ['all', 'All', ''],
 ];
+
+// Queue chips (R91): server-side views, counted from /cs/summary.
+const VIEWS = [
+  ['mgr', 'Needs manager', 'needs_manager'],
+  ['snoozed', 'Snoozed', 'snoozed'],
+  ['sched', 'Scheduled', 'scheduled'],
+  ['likely', 'Likely spam', 'likely_spam'],
+];
+
+const MONEY_ACTIONS = new Set(['offer_partial_refund_30', 'offer_partial_refund_50', 'issue_refund', 'cancel_order']);
+const MANAGER_TIP = 'Manager approval required';
 
 const INTENTS = ['', 'WISMO', 'DELAY', 'CANCEL', 'MODIFY', 'RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'BILLING', 'SIZE_LABEL', 'ORIGIN', 'DISPUTE', 'NOISE', 'OTHER'];
 
@@ -89,6 +102,8 @@ function DraftBadges({ ticket, source, fallback }) {
       {!waiting && (source === 'gemini' || source === 'template') ? <span className="cs-tag cs-dim">Drafted by Gemini</span> : null}
       {ticket.needs_manager ? <span className="cs-tag cs-risk" title={ticket.manager_reason || ''}>Needs manager</span> : null}
       {ticket.claude_is_spam ? <span className="cs-tag cs-risk">Claude: looks like spam</span> : null}
+      {ticket.manager_escalated ? <span className="cs-tag cs-risk" title={ticket.manager_reason || ''}>Escalated to manager</span> : null}
+      {ticket.auto_sent ? <span className="cs-tag">Auto-sent</span> : null}
     </>
   );
 }
@@ -124,6 +139,10 @@ export function SupportPage() {
   const [context, setContext] = useState(null);
   const [macros, setMacros] = useState([]);
   const [fallback, setFallback] = useState(30);
+  const [agents, setAgents] = useState([]);
+  const [agentId, setAgentId] = useState(() => csAgentId());
+  const [assigned, setAssigned] = useState('');
+  const [showQa, setShowQa] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
@@ -138,6 +157,14 @@ export function SupportPage() {
 
   const loadSummary = useCallback(() => api('/api/cs/summary').then(setSummary).catch(() => {}), []);
   const loadStores = useCallback(() => api('/api/cs/stores').then(setStoreData).catch(() => {}), []);
+  const loadAgents = useCallback(() => api('/api/cs/agents').then((body) => {
+    const active = (body.agents || []).filter((a) => a.active);
+    setAgents(active);
+    if (agentId && !active.some((a) => String(a.id) === String(agentId))) { setCsAgentId(''); setAgentId(''); }
+  }).catch(() => {}), [agentId]);
+  useEffect(() => { loadAgents(); }, [loadAgents]);
+  const me = agents.find((a) => String(a.id) === String(agentId)) || null;
+  const canManage = !me || me.role === 'manager'; // Admin acts as manager; workflow role only
   useEffect(() => { api('/api/cs/claude-queue/status').then((body) => setFallback(body.fallback_minutes || 30)).catch(() => {}); }, []);
 
   const load = useCallback(() => {
@@ -145,7 +172,11 @@ export function SupportPage() {
     const params = new URLSearchParams();
     if (store) params.set('store', store);
     const status = PRESETS.find(([key]) => key === preset)?.[2];
+    const view = VIEWS.find(([key]) => key === preset)?.[2];
     if (status) params.set('status', status);
+    if (view) params.set('view', view);
+    if (preset === 'all') params.set('snoozed', 'include');
+    if (assigned) params.set('assigned', assigned);
     if (intent) params.set('intent', intent);
     if (q) params.set('q', q);
     return api(`/api/cs/tickets?${params}`)
@@ -156,7 +187,7 @@ export function SupportPage() {
         setCursor((index) => Math.min(index, Math.max(0, body.tickets.length - 1)));
       })
       .catch((err) => { if (id === seq.current) setError(err.message || 'Could not load tickets.'); });
-  }, [store, preset, intent, q]);
+  }, [store, preset, intent, q, assigned, agentId]);
 
   useEffect(() => { loadSummary(); loadStores(); }, [loadSummary, loadStores]);
 
@@ -338,10 +369,31 @@ export function SupportPage() {
     });
   }
 
+  function switchAgent(next) {
+    setCsAgentId(next);
+    setAgentId(next);
+    setAssigned((old) => (old === 'me' && !next ? '' : old));
+  }
+
+  // Send later runs the same approval as Approve & Send but never sends now.
+  async function scheduleSend(id, at, editedBody) {
+    setBusy(true);
+    try {
+      const result = await api(`/api/cs/tickets/${id}/schedule-send`, { method: 'POST', body: { at, ...(editedBody ? { edited_body: editedBody } : {}) } });
+      flash(result.scheduled ? `Scheduled · ${whenLabel(at)}` : 'Held for QA — a manager must confirm first');
+      await refresh();
+    } catch (err) {
+      flash(err.message || 'Could not schedule');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const csStores = storeData?.stores || [];
   const storeIndex = (slug) => Math.max(0, csStores.findIndex((s) => s.store_slug === slug));
   const storeName = (slug) => csStores.find((s) => s.store_slug === slug)?.display_name || slug;
   const counts = summary?.counts?.[store || '_all'] || {};
+  const viewCount = (view) => summary?.views?.[view] || 0;
   const presetCount = (statuses) => (statuses ? statuses.split(',').reduce((sum, s) => sum + (counts[s] || 0), 0) : Object.values(counts).reduce((a, b) => a + b, 0));
   const lastRun = summary?.last_run;
   const readyCount = summary?.ready_to_send || 0;
@@ -361,13 +413,22 @@ export function SupportPage() {
             {summary?.mock ? <span className="ads-sample cs-mock"> Sample mail</span> : null}
           </p>
         </div>
+        <label className="cs-as">
+          <span className="cs-dim">Working as</span>
+          <select aria-label="Working as" value={agentId} onChange={(event) => switchAgent(event.target.value)}>
+            <option value="">Admin</option>
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.role === 'manager' ? 'Manager' : 'VA'}</option>)}
+          </select>
+        </label>
+        <button type="button" className={`spy2-text ${showQa ? 'cs-on' : ''}`} onClick={() => setShowQa((on) => !on)}>{showQa ? 'Tickets' : 'QA'}</button>
         <button type="button" className="spy2-text" disabled={busy} onClick={runNow}>Run now</button>
         <button type="button" className="spy2-primary cs-send" disabled={busy || !readyCount} onClick={sendApproved}>
           Send approved{readyCount ? ` (${readyCount})` : ''}
         </button>
       </header>
 
-      <div className={`cs3-grid ${openId ? 'cs3-open' : ''}`}>
+      {showQa ? <QaDashboard /> : null}
+      <div className={`cs3-grid ${openId ? 'cs3-open' : ''}`} hidden={showQa}>
         <div className="cs3-list" role="region" aria-label="Tickets">
           <div className="cs3-filters">
             <Seg label="Store" value={store} options={storeOptions} onChange={(next) => { setStore(next); setPicked(new Set()); }} />
@@ -377,7 +438,19 @@ export function SupportPage() {
               options={PRESETS.map(([key, label, statuses]) => [key, label, presetCount(statuses)])}
               onChange={(next) => { setPreset(next); setPicked(new Set()); setCursor(0); }}
             />
+            <Seg
+              label="Queues"
+              value={preset}
+              options={VIEWS.map(([key, label, view]) => [key, label, viewCount(view)])}
+              onChange={(next) => { setPreset(next); setPicked(new Set()); setCursor(0); }}
+            />
             <div className="cs-filters">
+              <select aria-label="Assigned to" value={assigned} onChange={(event) => setAssigned(event.target.value)}>
+                <option value="">Everyone</option>
+                <option value="unassigned">Unassigned</option>
+                {agentId ? <option value="me">Me</option> : null}
+                {agents.map((a) => <option key={a.id} value={String(a.id)}>{a.name}</option>)}
+              </select>
               <select aria-label="Intent" value={intent} onChange={(event) => setIntent(event.target.value)}>
                 {INTENTS.map((value) => <option key={value} value={value}>{value || 'All intents'}</option>)}
               </select>
@@ -421,6 +494,9 @@ export function SupportPage() {
                       <DraftBadges ticket={ticket} source={ticket.draft_source} fallback={fallback} />
                       {ticket.intent ? <span className="cs-tag">{ticket.intent}</span> : null}
                       {ticket.action_type && ticket.action_type !== 'none' ? <span className="cs-tag cs-dim">{actionLabel(ticket)}</span> : null}
+                      {ticket.assignee_name ? <span className="cs-tag" title={`Assigned to ${ticket.assignee_name}`}>@{ticket.assignee_name.split(' ')[0]}</span> : null}
+                      {ticket.snoozed_until && ticket.snoozed_until > new Date().toISOString() ? <span className="cs-tag cs-dim">Snoozed · {whenLabel(ticket.snoozed_until)}</span> : null}
+                      {ticket.scheduled_send_at && ['approved', 'qa_approved'].includes(ticket.status) ? <span className="cs-tag">Scheduled · {whenLabel(ticket.scheduled_send_at)}</span> : null}
                       {slaLabel(ticket.sla) ? <span className={`cs-sla cs-sla-${ticket.sla.state}`}>{slaLabel(ticket.sla)}</span> : null}
                       {ticket.risk && ticket.risk !== 'none' ? <span className="cs-risk-dot" title={`risk: ${ticket.risk}`} /> : null}
                     </p>
@@ -448,7 +524,16 @@ export function SupportPage() {
               onApproveSend={(opts) => approveSend(openId, opts)}
               onApprove={(editedBody) => approve(openId, editedBody)}
               onReject={() => post(`/api/cs/tickets/${openId}/reject`, { note: 'rejected from desk' }, 'Rejected')}
-              onEscalate={() => post(`/api/cs/tickets/${openId}/reject`, { escalate: true, note: 'escalated from desk' }, 'Escalated')}
+              agents={agents}
+              canManage={canManage}
+              onAssign={(id) => post(`/api/cs/tickets/${openId}/assign`, { agent_id: id ? Number(id) : null })}
+              onEscalate={(reason) => post(`/api/cs/tickets/${openId}/escalate-manager`, { reason }, 'Escalated to manager')}
+              onResolve={() => post(`/api/cs/tickets/${openId}/resolve-manager`, {}, 'Manager review resolved')}
+              onSnooze={(at) => post(`/api/cs/tickets/${openId}/snooze`, { until: at }, `Snoozed · ${whenLabel(at)}`)}
+              onUnsnooze={() => post(`/api/cs/tickets/${openId}/unsnooze`, {}, 'Awake')}
+              onSchedule={(at, editedBody) => scheduleSend(openId, at, editedBody)}
+              onCancelSchedule={() => post(`/api/cs/tickets/${openId}/cancel-schedule`, {}, 'Schedule cancelled')}
+              onNotSpam={() => post(`/api/cs/tickets/${openId}/not-spam`, {}, 'Not spam')}
               onSpam={() => post(`/api/cs/tickets/${openId}/spam`, {}, 'Marked spam')}
               onRedraft={async (instruction) => { if (await post(`/api/cs/tickets/${openId}/redraft`, { instruction }, 'New draft')) loadContext(openId); }}
               onQueueClaude={(instruction) => post(`/api/cs/tickets/${openId}/queue-claude`, { instruction }, 'Queued for Claude')}
@@ -478,7 +563,7 @@ export function SupportPage() {
   );
 }
 
-function Conversation({ detail, busy, mock, fallback, editorRef, macros, siblings, mailboxes, storeIndex, onBack, onApproveSend, onApprove, onReject, onEscalate, onSpam, onRedraft, onQueueClaude, onMove, onNote }) {
+function Conversation({ detail, busy, mock, fallback, editorRef, macros, siblings, mailboxes, storeIndex, agents, canManage, onAssign, onResolve, onSnooze, onUnsnooze, onSchedule, onCancelSchedule, onNotSpam, onBack, onApproveSend, onApprove, onReject, onEscalate, onSpam, onRedraft, onQueueClaude, onMove, onNote }) {
   const ticket = detail?.ticket;
   const [body, setBody] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -486,6 +571,10 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
   const [regenMode, setRegenMode] = useState('gemini');
   const [instruction, setInstruction] = useState('');
   const [note, setNote] = useState('');
+  const [menu, setMenu] = useState(null); // 'snooze' | 'later' | 'escalate'
+  const [custom, setCustom] = useState('');
+  const [reason, setReason] = useState('');
+  const [trView, setTrView] = useState(() => (typeof window !== 'undefined' && window.innerWidth >= 1100 ? 'both' : 'orig'));
 
   useEffect(() => { setBody(detail?.draft?.body || ''); setConfirming(false); }, [detail?.draft?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (ticket && ticket.status !== 'qa_hold') setConfirming(false); }, [ticket?.status]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -505,6 +594,14 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
   const fromLine = `${store.agent_name || 'Support'} <${store.support_email || 'no address set'}>`;
   const sendLabel = mock ? 'Approve & Record (mock)' : 'Approve & Send';
   const primary = held ? 'QA approve & send' : sendLabel;
+  const managerOnly = !canManage && (MONEY_ACTIONS.has(ticket.action_type) || held);
+  const tip = managerOnly ? MANAGER_TIP : undefined;
+  const storeTz = store.timezone || 'America/Vancouver';
+  const snoozedNow = ticket.snoozed_until && ticket.snoozed_until > new Date().toISOString();
+  const scheduledNow = ticket.scheduled_send_at && ['approved', 'qa_approved'].includes(ticket.status);
+  const needsManager = Boolean(ticket.needs_manager || ticket.manager_escalated || ticket.status === 'escalated');
+  const lastInId = [...(detail.messages || [])].reverse().find((m) => m.direction === 'in')?.id;
+  const draftEdited = Boolean(detail.draft) && body !== (detail.draft.body || '');
   const confirmText = action?.amount
     ? `This offers ${action.pct ? `${action.pct}% = ` : ''}${money(action.amount, action.currency)} — send now?`
     : `${ticket.risk && ticket.risk !== 'none' ? `Risk: ${ticket.risk}` : 'QA sample'} — send now?`;
@@ -545,6 +642,35 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
     setRegen(true);
   }
 
+  function pickTime(kind, iso) {
+    setMenu(null);
+    setCustom('');
+    if (!iso) return;
+    if (kind === 'snooze') onSnooze(iso); else onSchedule(iso, edited ? body : undefined);
+  }
+
+  function submitEscalate(event) {
+    event.preventDefault();
+    if (!reason.trim()) return;
+    onEscalate(reason.trim().slice(0, 300));
+    setReason('');
+    setMenu(null);
+  }
+
+  function timeMenu(kind) {
+    const presets = kind === 'snooze'
+      ? [['4 hours', inHours(4)], ['Tomorrow 9:00', tomorrowAt(storeTz)], ['3 days', inDays(3)]]
+      : [['In 1 hour', inHours(1)], ['Tomorrow 9:00', tomorrowAt(storeTz)]];
+    return (
+      <div className="cs3-menu" role="group" aria-label={kind === 'snooze' ? 'Snooze until' : 'Send later'}>
+        {presets.map(([label, iso]) => <button type="button" key={label} className="ghost" disabled={busy} onClick={() => pickTime(kind, iso)}>{label}</button>)}
+        <input type="datetime-local" value={custom} aria-label="Custom date and time" onChange={(event) => setCustom(event.target.value)} />
+        <button type="button" className="spy2-text" disabled={busy || !custom} onClick={() => pickTime(kind, localInputToIso(custom))}>Set</button>
+        <button type="button" className="ghost" onClick={() => setMenu(null)}>Cancel</button>
+      </div>
+    );
+  }
+
   function submitNote(event) {
     event.preventDefault();
     if (!note.trim()) return;
@@ -564,6 +690,13 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
             <span className={`cs-status cs-${ticket.status}`}>{ticket.status.replace('_', ' ')}</span>
           </p>
         </div>
+        <label className="cs3-move">
+          <span className="cs-dim">Assigned</span>
+          <select aria-label="Assign to" value={ticket.assigned_to || ''} disabled={busy} onChange={(event) => onAssign(event.target.value)}>
+            <option value="">Unassigned</option>
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </label>
         {siblings.length > 1 && ticket.status !== 'sent' ? (
           <label className="cs3-move">
             <span className="cs-dim">Move to</span>
@@ -574,19 +707,35 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
         ) : null}
       </header>
 
+      {needsManager ? (
+        <p className="cs3-banner cs-risk">
+          Needs manager{ticket.manager_reason ? ` · ${ticket.manager_reason}` : ''}
+          <button type="button" className="spy2-text" disabled={busy || !canManage} title={canManage ? undefined : MANAGER_TIP} onClick={onResolve}>Resolve</button>
+        </p>
+      ) : null}
+      {snoozedNow ? <p className="cs3-banner">Snoozed until {whenLabel(ticket.snoozed_until)} <button type="button" className="spy2-text" disabled={busy} onClick={onUnsnooze}>Wake now</button></p> : null}
+      {scheduledNow ? <p className="cs3-banner">Scheduled · {whenLabel(ticket.scheduled_send_at)} <button type="button" className="spy2-text" disabled={busy} onClick={onCancelSchedule}>Cancel</button></p> : null}
+      {ticket.claude_is_spam && ticket.status !== 'spam' ? (
+        <p className="cs3-banner cs-risk">
+          Likely spam
+          <button type="button" className="spy2-text" disabled={busy} onClick={onSpam}>Mark spam</button>
+          <button type="button" className="spy2-text" disabled={busy} onClick={onNotSpam}>Not spam</button>
+        </p>
+      ) : null}
       {nonEnglish ? (
-        <details className="cs3-translation" open={typeof window === 'undefined' || window.innerWidth >= 800}>
-          <summary>English translation</summary>
-          <p className="cs-dim">Customer (English)</p>
-          <pre>{ticket.customer_translation_en || 'No translation yet.'}</pre>
-        </details>
+        <div className="cs3-viewtoggle"><Seg label="Translation view" value={trView} options={[['orig', 'Original'], ['en', 'English'], ['both', 'Both']]} onChange={setTrView} /></div>
       ) : null}
 
       <div className="cs3-thread">
         {items.map((item) => (item.kind === 'msg' ? (
           <article key={`m${item.m.id}`} className={`cs3-bubble cs3-bubble-${item.m.direction}`}>
             <p className="cs-dim">{item.m.direction === 'in' ? item.m.from_email || 'Customer' : (item.m.from_email || 'Support')} · {stamp(item.at)}</p>
-            <pre>{item.m.body_text}</pre>
+            {nonEnglish && item.m.direction === 'in' ? (
+              <div className="cs3-split" data-view={trView}>
+                <div className="cs3-orig"><pre>{item.m.body_text}</pre></div>
+                <div className="cs3-tr"><p className="cs-dim">English</p><pre>{item.m.translation_en || (item.m.id === lastInId ? ticket.customer_translation_en : '') || 'No translation yet.'}</pre></div>
+              </div>
+            ) : <pre>{item.m.body_text}</pre>}
           </article>
         ) : (
           <article key={`n${item.n.id}`} className="cs3-note">
@@ -616,19 +765,29 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
               {macros.map((m) => <button type="button" key={m.id} className="cs3-macro" title={m.rendered} onClick={() => insertMacro(m.rendered || m.body)}>{m.title}</button>)}
             </div>
           ) : null}
-          <textarea ref={editorRef} rows={11} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Draft reply" />
-          {nonEnglish ? (
-            <details className="cs3-translation" open={typeof window === 'undefined' || window.innerWidth >= 800}>
-              <summary>Draft (English)</summary>
-              <pre>{detail.draft.draft_translation_en || 'No translation yet.'}</pre>
-            </details>
-          ) : null}
+          <div className={nonEnglish ? 'cs3-split cs3-compose' : ''} data-view={trView}>
+            <div className="cs3-orig"><textarea ref={editorRef} rows={11} value={body} onChange={(event) => setBody(event.target.value)} aria-label="Draft reply" /></div>
+            {nonEnglish ? (
+              <div className="cs3-tr">
+                <p className="cs-dim">Draft (English){draftEdited ? ' · Translation is for the original draft' : ''}</p>
+                <pre>{detail.draft.draft_translation_en || 'No translation yet.'}</pre>
+              </div>
+            ) : null}
+          </div>
           {unresolved.length ? <p className="cs3-unresolved">Fill in {[...new Set(unresolved)].join(' ')} before sending.</p> : null}
           {regen ? (
             <form className="cs3-regen" onSubmit={submitRegen}>
               <input type="text" autoFocus value={instruction} placeholder="e.g. shorter, firmer, friendlier" aria-label="Regenerate instruction" onChange={(event) => setInstruction(event.target.value)} />
               <button type="submit" className="spy2-text" disabled={busy}>{regenMode === 'claude' ? 'Queue for Claude' : 'Regenerate'}</button>
               <button type="button" className="ghost" onClick={() => setRegen(false)}>Cancel</button>
+            </form>
+          ) : null}
+          {menu === 'snooze' || menu === 'later' ? timeMenu(menu === 'snooze' ? 'snooze' : 'later') : null}
+          {menu === 'escalate' ? (
+            <form className="cs3-regen" onSubmit={submitEscalate}>
+              <input type="text" autoFocus maxLength={300} value={reason} placeholder="Why does a manager need to look?" aria-label="Escalation reason" onChange={(event) => setReason(event.target.value)} />
+              <button type="submit" className="spy2-text" disabled={busy || !reason.trim()}>Escalate</button>
+              <button type="button" className="ghost" onClick={() => setMenu(null)}>Cancel</button>
             </form>
           ) : null}
           {confirming ? (
@@ -639,14 +798,16 @@ function Conversation({ detail, busy, mock, fallback, editorRef, macros, sibling
             </div>
           ) : null}
           <div className="cs-actions cs3-actions">
-            <button type="button" className="spy2-primary cs3-primary" disabled={busy || !body.trim() || unresolved.length > 0 || confirming} onClick={clickPrimary}>
+            <button type="button" className="spy2-primary cs3-primary" title={tip} disabled={busy || !body.trim() || unresolved.length > 0 || confirming || managerOnly} onClick={clickPrimary}>
               {primary}{store.support_email ? ` · ${store.support_email}` : ''}
             </button>
-            {!held ? <button type="button" className="ghost" disabled={busy} onClick={() => onApprove(edited ? body : undefined)}>{edited ? 'Edit & approve' : 'Approve'}</button> : null}
+            {!held ? <button type="button" className="ghost" title={tip} disabled={busy || managerOnly} onClick={() => onApprove(edited ? body : undefined)}>{edited ? 'Edit & approve' : 'Approve'}</button> : null}
+            {!held ? <button type="button" className="ghost" title={tip} disabled={busy || managerOnly || !body.trim() || unresolved.length > 0} onClick={() => setMenu(menu === 'later' ? null : 'later')}>Send later</button> : null}
+            <button type="button" className="ghost" disabled={busy} onClick={() => setMenu(menu === 'snooze' ? null : 'snooze')}>Snooze</button>
             <button type="button" className="ghost" disabled={busy} onClick={() => openRegen('gemini')}>Regenerate</button>
             <button type="button" className="ghost" disabled={busy || done} onClick={() => openRegen('claude')}>Queue for Claude</button>
             <button type="button" className="ghost" disabled={busy} onClick={onReject}>Reject</button>
-            <button type="button" className="ghost" disabled={busy} onClick={onEscalate}>Escalate</button>
+            <button type="button" className="ghost" disabled={busy} onClick={() => setMenu(menu === 'escalate' ? null : 'escalate')}>Escalate to manager</button>
             <button type="button" className="ghost cs-danger" disabled={busy} onClick={onSpam}>Spam</button>
           </div>
         </div>

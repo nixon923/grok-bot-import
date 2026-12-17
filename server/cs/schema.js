@@ -157,6 +157,7 @@ export function ensureCsSchema(db) {
   seedStores(db);
   migrateV2(db);
   migrateR90(db);
+  migrateR91(db);
 }
 
 // CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.
@@ -190,6 +191,35 @@ function migrateR90(db) {
       ELSE 'gemini' END
     WHERE draft_source IS NULL`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_draft_status ON cs_tickets(draft_status, claude_queued_at)');
+}
+
+// R91 additive migration: team members, assignment, manager queue, snooze, send-later, auto-send.
+function migrateR91(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_agents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      handle TEXT,
+      role TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  addColumnIfMissing(db, 'cs_tickets', 'assigned_to', 'INTEGER');
+  addColumnIfMissing(db, 'cs_tickets', 'assigned_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'manager_escalated', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'cs_tickets', 'manager_escalated_by', 'INTEGER');
+  addColumnIfMissing(db, 'cs_tickets', 'manager_resolved_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'snoozed_until', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'snoozed_by', 'INTEGER');
+  addColumnIfMissing(db, 'cs_tickets', 'scheduled_send_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'scheduled_by', 'INTEGER');
+  addColumnIfMissing(db, 'cs_tickets', 'scheduled_draft_id', 'INTEGER');
+  addColumnIfMissing(db, 'cs_messages', 'translation_en', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'auto_send_low_risk', 'INTEGER NOT NULL DEFAULT 0');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_assigned ON cs_tickets(assigned_to)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_scheduled ON cs_tickets(scheduled_send_at)');
 }
 
 const V2_BACKFILL = {

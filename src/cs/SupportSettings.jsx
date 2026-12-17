@@ -80,6 +80,7 @@ export function SupportSettings() {
         <AddStore available={data.available_stores} owners={owners} onAdded={() => { load(); flash('Store added'); }} onError={flash} />
       ) : null}
 
+      <Team onError={flash} />
       <Macros stores={data.stores} onError={flash} />
       {toast ? <div className="spy2-toast">{toast}</div> : null}
     </div>
@@ -137,6 +138,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   const [mailbox, setMailbox] = useState(store.mailbox_slug || '');
   const [enabled, setEnabled] = useState(Boolean(store.enabled));
   const [claudeDrafting, setClaudeDrafting] = useState(store.claude_drafting !== 0);
+  const [autoSend, setAutoSend] = useState(Boolean(store.auto_send_low_risk));
   const [saving, setSaving] = useState(false);
 
   const set = (key) => (event) => setForm((old) => ({ ...old, [key]: event.target.value }));
@@ -144,7 +146,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   async function save() {
     setSaving(true);
     try {
-      const body = { ...form, enabled, claude_drafting: claudeDrafting, locale, mailbox_slug: mailbox || null };
+      const body = { ...form, enabled, claude_drafting: claudeDrafting, auto_send_low_risk: autoSend, locale, mailbox_slug: mailbox || null };
       for (const [key, , type] of FIELDS) {
         if (type === 'number') body[key] = Number(form[key]);
       }
@@ -189,6 +191,10 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
         <label className="cs-kill" title="New tickets wait for a Claude draft; Gemini takes over after the fallback window.">
           <input type="checkbox" checked={claudeDrafting} onChange={(event) => setClaudeDrafting(event.target.checked)} />
           Claude drafts
+        </label>
+        <label className="cs-kill" title="Only simple WISMO replies with a tracking number and clean QA. Never refunds, cancellations, disputes or anything flagged. Manager only.">
+          <input type="checkbox" checked={autoSend} onChange={(event) => setAutoSend(event.target.checked)} />
+          Auto-send low-risk tracking replies — Off by default
         </label>
       </header>
 
@@ -355,6 +361,69 @@ function Macros({ stores, onError }) {
           </div>
         </div>
       ) : null}
+    </section>
+  );
+}
+
+// Team: VAs and managers for the "Working as" picker. A workflow role, not a security boundary.
+function Team({ onError }) {
+  const [agents, setAgents] = useState(null);
+  const [name, setName] = useState('');
+  const [role, setRole] = useState('va');
+
+  const load = () => api('/api/cs/agents').then((body) => setAgents(body.agents)).catch((err) => onError(err.message || 'Could not load the team'));
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function change(id, patch) {
+    try {
+      await api(`/api/cs/agents/${id}`, { method: 'PUT', body: patch });
+      await load();
+    } catch (err) {
+      onError(err.message || 'Could not save');
+    }
+  }
+
+  async function add(event) {
+    event.preventDefault();
+    if (!name.trim()) return;
+    try {
+      await api('/api/cs/agents', { method: 'POST', body: { name: name.trim(), role } });
+      setName('');
+      await load();
+    } catch (err) {
+      onError(err.message || 'Could not add');
+    }
+  }
+
+  return (
+    <section className="cs-store cs-team">
+      <header className="cs-store-head">
+        <div>
+          <h2>Team</h2>
+          <p className="cs-dim">Pick who you are with &ldquo;Working as&rdquo; on the Support page. Roles shape the workflow (VAs cannot approve money actions); everyone still shares the admin password, so this is not a security boundary.</p>
+        </div>
+      </header>
+      <ul className="cs-team-rows">
+        {(agents || []).map((agent) => (
+          <li key={agent.id} className={agent.active ? '' : 'cs-dim'}>
+            <input type="text" defaultValue={agent.name} aria-label="Name" onBlur={(event) => { if (event.target.value.trim() && event.target.value !== agent.name) change(agent.id, { name: event.target.value }); }} />
+            <select value={agent.role} aria-label="Role" onChange={(event) => change(agent.id, { role: event.target.value })}>
+              <option value="va">VA</option>
+              <option value="manager">Manager</option>
+            </select>
+            <label className="cs-kill"><input type="checkbox" checked={Boolean(agent.active)} onChange={(event) => change(agent.id, { active: event.target.checked })} />Active</label>
+          </li>
+        ))}
+        {agents && !agents.length ? <li className="cs-dim">No team members yet.</li> : null}
+      </ul>
+      <form className="cs-team-add" onSubmit={add}>
+        <input type="text" value={name} placeholder="Name" aria-label="New member name" onChange={(event) => setName(event.target.value)} />
+        <select value={role} aria-label="New member role" onChange={(event) => setRole(event.target.value)}>
+          <option value="va">VA</option>
+          <option value="manager">Manager</option>
+        </select>
+        <button type="submit" className="spy2-text" disabled={!name.trim()}>Add</button>
+      </form>
     </section>
   );
 }

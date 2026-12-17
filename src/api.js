@@ -23,9 +23,24 @@ export function setAdminPassword(value) {
   }
 }
 
+// "Working as" (support desk): a workflow role, not a security boundary.
+export function csAgentId() {
+  try { return localStorage.getItem('cs.agent') || ''; } catch { return ''; }
+}
+
+export function setCsAgentId(id) {
+  try {
+    if (id) localStorage.setItem('cs.agent', String(id));
+    else localStorage.removeItem('cs.agent');
+  } catch {
+    // localStorage can be blocked; the picker then falls back to Admin on reload.
+  }
+}
+
 export async function api(pathname, { method = 'GET', body } = {}) {
   const headers = {};
   if (password) headers['X-Admin-Password'] = password;
+  if (String(pathname).startsWith('/api/cs/') && csAgentId()) headers['X-CS-Agent'] = csAgentId();
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let response;
   try {

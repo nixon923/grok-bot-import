@@ -218,7 +218,13 @@ export function submitClaudeDraft(db, ticketId, payload = {}, { now = Date.now()
   const args = ['drafted', iso(now)];
   const setField = (column, value) => { sets.push(`${column} = ?`); args.push(value); };
   if (payload.customer_language !== undefined) setField('customer_language', clean(payload.customer_language, 40));
-  if (payload.customer_translation_en !== undefined) setField('customer_translation_en', clean(payload.customer_translation_en, 8000));
+  if (payload.customer_translation_en !== undefined) {
+    const customerTranslation = clean(payload.customer_translation_en, 8000);
+    setField('customer_translation_en', customerTranslation);
+    // R91: the side-by-side view reads the translation off the latest inbound message.
+    const lastIn = db.prepare(`SELECT id FROM cs_messages WHERE ticket_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`).get(ticket.id);
+    if (lastIn) db.prepare('UPDATE cs_messages SET translation_en = ? WHERE id = ?').run(customerTranslation, lastIn.id);
+  }
   if (payload.is_spam !== undefined) setField('claude_is_spam', payload.is_spam ? 1 : 0);
   if (payload.needs_manager !== undefined) {
     setField('needs_manager', payload.needs_manager ? 1 : 0);
@@ -239,7 +245,7 @@ export function submitClaudeDraft(db, ticketId, payload = {}, { now = Date.now()
 
 // Gemini takes over for tickets that waited too long. Idempotent; never overwrites
 // a Claude draft or anything a human touched. `draft` is injectable for tests.
-export async function runClaudeFallback(db, { now = Date.now(), draft = draftReply } = {}) {
+export async function runClaudeFallback(db, { now = Date.now(), draft = draftReply, onDrafted } = {}) {
   const cutoff = iso(now - fallbackMinutes() * 60000);
   const rows = db.prepare(`SELECT * FROM cs_tickets WHERE draft_status = 'pending_claude' AND claude_queued_at <= ? ORDER BY claude_queued_at ASC, id ASC`).all(cutoff);
   const result = { drafted: 0, skipped: 0 };
@@ -269,9 +275,14 @@ export async function runClaudeFallback(db, { now = Date.now(), draft = draftRep
       if (out.customer_translation_en && !ticket.customer_translation_en) {
         db.prepare('UPDATE cs_tickets SET customer_translation_en = ? WHERE id = ?').run(String(out.customer_translation_en).slice(0, 8000), ticket.id);
       }
+      if (out.customer_translation_en) {
+        db.prepare(`UPDATE cs_messages SET translation_en = ? WHERE id = (SELECT MAX(id) FROM cs_messages WHERE ticket_id = ? AND direction = 'in')`)
+          .run(String(out.customer_translation_en).slice(0, 8000), ticket.id);
+      }
       settle('drafted');
       event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'claude_fallback', detail: draftSourceOf(out), now });
       result.drafted += 1;
+      await onDrafted?.(ticket.id); // the scheduler hooks the optional per-store follow-up here
     } catch (error) {
       event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'claude_fallback_error', detail: error.message, now });
       result.skipped += 1;
