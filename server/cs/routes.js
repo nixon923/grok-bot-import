@@ -4,6 +4,7 @@
 // bulk-send and approve-send, both human clicks, both through send.js, and both
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
 import { getStore } from '../db.js';
+import { ClaudeQueueError, claudeQueueStatus, listPendingForClaude, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
 import { computeSla } from './inbox.js';
@@ -22,10 +23,10 @@ const EDITABLE_STORE_FIELDS = [
   'ladder_first_pct', 'ladder_label_pct', 'cancel_window_hours', 'processing_days_max',
   'return_window_days', 'delay_comp_threshold_days', 'vip_order_value', 'duty_mode',
   'ai_disclosure_mode', 'qa_sample_rate', 'tone_profile',
-  'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases',
+  'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting',
 ];
 
-const LOCALES = new Set(['en-US', 'en-GB']);
+const LOCALES = new Set(['en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'nl-NL', 'it-IT']);
 const SEND_AS_TTL = 5 * 60 * 1000;
 const sendAsCache = new Map(); // mailbox slug -> { at, result }
 
@@ -118,6 +119,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     currency: store.currency,
     sla_hours: store.sla_hours,
     mailbox_slug: store.mailbox_slug || null,
+    claude_drafting: store.claude_drafting ?? 1,
   } : null);
   const withSla = (ticket) => computeSla(ticket, storeOf(ticket.store_slug)?.sla_hours, now());
 
@@ -158,7 +160,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     if (from) { where.push('t.last_inbound_at >= ?'); args.push(String(from)); }
     if (to) { where.push('t.last_inbound_at <= ?'); args.push(`${to}~`); }
     const rows = db.prepare(`
-      SELECT t.*, (SELECT body FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_body
+      SELECT t.*, (SELECT body FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_body,
+        (SELECT draft_source FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_source
       FROM cs_tickets t
       ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
       ORDER BY t.last_inbound_at DESC
@@ -250,6 +253,31 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       res.json({ ticket: result.ticket, draft: latestDraft(db, ticket.id) });
     } catch (error) {
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Ask Claude (not Gemini) to draft this ticket. Queues only; never sends anything.
+  api.post('/cs/tickets/:id/queue-claude', (req, res) => {
+    try {
+      const ticket = queueForClaudeManually(db, req.params.id, { instruction: req.body?.instruction, now: now() });
+      res.json({ ticket });
+    } catch (error) {
+      sendQueueError(res, error);
+    }
+  });
+
+  // Claude queue over REST (admin-gated). The MCP tools call the same functions.
+  api.get('/cs/claude-queue/status', (_req, res) => res.json(claudeQueueStatus(db, { now: now() })));
+
+  api.get('/cs/claude-queue', (req, res) => {
+    res.json(listPendingForClaude(db, { store: req.query.store ? String(req.query.store) : undefined, limit: req.query.limit, now: now() }));
+  });
+
+  api.post('/cs/claude-queue/:ticketId/draft', (req, res) => {
+    try {
+      res.json(submitClaudeDraft(db, req.params.ticketId, req.body || {}, { now: now() }));
+    } catch (error) {
+      sendQueueError(res, error);
     }
   });
 
@@ -429,7 +457,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   });
 
   function validateStoreFields(body, slug) {
-    if (body.locale !== undefined && !LOCALES.has(body.locale)) return { error: 'locale must be en-US or en-GB.' };
+    if (body.locale !== undefined && !LOCALES.has(body.locale)) return { error: `locale must be one of ${[...LOCALES].join(', ')}.` };
     if (body.mailbox_slug) {
       const owner = storeOf(String(body.mailbox_slug));
       if (!owner || body.mailbox_slug === slug) return { error: 'mailbox_slug must be another existing support store.' };
@@ -452,7 +480,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       if (body[field] === undefined) continue; // unknown / missing keys are ignored
       sets.push(`${field} = ?`);
       let value = body[field];
-      if (field === 'enabled') value = value ? 1 : 0;
+      if (field === 'enabled' || field === 'claude_drafting') value = value ? 1 : 0;
       else if (field === 'mailbox_slug') value = value ? String(value) : null;
       else if (field === 'sla_hours') value = Math.round(Number(value));
       args.push(value);
@@ -487,6 +515,11 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     }
     res.json({ url: gmailAuthUrl(store.store_slug, callbackUri(req)) });
   });
+}
+
+function sendQueueError(res, error) {
+  if (error instanceof ClaudeQueueError) return res.status(error.status).json({ error: error.message });
+  return res.status(500).json({ error: error.message });
 }
 
 function callbackUri(req) {

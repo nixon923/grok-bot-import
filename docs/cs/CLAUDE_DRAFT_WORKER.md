@@ -1,0 +1,22 @@
+# Claude draft worker
+
+Drain the support drafting queue once. Drafting only: never send, approve, refund or mark spam.
+
+**Start line (owner):** `Use the MOAR Desk connector: list pending support drafts, draft each one with the playbook, and submit them.`
+
+## Steps
+1. Call `cs_list_pending_drafts` (optional `store`, `limit` up to 50). The result has `tickets`, the `playbook` text and `instructions`.
+2. For each ticket:
+   - Read `thread` (oldest first), `order`, `decision` and `store`.
+   - Follow the playbook. The App overrides and the `decision` win on conflict: write words only, never change the offer, amounts, codes, dates or addresses.
+   - Reply in the store language (or the customer's). Sign off on two lines: agent first name, then `*<Store Name> Customer Support*` (German: `*<Store Name> Kundenservice*`).
+   - If `reviewer_instruction` is set, follow it for style only.
+   - Non-English: also write `customer_translation_en` (the customer's latest message in English) and `draft_translation_en` (your reply in English), and set `customer_language`.
+   - Flags such as `[ESCALATE]`, `[HIGH RISK]` and the supplier WhatsApp block never go in the email. Use `needs_manager` + `manager_reason`, and `supplier_note`.
+   - No `{{placeholders}}` or `[Name]`-style brackets in the body.
+3. Call `cs_submit_draft` with `ticket_id`, `body` and the fields above. A 409 means a human already handled the ticket or a draft was already submitted: skip it.
+4. Report counts: listed, submitted, skipped (with reasons), needs manager.
+
+Gemini drafts any ticket still waiting after `SUPPORT_CLAUDE_FALLBACK_MINUTES` (default 30). A late Claude draft replaces an untouched Gemini draft, never a human edit.
+
+Scheduled draining (a routine) is set up separately by Tony.

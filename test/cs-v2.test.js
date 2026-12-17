@@ -588,7 +588,7 @@ test('routes: move, redraft, notes, context, SLA, stores, macros', async () => {
     assert.ok(created.body.store.agent_name && created.body.store.signature.includes('Urban Parker'));
     assert.equal((await call('POST', '/api/cs/stores', { store_slug: 'urban-parker' })).status, 409);
     assert.equal((await call('POST', '/api/cs/stores', { store_slug: 'not-a-store' })).status, 400);
-    assert.equal((await call('PUT', '/api/cs/stores/urban-parker', { locale: 'fr-FR' })).status, 400);
+    assert.equal((await call('PUT', '/api/cs/stores/urban-parker', { locale: 'xx-XX' })).status, 400);
     assert.equal((await call('PUT', '/api/cs/stores/urban-parker', { mailbox_slug: 'adler-bay' })).status, 400); // alias of an alias
     assert.equal((await call('PUT', '/api/cs/stores/adler-house', { mailbox_slug: 'adler-bay' })).status, 400);
     const put = await call('PUT', '/api/cs/stores/urban-parker', { locale: 'en-GB', sla_hours: 12, aliases: 'hello@urban-parker.com', display_name: 'UP', mailbox_slug: '' });
@@ -644,14 +644,16 @@ test('drafts: locale rules, fallback spelling, QA catches US-isms and the other 
   const db = tempDb();
   const house = getCsStore(db, 'adler-house');
   const bay = getCsStore(db, 'adler-bay');
-  assert.equal(PROMPT_VERSION, 'v2');
+  assert.equal(PROMPT_VERSION, 'v3');
+  // The shared playbook names every store; the per-store persona part above it must not.
+  const persona = (text) => text.split('PLAYBOOK (follow it')[0];
   const uk = buildSystemPrompt(bay);
   assert.match(uk, /British English \(colour, parcel, postcode, cancelled, apologise; £ amounts; dates like 12 Dec 2026\)/);
   assert.match(uk, /Adler Bay/);
-  assert.ok(!/Adler House/.test(uk));
+  assert.ok(!/Adler House/.test(persona(uk)));
   const us = buildSystemPrompt(house);
   assert.match(us, /American English \(color, package, ZIP code, canceled; \$ amounts\)/);
-  assert.ok(!/Adler Bay/.test(us));
+  assert.ok(!/Adler Bay/.test(persona(us)));
 
   assert.equal(localize('Check with neighbors about the color https://x.example/color 12.50', 'en-GB'), 'Check with neighbours about the colour https://x.example/color 12.50');
   const decision = { template_key: 'general.currency', intent: 'BILLING', action: { type: 'none' }, action_type: 'none' };

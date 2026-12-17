@@ -9,8 +9,21 @@ export function startCsScheduler(db) {
   const second = (process.env.SUPPORT_CRON_HOUR2 || '').trim();
   if (second !== '') hours.add(clampHour(second, 19));
 
+  // Gemini takes over tickets that waited past SUPPORT_CLAUDE_FALLBACK_MINUTES. Idempotent.
+  async function fallback() {
+    try {
+      const { runClaudeFallback } = await import('./claudeQueue.js');
+      await runClaudeFallback(db);
+    } catch (error) {
+      console.error('Support Claude fallback failed', error?.message || error);
+    }
+  }
+  const fallbackTimer = setInterval(fallback, 5 * 60 * 1000);
+  fallbackTimer.unref?.();
+
   let lastKey = '';
   async function runNow(reason) {
+    await fallback();
     try {
       const { runAllStores } = await import('./run.js');
       await runAllStores(db);
@@ -44,6 +57,7 @@ export function startCsScheduler(db) {
     if (polling) return;
     polling = true;
     try {
+      await fallback();
       const { runMailbox, mailboxRunning } = await import('./run.js');
       const { supportMockEnabled } = await import('./mock.js');
       const { listCsStores, mailboxSlugFor } = await import('./schema.js');
@@ -70,6 +84,7 @@ export function startCsScheduler(db) {
   return {
     stop() {
       clearInterval(timer);
+      clearInterval(fallbackTimer);
       if (pollTimer) clearInterval(pollTimer);
       clearTimeout(boot);
     },

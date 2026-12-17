@@ -156,6 +156,7 @@ export function ensureCsSchema(db) {
 
   seedStores(db);
   migrateV2(db);
+  migrateR90(db);
 }
 
 // CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.
@@ -164,6 +165,31 @@ export function addColumnIfMissing(db, table, column, ddl) {
   if (cols.some((col) => col.name === column)) return false;
   db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
   return true;
+}
+
+// R90 additive migration: Claude drafting queue, draft source, translations.
+function migrateR90(db) {
+  addColumnIfMissing(db, 'cs_tickets', 'draft_status', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_queued_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_claimed_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_request', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_instruction', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'customer_language', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'customer_translation_en', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_is_spam', 'INTEGER');
+  addColumnIfMissing(db, 'cs_tickets', 'needs_manager', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'cs_tickets', 'manager_reason', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'claude_supplier_note', 'TEXT');
+  addColumnIfMissing(db, 'cs_drafts', 'draft_source', 'TEXT');
+  addColumnIfMissing(db, 'cs_drafts', 'draft_translation_en', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'claude_drafting', 'INTEGER NOT NULL DEFAULT 1');
+  // Backfill only rows that have no source yet, so reruns never touch later values.
+  db.exec(`UPDATE cs_drafts SET draft_source = CASE
+      WHEN is_mock = 1 THEN 'mock'
+      WHEN model = 'template-fallback' THEN 'template'
+      ELSE 'gemini' END
+    WHERE draft_source IS NULL`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_draft_status ON cs_tickets(draft_status, claude_queued_at)');
 }
 
 const V2_BACKFILL = {

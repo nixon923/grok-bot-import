@@ -4,7 +4,7 @@ import { geminiUrl, vertexUrl } from '../copy.js';
 import { resolveGemini, resolveVertex } from '../settings.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { withVertexGate } from '../vertexGate.js';
-import { DRAFT_MODEL, PROMPT_VERSION, buildSystemPrompt, buildUserPrompt, renderFallback } from './prompts.js';
+import { DRAFT_MODEL, PROMPT_VERSION, buildSystemPrompt, buildUserPrompt, isNonEnglishLocale, renderFallback } from './prompts.js';
 import { qaDraft } from './qa.js';
 import { supportMockEnabled } from './mock.js';
 import { listCsStores } from './schema.js';
@@ -48,9 +48,10 @@ async function callVertexOrGemini(db, { system, user }) {
       errors.push(`Vertex: ${error.message}`);
     }
   }
-  if (gemini?.apiKey) {
+  const geminiKey = gemini?.apiKey || gemini?.value || '';
+  if (geminiKey) {
     try {
-      const result = await withVertexGate(() => callText({ url: geminiUrl(DRAFT_MODEL), apiKey: gemini.apiKey, system, user }));
+      const result = await withVertexGate(() => callText({ url: geminiUrl(DRAFT_MODEL), apiKey: geminiKey, system, user }));
       return { ...result, model: `gemini/${DRAFT_MODEL}` };
     } catch (error) {
       errors.push(`Gemini: ${error.message}`);
@@ -61,8 +62,29 @@ async function callVertexOrGemini(db, { system, user }) {
   throw error;
 }
 
+const JSON_ASK = '\n\nReturn ONLY a JSON object, no markdown: {"body": "<the email reply in the store language>", "customer_translation_en": "<English translation of the customer\'s latest message>", "draft_translation_en": "<English translation of your reply>"}';
+
+// Non-English stores ask for JSON with English translations. If it does not parse,
+// the raw text is the body and the translations stay empty.
+export function parseTranslatedDraft(text) {
+  const raw = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try {
+    const data = JSON.parse(raw);
+    const body = String(data?.body || '').trim();
+    if (!body) throw new Error('no body');
+    return {
+      body,
+      customer_translation_en: String(data.customer_translation_en || '').trim() || null,
+      draft_translation_en: String(data.draft_translation_en || '').trim() || null,
+    };
+  } catch {
+    return { body: String(text || '').trim(), customer_translation_en: null, draft_translation_en: null };
+  }
+}
+
 // draftReply(db, { store, decision, facts, thread }) ->
-//   { body, model, is_mock, qa_ok, qa_reasons, prompt_version, tokens }
+//   { body, model, is_mock, qa_ok, qa_reasons, prompt_version, tokens, draft_source,
+//     customer_translation_en?, draft_translation_en? }
 // Never throws: on model failure it returns the template fallback.
 export async function draftReply(db, { store, decision, facts, thread, mockBody, instruction = '', otherStores: otherStoresOpt }) {
   const base = { prompt_version: PROMPT_VERSION, tokens: 0 };
@@ -70,17 +92,22 @@ export async function draftReply(db, { store, decision, facts, thread, mockBody,
   if (supportMockEnabled()) {
     const body = mockBody || renderFallback({ decision, facts, store });
     const qa = qaDraft(body, { decision, facts, store, otherStores });
-    return { ...base, body, model: 'mock', is_mock: 1, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
+    return { ...base, body, model: 'mock', is_mock: 1, draft_source: 'mock', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
   }
   try {
     const system = buildSystemPrompt(store);
-    const user = buildUserPrompt({ decision, facts, store, thread, instruction });
+    const translate = isNonEnglishLocale(store.locale);
+    const user = buildUserPrompt({ decision, facts, store, thread, instruction }) + (translate ? JSON_ASK : '');
     const result = await callVertexOrGemini(db, { system, user });
-    const qa = qaDraft(result.text, { decision, facts, store, otherStores });
-    return { ...base, body: result.text, model: result.model, is_mock: 0, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), tokens: result.tokens };
+    const parsed = translate ? parseTranslatedDraft(result.text) : { body: result.text };
+    const qa = qaDraft(parsed.body, { decision, facts, store, otherStores });
+    return {
+      ...base, body: parsed.body, model: result.model, is_mock: 0, draft_source: 'gemini', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), tokens: result.tokens,
+      customer_translation_en: parsed.customer_translation_en || null, draft_translation_en: parsed.draft_translation_en || null,
+    };
   } catch (error) {
     const body = renderFallback({ decision, facts, store });
     const qa = qaDraft(body, { decision, facts, store, otherStores });
-    return { ...base, body, model: 'template-fallback', is_mock: 0, qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), error: error.message };
+    return { ...base, body, model: 'template-fallback', is_mock: 0, draft_source: 'template', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), error: error.message };
   }
 }

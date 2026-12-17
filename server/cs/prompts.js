@@ -1,8 +1,9 @@
 // Support prompts and reply templates, versioned. The model writes words only;
 // amounts, offers and actions arrive pre-decided in the fact bundle.
+import { loadPlaybook } from './playbook.js';
 import { storeDisplayName } from './schema.js';
 
-export const PROMPT_VERSION = 'v2';
+export const PROMPT_VERSION = 'v3';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -34,15 +35,29 @@ const STYLE_RULES = `Style rules:
 - Never say a refund or cancellation already happened unless the facts say so.
 - Every number, date, code, address and tracking number must come from FACTS or STORE below.
 - Do not change the offer. Do not mention internal policy reasoning.
-- Sign off with exactly the store signature line, nothing else after it.
+- Sign off with two lines and nothing after them: the agent's first name, then the italic store line written with asterisks (*<Store Name> Customer Support*; German: *<Store Name> Kundenservice*).
 - Reply in the customer's language if it is not English.
-- Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", "THANKS15", Pinecone, Telegram, GPT-4.`;
+- Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", bare "THANKS15" (the delay code is THANKS15OFF), Pinecone, Telegram, GPT-4.`;
 
 const UK_RULE = 'Write in British English (colour, parcel, postcode, cancelled, apologise; £ amounts; dates like 12 Dec 2026). Never use US spellings or ZIP/dollar wording.';
 const US_RULE = 'Write in American English (color, package, ZIP code, canceled; $ amounts).';
 
+const LANGUAGE_NAMES = { de: 'German', fr: 'French', es: 'Spanish', nl: 'Dutch', it: 'Italian' };
+
+export function languageOf(locale) {
+  return String(locale || 'en-US').split('-')[0].toLowerCase();
+}
+
+export function isNonEnglishLocale(locale) {
+  return languageOf(locale) !== 'en';
+}
+
 export function localeRule(store) {
-  return store?.locale === 'en-GB' ? UK_RULE : US_RULE;
+  const locale = store?.locale;
+  if (locale === 'en-GB') return UK_RULE;
+  if (locale === 'de-DE') return 'Write in natural German, polite Sie.';
+  const lang = LANGUAGE_NAMES[languageOf(locale)];
+  return lang ? `Write in natural ${lang}.` : US_RULE;
 }
 
 export function buildSystemPrompt(store) {
@@ -64,6 +79,8 @@ export function buildSystemPrompt(store) {
     '',
     'Write one plain-text email reply. No subject line, no markdown.',
   ];
+  const playbook = loadPlaybook();
+  if (playbook) lines.push('', 'PLAYBOOK (follow it; App overrides and DECISION win on conflict):', playbook);
   return lines.filter(Boolean).join('\n');
 }
 

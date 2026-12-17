@@ -136,6 +136,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   const [locale, setLocale] = useState(store.locale || 'en-US');
   const [mailbox, setMailbox] = useState(store.mailbox_slug || '');
   const [enabled, setEnabled] = useState(Boolean(store.enabled));
+  const [claudeDrafting, setClaudeDrafting] = useState(store.claude_drafting !== 0);
   const [saving, setSaving] = useState(false);
 
   const set = (key) => (event) => setForm((old) => ({ ...old, [key]: event.target.value }));
@@ -143,7 +144,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   async function save() {
     setSaving(true);
     try {
-      const body = { ...form, enabled, locale, mailbox_slug: mailbox || null };
+      const body = { ...form, enabled, claude_drafting: claudeDrafting, locale, mailbox_slug: mailbox || null };
       for (const [key, , type] of FIELDS) {
         if (type === 'number') body[key] = Number(form[key]);
       }
@@ -185,14 +186,23 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
           <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
           Enabled
         </label>
+        <label className="cs-kill" title="New tickets wait for a Claude draft; Gemini takes over after the fallback window.">
+          <input type="checkbox" checked={claudeDrafting} onChange={(event) => setClaudeDrafting(event.target.checked)} />
+          Claude drafts
+        </label>
       </header>
 
       <div className="cs-grid">
         <label className="cs-field">
-          <span>English</span>
+          <span>Language</span>
           <select value={locale} onChange={(event) => setLocale(event.target.value)}>
             <option value="en-US">American (en-US)</option>
             <option value="en-GB">British (en-GB)</option>
+            <option value="de-DE">German (de-DE)</option>
+            <option value="fr-FR">French (fr-FR)</option>
+            <option value="es-ES">Spanish (es-ES)</option>
+            <option value="nl-NL">Dutch (nl-NL)</option>
+            <option value="it-IT">Italian (it-IT)</option>
           </select>
         </label>
         <label className="cs-field">
@@ -263,10 +273,15 @@ function AddStore({ available, owners, onAdded, onError }) {
             {owners.map((owner) => <option key={owner.store_slug} value={owner.store_slug}>Alias on {owner.display_name || owner.store_slug}</option>)}
           </select>
         </label>
-        <label className="cs-field"><span>English</span>
+        <label className="cs-field"><span>Language</span>
           <select value={locale} onChange={(event) => setLocale(event.target.value)}>
             <option value="en-US">American (en-US)</option>
             <option value="en-GB">British (en-GB)</option>
+            <option value="de-DE">German (de-DE)</option>
+            <option value="fr-FR">French (fr-FR)</option>
+            <option value="es-ES">Spanish (es-ES)</option>
+            <option value="nl-NL">Dutch (nl-NL)</option>
+            <option value="it-IT">Italian (it-IT)</option>
           </select>
         </label>
       </div>
