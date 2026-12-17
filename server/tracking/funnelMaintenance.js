@@ -203,6 +203,71 @@ export async function backfillOrderAttributionV2(db, { slug, batch = 500, limit 
 
 // ── E2: daily rollup ────────────────────────────────────────────────────────
 
+// ── R92: fill missing campaigns for click-ID / path orders ──────────────────
+
+/**
+ * Additive and idempotent. For paid (google/meta) orders whose attr_campaign is still empty,
+ * look for a campaign on (a) the order's touch JSON, (b) any path touch's touchpoint row, or
+ * (c) another touchpoint that carries the same click id (gclid/gbraid/wbraid). Only fills blanks.
+ */
+export function backfillMissingCampaigns(db, slug = null) {
+  const rows = db.prepare(
+    `SELECT store_slug, order_id, last_paid_channel, last_click_channel, path_json, last_touch_json,
+            attr_campaign, last_click_campaign
+     FROM tracking_order_attribution
+     WHERE (attr_campaign = '' OR last_click_campaign = '')
+       AND (last_paid_channel IN ('google','meta') OR last_click_channel IN ('google','meta'))
+       ${slug ? 'AND store_slug = ?' : ''}`,
+  ).all(...(slug ? [slug] : []));
+  const byTs = db.prepare('SELECT * FROM tracking_touchpoints WHERE store_slug = ? AND ts = ? ORDER BY id LIMIT 1');
+  const byClick = db.prepare(
+    `SELECT * FROM tracking_touchpoints WHERE store_slug = ? AND click_id = ? AND (utm_campaign != '' OR utm_id != '')
+     ORDER BY ts DESC LIMIT 1`,
+  );
+  const update = db.prepare(
+    `UPDATE tracking_order_attribution SET
+       attr_campaign = CASE WHEN attr_campaign = '' THEN ? ELSE attr_campaign END,
+       attr_adset = CASE WHEN attr_campaign = '' THEN ? ELSE attr_adset END,
+       attr_ad = CASE WHEN attr_campaign = '' THEN ? ELSE attr_ad END,
+       last_click_campaign = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_campaign END,
+       last_click_adset = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_adset END,
+       last_click_ad = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_ad END
+     WHERE store_slug = ? AND order_id = ?`,
+  );
+  let updated = 0;
+  for (const r of rows) {
+    const channel = r.last_paid_channel === 'google' || r.last_paid_channel === 'meta' ? r.last_paid_channel : r.last_click_channel;
+    const candidates = [];
+    const lastJson = parseJsonObject(r.last_touch_json);
+    if (lastJson) candidates.push(lastJson);
+    let path = [];
+    try { const p = JSON.parse(r.path_json || '[]'); if (Array.isArray(p)) path = p; } catch { /* ignore */ }
+    for (const item of [...path].reverse()) {
+      if (item?.channel && item.channel !== channel) continue;
+      const t = byTs.get(r.store_slug, Number(item?.ts) || 0);
+      if (t) candidates.push(t);
+    }
+    const clickId = lastJson?.click_id || path.map((i) => i?.click_id).find(Boolean);
+    if (clickId) {
+      const t = byClick.get(r.store_slug, String(clickId));
+      if (t) candidates.push(t);
+    }
+    let attr = null;
+    for (const c of candidates) {
+      const a = deriveAttrFields(c, channel);
+      if (a.attr_campaign) { attr = a; break; }
+    }
+    if (!attr) continue;
+    update.run(
+      attr.attr_campaign, attr.attr_adset || '', attr.attr_ad || '',
+      attr.attr_campaign, attr.attr_adset || '', attr.attr_ad || '',
+      r.store_slug, r.order_id,
+    );
+    updated++;
+  }
+  return { scanned: rows.length, updated };
+}
+
 export function rollupFunnelDaily(db, slug, from, to) {
   try {
     const { timezone } = getStoreInfo(db, slug);
@@ -363,6 +428,7 @@ export async function runFunnelBoot(db) {
       if (!r.processed) break;
     }
     out.backfillV2 = { processed: total };
+    try { out.backfillCampaigns = backfillMissingCampaigns(db); } catch (err) { out.backfillCampaigns = { error: shortErr(err) }; }
   } catch (err) {
     out.backfillV2 = { error: shortErr(err) };
     console.warn(`[funnel] order backfill v2 failed: ${out.backfillV2.error}`);

@@ -64,7 +64,9 @@ const fakeGaql = (spendCad = 10, skip = new Set()) => async (_a, from, to) => {
   for (const d of dateRange(from, to)) if (!skip.has(d)) spendByDay.set(d, { spend_cad: spendCad, clicks: 10, impressions: 100 });
   return { spendByDay, purchasesByDay: new Map(), purchasesByPurchaseDateByDay: null, warnings: [], queryCount: 1 };
 };
+// R92: Command Center serves from metrics_daily_snapshot unless a legacy test injects buildStoreDays.
 const baseDeps = (over = {}) => ({
+  buildStoreDays,
   nowIso: NOW,
   fetchImpl: async () => { throw new Error('offline'); },
   fetchGaql: fakeGaql(),

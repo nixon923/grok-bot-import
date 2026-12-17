@@ -3618,6 +3618,20 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
   .cs-qa-table td::before { content: attr(data-label); color: var(--soft); }
 }
 
+/* R92 Command Center / Attribution: minimal controls */
+.cc-updating .cc-kpis, .cc-updating .cc-panel, .cc-updating .cc-break, .cc-updating .at-kpis, .cc-updating .at-table-wrap { opacity: .72; transition: opacity .15s; }
+.cc-dot { width: 6px; height: 6px; border-radius: 1px; background: var(--amber); animation: cc-pulse 1s ease-in-out infinite; }
+@keyframes cc-pulse { 50% { opacity: .3; } }
+.cc-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; font-size: 11px; color: var(--ink-3); }
+.cc-pill { display: inline-flex; align-items: center; gap: 4px; }
+.cc-pill .ux-roas { font-size: 11px; padding: 0 5px; }
+.cc-link { background: none; border: 0; color: var(--ink-3); font-size: 11px; cursor: pointer; padding: 0; }
+.cc-link:hover { color: var(--ink); }
+.cc-native { display: block; font-size: 10px; color: var(--ink-3); line-height: 1.1; }
+.cc-foot { margin: 8px 0 0; font-size: 11px; color: var(--ink-3); }
+.cc-fun-row { flex-wrap: nowrap; justify-content: space-between; }
+.cc-table td, .cc-table th { font-variant-numeric: tabular-nums; }
+
 /* R80 attribution */
 .at { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; min-width: 0; }
 .at-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -3667,3 +3681,7 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 @media (max-width: 519px) { .at-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .at-kpi:nth-child(n) { border-left: 1px solid var(--line); border-top: 0; } .at-kpi:nth-child(odd) { border-left: 0; } .at-kpi:nth-child(n+3) { border-top: 1px solid var(--line); } }
 @media (max-width: 860px) { .at-search { width: 100%; margin-left: 0; } .at-scroll { max-height: none; overflow-y: visible; overflow-x: auto; } .at-table { min-width: 1000px; } .at-table th.at-name, .at-table td.at-name { min-width: 168px; max-width: 56vw; width: 168px; } .at-updated { display: none; } }
 @media (pointer: coarse) { .at-table td { height: 40px; } .at-chip { height: 36px; } }
+.at-coverage { font-size: 11px; color: var(--ink-3); border: 1px solid var(--line); background: var(--surface-2); border-radius: var(--r); padding: 6px 10px; }
+.at-kpi-sub { display: block; font-size: 10px; color: var(--ink-3); }
+.at-toggle-all { margin-left: 6px; background: none; border: 0; color: var(--ink-3); cursor: pointer; padding: 0 4px; }
+.at-toggle-all:hover { color: var(--ink); }

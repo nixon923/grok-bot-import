@@ -32,6 +32,7 @@ import {
   listFinds,
   promoteFinds,
 } from './tools.js';
+import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
 import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
 
@@ -384,6 +385,27 @@ function registerTools(server, db, opts = {}) {
         return ok(auto?.sent ? { ...result, auto_sent: true, sent: true } : result);
       }
       catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── command_center_snapshot (R92, read-only) ───────────────────────────────
+  server.tool(
+    'command_center_snapshot',
+    'Command Center: read live DB-cached today + MTD revenue, orders, ad spend, net profit, MER and Google ROAS (all stores + per store) from metrics_daily_snapshot. Fast, zero external API calls.',
+    {
+      store: z.string().optional().describe('Store slug; omit for all stores'),
+      range: z.enum(['widget', 'today', 'yesterday', '7d', 'mtd', '30d']).optional().describe("Default 'widget' = today + MTD payload"),
+    },
+    async ({ store, range }) => {
+      try {
+        const nowIso = typeof opts.nowIso === 'function' ? opts.nowIso() : (opts.nowIso || new Date().toISOString());
+        if (!range || range === 'widget') {
+          const payload = buildWidgetPayload(db, { nowIso });
+          if (store) payload.stores = payload.stores.filter((s) => s.slug === store);
+          return ok(payload);
+        }
+        return ok(buildRangeSummary(db, range, { store: store || null, nowIso }));
+      } catch (e) { return err(e.message); }
     },
   );
 }

@@ -644,6 +644,42 @@ export function ensureTrackingSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_google_entities_lvl ON metrics_google_entities_daily(store_slug, level, date);
   `);
 
+  // R92: one row per store per store-timezone day. Command Center, Attribution, the
+  // phone widget and the MCP tool read ONLY this table (zero live API calls).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS metrics_daily_snapshot (
+      store_slug TEXT NOT NULL,
+      date TEXT NOT NULL,
+      currency TEXT NOT NULL,
+      orders INTEGER NOT NULL DEFAULT 0,
+      online_orders INTEGER NOT NULL DEFAULT 0,
+      shop_app_orders INTEGER NOT NULL DEFAULT 0,
+      gross_sales REAL NOT NULL DEFAULT 0,
+      discounts REAL NOT NULL DEFAULT 0,
+      refunds REAL NOT NULL DEFAULT 0,
+      chargebacks REAL NOT NULL DEFAULT 0,
+      chargeback_fees REAL NOT NULL DEFAULT 0,
+      net_revenue REAL NOT NULL DEFAULT 0,
+      cogs REAL NOT NULL DEFAULT 0,
+      cogs_is_estimate INTEGER NOT NULL DEFAULT 1,
+      payment_fees REAL NOT NULL DEFAULT 0,
+      fees_is_estimate INTEGER NOT NULL DEFAULT 1,
+      mb_fee REAL NOT NULL DEFAULT 0,
+      google_spend REAL NOT NULL DEFAULT 0,
+      meta_spend REAL NOT NULL DEFAULT 0,
+      net_profit REAL NOT NULL DEFAULT 0,
+      usd_fx_rate REAL,
+      google_server_value REAL NOT NULL DEFAULT 0,
+      meta_server_value REAL NOT NULL DEFAULT 0,
+      google_clicks INTEGER NOT NULL DEFAULT 0,
+      google_impressions INTEGER NOT NULL DEFAULT 0,
+      provisional INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT NOT NULL,
+      PRIMARY KEY (store_slug, date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_metrics_daily_snapshot_slug_date ON metrics_daily_snapshot(store_slug, date);
+  `);
+
   // R85: seed rows for every store that already exists (new stores call ensureTrackingForStore).
   ensureTrackingForAllStores(db);
 }

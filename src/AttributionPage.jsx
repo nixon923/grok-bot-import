@@ -20,6 +20,8 @@ const COLS = [
   ['server_roas', 'Server ROAS', 'roas', 'Attributed revenue (net of refunds) ÷ spend, from the attribution table — not the same source as Command Center\'s Google ROAS (click-id uploads)'],
   ['platform_roas', 'Platform ROAS', 'roas', 'Platform-reported conversion value ÷ spend'],
 ];
+const DEFAULT_COLS = ['spend', 'purchases', 'revenue', 'server_roas', 'cpa'];
+const SYNTH_TIP = 'Orders or spend that could not be matched to a campaign (for example a click-ID order without utm_campaign, or spend from days before the ad sync).';
 const TIP = Object.fromEntries(COLS.map((c) => [c[0], c[3]]));
 
 const WARN_TEXT = {
@@ -45,6 +47,7 @@ function warnText(w) {
 }
 
 function cmp(a, b, key, dir) {
+  if (!!a.unattributed !== !!b.unattributed) return a.unattributed ? 1 : -1; // (no campaign) / (unallocated) sink to the bottom
   const av = key === 'name' ? String(a.name || '').toLowerCase() : a[key];
   const bv = key === 'name' ? String(b.name || '').toLowerCase() : b[key];
   const an = av == null; const bn = bv == null;
@@ -102,16 +105,19 @@ export function AttributionPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [more, setMore] = useState(() => readLs('at.more', '0') === '1');
+  const [coolUntil, setCoolUntil] = useState(0);
   const [, setTick] = useState(0);
   const seq = useRef(0);
+  const loadRef = useRef(null);
+  const cols = useMemo(() => (more ? COLS : COLS.filter((c) => DEFAULT_COLS.includes(c[0]))), [more]);
 
-  const load = useCallback(async (nocache = false) => {
+  const load = useCallback(async () => {
     const qs = new URLSearchParams({ store, model, currency });
     if (range === 'custom') {
       if (!from || !to) return;
       qs.set('from', from); qs.set('to', to);
     } else qs.set('range', range);
-    if (nocache) qs.set('nocache', '1');
     const id = ++seq.current;
     setLoading(true);
     try {
@@ -124,8 +130,28 @@ export function AttributionPage() {
       if (id === seq.current) setLoading(false);
     }
   }, [store, model, currency, range, from, to]);
+  loadRef.current = load;
 
-  useEffect(() => { load(false); }, [load]);
+  useEffect(() => { load(); }, [load]);
+  const cooling = coolUntil > Date.now();
+  useEffect(() => {
+    if (!coolUntil) return undefined;
+    const t = setTimeout(() => setCoolUntil(0), Math.max(0, coolUntil - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [coolUntil]);
+  const refresh = async () => {
+    if (cooling) return;
+    setCoolUntil(Date.now() + 60000);
+    try {
+      const res = await api('/api/metrics/refresh', { method: 'POST', body: {} });
+      if (res?.status === 'cooldown') setCoolUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
+      else setTimeout(() => loadRef.current(), 3000);
+    } catch (e) {
+      setError(`Refresh failed: ${e.message || e}`);
+      setCoolUntil(0);
+    }
+  };
+  const toggleMore = () => setMore((v) => { writeLs('at.more', v ? '0' : '1'); return !v; });
   useEffect(() => {
     const iv = setInterval(() => setTick((n) => n + 1), 30000);
     return () => clearInterval(iv);
@@ -156,8 +182,9 @@ export function AttributionPage() {
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  const expandAll = () => setExpanded(new Set(collectKeys(data?.rows || [])));
-  const collapseAll = () => setExpanded(new Set());
+  const allKeys = useMemo(() => collectKeys(data?.rows || []), [data]);
+  const allOpen = allKeys.length > 0 && allKeys.every((k) => expanded.has(k));
+  const toggleAll = () => setExpanded(allOpen ? new Set() : new Set(allKeys));
   const sortBy = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'name' ? 'asc' : 'desc' }));
   const ariaSort = (key) => (sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
   const arrow = (key) => (sort.key === key ? (sort.dir === 'asc' ? '▲' : '▼') : '');
@@ -169,7 +196,7 @@ export function AttributionPage() {
       const kids = r.children || [];
       const open = q ? kids.length > 0 : expanded.has(r.key);
       out.push(
-        <tr key={r.key} className={`at-row at-l${depth}${r.unattributed ? ' at-dim' : ''}`}>
+        <tr key={r.key} className={`at-row at-l${depth}${r.unattributed ? ' at-dim' : ''}`} title={r.unattributed ? SYNTH_TIP : undefined}>
           <td className="at-name" style={{ '--lvl': depth }}>
             <div className="at-name-in">
               {kids.length ? (
@@ -180,7 +207,7 @@ export function AttributionPage() {
               {r.unmatched ? <span className="at-tag" title="ID not found in synced ad data">unmatched</span> : null}
             </div>
           </td>
-          {COLS.map((c) => <Cell key={c[0]} col={c} row={r} cur={cur} />)}
+          {cols.map((c) => <Cell key={c[0]} col={c} row={r} cur={cur} />)}
         </tr>,
       );
       if (open && kids.length) walk(kids, depth + 1);
@@ -195,7 +222,7 @@ export function AttributionPage() {
   const first = !data && loading;
 
   return (
-    <div className="hub-page at">
+    <div className={`hub-page at${loading && data ? ' cc-updating' : ''}`}>
       <div className="at-bar">
         <DatePill
           value={range}
@@ -221,10 +248,9 @@ export function AttributionPage() {
           </div>
         ) : <span className="ux-pill" style={{ cursor: 'default' }}>USD</span>}
         <span className="at-grow" />
-        <span className="at-updated">{data ? `updated ${timeAgo(data.generated_at)}` : loading ? 'loading…' : ''}</span>
-        <IconButton icon="refresh" label="Refresh" busy={loading} onClick={() => load(true)} />
-        <IconButton icon="expand" label="Expand all" onClick={expandAll} />
-        <IconButton icon="collapse" label="Collapse all" onClick={collapseAll} />
+        {loading && data ? <span className="cc-dot" title="updating" /> : null}
+        <span className="at-updated">{cooling ? 'Refreshing…' : data ? (data.synced_at ? `Synced ${timeAgo(data.synced_at)}` : 'Not synced yet') : ''}</span>
+        <IconButton icon="refresh" label={cooling ? 'Refreshing…' : 'Refresh'} busy={cooling} onClick={refresh} disabled={cooling} />
       </div>
       <div className="at-bar">
         <div className="at-chips" role="group" aria-label="Channel">
@@ -233,12 +259,14 @@ export function AttributionPage() {
           ))}
         </div>
         <input className="ux-input at-search" type="search" aria-label="Search" placeholder="Search campaigns, ad sets, ads" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <button type="button" className="cc-link" onClick={toggleMore} aria-pressed={more}>{more ? 'Fewer columns' : 'More columns'}</button>
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}
+      {data?.coverage_warning ? <div className="at-coverage" role="note">{data.coverage_warning}</div> : null}
       <AlertStrip issues={issues} />
       {t ? (
         <div className="at-kpis">
-          {[['spend', 'Spend'], ['revenue', 'Revenue'], ['server_roas', 'Server ROAS'], ['platform_roas', 'Platform ROAS'], ['purchases', 'Purchases'], ['cpa', 'CPA']].map(([k, label]) => {
+          {[['spend', 'Spend'], ['revenue', 'Attributed revenue'], ['purchases', 'Purchases'], ['server_roas', 'Server ROAS'], ['cpa', 'CPA']].map(([k, label]) => {
             const v = t[k];
             let content = '—';
             if (v != null) {
@@ -251,34 +279,38 @@ export function AttributionPage() {
               <div key={k} className="at-kpi" title={TIP[k] || undefined}>
                 <span className="at-kpi-label">{label}</span>
                 <b className="at-kpi-value">{content}</b>
+                {k === 'server_roas' && t.platform_roas != null ? <small className="at-kpi-sub">Platform {fmtRoas(t.platform_roas)}</small> : null}
               </div>
             );
           })}
         </div>
       ) : null}
-      <div className="at-scroll">
+      <div className="at-scroll at-table-wrap">
         <table className="at-table">
           <thead>
             <tr>
-              <th className="at-name" aria-sort={ariaSort('name')}><button type="button" onClick={() => sortBy('name')}>Name {arrow('name')}</button></th>
-              {COLS.map(([key, label, , tip]) => (
+              <th className="at-name" aria-sort={ariaSort('name')}>
+                <button type="button" onClick={() => sortBy('name')}>Name {arrow('name')}</button>
+                {allKeys.length ? <button type="button" className="at-toggle-all" onClick={toggleAll} title={allOpen ? 'Collapse all' : 'Expand all'} aria-label={allOpen ? 'Collapse all' : 'Expand all'}>{allOpen ? '−' : '+'}</button> : null}
+              </th>
+              {cols.map(([key, label, , tip]) => (
                 <th key={key} className="at-num" title={tip || undefined} aria-sort={ariaSort(key)}><button type="button" onClick={() => sortBy(key)}>{label} {arrow(key)}</button></th>
               ))}
             </tr>
           </thead>
           <tbody>
             {first ? [0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <tr key={`sk${i}`}><td className="at-name"><Skeleton h={12} w="60%" /></td>{COLS.map((c) => <td key={c[0]} className="at-num"><Skeleton h={12} w={48} style={{ marginLeft: 'auto' }} /></td>)}</tr>
+              <tr key={`sk${i}`}><td className="at-name"><Skeleton h={12} w="60%" /></td>{cols.map((c) => <td key={c[0]} className="at-num"><Skeleton h={12} w={48} style={{ marginLeft: 'auto' }} /></td>)}</tr>
             )) : out}
             {data && !out.length ? (
-              <tr><td className="at-empty" colSpan={COLS.length + 1}>No attributed activity in this range.</td></tr>
+              <tr><td className="at-empty" colSpan={cols.length + 1}>No attributed activity in this range.</td></tr>
             ) : null}
           </tbody>
           {t ? (
             <tfoot>
               <tr className="at-totals">
                 <td className="at-name">{activeChan === 'all' ? 'Totals' : 'Totals · all channels'}</td>
-                {COLS.map((c) => <Cell key={c[0]} col={c} row={t} cur={cur} />)}
+                {cols.map((c) => <Cell key={c[0]} col={c} row={t} cur={cur} />)}
               </tr>
             </tfoot>
           ) : null}
