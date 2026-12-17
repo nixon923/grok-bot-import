@@ -1122,3 +1122,35 @@ export async function regenDescriptionAtAngle(params) {
   const description_html = await expandToneV2({ ...params, tone: angle });
   return { description_html, description_angle: angle, description_tone: angle };
 }
+
+/**
+ * R93 — one tiny model call for option labels/values the dictionary did not know.
+ * Never throws: on any model error it returns null and the deterministic result stands.
+ * @returns {Promise<{labels: Object, values: Object}|null>}
+ */
+export async function translateUnresolvedOptions({ labels = [], values = [], targetLang = 'en', vertex, geminiPool, callModel = callV2Model } = {}) {
+  const wantLabels = [...new Set(labels.map((s) => String(s).trim()).filter(Boolean))].slice(0, 10);
+  const wantValues = [...new Set(values.map((s) => String(s).trim()).filter(Boolean))].slice(0, 40);
+  if (!wantLabels.length && !wantValues.length) return null;
+  const language = languageName(targetLang);
+  const systemText = `Translate these Shopify product option labels and values into ${language}. Keep any text already natural in ${language} unchanged. Keep size codes (S, M, L, XL, 38, US 8) unchanged. Return ONLY JSON: { "labels": { ... }, "values": { ... } }.`;
+  try {
+    const data = await callModel({
+      vertex,
+      geminiPool,
+      model: WRITE_MODEL,
+      systemText,
+      parts: [{ text: JSON.stringify({ labels: wantLabels, values: wantValues }) }],
+      temperature: 0,
+    });
+    const parsed = JSON.parse(textFrom(data) || '{}');
+    const clean = (obj, wanted) => Object.fromEntries(
+      Object.entries(obj && typeof obj === 'object' ? obj : {})
+        .filter(([from, to]) => wanted.includes(from) && typeof to === 'string' && to.trim())
+        .map(([from, to]) => [from, to.trim()]),
+    );
+    return { labels: clean(parsed.labels, wantLabels), values: clean(parsed.values, wantValues) };
+  } catch {
+    return null;
+  }
+}

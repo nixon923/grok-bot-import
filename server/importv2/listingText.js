@@ -58,22 +58,22 @@ export function preferDisplayedOptions(payload) {
   return payload;
 }
 
-export function englishizeListing(payload) {
+export function englishizeListing(payload, lang = 'en') {
   if (!payload) return payload;
   preferDisplayedOptions(payload);
   if (payload.title) {
-    const next = hasCjk(payload.title) ? translateVariant(payload.title, 'en') : payload.title;
+    const next = hasCjk(payload.title) ? translateVariant(payload.title, lang) : payload.title;
     if (next) payload.title = next;
   }
   for (const opt of payload.shopifyOptions || []) {
     for (const value of opt.values || []) {
       const name = value?.name || value?.value || '';
-      const next = translateVariant(name, 'en');
+      const next = translateVariant(name, lang);
       if (next && next !== name) writeName(value, next);
     }
   }
   for (const combo of payload.variantCombinations || []) {
-    combo.optionValues = (combo.optionValues || []).map((part) => translateVariant(part, 'en') || part);
+    combo.optionValues = (combo.optionValues || []).map((part) => translateVariant(part, lang) || part);
     combo.label = (combo.optionValues || []).filter(Boolean).join(' / ');
   }
   const still = hasCjk(payload.title)

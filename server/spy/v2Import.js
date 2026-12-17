@@ -3,7 +3,7 @@
  */
 import { scrapedFromShopifyProduct, normalizeIntakeUrl } from '../intake/normalize.js';
 import { storefrontPrice } from '../intake/run.js';
-import { spySku } from '../importv2/locale.js';
+import { spySku, isColorOptionName, isSizeOptionName } from '../importv2/locale.js';
 import { classifyListing } from './signals.js';
 import { convertToStoreCurrency } from './fx.js';
 import { extractSpySizeChart } from './sizeChartExtract.js';
@@ -14,9 +14,17 @@ import { charmPrice, effectiveEnding } from '../pricing.js';
 function shopifyOptionsFromScraped(scraped, shopifyProduct) {
   const colors = new Set();
   const sizes = new Set();
+  const extras = new Map(); // any other option (Style, Length...) by its own name
   for (const v of scraped.variants || []) {
-    if (v.options?.Color) colors.add(v.options.Color);
-    if (v.options?.Size) sizes.add(v.options.Size);
+    for (const [name, value] of Object.entries(v.options || {})) {
+      if (!value) continue;
+      if (name === 'Color' || isColorOptionName(name)) colors.add(value);
+      else if (name === 'Size' || isSizeOptionName(name)) sizes.add(value);
+      else {
+        if (!extras.has(name)) extras.set(name, new Set());
+        extras.get(name).add(value);
+      }
+    }
   }
 
   // Map competitor colour → its featured image URL
@@ -35,6 +43,10 @@ function shopifyOptionsFromScraped(scraped, shopifyProduct) {
   }
   if (sizes.size) {
     opts.push({ name: 'Size', values: [...sizes].map((n) => ({ name: n, value: n })) });
+  }
+  for (const [name, values] of extras) {
+    if (opts.length >= 3) break;
+    opts.push({ name, values: [...values].map((n) => ({ name: n, value: n })) });
   }
   return opts;
 }

@@ -2,6 +2,7 @@
  * Competitor shoe size labels → target store market (US/UK/EU mislabel fix).
  */
 import { detectShoeListing } from '../importv2/shoeSizes.js';
+import { isSizeOptionName } from '../importv2/locale.js';
 
 const WOMEN_US_UK = [
   [5, 2.5], [5.5, 3], [6, 3.5], [6.5, 4], [7, 4.5], [7.5, 5], [8, 5.5], [8.5, 6],
@@ -100,7 +101,7 @@ export function normalizeCompetitorShoeSizes(sizeLabels, ctx = {}) {
 
 export function applySpyShoeSizeOption(shopifyOptions, tags, store, payload = {}) {
   if (!detectShoeListing(tags || payload.tags || [])) return shopifyOptions;
-  const sizeOpt = (shopifyOptions || []).find((o) => /size|größe|taille/i.test(o.name || ''));
+  const sizeOpt = (shopifyOptions || []).find((o) => isSizeOptionName(o.name));
   if (!sizeOpt?.values?.length) return shopifyOptions;
   const genderTag = (tags || []).find((t) => /^(WOMEN|MEN)$/i.test(t));
   const gender = genderTag?.toUpperCase() === 'MEN' ? 'men' : 'women';

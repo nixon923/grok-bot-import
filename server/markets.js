@@ -46,6 +46,10 @@ export const MARKETS = {
 export function languageName(code) {
   if (code === 'en-GB') return 'British English';
   if (code === 'de') return 'German';
+  if (code === 'fr') return 'French';
+  if (code === 'nl') return 'Dutch';
+  if (code === 'es') return 'Spanish';
+  if (code === 'it') return 'Italian';
   if (code === 'en') return 'English';
   return code || 'English';
 }

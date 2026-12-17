@@ -3,6 +3,7 @@
  * (shopifyOptions + variantCombinations + variant_pricing).
  */
 import { sortUniqueSizeValues } from './variantSort.js';
+import { isColorOptionName, isSizeOptionName } from './locale.js';
 
 export function optionValueName(v) {
   if (v == null) return '';
@@ -14,10 +15,10 @@ export function findOptionIndex(options, kind) {
   const list = options || [];
   const want = String(kind || '').trim().toLowerCase();
   if (want === 'colour' || want === 'color') {
-    return list.findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
+    return list.findIndex((o) => isColorOptionName(o.name || ''));
   }
   if (want === 'size') {
-    return list.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    return list.findIndex((o) => isSizeOptionName(o.name || ''));
   }
   return list.findIndex((o) => String(o.name || '').trim().toLowerCase() === want);
 }

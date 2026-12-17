@@ -47,6 +47,7 @@ async function mapLimit(items, limit, fn) {
 }
 import { getLibraryCategory } from '../promptLibrary.js';
 import { pathFallbackChain } from './imageGen.js';
+import { isColorOptionName } from './locale.js';
 
 function imageRefHits(img, ref) {
   if (!img || !ref) return false;
@@ -93,7 +94,7 @@ function rewriteVariantThumbsAfterCrop(payload, oldUrl, newUrl) {
   if (!oldUrl || !newUrl || oldUrl === newUrl) return;
   const bare = String(oldUrl).split('?')[0];
   for (const opt of payload.shopifyOptions || []) {
-    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    if (!isColorOptionName(opt.name || '')) continue;
     for (const val of opt.values || []) {
       if (val.imageUrl && String(val.imageUrl).split('?')[0] === bare) val.imageUrl = newUrl;
     }

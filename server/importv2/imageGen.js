@@ -9,9 +9,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createKieClient } from '../kie.js';
-import { colourAliases, normColour, resolveVariantMedia } from './colourMatch.js';
+import { colourAliases, colourMatches, normColour, resolveVariantMedia } from './colourMatch.js';
 import { getLibraryCategory, resolveFromParts, listOverrides, pickOverride } from '../promptLibrary.js';
 import { cropToFile, dataDirectory } from '../media.js';
+import { isColorOptionName } from './locale.js';
 
 /** Map v2 category id to prompt library path, with fallback chain. */
 const CATEGORY_PATH_MAP = {
@@ -128,7 +129,7 @@ export function supplierColourOptions(payload = {}) {
   if (Array.isArray(cleaned) && cleaned.length) {
     return cleaned.map((c) => String(c).trim()).filter(Boolean);
   }
-  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colorOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   if (colorOpt?.values?.length) {
     return colorOpt.values
       .map((v) => String(v.name || v.value || '').trim())
@@ -211,7 +212,7 @@ export function colourReference(payload = {}, colour = '', heroUrl = null) {
     }
     const wanted = colourAliases(colour, payload._colourRenames);
     const pool = [...(payload.image_pipeline?.gallery || []), ...(payload.generated_images || [])];
-    const tagged = pool.find((img) => img?.colour && wanted.has(normColour(img.colour)) && referenceFromImage(img));
+    const tagged = pool.find((img) => img?.colour && colourMatches(wanted, img.colour) && referenceFromImage(img));
     if (tagged) return { reference: referenceFromImage(tagged), source: 'colour_tag' };
     const lower = colour.toLowerCase();
     const named = (payload.images || []).find((img) => String(img?.url || '').toLowerCase().includes(lower));

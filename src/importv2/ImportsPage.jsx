@@ -1929,7 +1929,9 @@ function NeedsYourEye({ jobId, flags, onRefresh }) {
 
 function optionNames(payload, kind) {
   const idx = (payload.shopifyOptions || []).findIndex((o) => (
-    kind === 'size' ? /size|尺码|尺寸/i.test(o.name || '') : /color|colour|颜色/i.test(o.name || '')
+    kind === 'size'
+      ? /size|größe|groesse|grosse|taille|pointure|talla|tamaño|taglia|maat|tamanho|storlek|størrelse|rozmiar|尺码|尺寸|码号/i.test(o.name || '')
+      : /colou?r|couleur|coloris|farbe|farbton|kleur|colore|färg|farve|kolor|颜色|色彩|\b(?:shade|tone|wash|cor)\b/i.test(o.name || '')
   ));
   if (idx < 0) return [];
   return (payload.shopifyOptions[idx].values || []).map((v) => (typeof v === 'string' ? v : (v.name || v.value || ''))).filter(Boolean);

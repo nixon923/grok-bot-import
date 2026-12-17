@@ -4,6 +4,7 @@
  */
 import { pipelineImgUrl } from './panelImages.js';
 import { unwrapProxiedUrl } from './imageProxy.js';
+import { isColorOptionName, canonicalEnVariant } from './locale.js';
 
 export function normColour(value) {
   return String(value || '').trim().toLowerCase().replace(/grey/g, 'gray');
@@ -15,7 +16,25 @@ export function colourAliases(name, renames = {}) {
     if (normColour(from) === normColour(name)) aliases.add(to);
     if (normColour(to) === normColour(name)) aliases.add(from);
   }
+  // Bridge languages: an image tagged "Black" matches the variant "Schwarz" and vice versa.
+  // Only the name itself is bridged: a CN raw that collapses to the same word as a sibling
+  // (草绿 → Green and Green 2) must not make the siblings match each other.
+  const canon = canonicalEnVariant(name);
+  if (canon) aliases.add(canon);
   return new Set([...aliases].map(normColour).filter(Boolean));
+}
+
+/** True when `label` is one of the wanted colour names, in any supported language. */
+export function colourMatches(wanted, label, { exact = false } = {}) {
+  if (!label) return false;
+  if (wanted.has(normColour(label))) return true;
+  return !exact && wanted.has(normColour(canonicalEnVariant(label)));
+}
+
+/** Exact name first, language-bridged name only when nothing matches exactly. */
+function findColourMatch(items, wanted, labelOf) {
+  return items.find((item) => colourMatches(wanted, labelOf(item), { exact: true }))
+    || items.find((item) => colourMatches(wanted, labelOf(item)));
 }
 
 /**
@@ -84,14 +103,11 @@ export function currentImageUrl(url, payload = {}, jobId = '') {
 function explicitVariantImage(name, payload = {}) {
   const wanted = colourAliases(name, payload._colourRenames);
   const variantImages = payload.image_pipeline?.variantImages || {};
-  for (const [key, url] of Object.entries(variantImages)) {
-    if (url && wanted.has(normColour(key))) return url;
-  }
-  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
-  for (const row of colorOpt?.values || []) {
-    const label = row.name || row.value;
-    if (row.imageUrl && wanted.has(normColour(label))) return row.imageUrl;
-  }
+  const hitImage = findColourMatch(Object.entries(variantImages).filter(([, url]) => url), wanted, ([key]) => key);
+  if (hitImage) return hitImage[1];
+  const colorOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
+  const hitRow = findColourMatch((colorOpt?.values || []).filter((row) => row.imageUrl), wanted, (row) => row.name || row.value);
+  if (hitRow) return hitRow.imageUrl;
   return '';
 }
 
@@ -103,7 +119,7 @@ export function swatchUrlForColour(name, payload = {}, jobId = '') {
     return servableImageUrl(explicit, payload, jobId) || null;
   }
   const wanted = colourAliases(name, payload._colourRenames);
-  const tagged = galleryImages(payload).find((img) => img.colour && wanted.has(normColour(img.colour)));
+  const tagged = findColourMatch(galleryImages(payload).filter((img) => img.colour), wanted, (img) => img.colour);
   if (!tagged) return null;
   return servableImageUrl(tagged.pipeline_url || tagged.url || tagged.id, payload, jobId) || null;
 }
@@ -111,7 +127,7 @@ export function swatchUrlForColour(name, payload = {}, jobId = '') {
 /** Colour → servable URL for the Review payload. */
 export function variantSwatches(payload = {}, jobId = '') {
   const names = new Set();
-  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colorOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   for (const row of colorOpt?.values || []) {
     const name = row.name || row.value;
     if (name) names.add(name);
@@ -136,7 +152,7 @@ export function withReviewSwatches(job) {
 /** Tag gallery files with the colour thumbnail the plugin picked, matched by source URL. */
 export function stampColourPicks(payload) {
   const gallery = payload?.image_pipeline?.gallery || [];
-  const colorOpt = (payload?.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colorOpt = (payload?.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   for (const row of colorOpt?.values || []) {
     const colour = row.name || row.value;
     const key = sourceKey(row.imageUrl);
@@ -189,7 +205,7 @@ export function resolveVariantMedia(payload, colour) {
 }
 
 export function planVariantMedia(payload, uploaded = []) {
-  const colorOpt = (payload?.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colorOpt = (payload?.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   const colours = (colorOpt?.values || []).map((row) => row.name || row.value).filter(Boolean);
   return colours.map((colour) => {
     const resolved = resolveVariantMedia(payload, colour);
@@ -197,7 +213,8 @@ export function planVariantMedia(payload, uploaded = []) {
     // The picked photo is identified by its source key. A colour tag is only a fallback for
     // uploads that have no key, otherwise a stale tag on the OLD thumbnail would be treated
     // as "already uploaded" and the newly chosen photo would never be pushed or linked.
-    const sameColour = (row) => row.colour && normColour(row.colour) === normColour(colour);
+    const wantedNames = colourAliases(colour, payload?._colourRenames);
+    const sameColour = (row) => row.colour && (normColour(row.colour) === normColour(colour) || colourMatches(wantedNames, row.colour));
     const existing = resolved.sourceKey
       ? uploaded.find((row) => row.sourceKey && row.sourceKey === resolved.sourceKey)
         || uploaded.find((row) => !row.sourceKey && sameColour(row))

@@ -2,9 +2,10 @@
  * Keep only the colour variants the person left selected.
  */
 import { normColour } from './colourMatch.js';
+import { isColorOptionName } from './locale.js';
 
 function isColourOption(name) {
-  return /color|colour|颜色/i.test(String(name || ''));
+  return isColorOptionName(String(name || ''));
 }
 
 export function colourValueName(value) {

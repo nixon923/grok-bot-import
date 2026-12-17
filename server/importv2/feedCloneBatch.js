@@ -10,6 +10,7 @@
 import { randomBytes } from 'node:crypto';
 import { buildSpyV2Import } from '../spy/v2Import.js';
 import { createImportGroup, applyGeneratedVariantThumbs } from './pipeline.js';
+import { translateScrapedForStore } from './locale.js';
 import { enqueueImportJob } from './jobQueue.js';
 import { normalize1688Url, extractOfferId, is1688Value } from '../lookup/sync.js';
 import { convertToStoreCurrency } from '../spy/fx.js';
@@ -499,6 +500,9 @@ export async function runCloneBatch(db, batch_id, {
         if (destStore.market !== sourceStoreObj.market) {
           scraped.spy_use_store_shoe_chart = true;
         }
+
+        // R93: option labels + values into the destination store's language
+        translateScrapedForStore(scraped, db, destStore);
 
         const params = {
           ...firstParams,

@@ -1,3 +1,4 @@
+import { isColorOptionName, isSizeOptionName } from '../importv2/locale.js';
 const SOURCES = new Set(['brandr-plugin', 'ai-plugin', 'bot', 'ui', 'spy']);
 
 export function normalizeIntakeUrl(raw) {
@@ -172,8 +173,8 @@ export function absoluteImageUrl(value) {
   return /^https?:\/\//i.test(url) ? url : '';
 }
 
-const COLOR_RE = /colou?r|shade|farbe|couleur|colore|tone|wash/i;
-const SIZE_RE = /size|gr(ö|o)(ß|ss)e|taille|talla|fit/i;
+const COLOR_RE = { test: (name) => isColorOptionName(name) };
+const SIZE_RE = { test: (name) => isSizeOptionName(name) || /fit/i.test(String(name || '')) };
 
 export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => value) {
   const gallery = [];
@@ -197,6 +198,8 @@ export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => val
   let colorAt = optionNames.findIndex((name) => COLOR_RE.test(name));
   const sizeAt = optionNames.findIndex((name) => SIZE_RE.test(name));
   if (colorAt < 0 && optionNames.length >= 2) colorAt = sizeAt === 0 ? 1 : 0;
+  // Any option that is neither colour nor size (Style, Length, Material...) is kept under its own name.
+  const extraAts = optionNames.map((_, i) => i).filter((i) => i !== colorAt && i !== sizeAt && optionNames[i]);
   const variantImages = {};
   const variants = (product.variants || []).map((variant) => {
     const values = [variant.option1, variant.option2, variant.option3].filter((value) => value != null && value !== '');
@@ -211,7 +214,11 @@ export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => val
       sku: variant.sku || '',
       stock: variant.available === false ? 0 : null,
       price: priceOf(variant.price),
-      options: { ...(color ? { Color: color } : {}), ...(size ? { Size: size } : {}) },
+      options: {
+        ...(color ? { Color: color } : {}),
+        ...(size ? { Size: size } : {}),
+        ...Object.fromEntries(extraAts.map((i) => [optionNames[i], String(values[i] || '').trim()]).filter(([, v]) => v)),
+      },
       image,
     };
   });
