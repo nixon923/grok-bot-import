@@ -8,6 +8,7 @@
  */
 import { adoptPipelineFiles, adoptGeneratedImages } from './sharedFiles.js';
 import { normalizeIntakeUrl } from '../intake/normalize.js';
+import { isColorOptionName, canonicalEnVariant } from './locale.js';
 
 /**
  * Compute a stable listing-source key from a job's identifying fields.
@@ -132,8 +133,8 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
     dropped: srcPipeline.dropped || dstPayload.image_pipeline?.dropped || [],
   };
 
-  const srcColourOpt = (srcPayload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
-  const dstColourOpt = (dstPayload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const srcColourOpt = (srcPayload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
+  const dstColourOpt = (dstPayload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   if (srcColourOpt && dstColourOpt) {
     const srcThumbMap = new Map(
       (srcColourOpt.values || [])
@@ -142,7 +143,9 @@ export function applyGalleryToJob(db, sourceJobId, targetJobId, dataDir) {
     );
     dstColourOpt.values = dstColourOpt.values.map((v) => {
       const key = String(v.name || v.value || '').toLowerCase().trim();
-      const srcThumb = srcThumbMap.get(key);
+      // Same colour in another language (Schwarz ↔ Black) still gets its thumbnail.
+      const srcThumb = srcThumbMap.get(key)
+        || [...srcThumbMap].find(([k]) => canonicalEnVariant(k) === canonicalEnVariant(key))?.[1];
       return srcThumb ? { ...v, imageUrl: srcThumb } : v;
     });
   }
@@ -215,11 +218,12 @@ export function applySnapshotToPayload(payload, snapshot, jobId, dataDir) {
 
   if (Array.isArray(snapshot.colour_thumbs) && snapshot.colour_thumbs.length) {
     const thumbMap = new Map(snapshot.colour_thumbs.map((t) => [t.name, t.imageUrl]));
-    const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+    const colourOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
     if (colourOpt) {
       colourOpt.values = (colourOpt.values || []).map((v) => {
         const name = String(v.name || v.value || '').toLowerCase().trim();
-        const thumb = thumbMap.get(name);
+        const thumb = thumbMap.get(name)
+          || [...thumbMap].find(([k]) => canonicalEnVariant(String(k).toLowerCase().trim()) === canonicalEnVariant(name))?.[1];
         return thumb ? { ...v, imageUrl: thumb } : v;
       });
     }
@@ -278,7 +282,7 @@ export function syncGalleryFromJob(db, jobId, dataDir) {
   // For generated_images: preserve the existing snapshot's value when the current job has none,
   // so a non-AI-generating sync (e.g. a gallery reorder on the second store) never wipes the
   // AI images that the first store created.
-  const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colourOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   const freshGenerated = Array.isArray(payload.generated_images) ? payload.generated_images : [];
   let existingGenerated = [];
   if (!freshGenerated.length) {

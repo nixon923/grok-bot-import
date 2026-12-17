@@ -6,6 +6,7 @@ import { convertToStoreCurrency } from '../spy/fx.js';
 import { applySpyShoeSizeOption } from '../spy/shoeNormalize.js';
 import { applyGalleryToJob, loadSourceGallerySnapshot, applySnapshotToPayload } from './sharedGallery.js';
 import { dataDirectory } from '../media.js';
+import { translateScrapedForStore } from './locale.js';
 
 function findSourceJob(db, sourceStore, sourceProductId) {
   const id = String(sourceProductId || '').trim();
@@ -68,6 +69,9 @@ export function cloneFeedToStore(db, { source_store, source_product_id, dest_sto
   if (destStore.market !== sourceStore.market) {
     scraped.spy_use_store_shoe_chart = true;
   }
+
+  // R93: option labels + values into the destination store's language (colour renames kept for thumbnails).
+  translateScrapedForStore(scraped, db, destStore);
 
   const settings = {
     ...(payload.settings || {}),

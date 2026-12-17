@@ -1,3 +1,4 @@
+import { isSizeOptionName } from './locale.js';
 /**
  * Clothing size chart utilities for Import v2.
  *
@@ -172,7 +173,7 @@ function formatChartValue(raw, unit) {
  */
 export function listingSizeLabels(payload = {}) {
   const opts = Array.isArray(payload.shopifyOptions) ? payload.shopifyOptions : [];
-  const sizeOpt = opts.find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const sizeOpt = opts.find((o) => isSizeOptionName(o.name || ''));
   const labels = [];
   if (sizeOpt) {
     for (const v of sizeOpt.values || []) {

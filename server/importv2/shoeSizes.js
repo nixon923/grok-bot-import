@@ -1,3 +1,4 @@
+import { isSizeOptionName } from './locale.js';
 /**
  * Shoe size expansion for Import v2.
  * Ports the SHOE_SIZE_CHART verbatim from FIX_IMPORT_QUALITY.md §4.
@@ -62,7 +63,7 @@ export function applyMarketShoeSizes(payload, store = {}) {
   const category = [payload.category, payload.category_path, payload.stage1?.category].filter(Boolean).join(' ');
   if (!detectShoeListing(tags) && !/SHOES|FOOTWEAR/i.test(category)) return { applied: false };
   const opts = payload.shopifyOptions || [];
-  const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const sizeIdx = opts.findIndex((o) => isSizeOptionName(o.name || ''));
   if (sizeIdx < 0 || !Array.isArray(payload.variantCombinations) || !payload.variantCombinations.length) {
     return { applied: false };
   }
@@ -234,7 +235,7 @@ export function expandShoeVariantsToUs(rawSizes, market = 'US', gender = 'women'
 export function shoeSizeRangeSummary(payload, store = {}, stage1 = {}) {
   const tags = payload?.tags || stage1?.tags || [];
   if (!detectShoeListing(tags)) return null;
-  const sizeOpt = (payload?.shopifyOptions || []).find((o) => /size|尺码/i.test(o.name || ''));
+  const sizeOpt = (payload?.shopifyOptions || []).find((o) => isSizeOptionName(o.name || ''));
   const rawSizes = (sizeOpt?.values || []).map((v) => String(v.name || v.value || '').trim()).filter(Boolean);
   if (!rawSizes.length) {
     const fromVariants = [...new Set((payload?.variants || stage1?.variants || []).map((v) => v.size).filter(Boolean))];

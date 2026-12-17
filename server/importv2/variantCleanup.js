@@ -4,7 +4,7 @@
  * normalises near-duplicates, strips Chinese/emoji/promo, checks size sanity.
  */
 
-import { translateVariant } from './locale.js';
+import { translateVariant, titleCaseUnicode, looksForeignVariant } from './locale.js';
 
 // ---------------------------------------------------------------------------
 // §3.1 — Colour cleanup
@@ -109,9 +109,11 @@ export function cleanColourName(raw, opts = {}) {
   // Strip emoji
   name = name.replace(EMOJI_RE, '').trim();
 
-  // Translate Chinese to store language (translateVariant does this + Title Case)
-  if (HAS_CJK_RE.test(name)) {
-    name = translateVariant(name, lang);
+  // Any source language (CJK, German, French...) → canonical English first, so the
+  // aliases below work on one vocabulary, then out to the store language at the end.
+  const isEnStore = lang === 'en' || lang === 'en-GB';
+  if (HAS_CJK_RE.test(name) || looksForeignVariant(name)) {
+    name = translateVariant(name, 'en');
   }
 
   // Strip leftover Chinese after translation
@@ -131,16 +133,19 @@ export function cleanColourName(raw, opts = {}) {
   name = name.replace(/\bColou?rs?\b/g, '').replace(/\s+/g, ' ').trim();
   name = applyColourAlias(name);
 
-  // Re-add fleece-lined modifier
+  // Render in the store language (English stores keep the English name as is).
+  if (!isEnStore) name = translateVariant(name, lang);
+
+  // Re-add fleece-lined modifier, localized
   if (hasFleece) {
-    name = `${name} Fleece-Lined`;
+    name = `${name} ${isEnStore ? 'Fleece-Lined' : translateVariant('Fleece-Lined', lang)}`;
   }
 
   return name;
 }
 
 function titleCase(s) {
-  return s.replace(/\b\w/g, (c) => c.toUpperCase());
+  return titleCaseUnicode(s);
 }
 
 /**

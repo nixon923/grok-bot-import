@@ -1,6 +1,7 @@
 import { detectShoeListing, shoeSizeRangeSummary, applyMarketShoeSizes, SHOE_SIZE_CHART_WOMEN, SHOE_SIZE_CHART_MEN, parseCnSize } from './shoeSizes.js';
 import { jobTab } from './reviewQueue.js';
 import { englishizeListing } from './listingText.js';
+import { translatePayloadOptions, normalizeLang } from './locale.js';
 import { upsertImportRegistry } from './importRegistry.js';
 import { dataDirectory } from '../media.js';
 import { loadCopyPromptsForV2 } from '../db.js';
@@ -21,7 +22,7 @@ import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images, supplierColourOptions } from './imageGen.js';
 import { filterPayloadToSelectedVariants } from './selectedVariants.js';
-import { productSku, variantSku, v2Metafields } from './locale.js';
+import { productSku, variantSku, v2Metafields, isColorOptionName, isSizeOptionName } from './locale.js';
 import { deriveProductType, resolveTaxonomyGid } from './categories.js';
 import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
 import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, normalizeSizeChartHtml } from './sizeChart.js';
@@ -31,7 +32,7 @@ import { charmPrice, effectiveEnding } from '../pricing.js';
 import { buildVariantPricing } from './variantPricing.js';
 import { mergeSizeChartCandidates } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
-import { normColour } from './colourMatch.js';
+import { normColour, colourMatches } from './colourMatch.js';
 import { adoptPipelineFiles, adoptGeneratedImages, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
 import { loadSourceGallerySnapshot, applySnapshotToPayload, listingSourceKey, syncGalleryFromJob } from './sharedGallery.js';
 import { loadSharedSizeChart, saveSharedSizeChart } from './sharedSizeChart.js';
@@ -48,7 +49,7 @@ export function generatedUrlForOption(rawName, generatedImages, renames = {}) {
   const cleaned = payloadCleanedName(rawName, renames);
   if (cleaned) aliases.add(cleaned);
   const wanted = new Set([...aliases].map(normColour).filter(Boolean));
-  const hit = generatedImages.find((g) => g.colour && g.url && wanted.has(normColour(g.colour)));
+  const hit = generatedImages.find((g) => g.colour && g.url && colourMatches(wanted, g.colour));
   return hit?.url || null;
 }
 
@@ -75,7 +76,7 @@ export function applyGeneratedVariantThumbs(payload, generatedImages) {
     }
   }
 
-  const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+  const colorOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
   if (colorOpt?.values) {
     colorOpt.values = colorOpt.values.map((v) => {
       const name = v.name || v.value;
@@ -181,7 +182,7 @@ function _injectCustomShoeSizes(payload, store) {
     }
 
     const opts = payload.shopifyOptions || [];
-    const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    const sizeIdx = opts.findIndex((o) => isSizeOptionName(o.name || ''));
     if (sizeIdx < 0 || !Array.isArray(payload.variantCombinations)) return;
     const sizeOpt = opts[sizeIdx];
 
@@ -197,7 +198,7 @@ function _injectCustomShoeSizes(payload, store) {
       if (eu != null) existingEuKeys.add(Math.round(eu));
     }
 
-    const colorOpt = opts.find((o) => /color|colour|颜色/i.test(o.name || ''));
+    const colorOpt = opts.find((o) => isColorOptionName(o.name || ''));
     const colorValues = colorOpt?.values || [];
     const colorOptIdx = colorOpt ? opts.indexOf(colorOpt) : -1;
 
@@ -523,12 +524,32 @@ export async function processV2Job(db, jobId, options = {}) {
 
   const store = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
   const useMock = options.mock || process.env.IMPORT_V2_MOCK === '1';
-  englishizeListing(payload);
+  const targetLang = normalizeLang(storeRules?.language || store?.language || 'en');
+  englishizeListing(payload, targetLang);
+  // R93: option labels + values into the store language (any source language, either direction)
+  let optionLearnedAliases = [];
+  try {
+    optionLearnedAliases = db.prepare("SELECT before, after FROM learn_rules WHERE store_slug IN (?, '*') AND kind = 'alias' AND active = 1 AND before IS NOT NULL").all(storeSlug);
+  } catch { optionLearnedAliases = []; }
+  const optionTranslation = translatePayloadOptions(payload, { lang: targetLang, storeRules, learnedAliases: optionLearnedAliases });
   // Part 4: inject custom shoe sizes BEFORE applyMarketShoeSizes so they convert to US/UK
   _injectCustomShoeSizes(payload, store || {});
   applyMarketShoeSizes(payload, store || {});
 
   const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
+
+  // R93: one optional model call for option words the dictionary did not know. Never fails the job.
+  if (hasRealKeys && (optionTranslation.unresolvedLabels.length || optionTranslation.unresolvedValues.length)) {
+    const { translateUnresolvedOptions } = await import('./copyV2.js');
+    const aiTranslations = await translateUnresolvedOptions({
+      labels: optionTranslation.unresolvedLabels,
+      values: optionTranslation.unresolvedValues,
+      targetLang,
+      vertex: options.vertex,
+      geminiPool: options.geminiPool,
+    });
+    if (aiTranslations) translatePayloadOptions(payload, { lang: targetLang, storeRules, learnedAliases: optionLearnedAliases, aiTranslations });
+  }
 
   // Stage 1 — Understand
   // R87: on a retry after a failure, reuse the saved stage1/copy only when the failed step came after them.
@@ -861,7 +882,7 @@ export async function processV2Job(db, jobId, options = {}) {
     learnedHero = learnedHeroPreference(learnedRows);
     rawColours = deriveColourOptions(payload);
     if (rawColours.length) {
-      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours, { lang: storeRules?.language || store?.language || 'en' });
+      const { cleaned, renames, doubts: colourDoubts } = cleanColourOptions(rawColours, { lang: targetLang });
       variantCleanupDoubts.push(...colourDoubts);
       const applied = applyLearnedRenames(cleaned, learnedRows);
       colourOptionsForImages = applied.colours;
@@ -870,7 +891,7 @@ export async function processV2Job(db, jobId, options = {}) {
       payload.learned_chips = applied.chips;
     }
     // Size sanity
-    const sizeOpt = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    const sizeOpt = (payload.shopifyOptions || []).find((o) => isSizeOptionName(o.name || ''));
     if (sizeOpt) {
       const isShoe = detectShoeListing(payload.tags || payload.stage1?.tags || []);
       const sizes = (sizeOpt.values || []).map((v) => v.name || v.value || '');
@@ -998,7 +1019,7 @@ export async function processV2Job(db, jobId, options = {}) {
         const { cleaned, renames, doubts: colourDoubts2 } = cleanAgain(rawColours, {
           geminiColourMap: imageResult.colourDetections,
           galleryColourMap,
-          lang: storeRules?.language || store?.language || 'en',
+          lang: targetLang,
         });
         variantCleanupDoubts.push(...colourDoubts2);
         const { applyLearnedRenames } = await import('./learnedDefaults.js');
@@ -1123,7 +1144,7 @@ export async function processV2Job(db, jobId, options = {}) {
 
   // Merge flags
   // no_size_chart_apparel: soft if variants have sizes (chart can be generated from variant table), hard otherwise
-  const sizeOptForFlag = (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || ''));
+  const sizeOptForFlag = (payload.shopifyOptions || []).find((o) => isSizeOptionName(o.name || ''));
   const variantSizesExist = sizeOptForFlag
     ? (sizeOptForFlag.values || []).some((v) => String(v.name || v.value || '').trim())
     : (stage1?.variants || []).some((v) => v.size);

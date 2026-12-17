@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import { shopifyAdminFetch, shopifyHttpTimeoutMs, withTimeout } from '../shopifyAuth.js';
 import { getStore } from '../db.js';
 import { dataDirectory, mediaDir } from '../media.js';
-import { translateVariant } from './locale.js';
+import { translateVariant, isColorOptionName, isSizeOptionName, canonicalEnVariant, translateOptionLabel, normalizeLang } from './locale.js';
 import { quoteFromCogsV2 } from '../pricing.js';
 import { landedFromSupplier, detectShippingRoute } from '../charmPricing.js';
 import { normalizeCnVariant } from './locale.js';
@@ -303,9 +303,13 @@ function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null, lang
     if (!key) return key;
     return renames[key] || renames[normalizeCnVariant(key)] || key;
   };
+  // Language-bridged keys (Schwarz ↔ Black); exact names always win over these.
+  const canonical = {};
   const put = (colourName, mediaId) => {
     const colour = String(colourName).trim();
     map[normColourKey(colour)] = mediaId;
+    const canon = normColourKey(canonicalEnVariant(colour));
+    if (canon) canonical[canon] = mediaId;
     for (const [from, to] of Object.entries(renames || {})) {
       if (normColourKey(to) === normColourKey(colour)) map[normColourKey(from)] = mediaId;
       if (normColourKey(from) === normColourKey(colour)) map[normColourKey(to)] = mediaId;
@@ -319,7 +323,7 @@ function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null, lang
   // ...then the thumbnail the person actually picked for each colour always wins,
   // so changing a thumbnail links the new photo and not a stale tag on the old one.
   if (payload) {
-    const colorOpt = (payload.shopifyOptions || []).find((o) => /color|colour|颜色/i.test(o.name || ''));
+    const colorOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name || ''));
     for (const value of colorOpt?.values || []) {
       const colour = value.name || value.value;
       if (!colour) continue;
@@ -338,6 +342,7 @@ function buildColourToMediaMap(uploadedMedia, renames = {}, payload = null, lang
       }
     }
   }
+  for (const [key, mediaId] of Object.entries(canonical)) if (!(key in map)) map[key] = mediaId;
   return map;
 }
 
@@ -443,8 +448,11 @@ function parseVariants(payload, stage1, lang = 'en') {
 
   if (Array.isArray(combos) && combos.length && Array.isArray(opts) && opts.length) {
     // Identify color vs size option indices
-    const colorIdx = opts.findIndex((o) => /color|colour|颜色/i.test(o.name || ''));
-    const sizeIdx = opts.findIndex((o) => /size|尺码|尺寸/i.test(o.name || ''));
+    const colorIdx = opts.findIndex((o) => isColorOptionName(o.name || ''));
+    const sizeIdx = opts.findIndex((o) => isSizeOptionName(o.name || ''));
+    // Any other option (Style, Length, Material...) rides along, up to Shopify's three options.
+    const extraIdxs = opts.map((_, i) => i).filter((i) => i !== colorIdx && i !== sizeIdx)
+      .slice(0, Math.max(0, 3 - (colorIdx >= 0 ? 1 : 0) - (sizeIdx >= 0 ? 1 : 0)));
     // Build image map: colour value → imageUrl
     const colorImageMap = {};
     if (colorIdx >= 0) {
@@ -475,7 +483,12 @@ function parseVariants(payload, stage1, lang = 'en') {
       const rawColor = colorIdx >= 0 ? String(parts[colorIdx] || '').trim() : '';
       const rawSize = sizeIdx >= 0 ? String(parts[sizeIdx] || '').trim() : '';
       const color = rawColor ? (rawToDisplayed.get(rawColor) || translateVariant(renameColour(rawColor), lang) || 'Default') : 'Default';
-      const size = rawSize || '';
+      // Localized size words (One Size ↔ Einheitsgröße) translate; codes like M, 38, US 8 pass through.
+      const size = rawSize && /\p{L}{3,}/u.test(rawSize) ? (translateVariant(rawSize, lang) || rawSize) : (rawSize || '');
+      const extras = extraIdxs.map((i) => ({
+        name: translateOptionLabel(opts[i].name, lang),
+        value: String(parts[i] || '').trim() ? (translateVariant(String(parts[i]).trim(), lang) || String(parts[i]).trim()) : '',
+      })).filter((e) => e.name && e.value);
       const key = combo.label || parts.join(' / ');
       const ps = priceStock[key] || {};
       const skuId = String(combo.skuId || ps.skuId || '').trim();
@@ -489,7 +502,7 @@ function parseVariants(payload, stage1, lang = 'en') {
         || generatedUrlForOption(rawColor, generated, colourRenames)
         || '';
       const imageUrl = variantImageAllowed(candidate, payload) ? candidate : '';
-      return { color, size, sku_id: skuId || String(i + 1), price: null, salePrice, costCny, weightG, stock, imageUrl, rawColor };
+      return { color, size, ...(extras.length ? { extras } : {}), sku_id: skuId || String(i + 1), price: null, salePrice, costCny, weightG, stock, imageUrl, rawColor };
     });
   }
 
@@ -577,7 +590,8 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const shoeGender = hasMen ? 'men' : hasWomen ? 'women' : null;
     // S15: shoe size option label — "Size (US)" or "Size (UK)" per market
     const isUkMarket = market === 'UK' || String(locale).toLowerCase().includes('en-gb');
-    sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
+    // Only English stores get the "Size (US/UK)" label; other languages keep their own size label.
+    if (normalizeLang(lang) === 'en' || normalizeLang(lang) === 'en-GB') sizeLabel = isUkMarket ? 'Size (UK)' : 'Size (US)';
     if (!shoeGender) {
       // Cannot expand without knowing gender — will be surfaced as a doubt upstream.
       // Still append the women's chart as a fallback.
@@ -635,6 +649,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
 
     const nc = (s) => normColour(s);
+    const extraKey = (v) => (v.extras || []).map((e) => `|${nc(e.value)}`).join('');
 
     // Pass 1: build rawColor → finalDisplayName for colour-name collisions.
     // Groups all variants by rawColor first so every size of the same source colour
@@ -690,7 +705,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     const seen = new Map(); // key → winning index in deduped
     const deduped = [];
     for (const v of variants) {
-      const key = `${nc(v.color)}|${nc(v.size)}`;
+      const key = `${nc(v.color)}|${nc(v.size)}${extraKey(v)}`;
       if (!seen.has(key)) {
         seen.set(key, deduped.length);
         deduped.push(v);
@@ -710,7 +725,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     // Guard: throw before calling productSet if any duplicate survives
     const guard = new Set();
     for (const v of deduped) {
-      const key = `${nc(v.color)}|${nc(v.size)}`;
+      const key = `${nc(v.color)}|${nc(v.size)}${extraKey(v)}`;
       if (guard.has(key)) {
         throw new Error(`Duplicate variant after dedup: ${v.color}${v.size ? ` / ${v.size}` : ''}`);
       }
@@ -724,7 +739,16 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   const sizeValues = sortUniqueSizeValues(variants.map((v) => v.size).filter(Boolean), { shoe: shoeListing });
 
   const productOptions = [];
-  const hasDefaultOnly = colorValues.length === 1 && colorValues[0] === 'Default' && !sizeValues.length;
+  // Extra options (Style/Length/Material...) in first-seen order.
+  const extraOptions = [];
+  for (const v of variants) {
+    for (const e of v.extras || []) {
+      let opt = extraOptions.find((o) => o.name === e.name);
+      if (!opt) { opt = { name: e.name, values: [] }; extraOptions.push(opt); }
+      if (!opt.values.includes(e.value)) opt.values.push(e.value);
+    }
+  }
+  const hasDefaultOnly = colorValues.length === 1 && colorValues[0] === 'Default' && !sizeValues.length && !extraOptions.length;
 
   // One colour is not a choice: sell it by size only. (Keep a lone colour option only
   // when it is the only thing telling several variants apart.)
@@ -737,6 +761,10 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
     if (sizeValues.length) {
       productOptions.push({ name: sizeLabel, values: sizeValues.map((n) => ({ name: n })) });
+    }
+    for (const e of extraOptions) {
+      if (productOptions.length >= 3) break;
+      productOptions.push({ name: e.name, values: e.values.map((n) => ({ name: n })) });
     }
   }
 
@@ -806,6 +834,9 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         }
         if (productOptions.some((o) => o.name === sizeLabel) && v.size) {
           optionValues.push({ optionName: sizeLabel, name: v.size });
+        }
+        for (const e of v.extras || []) {
+          if (productOptions.some((o) => o.name === e.name)) optionValues.push({ optionName: e.name, name: e.value });
         }
         // Single colour: every variant shows the first image.
         const variantImage = dropColour ? firstSupplierUrl : v.imageUrl;
@@ -1025,7 +1056,7 @@ async function linkVariantColourMedia(db, store, productId, variantNodes, colorL
     const colorOpt = (v.selectedOptions || []).find((o) => o.name === colorLabel);
     const colour = colorOpt?.value;
     if (!colour) continue;
-    const mediaId = colourToMediaId[normColourKey(colour)];
+    const mediaId = colourToMediaId[normColourKey(colour)] || colourToMediaId[normColourKey(canonicalEnVariant(colour))];
     if (!mediaId) continue;
     variantMedia.push({ variantId: v.id, mediaIds: [mediaId] });
   }
@@ -1390,7 +1421,7 @@ async function verifyProduct(db, store, productId, { copy, variantInputs, upload
       const colorOpt = (v.selectedOptions || []).find((o) => o.name === colorLabel);
       const colour = colorOpt?.value;
       if (!colour) continue;
-      if (!colourToMediaId[normColourKey(colour)]) continue;
+      if (!colourToMediaId[normColourKey(colour)] && !colourToMediaId[normColourKey(canonicalEnVariant(colour))]) continue;
       if (!v.media?.nodes?.[0]?.id) {
         if (jobId) recordPushWarning(db, jobId, `Variant image missing: ${colour}`);
       }
@@ -1422,11 +1453,12 @@ function deleteMediaTokens(dataDir, tokens, { db = null, jobId = '' } = {}) {
 async function fixAndVerify(db, storeRow, {
   jobId, storeSlug, productId, productHandle, payload, copy, stage1, offerId, uploadedMedia, dataDir,
 }, fetchImpl, stamp) {
-  const storeRules = db.prepare('SELECT color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(storeSlug) || {};
-  const colorLabel = storeRules.color_option_label || 'Color';
-  const sizeLabel = storeRules.size_option_label || 'Size';
+  const storeRules = db.prepare('SELECT language, color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(storeSlug) || {};
+  const ruleLang = normalizeLang(storeRules.language || storeRow.language || 'en');
+  const colorLabel = storeRules.color_option_label || translateOptionLabel('Color', ruleLang);
+  const sizeLabel = storeRules.size_option_label || translateOptionLabel('Size', ruleLang);
 
-  const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
+  const storeForPricing = { ...storeRow, _lang: ruleLang };
   const { input: baseInput, variantInputs, singleColour, basePriceSource } = buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLabel, storeForPricing, { db, jobId });
   console.log(`[push] price job=${jobId} store=${storeSlug} source=${basePriceSource} price=${variantInputs[0]?.price ?? 'none'} cogs_target=${storeRow.cogs_target_pct ?? 'default'}`);
 
@@ -1707,9 +1739,10 @@ async function pushV2JobInner(db, jobId, storeRow, options = {}, ctx = { step: '
     }
 
     // Build input (no category)
-    const storeRules = db.prepare('SELECT color_option_label, size_option_label, default_stock, default_channels FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
-    const colorLabel = storeRules.color_option_label || 'Color';
-    const sizeLabel = storeRules.size_option_label || 'Size';
+    const storeRules = db.prepare('SELECT language, color_option_label, size_option_label, default_stock, default_channels FROM store_rules WHERE store_slug=?').get(job.store_slug) || {};
+    const pushLang = normalizeLang(storeRules.language || storeRow.language || 'en');
+    const colorLabel = storeRules.color_option_label || translateOptionLabel('Color', pushLang);
+    const sizeLabel = storeRules.size_option_label || translateOptionLabel('Size', pushLang);
 
     // Load shared clothing size chart if the payload doesn't already have one.
     if (!payload.ai_size_chart_html && isClothingProduct(payload.tags || stage1?.tags || [])) {
@@ -1720,7 +1753,7 @@ async function pushV2JobInner(db, jobId, storeRow, options = {}, ctx = { step: '
       }
     }
 
-    const storeForPricing = { ...storeRow, _lang: storeRules.language || 'en' };
+    const storeForPricing = { ...storeRow, _lang: pushLang };
     const reviewMediaQueue = buildReviewMediaQueue(payload, job.id);
     const hasReviewMedia = reviewMediaQueue.length > 0;
     // Only fall back to raw supplier URLs when Review has no local/generated media to upload

@@ -19,7 +19,7 @@ import { smartCrop, aspectToDimensions, frameStats } from './imageCrop.js';
 import {
   runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams, MAX_VISION_IMAGES,
 } from './imageVision.js';
-import { translateVariant } from './locale.js';
+import { translateVariant, isColorOptionName } from './locale.js';
 import { sortPanelImages } from './panelImages.js';
 import { isAmateurSupplierShot, trayRow, mergeSupplierTray } from './supplierTray.js';
 
@@ -121,7 +121,7 @@ export function collectCandidates(payload) {
   // §1.5: v.name || v.value — the plugin sends v.name (Chinese), then translateVariant
   let skuIdx = 0;
   for (const opt of payload.shopifyOptions || []) {
-    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    if (!isColorOptionName(opt.name || '')) continue;
     for (const v of opt.values || []) {
       if (v.imageUrl) {
         const colourKey = v.name || v.value;
@@ -150,7 +150,7 @@ export function deriveColourOptions(payload) {
   const colours = [];
   const seen = new Set();
   for (const opt of payload.shopifyOptions || []) {
-    if (!/color|colour|颜色/i.test(opt.name || '')) continue;
+    if (!isColorOptionName(opt.name || '')) continue;
     for (const v of opt.values || []) {
       const raw = v.name || v.value || '';
       if (!raw) continue;

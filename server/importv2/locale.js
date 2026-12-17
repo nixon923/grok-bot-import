@@ -172,7 +172,7 @@ const EN_COMPOUND_MODIFIER_MAP = {
 };
 
 function titleCase(s) {
-  return String(s || '').replace(/\b\w/g, (c) => c.toUpperCase());
+  return titleCaseUnicode(s);
 }
 
 /**
@@ -233,21 +233,6 @@ const DE_COLOUR = {
   espresso: 'Espresso',
 };
 
-const SIZE_LABELS = {
-  de: {
-    'one size': 'Einheitsgröße',
-    'free size': 'Einheitsgröße',
-  },
-};
-
-/**
- * Translate a variant colour/size name.
- * Uses learned aliases first, then the built-in dictionary.
- * @param {string} name  - raw variant part (e.g. "army green", "Black", "M")
- * @param {string} lang  - 'en' | 'en-GB' | 'de'
- * @param {Object[]} learnedAliases - [{before, after}] from learn_rules
- * @returns {string}
- */
 const CN_MODIFIERS = new Set(['Fleece-Lined']);
 const CN_KEYS_BY_LENGTH = Object.keys(CN_COLOUR).sort((a, b) => b.length - a.length);
 
@@ -291,68 +276,374 @@ export function stripColourWord(name) {
     .trim();
 }
 
-export function translateVariant(name, lang = 'en', learnedAliases = []) {
+// ---------------------------------------------------------------------------
+// R93 — bidirectional option label / value translation
+// ---------------------------------------------------------------------------
+
+/** 'en' | 'en-GB' | 2-letter base. en_GB / en-gb → 'en-GB'. */
+export function normalizeLang(code) {
+  const s = String(code || '').trim();
+  if (/^en[-_]gb$/i.test(s)) return 'en-GB';
+  const m = /^([a-z]{2})(?:[-_][a-z0-9]+)?$/i.exec(s);
+  return m ? m[1].toLowerCase() : 'en';
+}
+
+const isEnLang = (lang) => lang === 'en' || lang === 'en-GB';
+
+/** Unicode-safe title case: grün → Grün (never GrüN). Short acronyms (US, XL) keep their case. */
+export function titleCaseUnicode(s) {
+  return String(s || '').replace(/[\p{L}][\p{L}\p{M}'’]*/gu, (word, offset, whole) => {
+    const prev = offset > 0 ? whole[offset - 1] : '';
+    if (prev && !/[\s\-/()]/.test(prev)) return word;
+    const upper = word === word.toUpperCase() && word !== word.toLowerCase();
+    const rest = upper && word.length > 3 ? word.slice(1).toLowerCase() : word.slice(1);
+    return word[0].toUpperCase() + rest;
+  });
+}
+
+const COLOR_NAME_RE = /color|colour|couleur|coloris|farbe|farbton|kleur|colore|färg|farve|kolor|颜色|色彩/i;
+const COLOR_WORD_RE = /(?:^|[^\p{L}])(?:shade|tone|wash|cor)(?:[^\p{L}]|$)/iu;
+const SIZE_NAME_RE = /size|größe|groesse|grosse|taille|pointure|talla|tamaño|taglia|maat|tamanho|storlek|størrelse|rozmiar|尺码|尺寸|码号/i;
+
+export function isColorOptionName(name) {
+  const s = String(name || '');
+  return COLOR_NAME_RE.test(s) || COLOR_WORD_RE.test(s);
+}
+
+export function isSizeOptionName(name) {
+  return SIZE_NAME_RE.test(String(name || ''));
+}
+
+const UNIVERSAL_SIZE_RE = new RegExp([
+  '^(?:XXS|XS|S|M|L|XL|XXL|XXXL|[2-8]XL|OS|XS/S|S/M|M/L|L/XL|XL/XXL|XXS/XS|2XL/3XL)$',
+  '^(?:(?:EU|US|UK|CN|FR|IT|AU|JP)\\s*)?\\d{1,3}(?:[.,]\\d)?(?:\\s*(?:cm|mm|in|y|m))?$',
+  '^(?:(?:EU|US|UK|CN|FR|IT|AU|JP)\\s*)?\\d{1,3}(?:[.,]\\d)?\\s*[-/]\\s*\\d{1,3}(?:[.,]\\d)?\\s*(?:cm|y|m)?$',
+  '^W\\d{2}(?:\\s*L\\d{2})?$',
+  '^\\d{1,2}(?:-\\d{1,2})?\\s*Y$',
+].join('|'), 'i');
+
+/** Sizes that mean the same in every language and must never be translated. */
+export function isUniversalSizeToken(value) {
+  return UNIVERSAL_SIZE_RE.test(String(value || '').trim());
+}
+
+// Rows are [canonical EN, de[], fr[], nl[], es[], it[]]; the first entry of each list is the output form.
+const COLOUR_ROWS = [
+  ['Black', ['Schwarz'], ['Noir'], ['Zwart'], ['Negro'], ['Nero']],
+  ['White', ['Weiß', 'Weiss'], ['Blanc'], ['Wit'], ['Blanco'], ['Bianco']],
+  ['Brown', ['Braun'], ['Marron'], ['Bruin'], ['Marrón', 'Marron'], ['Marrone']],
+  ['Dark Brown', ['Dunkelbraun'], ['Marron foncé'], ['Donkerbruin'], ['Marrón oscuro'], ['Marrone scuro']],
+  ['Light Brown', ['Hellbraun'], ['Marron clair'], ['Lichtbruin'], ['Marrón claro'], ['Marrone chiaro']],
+  ['Tan', [], ['Fauve'], [], [], []],
+  ['Red', ['Rot'], ['Rouge'], ['Rood'], ['Rojo'], ['Rosso']],
+  ['Blue', ['Blau'], ['Bleu'], ['Blauw'], ['Azul'], ['Blu']],
+  ['Navy', ['Marineblau'], ['Bleu marine'], ['Marineblauw'], ['Azul marino'], ['Blu navy']],
+  ['Dark Blue', ['Dunkelblau'], ['Bleu foncé'], ['Donkerblauw'], ['Azul oscuro'], ['Blu scuro']],
+  ['Sky Blue', ['Hellblau'], ['Bleu ciel'], ['Lichtblauw'], ['Azul cielo'], ['Azzurro']],
+  ['Royal Blue', ['Königsblau'], ['Bleu roi'], ['Koningsblauw'], ['Azul rey'], ['Blu reale']],
+  ['Green', ['Grün'], ['Vert'], ['Groen'], ['Verde'], ['Verde']],
+  ['Dark Green', ['Dunkelgrün'], ['Vert foncé'], ['Donkergroen'], ['Verde oscuro'], ['Verde scuro']],
+  ['Forest', ['Waldgrün'], ['Vert sapin'], ['Bosgroen'], ['Verde bosque'], ['Verde bosco']],
+  ['Sage', ['Salbei'], ['Vert sauge'], ['Saliegroen'], ['Verde salvia'], ['Verde salvia']],
+  ['Olive', ['Oliv', 'Olivgrün'], ['Olive', 'Vert olive'], ['Olijfgroen'], ['Oliva'], ['Oliva']],
+  ['Grey', ['Grau'], ['Gris'], ['Grijs'], ['Gris'], ['Grigio']],
+  ['Charcoal', ['Anthrazit'], ['Gris anthracite', 'Anthracite'], ['Antraciet'], ['Antracita'], ['Antracite']],
+  ['Dark Grey', ['Dunkelgrau'], ['Gris foncé'], ['Donkergrijs'], ['Gris oscuro'], ['Grigio scuro']],
+  ['Light Grey', ['Hellgrau'], ['Gris clair'], ['Lichtgrijs'], ['Gris claro'], ['Grigio chiaro']],
+  ['Beige', ['Beige'], ['Beige'], ['Beige'], ['Beige'], ['Beige']],
+  ['Cream', ['Creme'], ['Crème'], ['Crème'], ['Crema'], ['Crema']],
+  ['Ivory', ['Elfenbein'], ['Ivoire'], ['Ivoor'], ['Marfil'], ['Avorio']],
+  ['Camel', ['Kamel'], ['Camel'], ['Kameel'], ['Camel'], ['Cammello']],
+  ['Khaki', ['Khaki'], ['Kaki'], ['Kaki'], ['Caqui'], ['Cachi']],
+  ['Caramel', ['Karamell'], ['Caramel'], ['Karamel'], ['Caramelo'], ['Caramello']],
+  ['Coffee', ['Kaffee'], ['Café'], ['Koffie'], ['Café'], ['Caffè']],
+  ['Espresso', ['Espresso'], ['Espresso'], ['Espresso'], ['Espresso'], ['Espresso']],
+  ['Pink', ['Rosa'], ['Rose'], ['Roze'], ['Rosa'], ['Rosa']],
+  ['Blush', ['Puderrosa'], ['Rose poudré'], ['Poederroze'], ['Rosa empolvado'], ['Rosa cipria']],
+  ['Burgundy', ['Burgund', 'Bordeauxrot'], ['Bordeaux', 'Bourgogne'], ['Bordeaux'], ['Burdeos'], ['Bordeaux']],
+  ['Wine', ['Weinrot'], ['Vin'], ['Wijnrood'], ['Vino'], ['Vino']],
+  ['Purple', ['Lila'], ['Violet'], ['Paars'], ['Morado'], ['Viola']],
+  ['Yellow', ['Gelb'], ['Jaune'], ['Geel'], ['Amarillo'], ['Giallo']],
+  ['Orange', ['Orange'], ['Orange'], ['Oranje'], ['Naranja'], ['Arancione']],
+  ['Silver', ['Silber'], ['Argent'], ['Zilver'], ['Plata'], ['Argento']],
+  ['Gold', ['Gold'], ['Doré', 'Or'], ['Goud'], ['Dorado', 'Oro'], ['Oro']],
+  ['Champagne', ['Champagner'], ['Champagne'], ['Champagne'], ['Champán'], ['Champagne']],
+  ['Teal', ['Petrol'], ['Bleu pétrole'], ['Petrol'], ['Verde azulado'], ['Petrolio']],
+  ['Coral', ['Koralle'], ['Corail'], ['Koraal'], ['Coral'], ['Corallo']],
+  ['Mint', ['Mint', 'Minze'], ['Menthe'], ['Mint'], ['Menta'], ['Menta']],
+  ['Mauve', ['Mauve'], ['Mauve'], ['Mauve'], ['Malva'], ['Malva']],
+  ['Apricot', ['Aprikose'], ['Abricot'], ['Abrikoos'], ['Albaricoque'], ['Albicocca']],
+  ['Nude', ['Nude'], ['Nude'], ['Nude'], ['Nude'], ['Nude']],
+  ['Multicolor', ['Mehrfarbig'], ['Multicolore'], ['Meerkleurig'], ['Multicolor'], ['Multicolore']],
+  ['Clear', ['Transparent'], ['Transparent'], ['Transparant'], ['Transparente'], ['Trasparente']],
+  ['Rose', ['Rosé'], [], [], [], []],
+];
+
+// Size / fit / length words (not colours).
+const SIZE_WORD_ROWS = [
+  ['One Size', ['Einheitsgröße', 'Einheitsgrösse', 'Einheitsgroesse'], ['Taille unique'], ['Één maat', 'Een maat'], ['Talla única', 'Talla unica'], ['Taglia unica'], ['free size', 'onesize', 'one-size']],
+  ['Short', ['Kurz'], ['Court'], ['Kort'], ['Corto'], ['Corto']],
+  ['Regular', ['Normal'], ['Standard'], ['Normaal'], ['Normal'], ['Normale']],
+  ['Long', ['Lang'], ['Long'], ['Lang'], ['Largo'], ['Lungo']],
+  ['Petite', ['Kurzgröße'], ['Petite'], ['Petite'], ['Petite'], ['Petite']],
+  ['Tall', ['Langgröße'], ['Grande taille'], ['Tall'], ['Alto'], ['Alto']],
+  ['Small', ['Klein'], ['Petit'], ['Klein'], ['Pequeño'], ['Piccolo']],
+  ['Medium', ['Mittel'], ['Moyen'], ['Medium'], ['Mediano'], ['Medio']],
+  ['Large', ['Groß', 'Gross'], ['Grand'], ['Groot'], ['Grande'], ['Grande']],
+];
+
+// Standalone modifiers (also used inside parentheses).
+const MODIFIER_ROWS = [
+  ['Fleece-Lined', ['Gefüttert'], ['Doublé polaire'], ['Gevoerd'], ['Forrado polar'], ['Foderato in pile']],
+  ['Padded', ['Wattiert'], ['Rembourré'], ['Gewatteerd'], ['Acolchado'], ['Imbottito']],
+  ['Quilted', ['Gesteppt'], ['Matelassé'], ['Gewatteerd'], ['Acolchado'], ['Trapuntato']],
+  ['Matte', ['Matt'], ['Mat'], ['Mat'], ['Mate'], ['Opaco']],
+  ['Glossy', ['Glänzend'], ['Brillant'], ['Glanzend'], ['Brillante'], ['Lucido']],
+  ['Washed', ['Verwaschen'], ['Délavé'], ['Gewassen'], ['Lavado'], ['Délavé']],
+  ['Heather', ['Meliert'], ['Chiné'], ['Gemêleerd'], ['Jaspeado'], ['Mélange']],
+  ['Striped', ['Gestreift'], ['Rayé'], ['Gestreept'], ['Rayas'], ['Righe']],
+  ['Plaid', ['Kariert'], ['À carreaux'], ['Geruit'], ['Cuadros'], ['Quadri']],
+  ['Floral', ['Geblümt'], ['Fleuri'], ['Bloemen'], ['Floral'], ['Fiorato']],
+];
+
+const LANG_COLS = ['de', 'fr', 'nl', 'es', 'it'];
+
+/** Lowercase, drop accents, ß→ss, collapse spaces — the lookup key. */
+function foldKey(s) {
+  return String(s || '').toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/[\s_]+/g, ' ').trim();
+}
+
+const FROM_EN = { de: {}, fr: {}, nl: {}, es: {}, it: {} };
+const TO_EN = new Map();     // folded foreign word → canonical EN
+const EN_KNOWN = new Set();  // folded English words we must not treat as foreign
+
+function addRows(rows, { extraCol = false } = {}) {
+  for (const row of rows) {
+    const en = row[0];
+    const enKey = foldKey(en);
+    EN_KNOWN.add(enKey);
+    LANG_COLS.forEach((lang, i) => {
+      const forms = row[i + 1] || [];
+      if (forms[0] && !FROM_EN[lang][enKey]) FROM_EN[lang][enKey] = forms[0];
+    });
+    if (extraCol) for (const alt of row[6] || []) EN_KNOWN.add(foldKey(alt));
+  }
+  for (const row of rows) {
+    const en = row[0];
+    LANG_COLS.forEach((lang, i) => {
+      for (const form of row[i + 1] || []) {
+        const k = foldKey(form);
+        if (k && !EN_KNOWN.has(k) && !TO_EN.has(k)) TO_EN.set(k, en);
+      }
+    });
+    for (const alt of (extraCol ? row[6] : null) || []) TO_EN.set(foldKey(alt), en);
+  }
+}
+addRows(COLOUR_ROWS);
+addRows(SIZE_WORD_ROWS, { extraCol: true });
+addRows(MODIFIER_ROWS, { extraCol: true });
+EN_KNOWN.add('gray'); EN_KNOWN.add('grey');
+for (const k of Object.keys(DE_COLOUR)) EN_KNOWN.add(k);
+// Existing German renderings win over the generic table (golden-tested).
+for (const [k, v] of Object.entries(DE_COLOUR)) FROM_EN.de[k] = v;
+FROM_EN.de.gray = FROM_EN.de.grey;
+for (const lang of LANG_COLS) FROM_EN[lang].gray = FROM_EN[lang].grey;
+// 'free size' is an English alias of One Size, not a foreign word.
+for (const lang of LANG_COLS) FROM_EN[lang]['free size'] = FROM_EN[lang]['one size'];
+TO_EN.delete('free size');
+
+// Dark/Light prefixes and suffixes per language.
+const DARK_PREFIX = /^(dunkel|donker)(?=\p{L})/iu;
+const LIGHT_PREFIX = /^(hell|licht)(?=\p{L})/iu;
+const MOD_SUFFIX = [
+  [/\s+(fonc[eé])$/i, 'Dark'], [/\s+(clair)$/i, 'Light'],
+  [/\s+(oscuro)$/i, 'Dark'], [/\s+(claro)$/i, 'Light'],
+  [/\s+(scuro)$/i, 'Dark'], [/\s+(chiaro)$/i, 'Light'],
+];
+
+/** Foreign word/phrase → canonical English (or null). */
+function foreignToCanonical(text) {
+  const k = foldKey(text);
+  if (!k) return null;
+  if (TO_EN.has(k)) return TO_EN.get(k);
+  if (EN_KNOWN.has(k)) return null;
+  // Fused German/Dutch: dunkelbraun, hellblau, donkergroen
+  for (const [re, mod] of [[DARK_PREFIX, 'Dark'], [LIGHT_PREFIX, 'Light']]) {
+    const m = re.exec(text.trim());
+    if (m) {
+      const rootKey = foldKey(text.trim().slice(m[0].length));
+      const root = TO_EN.get(rootKey) || (EN_KNOWN.has(rootKey) ? titleCaseUnicode(rootKey) : null);
+      if (root && !/^(Dark|Light)\b/.test(root)) return `${mod} ${root}`;
+    }
+  }
+  for (const [re, mod] of MOD_SUFFIX) {
+    const m = re.exec(text.trim());
+    if (m) {
+      const root = TO_EN.get(foldKey(text.trim().slice(0, m.index)));
+      if (root && !/^(Dark|Light)\b/.test(root)) return `${mod} ${root}`;
+    }
+  }
+  return null;
+}
+
+/** Canonical English → target language word (colour / size word / modifier). Null when unknown. */
+function canonicalToLang(en, lang) {
+  const key = foldKey(en);
+  const direct = FROM_EN[lang]?.[key];
+  if (direct) return direct;
+  const m = /^(dark|light) (.+)$/.exec(key);
+  if (m) {
+    const root = FROM_EN[lang]?.[m[2]];
+    if (root) {
+      const r = root;
+      const dark = m[1] === 'dark';
+      if (lang === 'de') return (dark ? 'Dunkel' : 'Hell') + r.toLowerCase();
+      if (lang === 'nl') return (dark ? 'Donker' : 'Licht') + r.toLowerCase();
+      if (lang === 'fr') return `${r} ${dark ? 'foncé' : 'clair'}`;
+      if (lang === 'es') return `${r} ${dark ? 'oscuro' : 'claro'}`;
+      if (lang === 'it') return `${r} ${dark ? 'scuro' : 'chiaro'}`;
+    }
+  }
+  return null;
+}
+
+/** True for CJK text or a word/phrase from a supported non-English language. */
+export function looksForeignVariant(name) {
+  const s = String(name || '').trim();
+  return /[\u3400-\u9fff]/.test(s) || foreignToCanonical(s) !== null;
+}
+
+/** Any variant value → canonical lowercase English, for cross-language colour/image matching. */
+export function canonicalEnVariant(name) {
+  const raw = String(name || '').trim();
+  if (!raw) return '';
+  if (isUniversalSizeToken(raw)) return raw.toLowerCase();
+  const paren = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(raw);
+  if (paren) return `${canonicalEnVariant(paren[1])} ${canonicalEnVariant(paren[2])}`.trim();
+  const en = translateVariant(raw, 'en');
+  return String(en || raw).toLowerCase().replace(/grey/g, 'gray').replace(/\s+/g, ' ').trim();
+}
+
+// Option labels ------------------------------------------------------------
+
+const DEFAULT_COLOR_LABEL = { en: 'Color', 'en-GB': 'Colour', de: 'Farbe', fr: 'Couleur', nl: 'Kleur', es: 'Color', it: 'Colore' };
+const DEFAULT_SIZE_LABEL = { en: 'Size', 'en-GB': 'Size', de: 'Größe', fr: 'Taille', nl: 'Maat', es: 'Talla', it: 'Taglia' };
+
+// [EN, de, fr, nl, es, it, ...extra source spellings]
+const LABEL_ROWS = [
+  ['Style', 'Stil', 'Style', 'Stijl', 'Estilo', 'Stile'],
+  ['Length', 'Länge', 'Longueur', 'Lengte', 'Longitud', 'Lunghezza'],
+  ['Material', 'Material', 'Matière', 'Materiaal', 'Material', 'Materiale'],
+  ['Pattern', 'Muster', 'Motif', 'Patroon', 'Estampado', 'Fantasia'],
+  ['Fit', 'Passform', 'Coupe', 'Pasvorm', 'Ajuste', 'Vestibilità'],
+  ['Width', 'Weite', 'Largeur', 'Breedte', 'Ancho', 'Larghezza'],
+  ['Model', 'Modell', 'Modèle', 'Model', 'Modelo', 'Modello'],
+  ['Type', 'Typ', 'Type', 'Type', 'Tipo', 'Tipo'],
+  ['Quantity', 'Menge', 'Quantité', 'Aantal', 'Cantidad', 'Quantità'],
+  ['Pack', 'Set', 'Pack', 'Set', 'Pack', 'Set'],
+];
+const LABEL_TO_EN = new Map();
+for (const row of LABEL_ROWS) for (const form of row) LABEL_TO_EN.set(foldKey(form), row[0]);
+LABEL_TO_EN.set(foldKey('Set'), 'Pack'); // "Set" and "Pack" are the same axis
+
+/** Translate a Shopify option name (Farbe → Color, Size → Größe, Länge → Length ...). */
+export function translateOptionLabel(label, targetLang = 'en', storeRules = null) {
+  const lang = normalizeLang(targetLang);
+  const trimmed = String(label || '').trim();
+  if (!trimmed) return trimmed;
+  if (isColorOptionName(trimmed)) {
+    const own = String(storeRules?.color_option_label || '').trim();
+    return own || DEFAULT_COLOR_LABEL[lang] || DEFAULT_COLOR_LABEL.en;
+  }
+  if (isSizeOptionName(trimmed)) {
+    const own = String(storeRules?.size_option_label || '').trim();
+    return own || DEFAULT_SIZE_LABEL[lang] || DEFAULT_SIZE_LABEL.en;
+  }
+  const en = LABEL_TO_EN.get(foldKey(trimmed));
+  if (!en) return trimmed;
+  const row = LABEL_ROWS.find((r) => r[0] === en);
+  if (isEnLang(lang)) return en;
+  const col = ['de', 'fr', 'nl', 'es', 'it'].indexOf(lang);
+  return col >= 0 ? row[col + 1] : en;
+}
+
+/** Translate "Black (Fleece-Lined)" style parenthetical modifiers. */
+function translateWithParen(trimmed, lang, learnedAliases) {
+  const m = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(trimmed);
+  if (!m) return null;
+  const base = translateVariant(m[1].trim(), lang, learnedAliases);
+  const modEn = foreignToCanonical(m[2]) || (EN_KNOWN.has(foldKey(m[2])) ? titleCaseUnicode(m[2].trim()) : null);
+  if (!modEn) return null;
+  const mod = isEnLang(lang) ? (EN_MOD_CANON[foldKey(modEn)] || modEn) : (canonicalToLang(modEn, lang) || modEn);
+  return `${base} (${mod})`;
+}
+const EN_MOD_CANON = { 'fleece lined': 'Fleece-Lined', lined: 'Fleece-Lined', 'fleece-lined': 'Fleece-Lined' };
+
+/**
+ * Translate a variant value (colour, size word, modifier) to the store language.
+ * Learned aliases first; CN → EN → target; any supported source language → target.
+ * Universal size tokens (S, XL, 38, US 8, W32 L30) are returned untouched.
+ */
+export function translateVariant(name, rawLang = 'en', learnedAliases = []) {
   if (!name) return name;
+  const lang = normalizeLang(rawLang);
   const trimmed = stripColourWord(name);
   const lower = trimmed.toLowerCase();
 
   // Learned aliases always win
-  for (const alias of learnedAliases) {
-    if (alias.before && lower === alias.before.toLowerCase()) {
-      return alias.after;
-    }
+  for (const alias of learnedAliases || []) {
+    if (alias.before && lower === alias.before.toLowerCase()) return alias.after;
   }
+
+  if (isUniversalSizeToken(trimmed)) return trimmed;
 
   // Chinese → English (any target language starts from English)
-  const cnMatch = CN_COLOUR[trimmed];
-  if (cnMatch) {
-    if (lang === 'de') {
-      const deColour = DE_COLOUR[cnMatch.toLowerCase()];
-      if (deColour) return deColour;
+  let cnEn = CN_COLOUR[trimmed] || null;
+  if (!cnEn && /[\u3400-\u9fff]/.test(trimmed)) cnEn = translateCnCompound(trimmed);
+  if (cnEn) {
+    if (!isEnLang(lang)) {
+      return englishToLang(cnEn, lang);
     }
-    return cnMatch;
+    return cnEn;
   }
 
-  // Compound Chinese colour names, e.g. 亮面黑（加绒） → Glossy Black Fleece-Lined
-  if (/[\u3400-\u9fff]/.test(trimmed)) {
-    const compound = translateCnCompound(trimmed);
-    if (compound) {
-      if (lang === 'de') {
-        const deColour = DE_COLOUR[compound.toLowerCase()];
-        if (deColour) return deColour;
-      }
-      return compound;
-    }
+  // Parenthetical modifiers: foreign-sourced keep the brackets, 1688 English is flattened below
+  if (/\(/.test(trimmed)) {
+    const bracketed = translateWithParen(trimmed, lang, learnedAliases);
+    const baseOnly = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(trimmed);
+    const foreignSrc = baseOnly && (foreignToCanonical(baseOnly[1]) || foreignToCanonical(baseOnly[2]));
+    const enSrcToForeign = baseOnly && !isEnLang(lang);
+    if (bracketed && (foreignSrc || enSrcToForeign)) return bracketed;
+  }
+
+  // Foreign-language source → canonical English
+  const foreign = foreignToCanonical(trimmed);
+  if (foreign) {
+    if (isEnLang(lang)) return EN_COLOUR_CLEANUP[foreign.toLowerCase()] || foreign;
+    return canonicalToLang(foreign, lang) || englishToLang(foreign, lang);
   }
 
   // English compound normalizer (parenthetical modifiers from 1688 machine translate)
-  if ((lang === 'en' || lang === 'en-GB') && /\(/.test(trimmed)) {
-    return normalizeEnCompound(trimmed);
-  }
+  if (isEnLang(lang) && /\(/.test(trimmed)) return normalizeEnCompound(trimmed);
 
   // English cleanup (applies to en, en-GB)
-  if (lang === 'en' || lang === 'en-GB') {
+  if (isEnLang(lang)) {
     const cleaned = EN_COLOUR_CLEANUP[lower];
     if (cleaned) return cleaned;
-    // Title-case if all lower (e.g. "matte black" → "Matte Black")
-    if (trimmed === lower && /^[a-z]/.test(trimmed)) {
-      return titleCase(trimmed);
-    }
+    if (trimmed === lower && /^[\p{L}]/u.test(trimmed)) return titleCaseUnicode(trimmed);
     return trimmed;
   }
 
-  // German
-  if (lang === 'de') {
-    const sizeLabel = SIZE_LABELS.de[lower];
-    if (sizeLabel) return sizeLabel;
-    // First apply English cleanup to normalize, then translate
-    const enNorm = EN_COLOUR_CLEANUP[lower] || trimmed;
-    const deColour = DE_COLOUR[enNorm.toLowerCase()];
-    if (deColour) return deColour;
-    return enNorm;
-  }
+  // English source → other language
+  const enNorm = EN_COLOUR_CLEANUP[lower] || trimmed;
+  const out = canonicalToLang(enNorm, lang);
+  if (out) return out;
+  return enNorm;
+}
 
-  return trimmed;
+function englishToLang(en, lang) {
+  return canonicalToLang(EN_COLOUR_CLEANUP[String(en).toLowerCase()] || en, lang) || en;
 }
 
 // ---------------------------------------------------------------------------
@@ -485,4 +776,129 @@ export function v2Metafields(offerId, supplierUrl) {
     fields.push({ namespace: 'moar', key: 'supplier_url', value: String(supplierUrl), type: 'url' });
   }
   return fields;
+}
+
+// ---------------------------------------------------------------------------
+// R93 — whole-payload translation (labels + values + combos + colour renames)
+// ---------------------------------------------------------------------------
+
+/** Store language from store_rules.language, then the stores row, then 'en'. */
+export function resolveStoreLang(db, storeSlug, storeRow = null) {
+  let rules = null;
+  try { rules = db?.prepare('SELECT language FROM store_rules WHERE store_slug=?').get(storeSlug); } catch { rules = null; }
+  return normalizeLang(rules?.language || storeRow?.language || 'en');
+}
+
+function isKnownOptionLabel(label) {
+  return isColorOptionName(label) || isSizeOptionName(label) || LABEL_TO_EN.has(foldKey(label));
+}
+
+/** True when a value is made of words we know (any supported language) or is a universal code. */
+function isKnownVariantWord(value) {
+  const raw = String(value || '').trim();
+  if (!raw || isUniversalSizeToken(raw) || !/\p{L}/u.test(raw)) return true;
+  if (foreignToCanonical(raw)) return true;
+  const key = foldKey(raw);
+  if (EN_KNOWN.has(key) || EN_COLOUR_CLEANUP[raw.toLowerCase()]) return true;
+  if (/[\u3400-\u9fff]/.test(raw)) return true; // CJK is handled (or flagged) elsewhere
+  const words = key.replace(/[()]/g, ' ').split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.every((w) => EN_KNOWN.has(w) || TO_EN.has(w) || isUniversalSizeToken(w)
+    || /^(?:and|with|plus|in|of|the|lined|pack|set|x?\d+)$/.test(w));
+}
+
+const entryName = (v) => (typeof v === 'string' ? v : String(v?.name ?? v?.value ?? ''));
+function setEntryName(v, name) {
+  if (v && typeof v === 'object') {
+    if (v.name != null) v.name = name;
+    if (v.value != null || v.name == null) v.value = name;
+  }
+}
+
+/**
+ * Translate every option label and value of an import payload into the store language,
+ * keeping combos, colour renames and cleaned colours in step so thumbnails stay linked.
+ * @returns {{ changed: boolean, unresolvedLabels: string[], unresolvedValues: string[] }}
+ */
+export function translatePayloadOptions(payload, { lang: rawLang = 'en', storeRules = null, learnedAliases = [], aiTranslations = null } = {}) {
+  const lang = normalizeLang(rawLang);
+  const result = { changed: false, unresolvedLabels: [], unresolvedValues: [] };
+  const opts = Array.isArray(payload?.shopifyOptions) ? payload.shopifyOptions : [];
+  if (!opts.length) return result;
+  const unresolvedL = new Set();
+  const unresolvedV = new Set();
+  const perOption = []; // index → Map(raw → translated)
+  const colourMap = new Map();
+
+  opts.forEach((opt, idx) => {
+    const oldLabel = String(opt?.name || '').trim();
+    const isColour = isColorOptionName(oldLabel);
+    const isSize = isSizeOptionName(oldLabel);
+    const aiLabel = aiTranslations?.labels?.[oldLabel];
+    const label = aiLabel || translateOptionLabel(oldLabel, lang, storeRules);
+    if (label && label !== opt.name) { opt.name = label; result.changed = true; }
+    if (oldLabel && !aiLabel && !isKnownOptionLabel(oldLabel) && /\p{L}/u.test(oldLabel)) unresolvedL.add(oldLabel);
+
+    const map = new Map();
+    opt.values = (opt.values || []).map((entry) => {
+      const raw = entryName(entry).trim();
+      if (!raw) return entry;
+      let next = aiTranslations?.values?.[raw];
+      if (!next) next = isUniversalSizeToken(raw) ? raw : translateVariant(raw, lang, learnedAliases);
+      next = next || raw;
+      map.set(raw, next);
+      if (next !== raw) {
+        result.changed = true;
+        if (isColour) colourMap.set(raw, next);
+        if (typeof entry === 'string') return next;
+        setEntryName(entry, next);
+      } else if (!aiTranslations?.values?.[raw] && !isSize && !isKnownVariantWord(raw)) {
+        unresolvedV.add(raw);
+      }
+      return entry;
+    });
+    perOption[idx] = map;
+  });
+
+  for (const combo of payload.variantCombinations || []) {
+    if (!Array.isArray(combo.optionValues)) continue;
+    combo.optionValues = combo.optionValues.map((part, i) => {
+      const raw = String(part ?? '').trim();
+      return perOption[i]?.get(raw) ?? part;
+    });
+    combo.label = combo.optionValues.join(' / ');
+  }
+
+  if (colourMap.size) {
+    const renames = payload._colourRenames && typeof payload._colourRenames === 'object' ? payload._colourRenames : {};
+    for (const [raw, next] of colourMap) if (!(raw in renames)) renames[raw] = next;
+    // An older rename that still points at a source-language name follows the translation.
+    for (const [from, to] of Object.entries(renames)) {
+      const moved = colourMap.get(to);
+      if (moved) renames[from] = moved;
+    }
+    payload._colourRenames = renames;
+    if (Array.isArray(payload._cleanedColours)) {
+      payload._cleanedColours = payload._cleanedColours.map((n) => colourMap.get(String(n).trim()) || n);
+    }
+  }
+
+  result.unresolvedLabels = [...unresolvedL];
+  result.unresolvedValues = [...unresolvedV];
+  return result;
+}
+
+/**
+ * Cross-store clone: translate a copy of the scraped payload for the destination store.
+ * Clones the option arrays first so one source can feed several stores without bleed-through.
+ */
+export function translateScrapedForStore(scraped, db, destStore) {
+  if (!scraped || !Array.isArray(scraped.shopifyOptions)) return { changed: false };
+  let storeRules = null;
+  try { storeRules = db.prepare('SELECT language, color_option_label, size_option_label FROM store_rules WHERE store_slug=?').get(destStore?.slug); } catch { storeRules = null; }
+  const lang = normalizeLang(storeRules?.language || destStore?.language || 'en');
+  scraped.shopifyOptions = structuredClone(scraped.shopifyOptions);
+  if (Array.isArray(scraped.variantCombinations)) scraped.variantCombinations = structuredClone(scraped.variantCombinations);
+  if (scraped._colourRenames) scraped._colourRenames = { ...scraped._colourRenames };
+  if (Array.isArray(scraped._cleanedColours)) scraped._cleanedColours = [...scraped._cleanedColours];
+  return translatePayloadOptions(scraped, { lang, storeRules });
 }

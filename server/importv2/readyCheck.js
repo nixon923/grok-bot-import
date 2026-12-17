@@ -15,6 +15,7 @@ import { deriveProductType, resolveTaxonomyGid } from './categories.js';
 import { buildPanelImages, isSizeChartEntry } from './panelImages.js';
 import { swatchUrlForColour } from './colourMatch.js';
 import { getStore } from '../db.js';
+import { isColorOptionName, isSizeOptionName } from './locale.js';
 
 /** Minimum kept gallery images required (not counting size chart entries). */
 export const READY_MIN_IMAGES = 4;
@@ -60,7 +61,7 @@ function hasCjk(...strings) {
 /** Colour option values without an image. */
 function missingColourImages(payload) {
   const opts = payload.shopifyOptions || [];
-  const colourOpt = opts.find((o) => /color|colour/i.test(o.name || ''));
+  const colourOpt = opts.find((o) => isColorOptionName(o.name));
   if (!colourOpt) return [];
   const gallery = payload.image_pipeline?.gallery || [];
   if (!gallery.length) return [];
@@ -70,7 +71,7 @@ function missingColourImages(payload) {
 
 /** Returns the size option or null. */
 function getSizeOpt(payload) {
-  return (payload.shopifyOptions || []).find((o) => /size|尺码|尺寸/i.test(o.name || '')) || null;
+  return (payload.shopifyOptions || []).find((o) => isSizeOptionName(o.name || '')) || null;
 }
 
 export function readyCheck(db, jobId, { now = new Date() } = {}) {
@@ -161,7 +162,7 @@ export function readyCheck(db, jobId, { now = new Date() } = {}) {
   }
 
   // ── 5. variant_image_missing ───────────────────────────────────────────────
-  const colourOpt = (payload.shopifyOptions || []).find((o) => /color|colour/i.test(o.name || ''));
+  const colourOpt = (payload.shopifyOptions || []).find((o) => isColorOptionName(o.name));
   if (colourOpt) {
     const gallery = payload.image_pipeline?.gallery || [];
     if (!gallery.length) {
