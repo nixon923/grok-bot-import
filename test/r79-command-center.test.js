@@ -310,7 +310,7 @@ test('12 HTTP shape + 20 s cache', async () => {
 test('13 wiring', () => {
   const app = fs.readFileSync('src/App.jsx', 'utf8');
   const shell = fs.readFileSync('src/Shell.jsx', 'utf8');
-  assert.match(app, /SECTIONS = \[[^\]]*'command'/);
+  assert.match(fs.readFileSync('src/route.js', 'utf8'), /SECTIONS = \[[^\]]*'command'/);
   assert.match(app, /<CommandCenter \/>/);
   assert.match(shell, /const ADS = \[\['command'/);
 });

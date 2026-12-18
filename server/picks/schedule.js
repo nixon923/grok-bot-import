@@ -1,7 +1,8 @@
-import { ensureShelf } from './repo.js';
+import { autoFillShelf } from './repo.js';
 
 const JOB = 'picks_shelf';
-const DUE_AFTER_MS = 23 * 60 * 60 * 1000; // 23 hours
+// R95: the per-store 3-day / 7-day rule lives in autoFillShelf; check every 6 h.
+const DUE_AFTER_MS = 6 * 60 * 60 * 1000;
 const POLL_MS = 30 * 60 * 1000;            // 30 minutes
 const BOOT_DELAY_MS = 60 * 1000;           // 60 seconds
 
@@ -27,7 +28,7 @@ export function startPicksScheduler(db) {
   if (process.env.NODE_ENV === 'test') return { stop() {} };
   if ((process.env.PICKS_CRON || '').trim() === '0') return { stop() {} };
 
-  const runners = { [JOB]: (d) => ensureShelf(d) };
+  const runners = { [JOB]: (d) => autoFillShelf(d) };
 
   const timer = setInterval(() => {
     runDue(db, new Date(), runners);

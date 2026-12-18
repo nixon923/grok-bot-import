@@ -22,13 +22,12 @@ import { PnlPanel } from './PnlPanel.jsx';
 import { CommandCenter } from './CommandCenter.jsx';
 import { AttributionPage } from './AttributionPage.jsx';
 
-const SECTIONS = ['overview', 'imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'command', 'attribution', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+import { hashParts, markSectionSeen, resolveSection } from './route.js';
 
 function readRoute() {
-  const parts = window.location.hash.replace('#', '').toLowerCase().split('/').filter(Boolean);
-  let section = parts[0] || 'imports';
-  if (section === 'queue') { section = 'imports'; window.location.hash = '#imports'; }
-  if (!SECTIONS.includes(section)) section = 'imports';
+  const parts = hashParts(window.location.hash);
+  const section = resolveSection(window.location.hash);
+  if (parts[0] === 'queue') window.location.hash = '#imports';
   return { section, parts };
 }
 
@@ -70,6 +69,7 @@ export function App() {
       settings: 'Store Settings',
     };
     document.title = `${titles[section]} · MOAR Import`;
+    markSectionSeen(section);
   }, [section]);
 
   useEffect(() => {

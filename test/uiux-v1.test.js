@@ -178,7 +178,8 @@ test('static wiring: Shell, CC, Attribution, CSS', () => {
   assert.ok(!shell.includes("fetch('/api/"));
   assert.ok(!shell.includes('/api/queue/summary'));
   const cc = read('src/CommandCenter.jsx');
-  for (const needle of ['/api/command/summary', '/api/metrics/refresh', 'cc.display', 'cc.range']) assert.ok(cc.includes(needle), needle);
+  // R95: the home page reads /api/command/home (built on the summary snapshots); scope/currency toggles were removed.
+  for (const needle of ['/api/command/home', '/api/metrics/refresh', 'cc.range']) assert.ok(cc.includes(needle), needle);
   const at = read('src/AttributionPage.jsx');
   for (const needle of ['/api/attribution/table', 'at.store', 'at.model', 'at.currency']) assert.ok(at.includes(needle), needle);
 
