@@ -3,6 +3,8 @@ import { api } from './api.js';
 import { useDensity } from './Pop.jsx';
 import { Seg, Sheet } from './Sheet.jsx';
 import { spyCardImageSrc } from './spyImage.js';
+import { copyTagsToSelected, importInChunks, importToast } from './spyImport.js';
+import { ago, countryName, flagEmoji } from './spyMeta.js';
 
 const SEASONS = [['', 'Any'], ['winter', 'Winter'], ['summer', 'Summer'], ['evergreen', 'Evergreen']];
 const DEPARTMENTS = [['', 'All'], ['women', 'Women'], ['men', 'Men'], ['home', 'Home'], ['misc', 'Misc']];
@@ -97,6 +99,10 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   const [toast, setToast] = useState('');
   const [error, setError] = useState('');
   const [costCny, setCostCny] = useState('');
+  const [failed, setFailed] = useState({}); // { [id]: error } from the last import
+  const [progress, setProgress] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef(null);
   const hold = useRef({ timer: 0, fired: false });
 
   // Bulk import mode state
@@ -129,7 +135,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       setShops(data.stores);
       setInto((current) => current && data.stores.some((item) => item.slug === current) ? current : data.stores[0]?.slug || '');
     }).catch(() => {});
-    if (storeId) api('/api/spy/home').then((data) => setStore(data.stores.find((item) => String(item.id) === String(storeId)) || null)).catch(() => {});
+    if (storeId) api(`/api/spy/stores/${storeId}`).then((data) => setStore(data.store || null)).catch(() => {});
   }, [storeId]);
 
   useEffect(() => {
@@ -141,6 +147,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   const shopName = shops.find((item) => item.slug === into)?.name || 'shop';
   const active = (season ? 1 : 0) + (department ? 1 : 0);
   const isSent = (product) => sent[product.id] || product.status === 'approved';
+  const importing = Boolean(progress);
 
   function chooseInto(slug) {
     setInto(slug);
@@ -165,6 +172,40 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
     return () => document.removeEventListener('pointerdown', handleClick);
   }, [storeDropOpen]);
 
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    function away(e) { if (moreRef.current && !moreRef.current.contains(e.target)) setMoreOpen(false); }
+    document.addEventListener('pointerdown', away);
+    return () => document.removeEventListener('pointerdown', away);
+  }, [moreOpen]);
+
+  // Ordered batches of ≤ 50. Only products with a successful store result count as sent.
+  async function runImport(items, storeSlugs) {
+    setError('');
+    const outcome = await importInChunks(
+      items,
+      (batch) => api('/api/spy/import', { method: 'POST', body: { items: batch } }),
+      (done, total) => setProgress(`Importing ${done} / ${total}…`),
+    );
+    setProgress('');
+    setSent((current) => {
+      const next = { ...current };
+      outcome.ok.forEach((id) => { next[id] = true; });
+      return next;
+    });
+    setFailed((current) => {
+      const next = { ...current };
+      outcome.ok.forEach((id) => { delete next[id]; });
+      return { ...next, ...outcome.failed };
+    });
+    const names = storeSlugs.map((slug) => shops.find((item) => item.slug === slug)?.name || slug);
+    const failCount = Object.keys(outcome.failed).length;
+    const text = importToast(outcome.ok.length, failCount, names);
+    if (outcome.ok.length) setToast(text);
+    else if (failCount) setError(text);
+    return outcome;
+  }
+
   async function importOne(product) {
     const body = { store: into };
     const cny = Number(costCny);
@@ -175,29 +216,13 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   }
 
   async function importMany(list) {
-    if (!list.length) return 0;
-    setError('');
-    const items = list.map((p) => ({ spy_product_id: p.id, store_ids: [into] }));
-    try {
-      const data = await api('/api/spy/import', { method: 'POST', body: { items } });
-      const done = (data.results || items).length;
-      setSent((current) => {
-        const next = { ...current };
-        list.forEach((p) => { next[p.id] = true; });
-        return next;
-      });
-      setToast(`${done} sent to ${shopName}`);
-      return done;
-    } catch (err) {
-      setError(err.message || 'Import failed.');
-      return 0;
-    }
+    if (!list.length || importing) return { ok: [], failed: {} };
+    return runImport(list.map((p) => ({ spy_product_id: p.id, store_ids: [into] })), [into]);
   }
 
   async function bulkImport() {
-    if (!bulkPicked.size) return;
+    if (!bulkPicked.size || importing) return;
     if (!bulkInto.length) { setError('Select at least one store.'); return; }
-    setError('');
     const list = (products || []).filter((p) => bulkPicked.has(p.id));
     const items = list.map((product) => {
       const cardData = getCardData(product.id);
@@ -211,27 +236,24 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
       if (Number.isFinite(cny) && cny > 0) item.cogs_override = { amount: cny, currency: 'USD' };
       const supplier = String(cardData.supplierUrl || cardData.link1688 || '').trim();
       if (supplier) item.supplier_url = supplier;
+      const sizeChart = String(cardData.sizeChart || '').trim();
+      if (sizeChart) item.size_chart_text = sizeChart;
       return item;
     });
-    try {
-      const data = await api('/api/spy/import', { method: 'POST', body: { items } });
-      setSent((current) => {
-        const next = { ...current };
-        list.forEach((p) => { next[p.id] = true; });
-        return next;
-      });
-      setToast(`${(data.results || items).length} sent`);
-      setBulkPicked(new Set());
-    } catch (err) {
-      setError(err.message || 'Import failed.');
-    }
+    const outcome = await runImport(items, bulkInto);
+    // Failed products stay selected so they can be retried.
+    setBulkPicked((prev) => {
+      const next = new Set(prev);
+      outcome.ok.forEach((id) => next.delete(id));
+      return next;
+    });
   }
 
   function getCardData(id) {
     if (bulkCardData[id]) return bulkCardData[id];
     const product = (products || []).find((p) => p.id === id);
     const tags = product ? suggestTags(product.title) : [];
-    return { tags, genImages: false, cogs: '', supplierUrl: '', link1688: '' };
+    return { tags, genImages: false, cogs: '', supplierUrl: '', link1688: '', sizeChart: '' };
   }
 
   function setCardData(id, patch) {
@@ -308,18 +330,23 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
   }
 
   const title = weekOnly ? 'New this week' : (store?.name || store?.domain || feed?.products?.[0]?.store_name || 'Store');
-  const counts = feed && tab === 'all' ? feed.total : (store?.product_count ?? null);
+  const counts = store?.product_count ?? (feed && tab === 'all' ? feed.total : null);
+  const crawled = store?.last_ok_at ? ago(store.last_ok_at) : '';
   const shown = feed ? (tab === 'all' && !active ? feed.total : feed.filtered) : null;
 
   return (
-    <div className="spy2">
+    <div className={`spy2${bulkMode ? ' bulk' : ''}`}>
       <header className="spy2-head">
         <a className="spy2-back" href="#spy" aria-label="All stores">‹</a>
         <div className="spy2-title">
-          <h1>{title}</h1>
+          <h1>
+            {(store?.countries || []).map((code) => <span key={code} className="spyx-flag lead" title={countryName(code)} aria-label={countryName(code)}>{flagEmoji(code)}</span>)}
+            {title}
+          </h1>
           <p>
             {counts != null ? `${Number(counts).toLocaleString()} products` : ' '}
-            {store?.new_week ? <span> · +{store.new_week} this week</span> : null}
+            {store?.new_count ? <span> · +{store.new_count} new</span> : null}
+            {crawled ? ` · crawled ${crawled}` : ''}
           </p>
         </div>
         {/* View / Bulk Import toggle */}
@@ -357,8 +384,9 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
             const group = cd.tags?.[0] || '';
             const dept = cd.tags?.[1] || '';
             const bulkImgSrc = spyCardImageSrc(product);
+            const done = isSent(product);
             return (
-              <article key={product.id} className={`spy2-card ${on ? 'bulk-picked' : ''}`}>
+              <article key={product.id} className={`spy2-card ${on ? 'bulk-picked' : ''}${done ? ' imported' : ''}`}>
                 <div className="spy2-frame spy2-frame-bulk">
                   {bulkImgSrc ? <img src={bulkImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}
                   <button
@@ -379,6 +407,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                   {Number(product.compare_at_price) > Number(product.price) ? <s>{money(product.compare_at_price, product.currency)}</s> : null}
                 </p>
                 <p className="spy2-name" onClick={(e) => bulkTogglePick(product.id, e.nativeEvent)} style={{ cursor: 'pointer' }}>{product.title}</p>
+                <CardMarks product={product} done={done} error={failed[product.id]} />
                 {/* Bulk strip */}
                 <div className="spy2-bulk-strip">
                   <div className="spy2-tag-pills">
@@ -431,6 +460,17 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                       onChange={(e) => setCardData(product.id, { supplierUrl: e.target.value })}
                     />
                   </label>
+                  <label className="spy2-field">
+                    <span>Size chart</span>
+                    <textarea
+                      rows={1}
+                      className="spy2-size-chart-input"
+                      aria-label="Size chart"
+                      placeholder="Paste (optional)"
+                      value={cd.sizeChart || ''}
+                      onChange={(e) => setCardData(product.id, { sizeChart: e.target.value })}
+                    />
+                  </label>
                 </div>
               </article>
             );
@@ -443,7 +483,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
           return (
             <article
               key={product.id}
-              className={`spy2-card ${on ? 'picked' : ''}`}
+              className={`spy2-card ${on ? 'picked' : ''}${done ? ' imported' : ''}`}
             >
               <div className="spy2-frame">
                 {viewImgSrc ? <img src={viewImgSrc} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" /> : <span className="ph" />}
@@ -454,6 +494,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                 {Number(product.compare_at_price) > Number(product.price) ? <s>{money(product.compare_at_price, product.currency)}</s> : null}
               </p>
               <p className="spy2-name" onClick={() => tap(product)} style={{ cursor: 'pointer' }}>{product.title}</p>
+              <CardMarks product={product} done={done} error={failed[product.id]} />
             </article>
           );
         })}
@@ -471,85 +512,87 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
           <button
             type="button"
             className="primary"
-            disabled={!picked.length}
+            disabled={!picked.length || importing}
             onClick={async () => {
               const list = (products || []).filter((item) => picked.includes(item.id));
-              await importMany(list);
-              setPicked([]);
-              setSelecting(false);
+              const outcome = await importMany(list);
+              const left = picked.filter((id) => outcome.failed[id]);
+              setPicked(left);
+              if (!left.length) setSelecting(false);
             }}
-          >Import {picked.length || ''}</button>
+          >{progress || `Import ${picked.length || ''}`}</button>
         </div>
       ) : null}
 
-      {/* Bulk import bottom bar */}
+      {/* Bulk import bottom bar: row 1 selection + stores + more, row 2 import (mobile) */}
       {bulkMode ? (
         <div className="spy2-bulk-bar">
-          <span className="spy2-bulk-bar-count">{bulkPicked.size > 0 ? `${bulkPicked.size} selected` : 'None selected'}</span>
-          <div className="spy2-bulk-bar-sel">
-            <button
-              type="button"
-              className="spy2-bulk-action-btn"
-              onClick={() => setBulkPicked(new Set((products || []).map((p) => p.id)))}
-            >All</button>
-            <button
-              type="button"
-              className="spy2-bulk-action-btn"
-              disabled={!bulkPicked.size}
-              onClick={() => setBulkPicked(new Set())}
-            >Clear</button>
-          </div>
-          <div className="spy2-store-dropdown" ref={storeDropRef}>
-            <button type="button" className="spy2-bulk-action-btn" onClick={() => setStoreDropOpen((o) => !o)}>
-              {bulkInto.length ? bulkInto.map((s) => shops.find((sh) => sh.slug === s)?.name || s).join(', ') : 'Stores'}
-              <span style={{ marginLeft: 4, fontSize: 10 }}>{storeDropOpen ? '▾' : '▴'}</span>
-            </button>
-            {storeDropOpen ? (
-              <div className="spy2-store-menu">
-                {shops.map((shop) => (
-                  <label key={shop.slug}>
-                    <input type="checkbox" checked={bulkInto.includes(shop.slug)} onChange={() => toggleBulkInto(shop.slug)} />
-                    {shop.name}
-                  </label>
-                ))}
-              </div>
-            ) : null}
-          </div>
-          <div className="spy2-bulk-bar-actions">
-            <button
-              type="button"
-              className="spy2-bulk-action-btn"
-              onClick={() => {
-                const allIds = (products || []).map((p) => p.id);
-                const allTags = [...new Set(allIds.flatMap((id) => getCardData(id).tags))];
-                if (!allTags.length) return;
-                allIds.forEach((id) => setCardData(id, { tags: allTags }));
-              }}
-            >Apply tags to all</button>
-            <button
-              type="button"
-              className={`spy2-bulk-action-btn spy2-gen-all-toggle ${(products || []).some((p) => getCardData(p.id).genImages) ? 'on' : ''}`}
-              onClick={() => {
-                const ids = (products || []).map((p) => p.id);
-                const anyOn = ids.some((id) => getCardData(id).genImages);
-                ids.forEach((id) => setCardData(id, { genImages: !anyOn }));
-              }}
-            >
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ verticalAlign: -2 }}>
-                <rect x="2" y="3" width="12" height="10" rx="1.5" />
-                <circle cx="5.5" cy="6.5" r="1.2" />
-                <path d="M2 11l3-3 2.5 2.5 2-2 4.5 4.5" />
-              </svg>
-              {' '}Images {(products || []).some((p) => getCardData(p.id).genImages) ? 'on' : 'off'}
-            </button>
+          <div className="spy2-bulk-bar-row">
+            <span className="spy2-bulk-bar-count">{bulkPicked.size > 0 ? `${bulkPicked.size} selected` : 'None selected'}</span>
+            <div className="spy2-bulk-bar-sel">
+              <button
+                type="button"
+                className="spy2-bulk-action-btn"
+                onClick={() => setBulkPicked(new Set((products || []).filter((p) => !isSent(p)).map((p) => p.id)))}
+              >All</button>
+              <button
+                type="button"
+                className="spy2-bulk-action-btn"
+                disabled={!bulkPicked.size}
+                onClick={() => setBulkPicked(new Set())}
+              >Clear</button>
+            </div>
+            <div className="spy2-store-dropdown" ref={storeDropRef}>
+              <button type="button" className="spy2-bulk-action-btn spy2-store-btn" aria-expanded={storeDropOpen ? 'true' : 'false'} onClick={() => setStoreDropOpen((o) => !o)}>
+                <span>{bulkInto.length ? bulkInto.map((s) => shops.find((sh) => sh.slug === s)?.name || s).join(', ') : 'Stores'}</span>
+                <span aria-hidden="true" style={{ marginLeft: 4, fontSize: 10 }}>{storeDropOpen ? '▾' : '▴'}</span>
+              </button>
+              {storeDropOpen ? (
+                <div className="spy2-store-menu">
+                  {shops.map((shop) => (
+                    <label key={shop.slug}>
+                      <input type="checkbox" checked={bulkInto.includes(shop.slug)} onChange={() => toggleBulkInto(shop.slug)} />
+                      {shop.name}
+                    </label>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <div className="spy2-more-menu" ref={moreRef}>
+              <button type="button" className="spy2-bulk-action-btn" aria-label="More actions" aria-expanded={moreOpen ? 'true' : 'false'} onClick={() => setMoreOpen((o) => !o)}>⋯</button>
+              {moreOpen ? (
+                <div className="spy2-store-menu spy2-more-list" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={bulkPicked.size < 2}
+                    onClick={() => {
+                      const copy = copyTagsToSelected(products || [], bulkPicked, (id) => getCardData(id).tags);
+                      if (copy) copy.ids.forEach((id) => setCardData(id, { tags: copy.tags }));
+                      setMoreOpen(false);
+                    }}
+                  >Copy tags to selected</button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const ids = (products || []).map((p) => p.id);
+                      const anyOn = ids.some((id) => getCardData(id).genImages);
+                      ids.forEach((id) => setCardData(id, { genImages: !anyOn }));
+                      setMoreOpen(false);
+                    }}
+                  >Image generation: {(products || []).some((p) => getCardData(p.id).genImages) ? 'on' : 'off'}</button>
+                </div>
+              ) : null}
+            </div>
           </div>
           <button
             type="button"
             className="spy2-bulk-import-btn"
-            disabled={!bulkPicked.size || !bulkInto.length}
+            disabled={!bulkPicked.size || !bulkInto.length || importing}
             onClick={bulkImport}
           >
-            Import {bulkPicked.size || ''}
+            {progress || `Import ${bulkPicked.size || ''}`}
           </button>
         </div>
       ) : null}
@@ -608,6 +651,18 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
 
       {toast ? <div className="spy2-toast" role="status">{toast} · <a href="#queue">Imports</a></div> : null}
     </div>
+  );
+}
+
+// Quiet marks under the title (nothing over the photo: select circle top-right, AliPrice top-left).
+function CardMarks({ product, done, error }) {
+  if (!product.is_new && !done && !error) return null;
+  return (
+    <p className="spy2-marks">
+      {product.is_new ? <span className="spy2-new">New</span> : null}
+      {done ? <span className="spy2-imported">Imported</span> : null}
+      {error ? <span className="spy2-failed" title={error}>Failed · {error}</span> : null}
+    </p>
   );
 }
 

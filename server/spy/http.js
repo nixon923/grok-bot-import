@@ -28,7 +28,7 @@ export function classifyResponse({ status, finalUrl, domain, error }) {
   return { health: 'error', detail: status ? `HTTP ${status}` : 'No response' };
 }
 
-export async function fetchWithBackoff(url, { fetchImpl = fetch, sleep, retries = 4, baseMs = 500 } = {}) {
+export async function fetchWithBackoff(url, { fetchImpl = fetch, sleep, retries = 4, baseMs = 500, timeoutMs = 20000 } = {}) {
   let wait = baseMs;
   let last;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
@@ -36,7 +36,7 @@ export async function fetchWithBackoff(url, { fetchImpl = fetch, sleep, retries 
       const response = await fetchImpl(url, {
         redirect: 'follow',
         headers: { 'User-Agent': 'MOAR-Import-Spy/0.1', Accept: '*/*' },
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       last = response;
       if (response.status !== 429) return response;

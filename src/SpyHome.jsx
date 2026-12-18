@@ -1,183 +1,158 @@
-import { useEffect, useState } from 'react';
+// R96: Spy home — compact competitor list grouped by category, with flag and category filters.
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
-import { Banner, Button } from './ui.jsx';
+import { AddStoreSheet, CrawlState, EditStoreSheet, retryCrawl } from './SpyStoreSheets.jsx';
+import { BUSY, CATEGORIES, ago, countryName, flagEmoji } from './spyMeta.js';
 
-const FLAGS = { US: '🇺🇸', GB: '🇬🇧', UK: '🇬🇧', DE: '🇩🇪', AU: '🇦🇺', NL: '🇳🇱', CH: '🇨🇭', CA: '🇨🇦', FR: '🇫🇷' };
+const FILTER_KEY = 'spy.home.filters';
 
-export function SpyHome({ route = [] }) {
+function savedFilters() {
+  try { return JSON.parse(sessionStorage.getItem(FILTER_KEY) || '{}'); } catch { return {}; }
+}
+
+export function SpyHome() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [q, setQ] = useState('');
-  const [country, setCountry] = useState('');
-  const folderId = route[1] === 'folder' ? Number(route[2]) : 0;
+  const [q, setQ] = useState(() => savedFilters().q || '');
+  const [category, setCategory] = useState(() => savedFilters().category || '');
+  const [country, setCountry] = useState(() => savedFilters().country || '');
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(null);
 
-  async function load() {
+  const load = useCallback(async () => {
     setData(await api('/api/spy/home'));
-  }
-
-  useEffect(() => {
-    load().catch((err) => setError(err.message));
   }, []);
 
-  const folders = data?.folders || [];
-  const needle = q.trim().toLowerCase();
-  const stores = (data?.stores || []).filter((store) => store.cohort !== 'own' && (!needle || `${store.name} ${store.domain}`.toLowerCase().includes(needle)) && (!country || store.market === country));
-  const current = folders.find((folder) => folder.id === folderId) || null;
-  const crumbs = [];
-  if (current?.parent_id) {
-    const parent = folders.find((folder) => folder.id === current.parent_id);
-    if (parent) crumbs.push(parent);
-  }
-  if (current) crumbs.push(current);
+  useEffect(() => { load().catch((err) => setError(err.message)); }, [load]);
 
-  const waiting = stores.filter((store) => !store.folder_id && !store.product_count).length;
-  const sections = needle
-    ? [{ key: 'search', title: 'Results', href: '', tiles: stores.map(storeTile) }]
-    : current
-    ? [sectionFor(current, folders, stores)]
-    : [
-      ...folders.filter((folder) => !folder.parent_id).map((folder) => sectionFor(folder, folders, stores)),
-      unsortedSection(stores),
-    ].filter((section) => section.tiles.length);
+  useEffect(() => {
+    try { sessionStorage.setItem(FILTER_KEY, JSON.stringify({ q, category, country })); } catch { /* private mode */ }
+  }, [q, category, country]);
+
+  // Poll only stores that are queued or crawling; stop when none are.
+  const busyIds = (data?.stores || []).filter((store) => BUSY.has(store.crawl_state)).map((store) => store.id).join(',');
+  useEffect(() => {
+    if (!busyIds) return undefined;
+    const timer = setInterval(async () => {
+      const ids = busyIds.split(',');
+      const fresh = await Promise.all(ids.map((id) => api(`/api/spy/stores/${id}`).then((res) => res.store).catch(() => null)));
+      setData((current) => current && ({
+        ...current,
+        stores: current.stores.map((store) => fresh.find((item) => item && item.id === store.id) || store),
+      }));
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [busyIds]);
+
+  const all = (data?.stores || []).filter((store) => store.cohort !== 'own');
+  const needle = q.trim().toLowerCase();
+  const countries = [...new Set(all.flatMap((store) => store.countries || []))].sort();
+  const visible = all.filter((store) => (!needle || `${store.name} ${store.domain}`.toLowerCase().includes(needle))
+    && (!category || store.category === category)
+    && (!country || (store.countries || []).includes(country)));
+  const groups = CATEGORIES.map((name) => ({ name, stores: visible.filter((store) => store.category === name) })).filter((group) => group.stores.length);
+
+  function patchStore(next) {
+    if (!next) return;
+    setData((current) => current && ({ ...current, stores: current.stores.map((store) => (store.id === next.id ? { ...store, ...next } : store)) }));
+  }
+
+  async function retry(store) {
+    patchStore({ id: store.id, crawl_state: 'queued' });
+    try { await retryCrawl(store.id); } catch (err) { setError(err.message); load().catch(() => {}); }
+  }
 
   return (
-    <div className="hub-page">
-      <div className="command spy-command">
-        <div className="hud spy-home-hud">
-          <p className="count">{stores.length}<span>stores</span></p>
-          {crumbs.length ? (
-            <nav className="crumb-row" aria-label="Category">
-              <a href="#spy">All</a>
-              {crumbs.map((crumb) => (
-                <span key={crumb.id}><span aria-hidden="true">›</span><a href={`#spy/folder/${crumb.id}`}>{crumb.name}</a></span>
-              ))}
-            </nav>
-          ) : null}
-          <input className="spy-search" type="search" placeholder="Search stores" aria-label="Search stores" value={q} onChange={(event) => setQ(event.target.value)} />
-          <div className="spy-country-chips">
-            <button type="button" className={`ui-chip ${!country ? 'on' : ''}`} onClick={() => setCountry('')}>All</button>
-            {Object.entries(FLAGS).filter(([code]) => (data?.stores || []).some((s) => s.market === code)).map(([code, flag]) => (
-              <button key={code} type="button" className={`ui-chip ${country === code ? 'on' : ''}`} onClick={() => setCountry(country === code ? '' : code)}>{flag} {code}</button>
-            ))}
-          </div>
-          <a className="ui-chip" href="#spy/new">New this week</a>
-          <Button kind="ghost" onClick={() => setEditing((value) => !value)}>{editing ? 'Done' : 'Edit'}</Button>
-          {editing ? <button type="button" className="ui-btn ghost icon-only" aria-label="Create folder" onClick={() => setCreating((value) => !value)}>+</button> : null}
-          {editing ? <a className="ui-chip" href="#spy/manage">Manage stores</a> : null}
+    <div className="spyx">
+      <header className="spyx-head">
+        <div className="spyx-title">
+          <h1>Spy</h1>
+          <p>{data ? `${all.length} ${all.length === 1 ? 'store' : 'stores'}${data.updated_at ? ` · updated ${ago(data.updated_at)}` : ''}` : ' '}</p>
         </div>
-        {creating ? (
-          <form className="sheet-row" onSubmit={async (event) => {
-            event.preventDefault();
-            await api('/api/spy/folders', { method: 'POST', body: { name, parent_id: current?.id || null } });
-            setName('');
-            setCreating(false);
-            await load();
-          }}>
-            <input aria-label="Folder name" value={name} placeholder="Folder name" onChange={(event) => setName(event.target.value)} />
-            <Button type="submit">Create</Button>
-          </form>
-        ) : null}
-      </div>
-      <Banner>{error}</Banner>
-      {waiting && !current ? <p className="spy-waiting">{waiting} not crawled yet</p> : null}
-      {sections.map((section) => (
-        <section key={section.key} className="folder-block">
-          <header className="section-head">
-            {editing && section.folder ? <Rename folder={section.folder} onRename={rename} /> : <h2>{section.title}</h2>}
-            {section.href ? <a className="view-all" href={section.href}>View all ›</a> : null}
-          </header>
-          <div className="collection-grid">
-            {section.tiles.map((tile) => (
-              <a key={tile.key} className="collection-tile" href={tile.href} onClick={(event) => { if (editing && tile.store) event.preventDefault(); }}>
-                <Mosaic images={tile.images} />
-                <strong>{tile.name}</strong>
-                <span className="tile-meta">{tile.count.toLocaleString()} products{tile.fresh ? <em> · +{tile.fresh} new</em> : null}{tile.flag ? ` ${tile.flag}` : ''}</span>
-                {editing && tile.store ? (
-                  <select aria-label="Move store" value={tile.store.folder_id || ''} onClick={(event) => event.preventDefault()} onChange={(event) => move(tile.store.id, event.target.value ? Number(event.target.value) : null)}>
-                    <option value="">Unsorted</option>
-                    {folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-                  </select>
-                ) : null}
-              </a>
+        <a className="spyx-link" href="#spy/new">New this week</a>
+        <button type="button" className="spyx-add" onClick={() => setAdding(true)}>
+          <span aria-hidden="true">+</span> Add store
+        </button>
+      </header>
+
+      {all.length ? (
+        <>
+          <input className="spyx-search" type="search" placeholder="Search stores" aria-label="Search stores" value={q} onChange={(event) => setQ(event.target.value)} />
+          <div className="spyx-filters" role="toolbar" aria-label="Filter stores">
+            <button type="button" className={`spyx-chip ${!category ? 'on' : ''}`} aria-pressed={!category} onClick={() => setCategory('')}>All</button>
+            {CATEGORIES.map((name) => (
+              <button key={name} type="button" className={`spyx-chip ${category === name ? 'on' : ''}`} aria-pressed={category === name} onClick={() => setCategory(category === name ? '' : name)}>{name}</button>
+            ))}
+            {countries.length ? <span className="spyx-sep" aria-hidden="true" /> : null}
+            {countries.map((code) => (
+              <button key={code} type="button" className={`spyx-chip ${country === code ? 'on' : ''}`} aria-pressed={country === code} aria-label={countryName(code)} title={countryName(code)} onClick={() => setCountry(country === code ? '' : code)}>
+                <span aria-hidden="true">{flagEmoji(code)}</span> {code}
+              </button>
             ))}
           </div>
+        </>
+      ) : null}
+
+      {error ? <p className="spy2-error" role="alert">{error}</p> : null}
+      {!data && !error ? <p className="spy2-empty">Loading…</p> : null}
+      {data && !all.length ? (
+        <div className="spyx-empty">
+          <p>No competitor stores yet.</p>
+          <button type="button" className="spyx-add" onClick={() => setAdding(true)}><span aria-hidden="true">+</span> Add store</button>
+        </div>
+      ) : null}
+      {data && all.length && !visible.length ? (
+        <p className="spy2-empty">No stores match. <button type="button" className="spyx-clear" onClick={() => { setQ(''); setCategory(''); setCountry(''); }}>Clear</button></p>
+      ) : null}
+
+      {groups.map((group) => (
+        <section key={group.name} className="spyx-group" aria-label={group.name}>
+          <h2>{group.name}<small>{group.stores.length}</small></h2>
+          <ul className="spyx-list">
+            {group.stores.map((store) => (
+              <StoreRow key={store.id} store={store} onEdit={() => setEditing(store)} onRetry={() => retry(store)} />
+            ))}
+          </ul>
         </section>
       ))}
+
+      <AddStoreSheet open={adding} onClose={() => { setAdding(false); load().catch(() => {}); }} onAdded={() => load().catch(() => {})} />
+      <EditStoreSheet
+        store={editing}
+        onClose={() => setEditing(null)}
+        onSaved={patchStore}
+        onRemoved={(id) => setData((current) => current && ({ ...current, stores: current.stores.filter((store) => store.id !== id) }))}
+      />
     </div>
   );
-
-  async function move(storeId, next) {
-    await api(`/api/spy/stores/${storeId}/folder`, { method: 'POST', body: { folder_id: next } });
-    await load();
-  }
-
-  async function rename(folder, next) {
-    await api(`/api/spy/folders/${folder.id}`, { method: 'PATCH', body: { name: next } });
-    await load();
-  }
 }
 
-function sectionFor(folder, folders, stores) {
-  const childIds = new Set(folders.filter((item) => item.parent_id === folder.id).map((item) => item.id));
-  const members = stores.filter((store) => store.folder_id === folder.id || childIds.has(store.folder_id));
-  return { key: `f-${folder.id}`, title: folder.name, folder, href: `#spy/folder/${folder.id}`, tiles: members.map(storeTile) };
-}
-
-function unsortedSection(stores) {
-  return {
-    key: 'unsorted',
-    title: 'Unsorted',
-    href: '',
-    tiles: stores.filter((store) => !store.folder_id && store.product_count).map(storeTile),
-  };
-}
-
-function storeTile(store) {
-  return {
-    key: `store-${store.id}`,
-    name: store.name || store.domain,
-    href: `#spy/store/${store.id}`,
-    images: store.images || [],
-    count: store.product_count || 0,
-    fresh: store.new_week || 0,
-    flag: flag(store.market),
-    store,
-  };
-}
-
-function flag(market) {
-  const code = String(market || '').split('/')[0].trim().toUpperCase();
-  return FLAGS[code] || '';
-}
-
-function Mosaic({ images }) {
-  const pics = (images || []).filter(Boolean).slice(0, 4);
-  if (pics.length <= 1) {
-    return (
-      <span className="mosaic hero">
-        <Shot src={pics[0]} />
-      </span>
-    );
-  }
+function StoreRow({ store, onEdit, onRetry }) {
+  const [broken, setBroken] = useState(false);
+  const state = store.crawl_state;
+  const showState = state !== 'ok';
   return (
-    <span className="mosaic">
-      {[0, 1, 2, 3].map((index) => <Shot key={index} src={pics[index]} />)}
-    </span>
-  );
-}
-
-function Shot({ src }) {
-  const [failed, setFailed] = useState('');
-  if (!src || failed === src) return <span className="ph" />;
-  return <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(src)} />;
-}
-
-function Rename({ folder, onRename }) {
-  const [draft, setDraft] = useState(folder.name);
-  return (
-    <input value={draft} aria-label="Rename folder" onChange={(event) => setDraft(event.target.value)} onBlur={() => draft && draft !== folder.name && onRename(folder, draft)} />
+    <li className="spyx-row">
+      <a className="spyx-row-main" href={`#spy/store/${store.id}`}>
+        {store.thumb && !broken
+          ? <img className="spyx-thumb" src={store.thumb} alt="" width="44" height="44" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+          : <span className="spyx-thumb spyx-thumb-empty" aria-hidden="true" />}
+        <span className="spyx-row-text">
+          <strong>
+            {store.name || store.domain}
+            {(store.countries || []).map((code) => <span key={code} className="spyx-flag" title={countryName(code)} aria-label={countryName(code)}>{flagEmoji(code)}</span>)}
+          </strong>
+          <span className="spyx-meta">
+            {store.product_count ? `${Number(store.product_count).toLocaleString()} products` : store.domain}
+            {store.new_count > 0 ? <em> · +{store.new_count} new</em> : null}
+            {store.trustpilot_reviews != null ? <span className="spyx-tp"> · ★ {store.trustpilot_score != null ? `${store.trustpilot_score} (${Number(store.trustpilot_reviews).toLocaleString()})` : Number(store.trustpilot_reviews).toLocaleString()}</span> : null}
+          </span>
+        </span>
+        {showState ? <CrawlState store={store} onRetry={state === 'failed' || state === 'never' ? onRetry : null} /> : null}
+      </a>
+      <button type="button" className="spyx-more" aria-label={`Edit ${store.name || store.domain}`} onClick={onEdit}>
+        <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="4.5" cy="10" r="1.5" fill="currentColor" /><circle cx="10" cy="10" r="1.5" fill="currentColor" /><circle cx="15.5" cy="10" r="1.5" fill="currentColor" /></svg>
+      </button>
+    </li>
   );
 }

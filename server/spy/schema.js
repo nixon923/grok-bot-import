@@ -119,6 +119,9 @@ export function ensureSpySchema(db) {
   ensureColumn(db, 'spy_stores', 'currency', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_stores', 'baseline_at', 'TEXT');
   ensureColumn(db, 'spy_stores', 'catalog_fetches', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'spy_stores', 'trustpilot_score', 'REAL');
+  ensureColumn(db, 'spy_stores', 'category_manual', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'spy_stores', 'last_attempt_at', 'TEXT');
   ensureColumn(db, 'spy_products', 'class_season', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_department', `TEXT NOT NULL DEFAULT ''`);
   ensureColumn(db, 'spy_products', 'class_confidence', `TEXT NOT NULL DEFAULT ''`);

@@ -38,6 +38,7 @@ import {
 import { priceFor, beroasFor, equivalentCogsPct, quoteOffer } from './pricing.js';
 import { seedImageLibrary } from './promptLibrary.js';
 import { backfillSpyClasses, ensureSpySchema, seedSpyWatchlist } from './spy/schema.js';
+import { migrateSpyR96 } from './spy/competitors.js';
 import { ensureJobRunsSchema, ensurePicksSchema } from './picks/schema.js';
 import { ensureIntakeSchema } from './intake/schema.js';
 import { ensureAdsSchema } from './ads/schema.js';
@@ -509,6 +510,7 @@ function seed(db) {
   seedExamples(db);
   seedSpyWatchlist(db, { getSetting, setSetting, now });
   backfillSpyClasses(db);
+  migrateSpyR96(db, { getSetting, setSetting });
   backfillOpenPickDepartments(db);
   clearStaleCogsTarget(db);
   seedFeedDomains(db);
