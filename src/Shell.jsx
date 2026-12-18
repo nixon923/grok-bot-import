@@ -6,6 +6,9 @@ import { buildNotifications, markSeen, unreadIds } from './notifications.js';
 
 export { Icon };
 
+// R95: Command Center is the home page and the first sidebar link (above the groups).
+const HOME = ['command', 'Command Center', 'home'];
+
 const PRODUCTS = [
   ['overview', 'Overview', 'chart'],
   ['imports', 'Imports', 'radar'],
@@ -420,6 +423,10 @@ export function Shell({ section, children }) {
           )}
         </div>
         <nav aria-label="Sections">
+          <a href={`#${HOME[0]}`} className="sb-item sb-home" title={rail ? HOME[1] : undefined} aria-current={section === HOME[0] ? 'page' : undefined} onClick={() => setDrawer(false)}>
+            <Icon name={HOME[2]} size={14} />
+            <span className="sb-label">{HOME[1]}</span>
+          </a>
           {GROUPS.map(([gid, name, list]) => {
             const gOpen = rail || groups[gid] !== false;
             return (
@@ -428,7 +435,7 @@ export function Shell({ section, children }) {
                   <span>{name}</span>
                   <span className={`sb-chev${gOpen ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span>
                 </button>
-                {gOpen ? list.map(([id, label, icon]) => (
+                {gOpen ? list.filter(([id]) => id !== HOME[0]).map(([id, label, icon]) => (
                   <a key={id} href={`#${id}`} className="sb-item" title={rail ? label : undefined} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
                     <Icon name={icon} size={14} />
                     <span className="sb-label">{label}</span>

@@ -552,7 +552,7 @@ test('13 Meta ATC/IC forwarding is off by default, consented, deduped and sent w
 
 test('14 wiring checks', () => {
   const app = read('src/App.jsx');
-  assert.match(app, /SECTIONS = \[[^\]]*'attribution'/);
+  assert.match(fs.readFileSync('src/route.js', 'utf8'), /SECTIONS = \[[^\]]*'attribution'/);
   assert.ok(app.includes('<AttributionPage />'));
   const shell = read('src/Shell.jsx');
   assert.ok(/\['command', 'Command Center', 'radar'\], \['attribution', 'Attribution', 'chart'\]/.test(shell));

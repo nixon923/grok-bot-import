@@ -171,16 +171,16 @@ function computeTags(item) {
 }
 
 // Returns the number of rows that were actually opened (inserted fresh or revived from expired).
-function persistAssigned(db, week, assigned, stamp) {
-  void stamp; // stamp used only for created_at below
+// `batchOf(slug)` → fill_batch tag for new rows (R95); default '' (untagged).
+function persistAssigned(db, week, assigned, stamp, batchOf = () => '') {
   // Upsert: insert new rows as open; if an expired row exists for the same
   // (week, store_slug, source, source_id), revive it to open with fresh data.
   // For accepted/skipped rows do nothing (they should not reach here — see ensureShelf).
   const upsert = db.prepare(
     `INSERT INTO pick_items (
       week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
-      list_price, list_currency, score, reasons_json, season, season_source, department, rank, tags_json, status, candidate_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?)
+      list_price, list_currency, score, reasons_json, season, season_source, department, rank, tags_json, status, candidate_id, created_at, fill_batch
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?, ?)
     ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET
       status      = CASE WHEN excluded.status = 'open' AND pick_items.status = 'expired'
                          THEN 'open' ELSE pick_items.status END,
@@ -198,7 +198,8 @@ function persistAssigned(db, week, assigned, stamp) {
       list_currency=CASE WHEN pick_items.status = 'expired' THEN excluded.list_currency ELSE pick_items.list_currency END,
       cost_cny    = CASE WHEN pick_items.status = 'expired' THEN excluded.cost_cny    ELSE pick_items.cost_cny    END,
       candidate_id= CASE WHEN pick_items.status = 'expired' THEN ''                   ELSE pick_items.candidate_id END,
-      created_at  = CASE WHEN pick_items.status = 'expired' THEN excluded.created_at  ELSE pick_items.created_at  END`,
+      created_at  = CASE WHEN pick_items.status = 'expired' THEN excluded.created_at  ELSE pick_items.created_at  END,
+      fill_batch  = CASE WHEN pick_items.status = 'expired' THEN excluded.fill_batch  ELSE pick_items.fill_batch  END`,
   );
   const ensureWeekRow = db.prepare(
     `INSERT OR IGNORE INTO pick_weeks (week, store_slug, overflow, scorer_version, created_at) VALUES (?, ?, 0, ?, ?)`,
@@ -226,6 +227,7 @@ function persistAssigned(db, week, assigned, stamp) {
       row.rank,
       JSON.stringify(computeTags(row.item)),
       stamp,
+      batchOf(row.store_slug) || '',
     );
     // changes = 1 for new insert or for a revived expired row; 0 for no-op
     if (result.changes > 0) opened++;
@@ -247,11 +249,15 @@ function openedTodayCount(db, storeSlug, todayVan) {
 }
 
 // Rolling shelf: refills each store up to its quota (not overflow—overflow slots
-// are reserved for requestMore with custom filters). Called daily by the scheduler
-// and lazily on first list per store.
-export function ensureShelf(db, now = new Date()) {
+// are reserved for requestMore with custom filters). Raw fill: automatic paths go
+// through autoFillShelf (R95 3-day / 7-day rule), which calls this for due stores.
+// opts.only = [slug] limits the fill; opts.ignoreDailyNew lets one batch pass daily_new;
+// opts.batchOf(slug) tags new rows with their fill batch.
+export function ensureShelf(db, now = new Date(), opts = {}) {
   const stamp = now.toISOString();
-  const stores = storeProfiles(db);
+  const only = Array.isArray(opts.only) ? new Set(opts.only) : null;
+  const allStores = storeProfiles(db);
+  const stores = only ? allStores.filter((s) => only.has(s.slug)) : allStores;
   const todayVan = todayVancouver(now);
 
   // Count open items per store
@@ -292,7 +298,7 @@ export function ensureShelf(db, now = new Date()) {
   }
   const eligibleStores = stores.filter((store) => {
     const dailyNew = store.daily_new ?? 30;
-    if (dailyNew > 0 && dailyNewPerStore.get(store.slug) >= dailyNew) {
+    if (!opts.ignoreDailyNew && dailyNew > 0 && dailyNewPerStore.get(store.slug) >= dailyNew) {
       console.log(`shelf skip ${store.slug}: daily_new cap reached (${dailyNewPerStore.get(store.slug)}/${dailyNew})`);
       return false;
     }
@@ -315,7 +321,7 @@ export function ensureShelf(db, now = new Date()) {
     const dailyNew = store.daily_new ?? 30;
     const dailyUsed = dailyNewPerStore.get(store.slug) || 0;
     const quota = store.quota || 100;
-    if (dailyNew > 0) {
+    if (!opts.ignoreDailyNew && dailyNew > 0) {
       const dailyRemaining = Math.max(0, dailyNew - dailyUsed);
       return { ...store, quota: Math.min(quota, open + dailyRemaining) };
     }
@@ -337,7 +343,7 @@ export function ensureShelf(db, now = new Date()) {
   }
 
   let opened = 0;
-  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp);
+  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp, opts.batchOf);
 
   if (assigned.length > opened) {
     console.warn('shelf refill dropped', { assigned: assigned.length, opened });
@@ -354,15 +360,77 @@ export function ensureShelf(db, now = new Date()) {
   return SHELF_WEEK;
 }
 
-// Admin: fill a store up to its quota (or beyond if fillToLimit=false and there is overflow).
+// ── R95 shelf refill rule ────────────────────────────────────────────────────
+// Per store: at most one fill every 3 days. At 3 days refill only if the last
+// batch was cleared (none of its items still open); otherwise wait until 7 days,
+// then refill anyway (leftovers kept, new items only fill free slots up to quota).
+// A store that has never been filled is filled once right away.
+const DAY_MS = 86400000;
+export const SHELF_MIN_DAYS = 3;
+export const SHELF_MAX_DAYS = 7;
+const MORE_BATCH = 'more';
+
+function lastFill(db, slug) {
+  return one(db, 'SELECT filled_at, batch_id, kind FROM pick_shelf_fills WHERE store_slug = ? ORDER BY filled_at DESC, id DESC LIMIT 1', slug);
+}
+
+function openInBatch(db, slug, batchId) {
+  return one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND fill_batch = ?`, slug, batchId).n;
+}
+
+/** { due, reason, last_filled_at, cleared, next_at } for one store. Pure read. */
+export function shelfFillStatus(db, slug, now = new Date()) {
+  const last = lastFill(db, slug);
+  if (!last) return { due: true, reason: 'never_filled', last_filled_at: null, cleared: true, next_at: null };
+  const at = Date.parse(last.filled_at);
+  const age = now.getTime() - at;
+  const cleared = openInBatch(db, slug, last.batch_id) === 0;
+  const nextMs = at + (cleared ? SHELF_MIN_DAYS : SHELF_MAX_DAYS) * DAY_MS;
+  const next_at = new Date(nextMs).toISOString();
+  if (age >= SHELF_MAX_DAYS * DAY_MS) return { due: true, reason: 'max_age', last_filled_at: last.filled_at, cleared, next_at };
+  if (age >= SHELF_MIN_DAYS * DAY_MS && cleared) return { due: true, reason: 'cleared', last_filled_at: last.filled_at, cleared, next_at };
+  return { due: false, reason: cleared ? 'too_soon' : 'not_cleared', last_filled_at: last.filled_at, cleared, next_at };
+}
+
+// Record a fill: leftover shelf items (not request-more) join the new batch so
+// "cleared" always means the whole auto-filled shelf was reviewed.
+function recordFill(db, slug, batchId, kind, now) {
+  db.prepare(
+    `UPDATE pick_items SET fill_batch = ? WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND fill_batch != ?`,
+  ).run(batchId, slug, MORE_BATCH);
+  const added = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE store_slug = ? AND fill_batch = ? AND created_at = ?`, slug, batchId, now.toISOString()).n;
+  db.prepare('INSERT INTO pick_shelf_fills (store_slug, filled_at, batch_id, kind, added) VALUES (?, ?, ?, ?, ?)')
+    .run(slug, now.toISOString(), batchId, kind, added);
+  return added;
+}
+
+const batchIdFor = (slug, now) => `${now.toISOString()}|${slug}`;
+
+/** Automatic fill (scheduler, post-Spy, lazy list). Fills only stores that are due. */
+export function autoFillShelf(db, now = new Date(), { only = null } = {}) {
+  const slugs = storeProfiles(db).map((s) => s.slug).filter((slug) => !only || only.includes(slug));
+  const due = slugs.filter((slug) => shelfFillStatus(db, slug, now).due);
+  if (!due.length) return { filled: [] };
+  const batchOf = (slug) => batchIdFor(slug, now);
+  ensureShelf(db, now, { only: due, ignoreDailyNew: true, batchOf });
+  const filled = due.map((slug) => ({ store: slug, added: recordFill(db, slug, batchOf(slug), 'auto', now) }));
+  return { filled };
+}
+
+// Admin "Fill": fills this store now (counts as a fill, resets its clock).
 // Returns how many items were added.
 export function refillShelf(db, { store, fillToLimit = false, now = new Date() } = {}) {
   const profile = storeProfiles(db).find((p) => p.slug === store);
   if (!profile) throw new Error('Unknown shop.');
+  const batch = batchIdFor(store, now);
+  const batchOf = () => batch;
 
-  ensureShelf(db, now); // normal fill first
+  ensureShelf(db, now, { only: [store], batchOf }); // normal fill first
 
-  if (!fillToLimit) return { store, added: 0 };
+  if (!fillToLimit) {
+    const added = recordFill(db, store, batch, 'manual', now);
+    return { store, added };
+  }
 
   // fill_to_limit: ignore daily_new cap and fill right up to quota
   const stamp = now.toISOString();
@@ -372,13 +440,14 @@ export function refillShelf(db, { store, fillToLimit = false, now = new Date() }
 
   const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
   const quota = profile.quota || 100;
-  if (have >= quota) return { store, added: 0, open: have };
+  if (have >= quota) { recordFill(db, store, batch, 'manual', now); return { store, added: 0, open: have }; }
 
   const ranked = rankCandidates(gather(db, now), { now, leadWeeks: profile.lead_weeks });
   const counts = { [store]: have };
   const assigned = allocate(ranked, [profile], { skips, ownKeys: ownKeys(db), counts, overflow: {} });
   let opened = 0;
-  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp);
+  if (assigned.length) opened = persistAssigned(db, SHELF_WEEK, assigned, stamp, batchOf);
+  recordFill(db, store, batch, 'manual', now);
   const finalOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
   return { store, added: opened, open: finalOpen };
 }
@@ -405,9 +474,8 @@ export function ensureWeek(db, now = new Date()) {
 export function listPicks(db, { store, now = new Date() } = {}) {
   const profiles = storeProfiles(db);
   const chosen = store || profiles[0]?.slug || '';
-  // Lazy first-fill: if shelf has no open items for this store, seed it now.
-  const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
-  if (!hasOpen) ensureShelf(db, now);
+  // Lazy fill: refills only when the R95 rule says this store is due (cheap when not).
+  if (chosen) autoFillShelf(db, now, { only: [chosen] });
 
   const items = rows(
     db,
@@ -441,8 +509,7 @@ export function listPicks(db, { store, now = new Date() } = {}) {
 export function listShelf(db, { store, now = new Date(), season = 'auto' } = {}) {
   const profiles = storeProfiles(db);
   const chosen = store || profiles[0]?.slug || '';
-  const hasOpen = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, chosen).n;
-  if (!hasOpen) ensureShelf(db, now);
+  if (chosen) autoFillShelf(db, now, { only: [chosen] });
 
   const allItems = rows(
     db,
@@ -472,6 +539,7 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
   const todayVan = todayVancouver(now);
   const finds_open = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND source = 'find'`, chosen).n;
   const added_today = openedTodayCount(db, chosen, todayVan);
+  const fill = chosen ? shelfFillStatus(db, chosen, now) : null;
   return {
     week: SHELF_WEEK,
     scorer_version: SCORER_VERSION,
@@ -488,6 +556,7 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
     season_filter: season,
     current_season,
     hemisphere,
+    next_refill_at: fill && !fill.due ? fill.next_at : null,
     settings: {
       limit: profile?.quota || 100,
       daily_new: profile?.daily_new ?? 30,
@@ -551,7 +620,7 @@ export function addOverflow(db, slug, add = 50, now = new Date()) {
 }
 
 export function requestMore(db, { store, season, department, query, limit = 24, now = new Date() } = {}) {
-  ensureShelf(db, now); // idempotent; fills up to quota; overflow slots remain for us to fill
+  autoFillShelf(db, now); // only stores due under the R95 rule; overflow slots remain for us to fill
   const profile = storeProfiles(db).find((item) => item.slug === store);
   if (!profile) throw new Error('Unknown shop.');
   const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, store);
@@ -575,7 +644,7 @@ export function requestMore(db, { store, season, department, query, limit = 24, 
     counts,
     overflow: { [store]: weekRow?.overflow || 0 },
   }).slice(0, take);
-  persistAssigned(db, SHELF_WEEK, assigned, now.toISOString());
+  persistAssigned(db, SHELF_WEEK, assigned, now.toISOString(), () => MORE_BATCH);
   return { ...listPicks(db, { store, now }), added: assigned.length };
 }
 

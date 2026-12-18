@@ -1,5 +1,5 @@
 import { refreshEnabledStores, refreshUncrawledStores } from './repo.js';
-import { ensureShelf } from '../picks/repo.js';
+import { autoFillShelf } from '../picks/repo.js';
 
 const JOB = 'spy_refresh';
 const DUE_AFTER_MS = 23 * 60 * 60 * 1000; // 23 hours
@@ -38,7 +38,7 @@ export function startSpyScheduler(db) {
 
   const runners = {
     [JOB]: (d) => refreshEnabledStores(d, { concurrency: 1 }),
-    picks_shelf: (d) => ensureShelf(d),
+    picks_shelf: (d) => autoFillShelf(d),
   };
 
   const timer = setInterval(() => {

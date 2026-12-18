@@ -58,6 +58,20 @@ export function ensurePicksSchema(db) {
   if (!cols.includes('list_currency')) db.exec(`ALTER TABLE pick_items ADD COLUMN list_currency TEXT NOT NULL DEFAULT ''`);
   if (!cols.includes('tags_json')) db.exec(`ALTER TABLE pick_items ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'`);
   if (!cols.includes('season_source')) db.exec(`ALTER TABLE pick_items ADD COLUMN season_source TEXT NOT NULL DEFAULT ''`);
+  // R95: which shelf fill batch added this row ('' = legacy, 'more' = request more / overflow).
+  if (!cols.includes('fill_batch')) db.exec(`ALTER TABLE pick_items ADD COLUMN fill_batch TEXT NOT NULL DEFAULT ''`);
+  // R95: one row per shelf fill (auto or manual) — drives the 3-day / 7-day refill rule.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pick_shelf_fills (
+      id INTEGER PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      filled_at TEXT NOT NULL,
+      batch_id TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'auto',
+      added INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_pick_shelf_fills_store ON pick_shelf_fills(store_slug, filled_at);
+  `);
   // Backfill season_source for existing open items
   db.prepare(`
     UPDATE pick_items
