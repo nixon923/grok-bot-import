@@ -1,4 +1,5 @@
 import { isColorOptionName, isSizeOptionName } from '../importv2/locale.js';
+import { splitVariantLabel } from '../importv2/variantOptions.js';
 const SOURCES = new Set(['brandr-plugin', 'ai-plugin', 'bot', 'ui', 'spy']);
 
 export function normalizeIntakeUrl(raw) {
@@ -132,10 +133,15 @@ export function adaptIntakeBody(body) {
   };
 }
 
+// Split "Colour / Model" keeping slashes that belong to the 2nd value (Samsung a17 / A18).
+function splitScrapedName(name) {
+  return splitVariantLabel(name, { expectedCount: 2 }).filter(Boolean);
+}
+
 export function variantMapFromScraped(scraped) {
   const map = {};
   for (const variant of scraped?.variants || []) {
-    const parts = String(variant.name || '').split('/').map((part) => part.trim()).filter(Boolean);
+    const parts = splitScrapedName(variant.name);
     if (parts.length >= 2) {
       map.Color = map.Color || [];
       map.Size = map.Size || [];
@@ -151,7 +157,7 @@ export function variantMapFromScraped(scraped) {
 
 export function variantStockFromScraped(scraped) {
   return (scraped?.variants || []).map((variant) => {
-    const parts = String(variant.name || '').split('/').map((part) => part.trim()).filter(Boolean);
+    const parts = splitScrapedName(variant.name);
     const options = {};
     if (parts.length >= 2) {
       options.Color = parts[0];

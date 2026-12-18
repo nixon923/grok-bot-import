@@ -4,6 +4,7 @@
  */
 import { sortUniqueSizeValues } from './variantSort.js';
 import { isColorOptionName, isSizeOptionName } from './locale.js';
+import { repairPayloadOptions } from './variantOptions.js';
 
 export function optionValueName(v) {
   if (v == null) return '';
@@ -20,7 +21,10 @@ export function findOptionIndex(options, kind) {
   if (want === 'size') {
     return list.findIndex((o) => isSizeOptionName(o.name || ''));
   }
-  return list.findIndex((o) => String(o.name || '').trim().toLowerCase() === want);
+  const byName = list.findIndex((o) => String(o.name || '').trim().toLowerCase() === want);
+  if (byName >= 0) return byName;
+  if (/^\d+$/.test(want) && Number(want) < list.length) return Number(want);
+  return -1;
 }
 
 function ensureArrays(payload) {
@@ -30,6 +34,8 @@ function ensureArrays(payload) {
 
 function materialize(payload) {
   ensureArrays(payload);
+  // A job whose shopifyOptions lost an axis (Model, Style...) is repaired from its combos on first edit.
+  repairPayloadOptions(payload);
   const colourIdx = findOptionIndex(payload.shopifyOptions, 'colour');
   const cleaned = (payload._cleanedColours || []).map((n) => String(n || '').trim()).filter(Boolean);
   if (colourIdx < 0 && cleaned.length && !payload.variantCombinations.length) {
@@ -143,6 +149,7 @@ function syncFallbackVariants(payload) {
   const variants = (payload.variantCombinations || []).map((combo) => ({
     color: colorIdx >= 0 ? String((combo.optionValues || [])[colorIdx] || '').trim() : '',
     size: sizeIdx >= 0 ? String((combo.optionValues || [])[sizeIdx] || '').trim() : '',
+    optionValues: (combo.optionValues || []).map((v) => String(v || '').trim()),
     name: comboLabel(combo),
     sku_id: combo.skuId || '',
     price: combo.price ?? null,
