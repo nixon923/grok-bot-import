@@ -1,5 +1,5 @@
 import { classifyListing } from './signals.js';
-import { displayImageUrl } from './repo.js';
+import { listCompetitorRows } from './competitors.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params);
@@ -97,68 +97,13 @@ export function assignAutoFolders(db) {
   }
 }
 
+// R96: light read. No folder assignment and no image scan on read: grouped counts and one
+// thumbnail per store. Folders are kept for bots (folder_path) and refreshed after crawls.
 export function spyHome(db) {
-  assignAutoFolders(db);
-  const folders = listFolders(db);
-  const stores = rows(db, 'SELECT id, domain, name, cohort, market, category, health, folder_id, last_fetch_at FROM spy_stores ORDER BY name COLLATE NOCASE');
-  const counts = rows(db, `SELECT store_id, COUNT(*) AS n FROM spy_products WHERE status != 'skipped' GROUP BY store_id`);
-  const week = new Date();
-  week.setUTCDate(week.getUTCDate() - 7);
-  const fresh = rows(
-    db,
-    `SELECT p.store_id, COUNT(*) AS n
-     FROM spy_products p
-     JOIN spy_stores s ON s.id = p.store_id
-     WHERE s.catalog_fetches >= 2
-       AND p.first_seen_at > IFNULL(s.baseline_at, '')
-       AND p.first_seen_at >= ?
-     GROUP BY p.store_id`,
-    week.toISOString(),
-  );
-  const dominant = rows(
-    db,
-    `SELECT store_id, class_department, COUNT(*) AS n FROM spy_products GROUP BY store_id, class_department`,
-  );
-  const countOf = new Map(counts.map((row) => [row.store_id, row.n]));
-  const freshOf = new Map(fresh.map((row) => [row.store_id, row.n]));
-  const topDept = new Map();
-  for (const row of dominant) {
-    const current = topDept.get(row.store_id);
-    if (!current || row.n > current.n) topDept.set(row.store_id, row);
-  }
-  const images = rows(db, `SELECT store_id, image_url FROM spy_products WHERE image_url != '' AND status != 'skipped' ORDER BY first_seen_at DESC`);
-  const previews = new Map();
-  for (const row of images) {
-    const list = previews.get(row.store_id) || [];
-    const url = displayImageUrl(row.image_url);
-    if (list.length >= 4 || list.includes(url)) continue;
-    list.push(url);
-    previews.set(row.store_id, list);
-  }
-  const tiles = stores.map((store) => ({
-    ...store,
-    product_count: countOf.get(store.id) || 0,
-    new_week: freshOf.get(store.id) || 0,
-    images: previews.get(store.id) || [],
-    suggested_category: (topDept.get(store.id)?.class_department || 'misc').toUpperCase(),
-  }));
-  const folderTiles = folders.map((folder) => {
-    const members = tiles.filter((store) => store.folder_id === folder.id || folders.some((child) => child.parent_id === folder.id && child.id === store.folder_id));
-    const pics = [];
-    for (const store of members) {
-      for (const url of store.images) {
-        if (pics.length < 4) pics.push(url);
-      }
-    }
-    return {
-      ...folder,
-      images: pics,
-      store_count: members.length,
-      product_count: members.reduce((sum, store) => sum + store.product_count, 0),
-      new_week: members.reduce((sum, store) => sum + store.new_week, 0),
-    };
-  });
-  return { folders: folderTiles, stores: tiles };
+  const stores = listCompetitorRows(db);
+  const competitors = stores.filter((store) => store.cohort !== 'own');
+  const updatedAt = competitors.reduce((latest, store) => (store.last_ok_at && store.last_ok_at > latest ? store.last_ok_at : latest), '');
+  return { folders: listFolders(db), stores, updated_at: updatedAt || null };
 }
 
 export function listSpyForBot(db) {

@@ -1,18 +1,35 @@
-import { refreshEnabledStores, refreshUncrawledStores } from './repo.js';
+import { refreshUncrawledStores } from './repo.js';
+import { refreshDueStores } from './competitors.js';
+import { assignAutoFolders } from './folders.js';
 import { autoFillShelf } from '../picks/repo.js';
 
 const JOB = 'spy_refresh';
+// The job wakes at most daily; each competitor store is crawled only when its last
+// attempt is 7+ days old (refreshDueStores), so every store is crawled about weekly.
 const DUE_AFTER_MS = 23 * 60 * 60 * 1000; // 23 hours
 const POLL_MS = 30 * 60 * 1000;            // 30 minutes
 const BOOT_DELAY_MS = 60 * 1000;           // 60 seconds
 
+function runShelf(db, runners) {
+  if (!runners.picks_shelf) return;
+  try {
+    runners.picks_shelf(db);
+  } catch (error) {
+    console.error('AI picks shelf refresh (post-spy) failed', error?.message || error);
+  }
+}
+
 // Exported for testing: runs the job if it hasn't run in the last 23 hours.
+// The shelf runner is called on every poll; its own R95 rule decides whether to fill.
 // runners: { spy_refresh: async (db) => void, picks_shelf: (db) => void }
 export async function runDue(db, now, runners) {
   const row = db.prepare('SELECT last_run_at FROM job_runs WHERE job = ?').get(JOB);
   if (row) {
     const lastRun = Date.parse(row.last_run_at);
-    if (Number.isFinite(lastRun) && now.getTime() - lastRun < DUE_AFTER_MS) return false; // not due yet
+    if (Number.isFinite(lastRun) && now.getTime() - lastRun < DUE_AFTER_MS) {
+      runShelf(db, runners);
+      return false; // not due yet
+    }
   }
   // Record on start so a crash loop can't re-run it every boot.
   db.prepare('INSERT OR REPLACE INTO job_runs (job, last_run_at) VALUES (?, ?)').run(JOB, now.toISOString());
@@ -21,14 +38,8 @@ export async function runDue(db, now, runners) {
   } catch (error) {
     console.error('Spy refresh failed', error?.message || error);
   }
-  // Picks shelf runs after spy refresh finishes (spy first, then ensureShelf).
-  if (runners.picks_shelf) {
-    try {
-      runners.picks_shelf(db);
-    } catch (error) {
-      console.error('AI picks shelf refresh (post-spy) failed', error?.message || error);
-    }
-  }
+  // Picks shelf runs after spy refresh finishes (spy first, then the gated fill).
+  runShelf(db, runners);
   return true;
 }
 
@@ -37,7 +48,10 @@ export function startSpyScheduler(db) {
   if ((process.env.SPY_CRON || '').trim() === '0') return { stop() {} };
 
   const runners = {
-    [JOB]: (d) => refreshEnabledStores(d, { concurrency: 1 }),
+    [JOB]: async (d) => {
+      await refreshDueStores(d);
+      assignAutoFolders(d);
+    },
     picks_shelf: (d) => autoFillShelf(d),
   };
 

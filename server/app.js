@@ -46,6 +46,7 @@ import { patchStoreSettings, readStoreSettings, requoteUnpushedJobs, saveShopify
 import { getFxStatus, refreshFxRates } from './fxRates.js';
 import { quoteOffer } from './pricing.js';
 import { createFolder, listFolders, listSpyForBot, moveStoreFolder, renameFolder, spyHome } from './spy/folders.js';
+import { addCompetitors, competitorStatus, previewStore, queueCrawl, removeCompetitor, updateCompetitor } from './spy/competitors.js';
 import { zipDirectory } from './extensionZip.js';
 import { acceptKieCallback } from './kie.js';
 import {
@@ -193,6 +194,22 @@ export function createApp(db, opts = {}) {
     } catch (err) {
       console.log(`[tracking] webhooks ${slug}: registered 0, existing 0, errors ${String(err?.message || err).slice(0, 200)}`);
     }
+  }
+  // R96: queue a background crawl for a newly added competitor store. Tests inject
+  // opts.spyCrawl; without it no crawl runs under NODE_ENV=test (no real network).
+  function crawlQueue(storeId) {
+    if (process.env.NODE_ENV === 'test' && !opts.spyCrawl) return 'skipped';
+    return queueCrawl(db, storeId, { refresh: opts.spyCrawl });
+  }
+  // Legacy CSV / bot add keeps its upsert contract; new competitor domains get a crawl.
+  function addLegacyStores(rows) {
+    const known = new Set(db.prepare('SELECT domain FROM spy_stores').all().map((row) => row.domain));
+    const ids = addSpyStores(db, rows);
+    for (const id of ids) {
+      const store = db.prepare('SELECT domain, cohort FROM spy_stores WHERE id = ?').get(id);
+      if (store && store.cohort !== 'own' && !known.has(store.domain)) crawlQueue(id);
+    }
+    return ids;
   }
   const app = express();
   app.disable('x-powered-by');
@@ -476,7 +493,7 @@ export function createApp(db, opts = {}) {
       const body = req.body || {};
       const rows = Array.isArray(body.stores) ? body.stores : body.domain ? [body] : parseStoreCsv(body.csv || '');
       if (!rows.length) return res.status(400).json({ error: 'Send a domain or stores.' });
-      const ids = addSpyStores(db, rows);
+      const ids = addLegacyStores(rows);
       res.status(201).json({ ids, stores: listSpyStores(db).filter((store) => ids.includes(store.id)) });
     } catch (error) {
       knownError(res, error);
@@ -1177,12 +1194,70 @@ export function createApp(db, opts = {}) {
   api.post('/spy/stores', (req, res) => {
     try {
       const body = req.body || {};
+      // R96 form: { url | urls[], country, category, trustpilot_reviews, trustpilot_score, name }.
+      if (body.url || Array.isArray(body.urls)) {
+        const added = addCompetitors(db, body, { queue: crawlQueue });
+        return res.status(201).json({ ...added, crawl: added.results.some((row) => row.status === 'added') ? 'queued' : 'none' });
+      }
       const rows = body.csv ? parseStoreCsv(body.csv) : (Array.isArray(body.stores) ? body.stores : [body]);
-      const ids = addSpyStores(db, rows);
+      const ids = addLegacyStores(rows);
       res.status(201).json({ ids, stores: listSpyStores(db) });
     } catch (error) {
       knownError(res, error);
     }
+  });
+  api.post('/spy/stores/preview', asyncRoute(async (req, res) => {
+    try {
+      res.json(await previewStore(db, String(req.body?.url || '').split(/\r?\n/)[0], { fetchImpl: opts.spyFetch || fetch }));
+    } catch (error) {
+      res.status(400).json({ error: error.message });
+    }
+  }));
+  api.get('/spy/stores/:id', (req, res) => {
+    const store = competitorStatus(db, Number(req.params.id));
+    if (!store) return res.status(404).json({ error: 'Spy store not found.' });
+    res.json({ store });
+  });
+  api.get('/spy/stores/:id/status', (req, res) => {
+    const store = competitorStatus(db, Number(req.params.id));
+    if (!store) return res.status(404).json({ error: 'Spy store not found.' });
+    res.json({
+      id: store.id,
+      crawl_state: store.crawl_state,
+      crawl_reason: store.crawl_reason,
+      health: store.health,
+      health_detail: store.health_detail,
+      product_count: store.product_count,
+      new_count: store.new_count,
+      last_fetch_at: store.last_fetch_at,
+      last_ok_at: store.last_ok_at,
+      category: store.category,
+      suggested_category: store.suggested_category,
+    });
+  });
+  api.patch('/spy/stores/:id', (req, res) => {
+    try {
+      updateCompetitor(db, Number(req.params.id), req.body || {});
+      res.json({ store: competitorStatus(db, Number(req.params.id)) });
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+  api.delete('/spy/stores/:id', (req, res) => {
+    try {
+      res.json(removeCompetitor(db, Number(req.params.id)));
+    } catch (error) {
+      res.status(error.status || 400).json({ error: error.message });
+    }
+  });
+  // Manual retry for failed or never-crawled stores. Returns at once; poll /status.
+  api.post('/spy/stores/:id/crawl', (req, res) => {
+    const store = competitorStatus(db, Number(req.params.id));
+    if (!store) return res.status(404).json({ error: 'Spy store not found.' });
+    if (store.crawl_state === 'queued' || store.crawl_state === 'crawling') return res.status(202).json({ crawl_state: store.crawl_state });
+    if (store.crawl_state === 'ok') return res.status(409).json({ error: 'Crawled already. Stores refresh weekly.' });
+    crawlQueue(store.id);
+    res.status(202).json({ crawl_state: 'queued' });
   });
   api.post('/spy/own', (req, res) => {
     try {

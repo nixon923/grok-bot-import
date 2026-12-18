@@ -2987,9 +2987,25 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 /* Spy grid view mode: card has no add button top-right corner */
 .spy2-card { position: relative; }
 
+/* R96: bulk bar is two compact rows max on phones; grid never hides under it. */
+.spy2-bulk-bar { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+.spy2-bulk-bar-row { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.spy2-store-btn { display: inline-flex; align-items: center; max-width: 220px; }
+.spy2-store-btn > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spy2-more-menu { position: relative; }
+.spy2-more-list { left: auto; right: 0; min-width: 200px; }
+.spy2-more-list button { text-align: left; border: 0; background: none; color: var(--ink); font-size: 12px; padding: 7px 8px; cursor: pointer; }
+.spy2-more-list button:hover:not(:disabled) { background: rgba(255,255,255,0.06); }
+.spy2-more-list button:disabled { opacity: 0.4; cursor: default; }
+.spy2.bulk { padding-bottom: calc(120px + env(safe-area-inset-bottom)); }
 @media (max-width: 600px) {
-  .spy2-bulk-bar { flex-direction: column; align-items: flex-start; padding: 10px 12px; }
-  .spy2-bulk-import-btn { margin-left: 0; width: 100%; }
+  .spy2-bulk-bar { flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .spy2-bulk-bar-row { gap: 6px; }
+  .spy2-bulk-bar-count { min-width: 0; }
+  .spy2-bulk-bar-row .spy2-store-dropdown { margin-left: auto; min-width: 0; }
+  .spy2-store-btn { max-width: 150px; }
+  .spy2-bulk-import-btn { margin-left: 0; width: 100%; padding: 10px 16px; }
+  .spy2.bulk { padding-bottom: calc(130px + env(safe-area-inset-bottom)); }
 }
 
 /* ── R5: View toggle (List / Gallery) ── */
@@ -3330,6 +3346,92 @@ nav { flex: 1; min-height: 0; scrollbar-width: none; }
 .iv2-ai-missing-regen:hover:not(:disabled) { border-color: var(--accent, #6366f1); color: var(--accent, #6366f1); }
 .iv2-ai-missing-regen:disabled { opacity: 0.4; cursor: not-allowed; }
 .iv2-regen-missing-btn { margin-left: 4px; }
+
+/* ── R96: Spy competitors (home list, add/edit sheets, card marks) ── */
+.spyx { max-width: 880px; padding-bottom: 48px; }
+.spyx-head { display: flex; align-items: center; gap: 10px; margin: 2px 0 12px; }
+.spyx-title { flex: 1; min-width: 0; }
+.spyx-title h1 { font-size: 20px; letter-spacing: -0.02em; margin: 0; }
+.spyx-title p { margin: 1px 0 0; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
+.spyx-link { font-size: 13px; color: var(--soft); text-decoration: none; white-space: nowrap; }
+.spyx-link:hover { color: var(--ink); }
+.spyx-add { display: inline-flex; align-items: center; gap: 6px; border: 0; background: var(--accent); color: #031014; font-size: 13px; font-weight: 600; padding: 7px 12px; min-height: 32px; white-space: nowrap; cursor: pointer; }
+.spyx-add span { font-size: 16px; line-height: 1; }
+.spyx-search { width: 100%; background: rgba(255,255,255,0.06); border: 0; padding: 8px 10px; font-size: 14px; color: var(--ink); margin-bottom: 8px; }
+.spyx-search:focus { background: rgba(255,255,255,0.1); outline: none; }
+.spyx-filters { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin: 0 0 6px; padding-bottom: 2px; }
+.spyx-filters::-webkit-scrollbar { display: none; }
+.spyx-chip { flex: none; border: 0; background: rgba(255,255,255,0.05); color: var(--soft); font-size: 12px; padding: 6px 10px; white-space: nowrap; cursor: pointer; }
+.spyx-chip.on { background: rgba(255,255,255,0.14); color: var(--ink); }
+.spyx-sep { flex: none; width: 1px; margin: 4px 4px; background: var(--line-strong); }
+.spyx-group { margin-top: 14px; }
+.spyx-group h2 { display: flex; align-items: baseline; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--soft); margin: 0 0 4px; }
+.spyx-group h2 small { font-weight: 400; color: var(--ink-3); letter-spacing: 0; }
+.spyx-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.spyx-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.spyx-row-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 7px 4px; min-height: 56px; color: inherit; text-decoration: none; }
+.spyx-row-main:hover, .spyx-row-main:active { background: rgba(255,255,255,0.03); }
+.spyx-thumb { flex: none; width: 44px; height: 44px; object-fit: cover; background: var(--surface-3); display: block; }
+.spyx-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.spyx-row-text strong { font-size: 14px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spyx-flag { margin-left: 6px; font-size: 13px; }
+.spyx-flag.lead { margin: 0 6px 0 0; }
+.spyx-meta { font-size: 12px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.spyx-meta em { font-style: normal; color: var(--accent); }
+.spyx-tp { color: var(--ink-3); }
+.spyx-state { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); white-space: nowrap; }
+.spyx-state.bad { color: var(--neg); }
+.spyx-retry { border: 0; background: rgba(255,255,255,0.08); color: var(--ink); font-size: 12px; padding: 4px 8px; min-height: 28px; cursor: pointer; }
+.spyx-spin { width: 10px; height: 10px; border: 1.5px solid rgba(255,255,255,0.2); border-top-color: var(--accent); animation: spyx-spin 0.8s linear infinite; }
+@keyframes spyx-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spyx-spin { animation: none; } }
+.spyx-more { flex: none; width: 44px; height: 44px; border: 0; background: none; color: var(--soft); display: grid; place-items: center; cursor: pointer; }
+.spyx-more:hover { color: var(--ink); }
+.spyx-empty { text-align: center; padding: 56px 0; color: var(--soft); }
+.spyx-empty p { margin: 0 0 14px; font-size: 14px; }
+.spyx-clear { border: 0; background: none; color: var(--ink); padding: 0; font-size: inherit; cursor: pointer; text-decoration: underline; }
+.spyx-sheet form { display: flex; flex-direction: column; }
+.spyx-field { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.spyx-field > span { font-size: 12px; color: var(--soft); }
+.spyx-field input, .spyx-field textarea { width: 100%; background: rgba(255,255,255,0.06); border: 1px solid transparent; color: var(--ink); font: inherit; font-size: 14px; padding: 8px 10px; resize: none; }
+.spyx-field input:focus, .spyx-field textarea:focus { outline: none; border-color: rgba(255,255,255,0.3); }
+.spyx-pair { display: grid; grid-template-columns: 1fr 88px; gap: 8px; margin-top: 4px; }
+.spyx-hint { margin: 6px 0 0; font-size: 12px; color: var(--soft); }
+.spyx-hint.bad { color: var(--neg); }
+.spyx-primary { background: var(--accent); color: #031014; }
+.spyx-remove { margin-top: 12px; border: 0; background: none; color: var(--neg); font-size: 13px; padding: 8px 0; cursor: pointer; }
+.spyx-country { position: relative; }
+.spyx-country-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; background: rgba(255,255,255,0.06); padding: 4px 6px; min-height: 38px; cursor: text; }
+.spyx-country-box input { flex: 1 1 100px; min-width: 80px; border: 0; background: none; color: var(--ink); font-size: 14px; padding: 4px; }
+.spyx-country-box input:focus { outline: none; }
+.spyx-country-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; background: rgba(255,255,255,0.1); padding: 3px 4px 3px 7px; }
+.spyx-country-chip button { border: 0; background: none; color: var(--soft); font-size: 14px; line-height: 1; padding: 0 3px; cursor: pointer; }
+.spyx-country-list { position: absolute; z-index: 5; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; max-height: 220px; overflow-y: auto; background: var(--surface-3); box-shadow: 0 12px 30px rgba(0,0,0,0.5); }
+.spyx-country-list button { width: 100%; display: flex; align-items: center; gap: 8px; border: 0; background: none; color: var(--ink); text-align: left; font-size: 13px; padding: 7px 8px; cursor: pointer; }
+.spyx-country-list button:hover, .spyx-country-list button:focus-visible { background: rgba(255,255,255,0.07); }
+.spyx-country-list small { margin-left: auto; color: var(--ink-3); }
+.spyx-results { list-style: none; margin: 8px 0 0; padding: 0; }
+.spyx-results li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.spyx-results li > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spyx-results em { font-style: normal; font-size: 12px; color: var(--soft); white-space: nowrap; }
+.spyx-results em.ok { color: var(--ink); }
+.spyx-results em.bad { color: var(--neg); }
+.spy2-marks { margin: 2px 2px 0; display: flex; gap: 8px; font-size: 11px; min-width: 0; }
+.spy2-new { color: var(--accent); font-weight: 600; }
+.spy2-imported { color: var(--soft); }
+.spy2-failed { color: var(--neg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spy2-card.imported img { opacity: 0.45; }
+/* Fixed bulk bar starts after the desktop sidebar so its count is never covered. */
+@media (min-width: 861px) {
+  .app .spy2-bulk-bar { left: var(--sb-w); }
+  .app.nav-closed .spy2-bulk-bar { left: var(--sb-rail); }
+}
+@media (max-width: 600px) {
+  .spyx-head { flex-wrap: wrap; }
+  .spyx-title { flex-basis: 100%; }
+  .spyx-head .spyx-add { margin-left: auto; }
+  .spyx-row-main { gap: 10px; }
+}
 
 /* UIUX-V1 — shared theme, primitives, shell. Square corners (0–2px), hairlines, no blur/glow. */
 html, body { overflow-x: clip; }
@@ -3767,4 +3869,5 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 .at-kpi-sub { display: block; font-size: 10px; color: var(--ink-3); }
 .at-toggle-all { margin-left: 6px; background: none; border: 0; color: var(--ink-3); cursor: pointer; padding: 0 4px; }
 .at-toggle-all:hover { color: var(--ink); }
+
 

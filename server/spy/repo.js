@@ -106,6 +106,8 @@ function previousSnapshot(db, storeId) {
 export async function refreshSpyStore(db, storeId, options = {}) {
   const store = getSpyStore(db, storeId);
   if (!store) throw new Error('Spy store not found.');
+  db.prepare('UPDATE spy_stores SET last_attempt_at = ? WHERE id = ?').run(nowIso(), store.id);
+  options.onStart?.(store.id);
   const previous = previousSnapshot(db, store.id);
   const ownShop = store.cohort === 'own' && store.own_slug
     ? listStores(db).find((shop) => shop.slug === store.own_slug)
@@ -390,7 +392,7 @@ export function listSpyFeed(db, query = {}) {
     ? one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped' AND store_id = ?`, Number(query.store)).n
     : one(db, `SELECT COUNT(*) AS n FROM spy_products WHERE status != 'skipped'`).n;
   const select = `SELECT p.*, s.domain, s.name AS store_name, s.cohort, s.category AS store_category,
-      s.market AS store_market, s.currency, s.health, s.best_sellers`;
+      s.market AS store_market, s.currency, s.health, s.best_sellers, s.baseline_at, s.catalog_fetches`;
 
   if (tab === 'bestsellers') {
     const ranked = `
@@ -474,6 +476,13 @@ export function listSpySignals(db, query = {}) {
   return rows(db, sql, ...params);
 }
 
+// R96: new = first seen after the store's baseline crawl, within the last 7 days.
+function isNewProduct(row) {
+  if (!(Number(row.catalog_fetches) >= 2) || !row.first_seen_at) return false;
+  if (row.first_seen_at <= String(row.baseline_at || '')) return false;
+  return Date.parse(row.first_seen_at) >= Date.now() - 7 * 24 * 60 * 60 * 1000;
+}
+
 function publicProduct(row) {
   return {
     id: row.id,
@@ -511,6 +520,7 @@ function publicProduct(row) {
     signal_detail: row.signal_detail,
     signal_at: row.signal_at,
     first_seen_at: row.first_seen_at,
+    is_new: isNewProduct(row),
   };
 }
 
