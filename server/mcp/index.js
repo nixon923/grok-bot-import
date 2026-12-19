@@ -31,6 +31,11 @@ import {
   getRules,
   listFinds,
   promoteFinds,
+  shelfStatus,
+  listSpyCandidates,
+  addToShelf,
+  hideFromShelf,
+  unhideOnShelf,
 } from './tools.js';
 import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
@@ -86,7 +91,7 @@ function err(message) {
   return { isError: true, content: [{ type: 'text', text: String(message) }] };
 }
 
-/** Register all 16 tools on a fresh McpServer instance. */
+/** Register all tools on a fresh McpServer instance. */
 function registerTools(server, db, opts = {}) {
   // ── get_shelf ──────────────────────────────────────────────────────────────
   server.tool(
@@ -98,6 +103,76 @@ function registerTools(server, db, opts = {}) {
     },
     async ({ store, include_off_season }) => {
       try { return ok(getShelf(db, { store, include_off_season: include_off_season ?? false })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── shelf_status ───────────────────────────────────────────────────────────
+  server.tool(
+    'shelf_status',
+    'Shelf capacity for a store: open picks, limit, daily_new, added_today, slots_available = min(limit-open, daily_new-added_today), open counts by source (spy/find). spy_slots_available also holds back room for pending 1688 finds. See get_rules.',
+    { store: z.string().describe('Store slug, e.g. adler-house, adler-bay') },
+    async ({ store }) => {
+      try { return ok(shelfStatus(db, { store })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── list_spy_candidates ────────────────────────────────────────────────────
+  server.tool(
+    'list_spy_candidates',
+    'Spy products NOT already on this store\'s shelf, not dismissed, not imported, not hidden, not in its catalog. One per product family. Sorted best_rank asc, competitor_stores desc, first_seen desc. Page with limit/offset using total_remaining. Claude judges fit; pass chosen refs to add_to_shelf.',
+    {
+      store: z.string().describe('Store slug'),
+      limit: z.number().int().min(1).max(200).optional().describe('Page size (default 100, max 200)'),
+      offset: z.number().int().min(0).optional().describe('Skip this many (default 0)'),
+      since: z.string().optional().describe('ISO date/time: only products first seen at or after this'),
+    },
+    async ({ store, limit, offset, since }) => {
+      try { return ok(listSpyCandidates(db, { store, limit: limit ?? 100, offset: offset ?? 0, since })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── add_to_shelf ───────────────────────────────────────────────────────────
+  server.tool(
+    'add_to_shelf',
+    'Add spy:<id> refs to a store shelf (source=spy, added_by=claude). Enforces shelf limit, daily_new, duplicates, dismissed/imported/hidden; max 50 refs. Partial success: returns added[], rejected[{ref,reason}] and the new shelf_status. Idempotent. dry_run=true changes nothing. Never imports, publishes, or touches price/compare-at/COGS.',
+    {
+      store: z.string().describe('Store slug'),
+      refs: z.array(z.string()).min(1).max(50).describe('Refs like spy:123 (max 50)'),
+      dry_run: z.boolean().optional().describe('Report what would happen without changing anything (default false)'),
+    },
+    async ({ store, refs, dry_run }) => {
+      try { return ok(addToShelf(db, { store, refs, dry_run: dry_run ?? false })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── hide_from_shelf ────────────────────────────────────────────────────────
+  server.tool(
+    'hide_from_shelf',
+    'Reversibly hide open shelf picks (off-profile for this store) WITHOUT the permanent dismiss. Hidden picks free their slot and are not re-added by auto-fill. Undo with unhide_on_shelf. Max 50 ids.',
+    {
+      store: z.string().describe('Store slug'),
+      ids: z.array(z.number().int().positive()).min(1).max(50).describe('Pick item ids (from get_shelf)'),
+    },
+    async ({ store, ids }) => {
+      try { return ok(hideFromShelf(db, { store, ids })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── unhide_on_shelf ────────────────────────────────────────────────────────
+  server.tool(
+    'unhide_on_shelf',
+    'Restore hidden picks to open. Rejects with shelf_full if the shelf has no room. Max 50 ids.',
+    {
+      store: z.string().describe('Store slug'),
+      ids: z.array(z.number().int().positive()).min(1).max(50).describe('Pick item ids'),
+    },
+    async ({ store, ids }) => {
+      try { return ok(unhideOnShelf(db, { store, ids })); }
       catch (e) { return err(e.message); }
     },
   );

@@ -134,6 +134,20 @@ Each store gets its own title, SEO title, and description — copy is never shar
 
 ---
 
+## Filling the shelf with spy products (scheduled task)
+
+Claude does the judging (gender, category, fit per store). The app only exposes data and enforces limits.
+
+1. `shelf_status { store }` — if `spy_slots_available` is 0, stop. (`slots_available = min(limit - open, daily_new - added_today)`; `spy_slots_available` also holds back room for pending 1688 finds, which keep priority up to `finds_max`.)
+2. `list_spy_candidates { store, limit, offset, since? }` — spy products not on the shelf, not dismissed, not imported, not hidden. One per product family, sorted best_rank asc, competitor_stores desc, first_seen desc. Page with `total_remaining`.
+3. Pick only refs that fit the store's profile (e.g. no women's items on a men's store).
+4. `add_to_shelf { store, refs[], dry_run? }` — max 50 refs per call. Partial success: `added[]`, `rejected[{ref, reason}]`, new `shelf_status`. Reasons: `shelf_full`, `daily_new_reached`, `reserved_for_finds`, `already_on_shelf`, `already_imported`, `dismissed`, `hidden`, `dismissed_or_in_catalog`, `not_found`, `bad_ref`, `duplicate_in_call`. Safe to repeat. Rows are marked `source=spy`, `added_by=claude`. It never imports, publishes, or touches price / compare-at / COGS.
+5. Off-profile picks already on a shelf: `hide_from_shelf { store, ids[] }` (reversible, frees the slot, not re-added by auto-fill) — `unhide_on_shelf` restores. Use `dismiss` only for "never show again".
+
+All of these calls are logged to `push_log` with `actor: 'mcp'` (modes `shelf_status`, `list_spy_candidates`, `add_to_shelf`, `hide_from_shelf`, `unhide_on_shelf`).
+
+---
+
 ## Recommended chat workflow
 
 1. **Discover** — `competitor_gap` (gaps vs competitors) or `get_shelf` (AI-picked candidates).
