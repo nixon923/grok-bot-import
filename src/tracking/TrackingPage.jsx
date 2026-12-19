@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { MetaCapiSection } from './MetaCapiSection.jsx';
 import { AttributionSection } from './AttributionSection.jsx';
+import { HealthSection } from './HealthSection.jsx';
 
 import { SetupCard } from './SetupCard.jsx';
 import { HealthStrip, OnePerClickBanner } from './HealthStrip.jsx';
@@ -751,7 +752,7 @@ export function TrackingPage() {
 
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
-        {[['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon'], ['meta', 'Meta CAPI'], ['attribution', 'Attribution']].map(([id, label]) => (
+        {[['health', 'Health'], ['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon'], ['meta', 'Meta CAPI'], ['attribution', 'Attribution']].map(([id, label]) => (
           <button
             key={id}
             className={tab === id ? 'btn btn-sm active' : 'btn btn-sm'}
@@ -1118,6 +1119,8 @@ export function TrackingPage() {
 
       {/* Attribution tab */}
       {tab === 'attribution' && <AttributionSection store={store} />}
+
+      {tab === 'health' && <HealthSection store={store} />}
     </div>
   );
 }

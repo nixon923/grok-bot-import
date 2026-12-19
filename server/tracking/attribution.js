@@ -10,12 +10,38 @@ import { onlineStoreSkipReason, orderNetValue, hashEmail, hashPhone } from './ca
 const GOOGLE_CLICK_TYPES = new Set(['gclid', 'gbraid', 'wbraid']);
 const META_CLICK_TYPES = new Set(['fbclid']);
 
+// R97: other ad platforms. Click ID param (lowercased) → channel.
+// Kept apart from the Google/Meta click so they never replace a stored gclid.
+export const AUX_CLICK_CHANNELS = {
+  ttclid: 'tiktok',
+  msclkid: 'microsoft',
+  epik: 'pinterest',
+  sccid: 'snapchat',
+  rdt_cid: 'reddit',
+  twclid: 'x',
+  li_fat_id: 'linkedin',
+};
+export const AUX_CLICK_TYPES = Object.keys(AUX_CLICK_CHANNELS);
+// Every channel that counts as a paid click for last-paid-click attribution.
+export const PAID_CHANNELS = new Set(['google', 'meta', ...Object.values(AUX_CLICK_CHANNELS)]);
+
 const GOOGLE_UTM_SOURCES = new Set(['google', 'adwords', 'youtube']);
 const GOOGLE_PAID_MEDIUMS = new Set(['cpc', 'ppc', 'paid', 'pmax', 'paidsearch', 'display', 'video']);
 const META_UTM_SOURCES = new Set(['facebook', 'fb', 'instagram', 'ig', 'meta', 'an', 'messenger']);
 const META_PAID_MEDIUMS = new Set(['paid', 'cpc', 'paid_social', 'paidsocial', 'ads']);
-const EMAIL_SOURCES = new Set(['klaviyo', 'shopify_email', 'omnisend', 'mailchimp']);
-const ALL_PAID_MEDIUMS = new Set([...GOOGLE_PAID_MEDIUMS, ...META_PAID_MEDIUMS]);
+const EMAIL_SOURCES = new Set(['klaviyo', 'shopify_email', 'omnisend', 'mailchimp', 'postscript', 'attentive', 'sms']);
+const AUX_UTM_SOURCES = {
+  tiktok: ['tiktok', 'tt', 'tiktok_ads', 'tiktokads'],
+  microsoft: ['bing', 'microsoft', 'msads', 'microsoftads', 'bingads'],
+  pinterest: ['pinterest', 'pin'],
+  snapchat: ['snapchat', 'snap'],
+  reddit: ['reddit'],
+  x: ['twitter', 'x'],
+  linkedin: ['linkedin'],
+};
+const AUX_SOURCE_TO_CHANNEL = new Map();
+for (const [ch, sources] of Object.entries(AUX_UTM_SOURCES)) for (const s of sources) AUX_SOURCE_TO_CHANNEL.set(s, ch);
+const ALL_PAID_MEDIUMS = new Set([...GOOGLE_PAID_MEDIUMS, ...META_PAID_MEDIUMS, 'cpm', 'social_paid', 'paid-social']);
 
 const SEARCH_ENGINE_HOSTS = ['google.', 'bing.', 'duckduckgo.', 'yahoo.', 'ecosia.'];
 
@@ -30,14 +56,18 @@ export function classifyTouch(t) {
   if (clickId) {
     if (GOOGLE_CLICK_TYPES.has(clickType)) return 'google';
     if (META_CLICK_TYPES.has(clickType)) return 'meta';
+    if (AUX_CLICK_CHANNELS[clickType]) return AUX_CLICK_CHANNELS[clickType];
   }
 
   // 2. UTM rules
   if (utmSource || utmMedium) {
     if (GOOGLE_UTM_SOURCES.has(utmSource) && GOOGLE_PAID_MEDIUMS.has(utmMedium)) return 'google';
     if (META_UTM_SOURCES.has(utmSource) && META_PAID_MEDIUMS.has(utmMedium)) return 'meta';
-    if (utmMedium === 'email' || EMAIL_SOURCES.has(utmSource)) return 'email';
+    if (AUX_SOURCE_TO_CHANNEL.has(utmSource) && ALL_PAID_MEDIUMS.has(utmMedium)) return AUX_SOURCE_TO_CHANNEL.get(utmSource);
+    if (utmMedium === 'email' || utmMedium === 'sms' || EMAIL_SOURCES.has(utmSource)) return 'email';
     if (ALL_PAID_MEDIUMS.has(utmMedium)) return 'other';
+    // R97: a known platform without a paid medium (bio link, organic post) is organic, not direct.
+    if (GOOGLE_UTM_SOURCES.has(utmSource) || META_UTM_SOURCES.has(utmSource) || AUX_SOURCE_TO_CHANNEL.has(utmSource)) return 'organic';
   }
 
   // 3. Referrer
@@ -245,10 +275,9 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
   let paidRule = lastClickRule;
   let winner = null;
 
-  const paidChannels = new Set(['google', 'meta']);
   for (let i = path.length - 1; i >= 0; i--) {
     const t = path[i];
-    if (paidChannels.has(t.channel) && (orderTs - t.ts) <= windowMs) {
+    if (PAID_CHANNELS.has(t.channel) && (orderTs - t.ts) <= windowMs) {
       lastPaidChannel = t.channel;
       lastPaidClickType = t.click_type || '';
       lastPaidClickId = t.click_id || '';
@@ -320,6 +349,34 @@ function isReturning(order) {
   return 0;
 }
 
+// R97: parse the theme snippet's `_moar_aux` cart attribute ("type:id:ts"). Pure.
+export function orderAuxClick(order) {
+  const attrs = [...(order?.customAttributes || []), ...(order?.noteAttributes || [])];
+  for (const a of attrs) {
+    const key = String(a?.key ?? a?.name ?? '');
+    if (key !== '_moar_aux') continue;
+    const parts = String(a?.value || '').split(':');
+    const type = String(parts[0] || '').toLowerCase();
+    const id = parts[1] || '';
+    if (AUX_CLICK_CHANNELS[type] && id) return { type, id, ts: Number(parts[2]) || 0 };
+  }
+  return null;
+}
+
+// R97: install / consent signals for one order (feeds the Health tab). Pure.
+export function orderSignals(order, pixelRow) {
+  const attrs = [...(order?.customAttributes || []), ...(order?.noteAttributes || [])];
+  const keys = new Set(attrs.map((a) => String(a?.key ?? a?.name ?? '')));
+  const marketing = String(pixelRow?.consent_marketing ?? '');
+  const sale = String(pixelRow?.consent_sale_of_data ?? '');
+  return {
+    snippet: keys.has('_moar_vid') ? 1 : 0,
+    pixel: pixelRow ? 1 : 0,
+    consent: marketing === '1' ? 'granted' : marketing === '0' ? 'denied' : 'unknown',
+    sale_of_data: sale === '0' ? 'opted_out' : sale === '1' ? 'allowed' : 'unknown',
+  };
+}
+
 function fallbackFromOrder(order, pixelRow) {
   // Try pixel row first
   if (pixelRow) {
@@ -329,7 +386,14 @@ function fallbackFromOrder(order, pixelRow) {
       if (type === 'fbclid') return { channel: 'meta', rule: 'click_id' };
     }
     if (pixelRow.fbclid) return { channel: 'meta', rule: 'click_id' };
+    // R97: TikTok / Microsoft / Pinterest / … click captured by the pixel
+    const auxType = String(pixelRow.aux_click_type || '').toLowerCase();
+    if (pixelRow.aux_click_id && AUX_CLICK_CHANNELS[auxType]) return { channel: AUX_CLICK_CHANNELS[auxType], rule: 'click_id' };
   }
+
+  // R97: `_moar_aux` cart attribute written by the theme snippet ("type:id:ts")
+  const auxAttr = orderAuxClick(order);
+  if (auxAttr) return { channel: AUX_CLICK_CHANNELS[auxAttr.type], rule: 'click_id' };
 
   // Try order landing_site UTMs
   const landingSite = order?.landingSite || '';
@@ -341,6 +405,10 @@ function fallbackFromOrder(order, pixelRow) {
         if (params.get(type)) return { channel: 'google', rule: 'click_id' };
       }
       if (params.get('fbclid')) return { channel: 'meta', rule: 'click_id' };
+      for (const [k, v] of params) {
+        const ch = AUX_CLICK_CHANNELS[String(k).toLowerCase()];
+        if (ch && v) return { channel: ch, rule: 'click_id' };
+      }
       const src = (params.get('utm_source') || '').toLowerCase();
       const med = (params.get('utm_medium') || '').toLowerCase();
       const touch = { utm_source: src, utm_medium: med, referrer_host: '' };
@@ -474,6 +542,13 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
     result.first_click_channel || '', result.first_click_ts || 0,
     result.first_click_campaign || '', result.first_click_adset || '', result.first_click_ad || '',
   );
+
+  // R97: install / consent signals for the Health tab (separate statement: older DBs
+  // without the column must never break attribution).
+  try {
+    db.prepare('UPDATE tracking_order_attribution SET signals_json = ? WHERE store_slug = ? AND order_id = ?')
+      .run(JSON.stringify(orderSignals(order, pixelRow)), slug, orderId);
+  } catch { /* column missing */ }
 
   return result;
 }

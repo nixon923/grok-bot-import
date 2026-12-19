@@ -4,7 +4,9 @@
 // - mergePixelClick(db, store, order, capture)         → joins pixel data into order pipeline
 import { getStoreByShopifyDomain } from '../db.js';
 import { hashEmail, hashPhone } from './capture.js';
-import { classifyTouch, cleanUtmValue } from './attribution.js';
+import { classifyTouch, cleanUtmValue, AUX_CLICK_TYPES } from './attribution.js';
+
+const AUX_CLICK_TYPES_SET = new Set(AUX_CLICK_TYPES);
 import { forwardFunnelToMeta } from './metaCapi.js';
 
 const NINETY_DAYS_MS = 90 * 86_400_000;
@@ -19,6 +21,7 @@ export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
+// R97: TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn click ids (moar_aux), US opt-out of sale (GPC)
 // R84: moar_vid visitor id + 90-day gclid/gbraid/wbraid persistence (cookie + localStorage)
 // R78: adds product_added_to_cart + checkout value
 // R80: adds fbp/fbc to add-to-cart + checkout events
@@ -33,6 +36,9 @@ var TTL = 90 * 86400 * 1000;
 var SESSION_MS = 30 * 60 * 1000;
 var CLICK_PARAMS = ['gclid', 'gbraid', 'wbraid', 'fbclid'];
 var GCL_COOKIES = ['_gcl_aw', '_gcl_dc', '_gcl_gb', '_gcl_ag', '_gcl_wb'];
+var AUX_PARAMS = ['ttclid', 'msclkid', 'epik', 'ScCid', 'sccid', 'rdt_cid', 'twclid', 'li_fat_id'];
+var AUX_KEY = 'moar_aux';
+var _aux = null, _auxFresh = false;
 
 // ── Helpers ──
 function hrefOf(ev) {
@@ -198,6 +204,13 @@ var _lastClick = null, _firstClick = null, _lastPostedClick = null, _lastPostTim
 
 async function loadState() {
   try {
+    var auxRaw = await browser.localStorage.getItem(AUX_KEY);
+    if (auxRaw) {
+      var a = JSON.parse(auxRaw);
+      if (a && a.id && (Date.now() - (a.ts || 0)) < TTL) _aux = a;
+    }
+  } catch (e) {}
+  try {
     var raw = await browser.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       var s = JSON.parse(raw);
@@ -224,6 +237,9 @@ async function loadState() {
 
 async function saveState(consentOk) {
   if (!consentOk) return; // don't persist if consent not granted
+  if (_aux && _aux.id) {
+    try { await browser.localStorage.setItem(AUX_KEY, JSON.stringify(_aux)); } catch (e) {}
+  }
   try {
     await browser.localStorage.setItem(STORAGE_KEY, JSON.stringify({
       last: _lastClick, first: _firstClick,
@@ -238,7 +254,7 @@ async function saveState(consentOk) {
 }
 
 // ── Consent ──
-var _consentState = { marketing: '', analytics: '' };
+var _consentState = { marketing: '', analytics: '', sale: '' };
 
 function readConsent() {
   try {
@@ -247,9 +263,13 @@ function readConsent() {
     else if (priv.marketingAllowed === false) _consentState.marketing = '0';
     if (priv.analyticsProcessingAllowed === true) _consentState.analytics = '1';
     else if (priv.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+    if (priv.saleOfDataAllowed === true) _consentState.sale = '1';
+    else if (priv.saleOfDataAllowed === false) _consentState.sale = '0';
   } catch (e) {}
 }
 function consentAdValues() {
+  // R97: opted out of sale / sharing (US state laws; Shopify sets this for Global Privacy Control)
+  if (_consentState.sale === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
   if (_consentState.marketing === '1' && _consentState.analytics === '1') return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' };
   if (_consentState.marketing === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
   return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED' };
@@ -265,6 +285,8 @@ try {
         else if (p.marketingAllowed === false) _consentState.marketing = '0';
         if (p.analyticsProcessingAllowed === true) _consentState.analytics = '1';
         else if (p.analyticsProcessingAllowed === false) _consentState.analytics = '0';
+        if (p.saleOfDataAllowed === true) _consentState.sale = '1';
+        else if (p.saleOfDataAllowed === false) _consentState.sale = '0';
       } catch (e2) {}
     });
   }
@@ -329,6 +351,16 @@ async function captureClicks(event) {
     }
     if (!_firstClick || (best.ts > 0 && best.ts < (_firstClick.ts || Infinity))) {
       _firstClick = { type: best.type, id: best.id, ts: best.ts };
+    }
+  }
+
+  // R97: other ad platforms' click ids — kept apart from the Google / Meta click
+  _auxFresh = false;
+  for (var ax = 0; ax < AUX_PARAMS.length; ax++) {
+    if (params[AUX_PARAMS[ax]]) {
+      _aux = { type: AUX_PARAMS[ax].toLowerCase(), id: String(params[AUX_PARAMS[ax]]).slice(0, 300), ts: now };
+      _auxFresh = true;
+      break;
     }
   }
 
@@ -448,6 +480,11 @@ async function postEvent(eventName, event, capture) {
       consent_ad_personalization: consent.ad_personalization,
       consent_marketing: _consentState.marketing,
       consent_analytics: _consentState.analytics,
+      consent_sale_of_data: _consentState.sale,
+      aux_click_type: (_aux && _aux.type) || '',
+      aux_click_id: (_aux && _aux.id) || '',
+      aux_click_ts: String((_aux && _aux.ts) || ''),
+      aux_fresh: _auxFresh ? 1 : 0,
       user_agent: uaOf(event),
       landing_params: paramNames(href),
       referrer_host: referrerHost(event),
@@ -527,6 +564,7 @@ async function postFunnelEvent(eventName, event, capture, extra) {
       user_agent: uaOf(event),
       consent_marketing: _consentState.marketing,
       consent_analytics: _consentState.analytics,
+      consent_sale_of_data: _consentState.sale,
     };
     fetch(POST_URL, {
       method: 'POST', keepalive: true,
@@ -557,7 +595,7 @@ analytics.subscribe('page_viewed', async function (event) {
     var now = Date.now();
     var clickChanged = capture.last && capture.last.id && (!_lastPostedClick || _lastPostedClick !== capture.last.id);
     var sessionFirst = (now - _lastPostTime) > SESSION_MS;
-    if (clickChanged || sessionFirst) {
+    if (clickChanged || sessionFirst || _auxFresh) {
       _lastPostedClick = capture.last ? capture.last.id : null;
       await postEvent('page_viewed', event, capture);
     }
@@ -773,6 +811,14 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const lastTouchJson = String(body.last_touch_json || '{}').slice(0, 2000);
   // R84: stable first-party visitor id (moar_vid). URL-safe chars only.
   const visitorId = String(body.visitor_id || '').trim().replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 100);
+  // R97: other ad platforms (TikTok, Microsoft, …) and US opt-out of sale / sharing (GPC)
+  const auxRawType = String(body.aux_click_type || '').trim().toLowerCase();
+  const auxClickType = AUX_CLICK_TYPES_SET.has(auxRawType) ? auxRawType : '';
+  const auxClickId = auxClickType ? String(body.aux_click_id || '').trim().slice(0, 300) : '';
+  const auxClickTs = auxClickId ? (Number(body.aux_click_ts) || 0) : 0;
+  const auxFresh = auxClickId && body.aux_fresh ? 1 : 0;
+  const saleRaw = String(body.consent_sale_of_data ?? '').trim();
+  const consentSaleOfData = saleRaw === '0' || saleRaw === '1' ? saleRaw : '';
 
   const now = new Date().toISOString();
   const incoming = {
@@ -784,6 +830,7 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     landingParams, referrerHost, cartId, cookieSeen, pageUrlHasClick,
     fbp, fbc, fbclid, fbclidAt, clientIp, clientUserAgent, sourceUrl,
     customerId, landingPath, firstTouchJson, lastTouchJson, visitorId,
+    auxClickType, auxClickId, auxClickTs, auxFresh, consentSaleOfData,
     now, eventName,
   };
 
@@ -803,6 +850,10 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
         updatePixelEvent(db, existingRow, incoming);
       }
     }
+    // R97: aux click + sale-of-data consent (separate statement; never blocks the pixel)
+    try {
+      saveAuxFields(db, store.slug, checkoutToken, orderId, incoming);
+    } catch { /* ignore */ }
     // R68: Insert touchpoint + identity (non-blocking, reuse rate limiter)
     try {
       insertTouchpointIfVisit(db, store, incoming);
@@ -1090,39 +1141,45 @@ function isExternalReferrer(host, store) {
   return true;
 }
 
-function insertTouchpointIfVisit(db, store, incoming) {
-  if (!incoming.clientId) return;
-  const nowMs = Date.now();
-  let utm = {};
-  try { utm = JSON.parse(incoming.utmJson || '{}'); } catch { /* ignore */ }
-  const hasClickId = !!(incoming.clickId || incoming.fbclid);
-  const hasUtm = !!(utm.source || utm.medium || utm.campaign || utm.content || utm.term || utm.id);
-  const hasExternalRef = isExternalReferrer(incoming.referrerHost, store);
-
-  if (!hasClickId && !hasUtm && !hasExternalRef) {
-    // Check 30-min gap
-    const lastTouch = db.prepare(
-      `SELECT ts FROM tracking_touchpoints WHERE store_slug = ? AND client_id = ? ORDER BY ts DESC LIMIT 1`,
-    ).get(store.slug, incoming.clientId);
-    if (lastTouch && (nowMs - lastTouch.ts) < THIRTY_MIN_MS) return;
-  }
-
-  // Classify channel — use _classifyTouch if loaded, else inline fallback
-  let channel = '';
-  if (_classifyTouch) {
-    channel = _classifyTouch({
-      click_type: incoming.clickIdType || (incoming.fbclid ? 'fbclid' : ''),
-      click_id: incoming.clickId || incoming.fbclid || '',
-      utm_source: utm.source || '',
-      utm_medium: utm.medium || '',
-      referrer_host: incoming.referrerHost || '',
+// R97: which click (if any) brought the visitor to THIS visit. Pure.
+// The pixel re-sends the stored click (kept 90 days) on every event, so a stored click
+// alone is not this visit's source: a later Klaviyo or TikTok visit must not be credited
+// to a Google click from weeks ago. A click counts as fresh when the page URL carried it,
+// or it is under 30 minutes old. A stale click is returned as `stale` so the caller can
+// record it once at its own timestamp.
+export function visitClick(incoming, nowMs = Date.now()) {
+  const fresh = (ts) => ts > 0 && nowMs - ts >= -THIRTY_MIN_MS && nowMs - ts < THIRTY_MIN_MS;
+  const clickTs = normalizeMs(incoming.clickTs);
+  const fbTs = normalizeMs(incoming.fbclidAt);
+  const auxTs = normalizeMs(incoming.auxClickTs);
+  const candidates = [];
+  if (incoming.clickId) {
+    candidates.push({
+      type: incoming.clickIdType || '', id: incoming.clickId, ts: clickTs,
+      fresh: !!incoming.pageUrlHasClick || fresh(clickTs),
     });
-  } else {
-    if (incoming.clickId && ['gclid', 'gbraid', 'wbraid'].includes(incoming.clickIdType)) channel = 'google';
-    else if (incoming.fbclid) channel = 'meta';
-    else channel = 'direct';
   }
+  if (incoming.fbclid && incoming.fbclid !== incoming.clickId) {
+    candidates.push({ type: 'fbclid', id: incoming.fbclid, ts: fbTs, fresh: fresh(fbTs) });
+  }
+  if (incoming.auxClickId) {
+    candidates.push({ type: incoming.auxClickType, id: incoming.auxClickId, ts: auxTs, fresh: !!incoming.auxFresh || fresh(auxTs) });
+  }
+  // Newest fresh click wins; the URL click has ts ≈ now so it sorts first.
+  const freshOnes = candidates.filter((c) => c.fresh).sort((a, b) => b.ts - a.ts);
+  const staleOnes = candidates.filter((c) => !c.fresh && c.ts > 0);
+  return { click: freshOnes[0] || null, stale: staleOnes };
+}
 
+function normalizeMs(v) {
+  const n = Number(v) || 0;
+  if (n > 0 && n < 1e12) return n * 1000; // seconds → ms
+  return n;
+}
+
+const NINETY_DAYS = 90 * 86_400_000;
+
+function insertTouchRow(db, slug, row) {
   try {
     db.prepare(
       `INSERT OR IGNORE INTO tracking_touchpoints
@@ -1131,18 +1188,96 @@ function insertTouchpointIfVisit(db, store, incoming) {
          referrer_host, landing_path, created_at, visitor_id)
        VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?, ?,?,?,?)`,
     ).run(
-      store.slug, incoming.clientId, nowMs, 'visit', channel,
-      incoming.clickIdType || (incoming.fbclid ? 'fbclid' : ''),
-      incoming.clickId || incoming.fbclid || '',
-      utm.source || '', utm.medium || '', utm.campaign || '',
-      utm.content || '', utm.term || '', utm.id || '',
-      incoming.referrerHost || '', incoming.landingPath || '',
-      incoming.now, incoming.visitorId || '',
+      slug, row.client_id, row.ts, row.kind, row.channel, row.click_type, row.click_id,
+      row.utm_source, row.utm_medium, row.utm_campaign, row.utm_content, row.utm_term, row.utm_id,
+      row.referrer_host, row.landing_path, row.created_at, row.visitor_id,
     );
   } catch (err) {
     // UNIQUE constraint = idempotent, fine
     if (!String(err?.message || '').includes('UNIQUE')) throw err;
   }
+}
+
+function classify(t) {
+  if (_classifyTouch) return _classifyTouch(t);
+  if (t.click_id && ['gclid', 'gbraid', 'wbraid'].includes(t.click_type)) return 'google';
+  if (t.click_id && t.click_type === 'fbclid') return 'meta';
+  return 'direct';
+}
+
+function insertTouchpointIfVisit(db, store, incoming) {
+  if (!incoming.clientId) return;
+  const nowMs = Date.now();
+  let utm = {};
+  try { utm = JSON.parse(incoming.utmJson || '{}'); } catch { /* ignore */ }
+  const { click, stale } = visitClick(incoming, nowMs);
+
+  // R97: a stored click we have never recorded (pixel installed or consent given after
+  // the click) is recorded once, at the click's own time, so last-paid-click still sees it.
+  for (const c of stale) {
+    if (nowMs - c.ts > NINETY_DAYS) continue;
+    const seen = db.prepare(
+      `SELECT 1 FROM tracking_touchpoints WHERE store_slug = ? AND client_id = ? AND click_id = ? LIMIT 1`,
+    ).get(store.slug, incoming.clientId, c.id);
+    if (seen) continue;
+    insertTouchRow(db, store.slug, {
+      client_id: incoming.clientId, ts: c.ts, kind: 'click_recovered',
+      channel: classify({ click_type: c.type, click_id: c.id }),
+      click_type: c.type, click_id: c.id,
+      utm_source: '', utm_medium: '', utm_campaign: '', utm_content: '', utm_term: '', utm_id: '',
+      referrer_host: '', landing_path: '', created_at: incoming.now, visitor_id: incoming.visitorId || '',
+    });
+  }
+
+  const hasClickId = !!click;
+  const hasUtm = !!(utm.source || utm.medium || utm.campaign || utm.content || utm.term || utm.id);
+  const hasExternalRef = isExternalReferrer(incoming.referrerHost, store);
+
+  if (!hasClickId && !hasUtm && !hasExternalRef) {
+    // Check 30-min gap
+    const lastTouch = db.prepare(
+      `SELECT ts FROM tracking_touchpoints WHERE store_slug = ? AND client_id = ? AND kind = 'visit' ORDER BY ts DESC LIMIT 1`,
+    ).get(store.slug, incoming.clientId);
+    if (lastTouch && (nowMs - lastTouch.ts) < THIRTY_MIN_MS) return;
+  }
+
+  const clickType = click ? click.type : '';
+  const clickId = click ? click.id : '';
+  const channel = classify({
+    click_type: clickType,
+    click_id: clickId,
+    utm_source: utm.source || '',
+    utm_medium: utm.medium || '',
+    referrer_host: hasExternalRef ? (incoming.referrerHost || '') : '',
+  });
+
+  insertTouchRow(db, store.slug, {
+    client_id: incoming.clientId, ts: nowMs, kind: 'visit', channel,
+    click_type: clickType, click_id: clickId,
+    utm_source: utm.source || '', utm_medium: utm.medium || '', utm_campaign: utm.campaign || '',
+    utm_content: utm.content || '', utm_term: utm.term || '', utm_id: utm.id || '',
+    referrer_host: incoming.referrerHost || '', landing_path: incoming.landingPath || '',
+    created_at: incoming.now, visitor_id: incoming.visitorId || '',
+  });
+}
+
+// R97: aux click (newest wins, never wiped by an empty one) + sale-of-data consent.
+function saveAuxFields(db, slug, checkoutToken, orderId, incoming) {
+  if (!incoming.auxClickId && !incoming.consentSaleOfData) return;
+  const row = findPixelEvent(db, slug, checkoutToken, orderId);
+  if (!row) return;
+  const takeAux = incoming.auxClickId && (!row.aux_click_id || (incoming.auxClickTs || 0) >= (row.aux_click_ts || 0));
+  db.prepare(
+    `UPDATE tracking_pixel_events SET
+       aux_click_type = ?, aux_click_id = ?, aux_click_ts = ?,
+       consent_sale_of_data = CASE WHEN ? != '' THEN ? ELSE consent_sale_of_data END
+     WHERE id = ?`,
+  ).run(
+    takeAux ? incoming.auxClickType : row.aux_click_type,
+    takeAux ? incoming.auxClickId : row.aux_click_id,
+    takeAux ? (incoming.auxClickTs || 0) : row.aux_click_ts,
+    incoming.consentSaleOfData, incoming.consentSaleOfData, row.id,
+  );
 }
 
 // ── R78: Funnel events (add-to-cart / initiate-checkout) ────────────────────

@@ -18,6 +18,11 @@ import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, reso
 import { runMetaBackfill } from './metaBackfill.js';
 import { attributionSummary } from '../metrics/channels.js';
 import { attributeAndStore } from './attribution.js';
+import { trackingDiagnostics } from './diagnostics.js';
+import {
+  getSurveyConfig, setSurveyEnabled, verifySurveySignature, saveSurveyResponse, surveyReport,
+  surveyLink, surveyLiquidSnippet, renderSurveyPage, cleanOrderId, SURVEY_OPTIONS,
+} from './survey.js';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -247,6 +252,47 @@ export function mountTrackingWebhooks(app, db) {
   });
 
   app.post('/tracking/pixel', pixelMiddleware, pixelHandler);
+
+  // R97: public post-purchase survey (signed link per order; no login).
+  const surveyLimiter = new Map();
+  const surveyAllowed = (key) => {
+    const now = Date.now();
+    const hits = (surveyLimiter.get(key) || []).filter((t) => now - t < 60_000);
+    hits.push(now);
+    surveyLimiter.set(key, hits);
+    if (surveyLimiter.size > 5000) surveyLimiter.clear();
+    return hits.length <= 20;
+  };
+  const surveyContext = (req) => {
+    const slug = String(req.params.slug || '');
+    const orderId = cleanOrderId(req.params.orderId);
+    const store = getStore(db, slug);
+    if (!store || !orderId) return null;
+    const cfg = getSurveyConfig(db, slug);
+    if (!cfg || !cfg.enabled) return null;
+    if (!verifySurveySignature(cfg.secret, slug, orderId, req.params.sig)) return null;
+    return { store, slug, orderId };
+  };
+  app.get('/survey/:slug/:orderId/:sig', (req, res) => {
+    const ctx = surveyContext(req);
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Robots-Tag', 'noindex');
+    if (!ctx) return res.status(404).type('text/plain').send('This link is not valid.');
+    const prev = db.prepare('SELECT answer FROM tracking_survey_responses WHERE store_slug = ? AND order_id = ?').get(ctx.slug, ctx.orderId);
+    res.type('html').send(renderSurveyPage({
+      storeName: ctx.store.name || '',
+      postUrl: `/survey/${encodeURIComponent(ctx.slug)}/${ctx.orderId}/${encodeURIComponent(req.params.sig)}`,
+      answered: prev?.answer || '',
+    }));
+  });
+  app.post('/survey/:slug/:orderId/:sig', express.json({ limit: '4kb' }), (req, res) => {
+    if (!surveyAllowed(`${req.ip}`)) return res.status(429).json({ error: 'Too many requests.' });
+    const ctx = surveyContext(req);
+    if (!ctx) return res.status(404).json({ error: 'This link is not valid.' });
+    const saved = saveSurveyResponse(db, ctx.slug, ctx.orderId, { answer: req.body?.answer, detail: req.body?.detail });
+    if (!saved) return res.status(400).json({ error: 'Pick one answer.' });
+    res.json({ ok: true });
+  });
 
   // Secondary URL with slug for internal tests (registered on raw app, before admin middleware).
   app.post('/api/tracking/pixel/:slug', pixelMiddleware, (req, res) => {
@@ -899,6 +945,50 @@ export function mountTracking(api, db, opts = {}) {
     const store = getStore(db, slug);
     if (!store) return res.status(404).json({ error: 'Store not found.' });
     res.json(metaStatus(db, slug));
+  });
+
+  // ── R97: Health / coverage diagnostics ────────────────────────────────────
+  api.get('/tracking/diagnostics/:slug', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    try {
+      res.json(trackingDiagnostics(db, store, { days: parseInt(req.query.days || '7', 10) }));
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err).slice(0, 300) });
+    }
+  });
+
+  // ── R97: Post-purchase survey (admin) ──────────────────────────────────────
+  api.get('/tracking/survey/:slug', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const cfg = getSurveyConfig(db, store.slug);
+    if (!cfg) return res.status(404).json({ error: 'Tracking is not set up for this store.' });
+    const days = Math.min(90, Math.max(1, parseInt(req.query.days || '30', 10)));
+    res.json({
+      enabled: cfg.enabled,
+      liquid: surveyLiquidSnippet(cfg.secret, store.slug),
+      options: SURVEY_OPTIONS.map(({ id, label }) => ({ id, label })),
+      report: surveyReport(db, store.slug, Date.now() - days * 86_400_000),
+      days,
+    });
+  });
+  api.put('/tracking/survey/:slug', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({ error: 'enabled must be true or false.' });
+    getSurveyConfig(db, store.slug); // creates the secret
+    setSurveyEnabled(db, store.slug, req.body.enabled);
+    res.json({ ok: true, enabled: req.body.enabled });
+  });
+  api.get('/tracking/survey/:slug/link', (req, res) => {
+    const store = getStore(db, req.params.slug);
+    if (!store) return res.status(404).json({ error: 'Store not found.' });
+    const orderId = cleanOrderId(req.query.order_id);
+    if (!orderId) return res.status(400).json({ error: 'order_id is required (numeric Shopify order ID).' });
+    const cfg = getSurveyConfig(db, store.slug);
+    if (!cfg) return res.status(404).json({ error: 'Tracking is not set up for this store.' });
+    res.json({ link: surveyLink(cfg.secret, store.slug, orderId), enabled: cfg.enabled });
   });
 
   // ── R68: Attribution endpoint ──────────────────────────────────────────────

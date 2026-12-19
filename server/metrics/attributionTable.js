@@ -12,10 +12,14 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_MS = 20_000;
 const DAY_MS = 86_400_000;
 const MODELS = ['last_paid', 'last_click', 'first_click'];
-const CHANNEL_ORDER = ['google', 'meta', 'email', 'organic', 'direct', 'shop_app', 'other', 'unattributed'];
+const CHANNEL_ORDER = ['google', 'meta', 'tiktok', 'microsoft', 'pinterest', 'snapchat', 'reddit', 'x', 'linkedin',
+  'email', 'organic', 'direct', 'shop_app', 'other', 'unattributed'];
 const CHANNEL_LABELS = {
   google: 'Google Ads', meta: 'Meta Ads', email: 'Email', organic: 'Organic', direct: 'Direct',
   shop_app: 'Shop App', other: 'Other', unattributed: 'Unattributed',
+  // R97: other ad platforms
+  tiktok: 'TikTok Ads', microsoft: 'Microsoft Ads', pinterest: 'Pinterest Ads', snapchat: 'Snapchat Ads',
+  reddit: 'Reddit Ads', x: 'X Ads', linkedin: 'LinkedIn Ads',
 };
 const ENTITY_TABLES = { google: 'metrics_google_entities_daily', meta: 'metrics_meta_entities_daily' };
 const LEVELS = ['campaign', 'adset', 'ad'];

@@ -86,3 +86,18 @@ Server-side Purchase events to Meta via `server/tracking/metaCapi.js`. All paid 
 ## Per-channel metrics (R68)
 
 The metrics feed includes a `channels` key with per-channel order counts, revenue, and ROAS for both attribution models. Google and Meta ROAS are computed separately — never blended. Meta ad spend is fetched from the Insights API and cached in `metrics_meta_spend_daily`.
+
+## R97: coverage, health and survey
+
+- **More ad platforms.** The pixel and the theme snippet keep the latest TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn click id for 90 days (`moar_aux`, cart attribute `_moar_aux` = `type:id:ts`). It is stored on its own (`aux_click_*` on `tracking_pixel_events`) and never replaces the Google or Meta click, so Google uploads are unchanged. These clicks are attribution only: no conversions are sent to those platforms yet.
+- **Fresh-click touchpoints.** See `docs/ATTRIBUTION.md`. This fixes Google being credited for later email, TikTok or organic visits.
+- **US opt-out of sale (GPC).** The pixel reads `customerPrivacy.saleOfDataAllowed`. When it is `false` (Shopify sets this for Global Privacy Control in states that require it), consent becomes DENIED: no Google upload, no Meta CAPI, no funnel forwarding. Stored as `consent_sale_of_data`.
+- **Health tab** (`GET /api/tracking/diagnostics/:slug?days=7`, `server/tracking/diagnostics.js`): attributed share (everything but direct), source mix, how each order was matched (click ID, UTM, referrer, returning customer, no signal), theme snippet and pixel coverage per order (`signals_json` on `tracking_order_attribution`), declined cookies, GPC opt-outs, Shopify capture from the daily recon, and Meta-reported vs server-credited purchases. Alerts: snippet < 80%, pixel < 80%, no source > 30%, capture < 95%, Meta over-reports by 40%+.
+- **Meta-reported purchases.** The Meta spend sync also stores Insights `omni_purchase` count and value (`reported_purchases`, `reported_value`, `reported_value_store` on `metrics_meta_spend_daily`).
+- **Post-purchase survey** (`server/tracking/survey.js`). Off by default. One-tap "How did you hear about us?" page at `/survey/:slug/:orderId/:sig`. The link is signed per order with HMAC-SHA256 of `<slug>:<order id>`. The Shopify email template signs it itself with Liquid's `hmac_sha256` filter. Answers go to `tracking_survey_responses`. The Health tab shows the answer mix, how many direct / organic orders the survey explained, and how often it agrees with tracking. Admin: `GET/PUT /api/tracking/survey/:slug`, `GET /api/tracking/survey/:slug/link?order_id=`.
+
+### Owner steps (once per store)
+
+1. Re-paste the theme snippet (`moar-click-capture`) and the Customer Events pixel from the Tracking page, then click Connect. Old versions keep working; they just miss the new click ids and GPC.
+2. Tracking → Health → Post-purchase survey → **On**, copy the Liquid, then paste it into Shopify → Settings → Notifications → Order confirmation. Place a test order and open the link. Shopify's "Send test notification" uses a fake order, so its link opens as "not valid".
+3. Add the TikTok UTM template (Attribution tab) to TikTok ads if you run them.

@@ -405,6 +405,8 @@ export function forwardFunnelToMeta(db, store, { kind, body = {}, clientIp = '' 
 
     const market = String(store?.market || '').toUpperCase();
     const cm = String(body.consent_marketing ?? '');
+    // R97: US opt-out of sale / sharing (Global Privacy Control) → never forward
+    if (String(body.consent_sale_of_data ?? '') === '0') return 'no_consent';
     const pixelConsent = cm === '1'
       ? { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' }
       : (cm === '0' ? { ad_user_data: 'DENIED', ad_personalization: 'DENIED' } : null);
