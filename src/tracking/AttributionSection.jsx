@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 
-const CHANNELS = ['google', 'meta', 'email', 'organic', 'direct', 'shop_app', 'other'];
-const CH_LABELS = { google: 'Google', meta: 'Meta', email: 'Email', organic: 'Organic', direct: 'Direct', shop_app: 'Shop App', other: 'Other' };
+const CHANNELS = ['google', 'meta', 'tiktok', 'microsoft', 'pinterest', 'snapchat', 'reddit', 'x', 'linkedin', 'email', 'organic', 'direct', 'shop_app', 'other'];
+const CH_LABELS = {
+  google: 'Google', meta: 'Meta', email: 'Email', organic: 'Organic', direct: 'Direct', shop_app: 'Shop App', other: 'Other',
+  tiktok: 'TikTok', microsoft: 'Microsoft', pinterest: 'Pinterest', snapchat: 'Snapchat', reddit: 'Reddit', x: 'X', linkedin: 'LinkedIn',
+};
 
 const UTM_TEMPLATES = {
   google: 'utm_source=google&utm_medium=cpc&utm_campaign={campaignid}&utm_id={campaignid}&utm_content={creative}&utm_term={keyword}&gadid={adgroupid}&gnet={network}&gdev={device}',
   meta: 'utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.id}}&utm_id={{campaign.id}}&utm_content={{ad.id}}&utm_term={{adset.id}}&fb_placement={{placement}}&fb_site={{site_source_name}}',
   email: 'utm_source=klaviyo&utm_medium=email&utm_campaign=<flow-or-campaign>',
+  tiktok: 'utm_source=tiktok&utm_medium=paid&utm_campaign=__CAMPAIGN_ID__&utm_id=__CAMPAIGN_ID__&utm_content=__CID__&utm_term=__AID__',
 };
 
 function CopyBtn({ text }) {
@@ -234,7 +238,7 @@ export function AttributionSection({ store }) {
         {Object.entries(UTM_TEMPLATES).map(([key, val]) => (
           <div key={key} style={{ marginBottom: 8 }}>
             <div style={{ fontSize: 11, color: '#8b949e', marginBottom: 2 }}>
-              {key === 'google' ? 'Google Ads (Final URL suffix)' : key === 'meta' ? 'Meta Ads (URL parameters)' : 'Email / Klaviyo'}
+              {key === 'google' ? 'Google Ads (Final URL suffix)' : key === 'meta' ? 'Meta Ads (URL parameters)' : key === 'tiktok' ? 'TikTok Ads (URL parameters)' : 'Email / Klaviyo'}
               <CopyBtn text={val} />
             </div>
             <code style={{ fontSize: 10, color: '#e6edf3', background: '#161b22', padding: '2px 6px', borderRadius: 3, wordBreak: 'break-all', display: 'block' }}>

@@ -57,6 +57,29 @@ export async function buildFxMaps(db, currencies, storeCurrency, from, to, fxFet
   return maps;
 }
 
+// ── R97: Meta-reported purchases ────────────────────────────────────────────
+// Insights `actions` / `action_values`. One purchase type is used, in this order,
+// so the same purchase is never counted twice (omni_purchase already includes the rest).
+const META_PURCHASE_TYPES = ['omni_purchase', 'purchase', 'offsite_conversion.fb_pixel_purchase'];
+
+/** { purchases, value } from one Insights row; nulls when Meta sent no actions. Pure. */
+export function metaReportedPurchases(row) {
+  const pick = (list) => {
+    if (!Array.isArray(list)) return null;
+    for (const type of META_PURCHASE_TYPES) {
+      const hit = list.find((a) => a && a.action_type === type);
+      if (hit) return Number.parseFloat(hit.value) || 0;
+    }
+    return 0;
+  };
+  const purchases = pick(row?.actions);
+  const value = pick(row?.action_values);
+  return {
+    purchases: purchases == null ? null : Math.round(purchases),
+    value: value == null ? null : round2(value),
+  };
+}
+
 // ── Meta spend ──────────────────────────────────────────────────────────────
 
 export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
@@ -76,7 +99,7 @@ export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
         {
           level: 'account',
           time_increment: '1',
-          fields: 'spend,clicks,impressions,account_currency',
+          fields: 'spend,clicks,impressions,account_currency,actions,action_values',
           time_range: JSON.stringify({ since: from, until: to }),
           limit: '500',
         },
@@ -94,11 +117,14 @@ export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
     const now = new Date().toISOString();
     const stmt = db.prepare(
       `INSERT INTO metrics_meta_spend_daily
-         (store_slug, date, spend, currency, clicks, impressions, fetched_at, spend_store, store_currency, fx_rate)
-       VALUES (?,?,?,?,?,?,?,?,?,?)
+         (store_slug, date, spend, currency, clicks, impressions, fetched_at, spend_store, store_currency, fx_rate,
+          reported_purchases, reported_value, reported_value_store)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(store_slug, date) DO UPDATE SET spend=excluded.spend, currency=excluded.currency,
          clicks=excluded.clicks, impressions=excluded.impressions, fetched_at=excluded.fetched_at,
-         spend_store=excluded.spend_store, store_currency=excluded.store_currency, fx_rate=excluded.fx_rate`,
+         spend_store=excluded.spend_store, store_currency=excluded.store_currency, fx_rate=excluded.fx_rate,
+         reported_purchases=excluded.reported_purchases, reported_value=excluded.reported_value,
+         reported_value_store=excluded.reported_value_store`,
     );
     const missing = new Set();
     let written = 0;
@@ -113,11 +139,14 @@ export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
         const rate = fx ? fx.rate : null;
         const spendStore = rate != null ? round2(spend * rate) : null;
         if (rate == null) missing.add(date);
+        const reported = metaReportedPurchases(row);
         stmt.run(
           slug, date, spend, accCur,
           Number.parseInt(row.clicks || 0, 10) || 0,
           Number.parseInt(row.impressions || 0, 10) || 0,
           now, spendStore, storeCurrency, rate,
+          reported.purchases, reported.value,
+          reported.value != null && rate != null ? round2(reported.value * rate) : null,
         );
         written++;
       }
@@ -206,6 +235,7 @@ export function loadServerMeta(db, slug, from, to, timezone) {
 // ── Channel rollups from tracking_order_attribution ─────────────────────────
 
 const CHANNELS = ['google', 'meta', 'email', 'organic', 'direct', 'shop_app', 'other'];
+const EXTRA_CHANNELS = new Set(['tiktok', 'microsoft', 'pinterest', 'snapchat', 'reddit', 'x', 'linkedin']);
 
 export function channelRollups(db, slug, from, to, timezone) {
   // Both models: last_click and last_paid_click
@@ -230,6 +260,13 @@ export function channelRollups(db, slug, from, to, timezone) {
   for (const row of rows) {
     const lc = row.last_click_channel || 'other';
     const lpc = row.last_paid_channel || 'other';
+    // R97: other ad platforms get their own bucket once an order uses them.
+    for (const ch of [lc, lpc]) {
+      if (EXTRA_CHANNELS.has(ch) && !result.last_click[ch]) {
+        result.last_click[ch] = { orders: 0, revenue: 0, new: 0, returning: 0 };
+        result.last_paid_click[ch] = { orders: 0, revenue: 0, new: 0, returning: 0 };
+      }
+    }
     const bucket = (ch) => result.last_click[ch] || result.last_click.other;
     const bucketP = (ch) => result.last_paid_click[ch] || result.last_paid_click.other;
 
@@ -246,7 +283,7 @@ export function channelRollups(db, slug, from, to, timezone) {
 
   // Round revenue to 2dp
   for (const model of ['last_click', 'last_paid_click']) {
-    for (const ch of CHANNELS) {
+    for (const ch of Object.keys(result[model])) {
       result[model][ch].revenue = Math.round(result[model][ch].revenue * 100) / 100;
     }
   }

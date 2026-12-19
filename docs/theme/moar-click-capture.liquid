@@ -1,5 +1,7 @@
 {% comment %}
-  MOAR Click Capture (R84) — cart attribute snippet for Google + Meta click tracking.
+  MOAR Click Capture (R97) — cart attribute snippet for Google + Meta click tracking.
+  - R97: also keeps the latest TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn
+    click id for 90 days (`moar_aux`) and writes it as the `_moar_aux` cart attribute.
   - On every page view reads gclid / gbraid / wbraid from the URL (and _gcl_* cookies).
   - Keeps the latest Google click for 90 days in a first-party cookie AND localStorage
     (`moar_click`, value type:id:timestamp) plus a stable visitor id (`moar_vid`).
@@ -23,6 +25,8 @@
     var SENT_KEY = 'moar_cart_sent';
     var CLICK_KEY = 'moar_click';
     var VID_KEY = 'moar_vid';
+    var AUX_KEY = 'moar_aux';
+    var AUX_PARAMS = ['ttclid', 'msclkid', 'epik', 'ScCid', 'sccid', 'rdt_cid', 'twclid', 'li_fat_id'];
     var TTL_MS = 90 * 86400 * 1000;
     var MAX_AGE = 90 * 86400;
 
@@ -101,6 +105,19 @@
       }
       var vid = visitorId();
 
+      // R97: other ad platforms — "type:id:ts", newest wins, 90 days
+      var aux = '';
+      for (var a = 0; a < AUX_PARAMS.length; a++) {
+        var av = params.get(AUX_PARAMS[a]);
+        if (av) { aux = AUX_PARAMS[a].toLowerCase() + ':' + String(av).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 300) + ':' + Date.now(); break; }
+      }
+      if (aux) lsSet(AUX_KEY, aux);
+      else {
+        var storedAux = lsGet(AUX_KEY);
+        var ap = storedAux.split(':');
+        if (ap.length >= 3 && ap[1] && Date.now() - (Number(ap[2]) || 0) < TTL_MS) aux = storedAux;
+      }
+
       var fbclidVal = params.get('fbclid') || '';
       var gadSource = params.get('gad_source') || '';
       var utmAttrs = {};
@@ -110,7 +127,7 @@
       }
 
       // Write once per (cart, click, visitor): a new cart after an order gets the attrs again.
-      var sentVal = [getCookie('cart'), best ? best.type + ':' + best.id : '', fbclidVal, gadSource, vid, JSON.stringify(utmAttrs)].join('|');
+      var sentVal = [getCookie('cart'), best ? best.type + ':' + best.id : '', fbclidVal, gadSource, vid, JSON.stringify(utmAttrs), aux].join('|');
       if (lsGet(SENT_KEY) === sentVal) return;
 
       var attrs = { _moar_vid: vid };
@@ -120,6 +137,7 @@
         attrs['_moar_click_ts'] = String(best.ts);
       }
       attrs['_moar_landing'] = location.pathname;
+      if (aux) attrs['_moar_aux'] = aux;
       if (gadSource) attrs['_gad_source'] = gadSource;
       if (fbclidVal) {
         attrs['_fbclid'] = fbclidVal;

@@ -21,3 +21,7 @@ Default **0** (off). When on: allows gclid-only uploads with `ad_user_data=DENIE
 ## `no_consent` rows
 
 Kept in the DB with the click ID intact. If a later pixel event within the `recheck_until` window (72h) provides consent evidence, the row is promoted to `queued`.
+
+## US: opt-out of sale / sharing (R97)
+
+When Shopify reports `saleOfDataAllowed === false` (the visitor opted out, including through Global Privacy Control where state law requires it), the pixel sends `ad_user_data = DENIED`. The order is then treated like an explicit deny: no Google upload, no hashed identifiers, no Meta CAPI event, no funnel forwarding.

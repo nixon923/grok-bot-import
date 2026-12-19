@@ -4,9 +4,9 @@ Every order gets exactly one `last_click_channel` and one `last_paid_channel`. G
 
 ## Channel classification rules (in order; first match wins)
 
-1. **Click ID**: `gclid`/`gbraid`/`wbraid` → google; `fbclid` → meta
-2. **UTM source + medium**: `google`/`adwords`/`youtube` with paid medium → google; `facebook`/`fb`/`instagram`/`ig`/`meta` with paid medium → meta; `klaviyo`/`shopify_email`/`omnisend`/`mailchimp` → email
-3. **UTM source only** (no paid medium): google sources → google (organic); meta sources → meta (organic)
+1. **Click ID**: `gclid`/`gbraid`/`wbraid` → google; `fbclid` → meta; R97: `ttclid` → tiktok, `msclkid` → microsoft, `epik` → pinterest, `ScCid` → snapchat, `rdt_cid` → reddit, `twclid` → x, `li_fat_id` → linkedin
+2. **UTM source + medium**: `google`/`adwords`/`youtube` with paid medium → google; `facebook`/`fb`/`instagram`/`ig`/`meta` with paid medium → meta; `tiktok`, `bing`/`microsoft`, `pinterest`, `snapchat`, `reddit`, `twitter`/`x`, `linkedin` with paid medium → that channel; `klaviyo`/`shopify_email`/`omnisend`/`mailchimp`/`postscript`/`attentive` or medium `email`/`sms` → email
+3. **UTM source only** (no paid medium): a known platform source → organic (R97; it was direct before)
 4. **Referrer host**: search engines (google, bing, etc.) → organic; social (facebook, instagram) → meta (organic)
 5. **Shop app / POS / draft orders**: `shop_app` channel (excluded from Google and Meta ROAS)
 6. **No signal**: `direct`
@@ -14,7 +14,11 @@ Every order gets exactly one `last_click_channel` and one `last_paid_channel`. G
 ## Two models
 
 - **Last click**: the channel of the last touchpoint before the order, regardless of paid status.
-- **Last paid click**: within the attribution window (default 7 days, configurable 1–30), the last touchpoint that was a paid click (google or meta). If none, falls back to last click.
+- **Last paid click**: within the attribution window (default 7 days, configurable 1–30), the last touchpoint that was a paid click (Google, Meta, TikTok, Microsoft, Pinterest, Snapchat, Reddit, X, LinkedIn). If none, falls back to last click.
+
+## A visit's source is the click that brought it (R97)
+
+The pixel re-sends the stored click (kept 90 days) on every event. A visit only counts as a click visit when the page URL carried the click or the click is under 30 minutes old. Otherwise the visit is classified by its UTMs / referrer. A Klaviyo visit three weeks after a Google click is **email**, not Google. A stored click that was never recorded (for example, consent given later) is recorded once at its own timestamp (`kind = 'click_recovered'`), so last-paid-click still credits it within the window.
 
 ## Returning-customer credit
 
@@ -53,6 +57,14 @@ Set at ad level, under **URL parameters**. Also add it to existing ads — the l
 
 ```
 utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.id}}&utm_id={{campaign.id}}&utm_content={{ad.id}}&utm_term={{adset.id}}&fb_placement={{placement}}&fb_site={{site_source_name}}
+```
+
+### TikTok Ads (R97)
+
+Ad level, URL parameters:
+
+```
+utm_source=tiktok&utm_medium=paid&utm_campaign=__CAMPAIGN_ID__&utm_id=__CAMPAIGN_ID__&utm_content=__CID__&utm_term=__AID__
 ```
 
 ### Email / Klaviyo

@@ -503,6 +503,28 @@ export function ensureTrackingSchema(db) {
   }
   addColumnIfMissing('tracking_order_attribution', 'first_click_ts', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing('tracking_order_attribution', 'attr_v2', 'INTEGER NOT NULL DEFAULT 0');
+  // R97: per-order install + consent signals ({ snippet, pixel, consent, sale_of_data })
+  addColumnIfMissing('tracking_order_attribution', 'signals_json', "TEXT NOT NULL DEFAULT ''");
+  // R97: other ad platforms (TikTok, Microsoft, Pinterest, …) + US opt-out of sale (GPC)
+  addColumnIfMissing('tracking_pixel_events', 'aux_click_type', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'aux_click_id', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'aux_click_ts', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_pixel_events', 'consent_sale_of_data', "TEXT NOT NULL DEFAULT ''");
+  // R97: post-purchase survey
+  addColumnIfMissing('tracking_config', 'survey_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing('tracking_config', 'survey_secret', "TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_survey_responses (
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      answer TEXT NOT NULL DEFAULT '',
+      channel TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(store_slug, order_id)
+    );
+  `);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_touchpoints_store_ts ON tracking_touchpoints(store_slug, ts)`);
 
   // R84: WeTracked / Triple Whale parity — additive only.
@@ -586,6 +608,10 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('metrics_meta_spend_daily', 'spend_store', 'REAL');                     // spend converted to store currency (NULL = no FX rate yet)
   addColumnIfMissing('metrics_meta_spend_daily', 'store_currency', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('metrics_meta_spend_daily', 'fx_rate', 'REAL');                          // account currency -> store currency used
+  // R97: what Meta itself reports (purchases + value), for the Meta-reported vs server check
+  addColumnIfMissing('metrics_meta_spend_daily', 'reported_purchases', 'INTEGER');
+  addColumnIfMissing('metrics_meta_spend_daily', 'reported_value', 'REAL');                   // account currency
+  addColumnIfMissing('metrics_meta_spend_daily', 'reported_value_store', 'REAL');             // store currency (NULL = no FX)
 
   // R78: per-store job state (visibility for syncs / rollups / prunes)
   db.exec(`
