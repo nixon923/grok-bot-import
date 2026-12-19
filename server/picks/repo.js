@@ -18,7 +18,7 @@ function nowIso() {
 }
 
 // Vancouver uses fixed UTC-8 (same as the overview route in app.js).
-function todayVancouver(now) {
+export function todayVancouver(now) {
   const vanNow = new Date(now.getTime() + (-8 * 60) * 60000);
   return vanNow.toISOString().slice(0, 10);
 }
@@ -114,7 +114,7 @@ function gather(db, now = new Date()) {
   return spy.map((item) => ({ ...item, family_key: familyKey(item) }));
 }
 
-function ownKeys(db) {
+export function ownKeys(db) {
   const map = new Map();
 
   // 1. Own-store spy products
@@ -143,7 +143,7 @@ function ownKeys(db) {
   // 3. Already open pick items (already on shelf — prevents re-assignment in same call).
   //    Accepted items are excluded via the skipSet / exclusion set in ensureShelf.
   //    Expired rows are intentionally NOT blocked here so they can be revived.
-  const inShelf = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status = 'open'`);
+  const inShelf = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('open', 'hidden')`);
   for (const row of inShelf) {
     const set = map.get(row.store_slug) || new Set();
     set.add(row.family_key);
@@ -153,7 +153,7 @@ function ownKeys(db) {
   return map;
 }
 
-function skipSet(db) {
+export function skipSet(db) {
   const set = new Set();
   for (const row of rows(db, 'SELECT store_slug, family_key FROM pick_skips')) {
     set.add(`${row.store_slug}|${row.family_key}`);
@@ -161,7 +161,7 @@ function skipSet(db) {
   return set;
 }
 
-function computeTags(item) {
+export function computeTags(item) {
   const tags = [];
   const hasBestRank = Number.isFinite(Number(item.best_rank)) && Number(item.best_rank) > 0;
   if (hasBestRank || item.own_best) tags.push('BEST SELLER');
@@ -238,7 +238,7 @@ function persistAssigned(db, week, assigned, stamp, batchOf = () => '') {
 const SHELF_WEEK = 'shelf';
 
 // Count how many items were opened on a store's shelf today (Vancouver day).
-function openedTodayCount(db, storeSlug, todayVan) {
+export function openedTodayCount(db, storeSlug, todayVan) {
   const dayStartUtc = `${todayVan}T08:00:00.000Z`;
   const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
   return one(
@@ -283,7 +283,7 @@ export function ensureShelf(db, now = new Date(), opts = {}) {
   // never re-consume a slot. Expired rows are allowed to come back.
   const acceptedSkippedRows = rows(
     db,
-    `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped')`,
+    `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped', 'hidden')`,
   );
   for (const row of acceptedSkippedRows) {
     skips.add(`${row.store_slug}|${row.family_key}`);
@@ -435,7 +435,7 @@ export function refillShelf(db, { store, fillToLimit = false, now = new Date() }
   // fill_to_limit: ignore daily_new cap and fill right up to quota
   const stamp = now.toISOString();
   const skips = skipSet(db);
-  const acceptedSkippedRows = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped')`);
+  const acceptedSkippedRows = rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped', 'hidden')`);
   for (const row of acceptedSkippedRows) skips.add(`${row.store_slug}|${row.family_key}`);
 
   const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
@@ -479,7 +479,7 @@ export function listPicks(db, { store, now = new Date() } = {}) {
 
   const items = rows(
     db,
-    `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired') ORDER BY rank ASC, id ASC`,
+    `SELECT * FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired', 'hidden') ORDER BY rank ASC, id ASC`,
     chosen,
   ).map((row) => presentItem(db, row));
   const counts = one(
@@ -625,7 +625,7 @@ export function requestMore(db, { store, season, department, query, limit = 24, 
   if (!profile) throw new Error('Unknown shop.');
   const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, store);
   const cap = profile.quota + (weekRow?.overflow || 0);
-  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired')`, store).n;
+  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired', 'hidden')`, store).n;
   const room = Math.max(0, cap - have);
   const take = Math.min(room, Math.max(1, Math.min(80, Number(limit) || 24)));
   if (!room) return { ...listPicks(db, { store, now }), added: 0 };
@@ -635,7 +635,7 @@ export function requestMore(db, { store, season, department, query, limit = 24, 
   if (department) ranked = ranked.filter((item) => item.department === department);
   if (needle) ranked = ranked.filter((item) => String(item.title || '').toLowerCase().includes(needle));
   const counts = {};
-  for (const row of rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND status NOT IN ('skipped', 'expired') GROUP BY store_slug`)) {
+  for (const row of rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND status NOT IN ('skipped', 'expired', 'hidden') GROUP BY store_slug`)) {
     counts[row.store_slug] = row.n;
   }
   const assigned = allocate(ranked, [profile], {

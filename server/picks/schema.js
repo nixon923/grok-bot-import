@@ -60,6 +60,8 @@ export function ensurePicksSchema(db) {
   if (!cols.includes('season_source')) db.exec(`ALTER TABLE pick_items ADD COLUMN season_source TEXT NOT NULL DEFAULT ''`);
   // R95: which shelf fill batch added this row ('' = legacy, 'more' = request more / overflow).
   if (!cols.includes('fill_batch')) db.exec(`ALTER TABLE pick_items ADD COLUMN fill_batch TEXT NOT NULL DEFAULT ''`);
+  // Claude-fill: who put the row on the shelf ('' = desk/auto fill, 'claude' = MCP add_to_shelf).
+  if (!cols.includes('added_by')) db.exec(`ALTER TABLE pick_items ADD COLUMN added_by TEXT NOT NULL DEFAULT ''`);
   // R95: one row per shelf fill (auto or manual) — drives the 3-day / 7-day refill rule.
   db.exec(`
     CREATE TABLE IF NOT EXISTS pick_shelf_fills (

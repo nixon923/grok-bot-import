@@ -1044,6 +1044,15 @@ export function listFinds(db, { since, supplier, limit = 50 } = {}) {
   })) };
 }
 
+// Claude-fill shelf tools live in picks/claudeShelf.js — re-exported for the MCP layer
+export {
+  shelfStatusLogged as shelfStatus,
+  listSpyCandidates,
+  addToShelf,
+  hideFromShelf,
+  unhideOnShelf,
+} from '../picks/claudeShelf.js';
+
 // promoteFinds lives in picks/repo.js — re-exported here for MCP layer
 export { promoteFinds } from '../picks/repo.js';
 

@@ -90,6 +90,11 @@ Confirm it returns sensible data before attaching it to an automated task.
 | `push_to_shopify` | Push a draft to Shopify (Active only when `MCP_ALLOW_ACTIVE=1` is set, all checks pass, and daily cap not reached) |
 | `find_similar` | Find shelf picks that are similar to an existing draft or pick |
 | `import_items` | Import a list of shelf picks as draft candidates |
+| `shelf_status` | Open / limit / daily_new / slots_available for a store's shelf, by source |
+| `list_spy_candidates` | Spy products not on the shelf, not dismissed/imported/hidden (paged) |
+| `add_to_shelf` | Add `spy:<id>` refs to a shelf within limits (`dry_run` supported) |
+| `hide_from_shelf` | Reversibly hide off-profile picks (not a dismiss) |
+| `unhide_on_shelf` | Restore hidden picks |
 | `get_rules` | Return the current operating rules for this desk |
 
 ## Active push opt-in (R50)
