@@ -291,7 +291,7 @@ test('get_shelf returns newest-first and is store-scoped', () => {
 // ─────────────────────────────────────────────────────────────
 // 5. import_from_shelf creates candidate, no v1 job, no publish
 // ─────────────────────────────────────────────────────────────
-test('import_from_shelf creates candidate, not v1 job, rejects wrong-store ids', () => {
+test('import_from_shelf creates an import v2 job (R98), not v1 job, rejects wrong-store ids', async () => {
   const dir = mkTmp();
   const db = openDatabase({ dataDir: dir });
   updateStore(db, 'adler-house', { pick_quota: 3, pick_departments: ['women', 'men', 'home', 'misc'] });
@@ -306,27 +306,34 @@ test('import_from_shelf creates candidate, not v1 job, rejects wrong-store ids',
   assert.ok(houseItem, 'adler-house has open items');
 
   // Cross-store import should fail
-  assert.throws(
+  await assert.rejects(
     () => importFromShelf(db, { store: 'adler-bay', ids: [houseItem.id] }),
     /belongs to adler-house/,
     'importing wrong store should throw',
   );
 
   // Correct store succeeds
-  const result = importFromShelf(db, { store: 'adler-house', ids: [houseItem.id] });
+  const fakeFetch = (url) => {
+    const handle = String(url).split('/').pop().replace(/\.(json|js)$/, '');
+    const product = {
+      title: `Product ${handle}`, handle, body_html: '<p>Soft.</p>',
+      options: [{ name: 'Color' }], images: [{ id: 1, src: `https://cdn.test/${handle}.jpg` }],
+      variants: [{ id: 1, option1: 'Black', price: '40.00', image_id: 1 }],
+    };
+    return Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ product }) });
+  };
+  const result = await importFromShelf(db, { store: 'adler-house', ids: [houseItem.id] }, { fetchImpl: fakeFetch, enqueue: () => {} });
   assert.equal(result.accepted.length, 1, 'one item accepted');
 
-  const candidateId = result.accepted[0].candidate_id;
-  const candidate = db.prepare('SELECT status, store_slug FROM candidates WHERE id = ?').get(candidateId);
-  assert.equal(candidate.status, 'candidate', 'imported as candidate');
-  assert.equal(candidate.store_slug, 'adler-house', 'correct store');
+  const job = db.prepare('SELECT source, store_slug, shopify_product_id FROM intake_jobs WHERE id = ?').get(result.accepted[0].job_id);
+  assert.equal(job.source, 'spy', 'import v2 spy job');
+  assert.equal(job.store_slug, 'adler-house', 'correct store');
+  assert.ok(!job.shopify_product_id, 'not published');
 
   // No v1 job created
   const jobs = db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n;
   assert.equal(jobs, 0, 'no legacy jobs created');
 
-  // Not published — status should still be 'candidate', not approved/published
-  assert.equal(candidate.status, 'candidate', 'candidate not published');
 
   db.close();
 });

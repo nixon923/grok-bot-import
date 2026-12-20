@@ -9,7 +9,7 @@
  */
 
 import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, fillTemplate, seoTitleBounds, shapeProductTitle, listingToCopy, geminiUrl, vertexUrl } from '../copy.js';
-import { R77_DESCRIPTION_SPEC, R87_LENGTH_RULE, R87_LENGTH_MARKER, appendIfMissing } from '../copyPromptUpgrades.js';
+import { R77_DESCRIPTION_SPEC, R87_LENGTH_RULE, R87_LENGTH_MARKER, R98_BULLETS_MARKER, R98_BULLETS_RULE, appendIfMissing } from '../copyPromptUpgrades.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
@@ -644,6 +644,8 @@ export function buildV2ListingPrompt({
   systemText = injectGenderedBrandExamples(systemText, gender);
   // R87: a prompt saved in the DB may predate the length rule; make sure the model always sees it.
   systemText = appendIfMissing(systemText, R87_LENGTH_MARKER, R87_LENGTH_RULE);
+  // R98: bullets live only in the bullets array (never also inside description).
+  systemText = appendIfMissing(systemText, R98_BULLETS_MARKER, R98_BULLETS_RULE);
 
   return { system: systemText, user: userText };
 }
@@ -695,10 +697,31 @@ function variantMap(variants) {
  * - Replace [BRAND] with brand name
  */
 export function buildDescriptionBodyHtml(description, bullets, brandName) {
-  let prose = String(description || '').replace(/\[BRAND\]/g, brandName || '').trim();
+  const brand = (text) => String(text ?? '').replace(/\[BRAND\]/g, brandName || '');
+  let prose = brand(description).trim();
+  // R98: models sometimes also write the bullets inside `description` (plain
+  // lines, "- " / "• " lines or an HTML list). Pull them out of the prose so the
+  // product page shows exactly one list.
+  const extracted = [];
+  prose = prose.replace(/<(ul|ol)\b[^>]*>([\s\S]*?)<\/\1>/gi, (_m, _tag, inner) => {
+    for (const li of inner.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) extracted.push(stripTags(li[1]));
+    return '\n\n';
+  });
+  prose = prose.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner) => { extracted.push(stripTags(inner)); return '\n'; });
+  prose = prose.replace(/<\/?div\b[^>]*>/gi, '\n');
+  const given = (bullets || []).map((b) => cleanBullet(brand(b))).filter(Boolean);
+  const givenKeys = new Set(given.map(bulletKey));
+  const kept = [];
+  for (const raw of prose.split('\n')) {
+    const line = raw.trim();
+    if (!line) { kept.push(''); continue; }
+    if (BULLET_LINE_RE.test(line)) { extracted.push(line.replace(BULLET_LINE_RE, '')); continue; }
+    if (givenKeys.has(bulletKey(line))) continue; // plain copy of a bullet
+    kept.push(line);
+  }
   // Split on blank lines first; then split single-newline runs into separate paragraphs
   // so hook and deciding-facts on adjacent lines become separate <p> tags.
-  const blocks = prose.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const blocks = kept.join('\n').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
   const allParas = [];
   for (const block of blocks) {
     const lines = block.split(/\n/).map((l) => l.trim()).filter(Boolean);
@@ -708,14 +731,68 @@ export function buildDescriptionBodyHtml(description, bullets, brandName) {
   }
   const paras = allParas.join('');
 
-  const items = (bullets || [])
-    .map((b) => String(b).replace(/\[BRAND\]/g, brandName || '').replace(/\.+$/, '').trim())
-    .filter(Boolean);
+  const items = uniqueBullets(given.length ? given : extracted.map(cleanBullet).filter(Boolean));
   const list = items.length
     ? `<div style="text-align: left;"><ul style="display: inline-block; text-align: left;">${items.map((b) => `<li>${b}</li>`).join('')}</ul></div>`
     : '';
 
   return `${paras}${list}`;
+}
+
+const BULLET_LINE_RE = /^\s*(?:[-•*–—▪◦·]|\d{1,2}[.)])\s+/;
+
+function stripTags(html) {
+  return String(html || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function cleanBullet(text) {
+  return String(text || '').replace(BULLET_LINE_RE, '').replace(/\.+$/, '').trim();
+}
+
+/** Case- and punctuation-insensitive identity of a bullet. */
+function bulletKey(text) {
+  return stripTags(text).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function uniqueBullets(items) {
+  const seen = new Set();
+  return items.filter((b) => { const k = bulletKey(b); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+}
+
+/**
+ * R98: clean model-written description_html — one list only, no paragraph that
+ * repeats a bullet, no "- " / "• " paragraphs next to a list, same layout as
+ * buildDescriptionBodyHtml. `bullets` (optional) seed the list when the html has none.
+ */
+export function dedupeDescriptionHtml(html, bullets = []) {
+  let body = String(html || '');
+  const items = [];
+  // Collect every list (with its optional left-align wrapper) and remove it.
+  body = body.replace(/(<div\b[^>]*>\s*)?<(ul|ol)\b[^>]*>([\s\S]*?)<\/\2>(\s*<\/div>)?/gi, (_m, open, _tag, inner, close) => {
+    for (const li of inner.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) items.push(li[1].trim());
+    // Drop the wrapper only when both its ends are here; otherwise keep the tag that is.
+    const keepOpen = open && !close ? open : '';
+    const keepClose = close && !open ? close : '';
+    return `${keepOpen}\u0000LIST\u0000${keepClose}`;
+  });
+  const fromParas = [];
+  body = body.replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (m, inner) => {
+    const text = stripTags(inner);
+    if (BULLET_LINE_RE.test(text)) { fromParas.push(text.replace(BULLET_LINE_RE, '')); return ''; }
+    return m;
+  });
+  const all = uniqueBullets([...items, ...fromParas, ...(items.length || fromParas.length ? [] : (bullets || []))]
+    .map((b) => String(b).replace(BULLET_LINE_RE, '').replace(/\.+$/, '').trim()).filter(Boolean));
+  const keys = new Set(all.map(bulletKey));
+  body = body.replace(/<p\b[^>]*>([\s\S]*?)<\/p>/gi, (m, inner) => (keys.has(bulletKey(inner)) ? '' : m));
+  const list = all.length
+    ? `<div style="text-align: left;"><ul style="display: inline-block; text-align: left;">${all.map((b) => `<li>${b}</li>`).join('')}</ul></div>`
+    : '';
+  // The single list goes where the first list was (or at the end).
+  let placed = false;
+  body = body.replace(/\u0000LIST\u0000/g, () => (placed ? '' : ((placed = true), list)));
+  if (!placed) body += list;
+  return body;
 }
 
 // ---------------------------------------------------------------------------
@@ -784,7 +861,7 @@ export function parseListingResult(text, brandName, toneStats = {}) {
   const bullets = (raw.bullets || []).map((b) => String(b).slice(0, 90)).slice(0, 6);
   const descHtml = sanitizeHtml(
     raw.description_html
-      ? String(raw.description_html)
+      ? dedupeDescriptionHtml(String(raw.description_html).replace(/\[BRAND\]/g, brandName || ''), bullets)
       : buildDescriptionBodyHtml(raw.description, bullets, brandName),
   );
 
@@ -1059,6 +1136,7 @@ OUTPUT JSON: { "description": "hook, deciding-facts, body prose", "bullets": [""
 RULES:
 - Write in the ${angle} angle only.
 ${R77_DESCRIPTION_SPEC}
+- ${R98_BULLETS_RULE}
 - [BRAND] at most once if needed (not the real brand name).
 - Do NOT return gmc_description or change the title.
 - Never use: Luxury, Luxe, Premium, Elegant, Sophisticated, Silhouette, Elevate, Timeless, Chic, Versatile, emojis, em dashes. Say shape / cut / fit instead.

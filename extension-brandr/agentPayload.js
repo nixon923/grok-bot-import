@@ -123,6 +123,21 @@
     return names;
   }
 
+  // R98: the deselected colours' own photos, so the server never gives one to another colour.
+  function excludedColourImages(productData, edits) {
+    const excluded = new Set((edits?.excludedValueIds || []).map(String));
+    if (!excluded.size) return [];
+    const out = [];
+    for (const opt of productData?.shopifyOptions || []) {
+      if (!/color|colour|颜色|色系/i.test(String(opt.name || ''))) continue;
+      for (const v of opt.values || []) {
+        if (!excluded.has(String(v.id)) || !v.imageUrl) continue;
+        out.push({ name: String(v.name || v.value || v.display || '').trim(), imageUrl: v.imageUrl });
+      }
+    }
+    return out;
+  }
+
   function applyVariantEdits(productData, edits) {
     const pd = productData || {};
     const excluded = new Set(edits?.excludedValueIds || []);
@@ -404,6 +419,7 @@
     const ds = dockState || {};
     const pd = applyVariantEdits(productData || {}, ds.variantEdits);
     const excludedColours = excludedColourNames(productData || {}, ds.variantEdits);
+    const excludedImages = excludedColourImages(productData || {}, ds.variantEdits);
 
     const stores = Array.isArray(ds.stores) && ds.stores.length
       ? ds.stores.map(String).filter(Boolean)
@@ -467,6 +483,7 @@
         : (Array.isArray(ds.variantEdits?.customShoeSizes) ? ds.variantEdits.customShoeSizes : []),
       variantImageMap: pd.variantImageMap || null,
       excluded_colours: excludedColours,
+      excluded_colour_images: excludedImages,
     };
 
     // F: offer_id fallback — extract from URL when spuCode is empty

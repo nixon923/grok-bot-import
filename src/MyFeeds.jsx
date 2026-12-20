@@ -130,7 +130,7 @@ export function MyFeeds() {
     try {
       const body = await api('/api/feeds/clone-batch', {
         method: 'POST',
-        body: JSON.stringify({ source_ids: [...selected], dest_stores: [...destStores] }),
+        body: { source_ids: [...selected], dest_stores: [...destStores] },
       });
       setBatchId(body.batch_id);
     } catch (err) {

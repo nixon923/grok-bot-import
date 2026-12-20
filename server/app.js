@@ -41,7 +41,10 @@ import {
   skipPick,
   storeProfiles,
   undoAccept,
+  undoDismiss,
+  addMorePicks,
 } from './picks/repo.js';
+import { importShelfPicks } from './picks/shelfImport.js';
 import { patchStoreSettings, readStoreSettings, requoteUnpushedJobs, saveShopifyApp, validateStoreSettings } from './storeSettings.js';
 import { getFxStatus, refreshFxRates } from './fxRates.js';
 import { quoteOffer } from './pricing.js';
@@ -178,6 +181,29 @@ function knownError(res, error) {
 
 export function createApp(db, opts = {}) {
   runIntakeMigrations(db);
+  // R98: AI Picks import runs through Import v2 (same as Spy Competitors import).
+  async function shelfImportRoute(req, res) {
+    try {
+      const ids = pickIds(req.body).slice(0, 100);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      // opts.spyFetch / opts.shelfEnqueue: test injection only.
+      res.json(await importShelfPicks(db, ids, { fetchImpl: opts.spyFetch, ...(opts.shelfEnqueue ? { enqueue: opts.shelfEnqueue } : {}) }));
+    } catch (error) { knownError(res, error); }
+  }
+  function shelfDismissRoute(req, res) {
+    try {
+      const ids = pickIds(req.body);
+      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
+      if (ids.length > 500) return res.status(400).json({ error: 'At most 500 ids per request.' });
+      const dismissed = [];
+      db.exec('BEGIN');
+      try {
+        for (const id of ids) { skipPick(db, id); dismissed.push(id); }
+        db.exec('COMMIT');
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      res.json({ dismissed });
+    } catch (error) { knownError(res, error); }
+  }
   // R85: after a Shopify connection is saved, make sure tracking rows exist and register webhooks
   // in the background. Never throws and never delays or fails the save.
   function afterShopifySaved(slug) {
@@ -456,22 +482,8 @@ export function createApp(db, opts = {}) {
     const seasonParam = req.query.season === 'all' ? 'all' : 'auto';
     res.json(listShelf(db, { store: String(req.query.store || ''), season: seasonParam }));
   });
-  bot.post('/shelf/import', (req, res) => {
-    try {
-      const ids = pickIds(req.body);
-      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
-      res.json(acceptPicks(db, ids));
-    } catch (error) { knownError(res, error); }
-  });
-  bot.post('/shelf/dismiss', (req, res) => {
-    try {
-      const ids = pickIds(req.body);
-      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
-      const dismissed = [];
-      for (const id of ids) { skipPick(db, id); dismissed.push(id); }
-      res.json({ dismissed });
-    } catch (error) { knownError(res, error); }
-  });
+  bot.post('/shelf/import', asyncRoute(async (req, res) => shelfImportRoute(req, res)));
+  bot.post('/shelf/dismiss', (req, res) => shelfDismissRoute(req, res));
   bot.get('/candidates', (req, res) => listHandler(db, req, res));
   bot.post('/candidates/from-url', asyncRoute((req, res) => fromUrlHandler(db, req, res)));
   bot.post('/candidates/batch', (req, res) => batchHandler(db, req, res));
@@ -675,21 +687,25 @@ export function createApp(db, opts = {}) {
       res.json(data);
     } catch (error) { knownError(res, error); }
   });
-  api.post('/shelf/import', (req, res) => {
+  api.post('/shelf/import', asyncRoute(async (req, res) => shelfImportRoute(req, res)));
+  api.post('/shelf/dismiss', (req, res) => shelfDismissRoute(req, res));
+  // R98: Undo for the dismiss toast.
+  api.post('/shelf/undo-dismiss', (req, res) => {
     try {
-      const ids = pickIds(req.body);
+      const ids = pickIds(req.body).slice(0, 500);
       if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
-      const result = acceptPicks(db, ids);
-      res.json(result);
+      res.json(undoDismiss(db, ids));
     } catch (error) { knownError(res, error); }
   });
-  api.post('/shelf/dismiss', (req, res) => {
+  // R98: Ask for more (mode 'more', up to 24) / Refresh to full (mode 'full').
+  // Only adds into free slots; never replaces open picks; does not move the R95 clock.
+  api.post('/shelf/more', (req, res) => {
     try {
-      const ids = pickIds(req.body);
-      if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
-      const dismissed = [];
-      for (const id of ids) { skipPick(db, id); dismissed.push(id); }
-      res.json({ dismissed });
+      const store = String(req.body?.store || '');
+      if (!store) return res.status(400).json({ error: 'Send store.' });
+      const full = req.body?.mode === 'full';
+      const max = full ? null : Math.max(1, Math.min(80, Number(req.body?.limit) || 24));
+      res.json(addMorePicks(db, { store, max }));
     } catch (error) { knownError(res, error); }
   });
   api.post('/shelf/refill', (req, res) => {

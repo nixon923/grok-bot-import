@@ -27,13 +27,28 @@ function shopifyOptionsFromScraped(scraped, shopifyProduct) {
     }
   }
 
-  // Map competitor colour → its featured image URL
+  // Map competitor colour → its featured image URL, keyed by colour identity.
+  // R98: the scraped variants already carry the colour from the detected option
+  // position (not always option1) and the variant's own image.
   const colourImageMap = {};
-  for (const v of shopifyProduct?.variants || []) {
-    const colourName = v.options?.Color || v.option1;
-    if (colourName && v.image_id) {
-      const img = (shopifyProduct.images || []).find((i) => i.id === v.image_id);
-      if (img?.src) colourImageMap[colourName] = img.src;
+  for (const v of scraped.variants || []) {
+    const colourName = v.options?.Color;
+    if (colourName && v.image && !colourImageMap[colourName]) colourImageMap[colourName] = v.image;
+  }
+  for (const [colourName, url] of Object.entries(scraped.variant_images || {})) {
+    if (colourName && url && !colourImageMap[colourName]) colourImageMap[colourName] = url;
+  }
+  if (!Object.keys(colourImageMap).length) {
+    // Legacy fallback: raw Shopify variants (colour detected by option name).
+    const names = (shopifyProduct?.options || []).map((o) => String(o?.name ?? o ?? ''));
+    let at = names.findIndex((n) => n === 'Color' || isColorOptionName(n));
+    if (at < 0) at = 0;
+    for (const v of shopifyProduct?.variants || []) {
+      const colourName = v.options?.Color || [v.option1, v.option2, v.option3][at];
+      if (colourName && v.image_id && !colourImageMap[colourName]) {
+        const img = (shopifyProduct.images || []).find((i) => i.id === v.image_id);
+        if (img?.src) colourImageMap[colourName] = img.src;
+      }
     }
   }
 

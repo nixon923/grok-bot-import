@@ -61,7 +61,7 @@ export function PnlPanel() {
     try {
       const data = await api('/pnl/run', {
         method: 'POST',
-        body: JSON.stringify({ store, date, dryRun, rebuildTab }),
+        body: { store, date, dryRun, rebuildTab },
       });
       setResult(data);
       loadRuns();

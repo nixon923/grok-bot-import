@@ -41,6 +41,10 @@ Structure (use real newlines between blocks):
 export const R87_LENGTH_MARKER = 'AIM FOR 750';
 export const R87_LENGTH_RULE = `HARD LIMIT: the description (hook + paragraphs + bullets, plain text, size chart excluded) must be 650\u2013950 characters. AIM FOR 750\u2013900. SELF-CHECK: before returning, count the plain-text characters. If the count is over 900, shorten the body; if under 700, add one useful factual sentence. Count again.`;
 
+/** R98: bullets appear once — appended at runtime when a saved prompt lacks it. */
+export const R98_BULLETS_MARKER = 'no bullets; bullets go only in the bullets array';
+export const R98_BULLETS_RULE = 'description = hook, deciding-facts paragraph and body only, no bullets; bullets go only in the bullets array. Never repeat a bullet inside description (no "- " or "• " lines, no lists).';
+
 export function appendIfMissing(text, marker, appendix) {
   const body = String(text || '');
   if (!body.trim() || body.includes(marker)) return body;

@@ -8,7 +8,8 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { listShelf, skipPick, acceptPicks, dailyCapInfo } from '../picks/repo.js';
+import { listShelf, skipPick, dailyCapInfo } from '../picks/repo.js';
+import { importShelfPicks } from '../picks/shelfImport.js';
 import { listSpyFinds } from '../spy/repo.js';
 import { familyKey } from '../picks/engine.js';
 import { titleTokens } from '../spy/signals.js';
@@ -77,7 +78,7 @@ export function getShelf(db, { store, include_off_season = false }) {
 }
 
 // ─── import_from_shelf ─────────────────────────────────────────────────────────
-export function importFromShelf(db, { store, ids }) {
+export async function importFromShelf(db, { store, ids }, opts = {}) {
   const pickIds = (Array.isArray(ids) ? ids : []).slice(0, 50).map(Number).filter((n) => n > 0);
   if (!pickIds.length) throw new Error('No valid ids.');
 
@@ -90,10 +91,10 @@ export function importFromShelf(db, { store, ids }) {
     }
   }
 
-  const result = acceptPicks(db, pickIds);
-  const out = { accepted: result.accepted };
-  // Surface R40 daily cap message if acceptPicks exposes it
-  if (result.cap_message) out.cap_message = result.cap_message;
+  // R98: Import v2 path (same as Spy Competitors import), not legacy candidates.
+  const result = await importShelfPicks(db, pickIds, opts);
+  const out = { accepted: result.accepted, results: result.results, failed: result.failed };
+  if (result.capMessage) out.cap_message = result.capMessage;
   return out;
 }
 
@@ -869,7 +870,7 @@ export function findSimilar(db, { store, product_ref, limit = 12 }) {
  * Import spy: or find: refs via the existing pipeline.
  * Respects the shared daily import cap (pick_items accepted_at + import_log entries).
  */
-export async function importItems(db, { store, refs }) {
+export async function importItems(db, { store, refs }, { fetchImpl } = {}) {
   if (!store) throw new Error('store is required.');
   const refList = (Array.isArray(refs) ? refs : []).slice(0, 25).map(String).filter(Boolean);
   if (!refList.length) throw new Error('refs array required (max 25).');
@@ -933,7 +934,7 @@ export async function importItems(db, { store, refs }) {
       try {
         // Use spy v2 import path
         const { buildSpyV2Import } = await import('../spy/v2Import.js');
-        const { params } = await buildSpyV2Import(db, spyId, store, { fetchImpl: opts => opts });
+        const { params } = await buildSpyV2Import(db, spyId, store, { fetchImpl });
         const groupResult = createImportGroup(db, params);
         const jobId = groupResult.jobs?.[0]?.id;
         if (jobId) {
@@ -1051,6 +1052,7 @@ export {
   addToShelf,
   hideFromShelf,
   unhideOnShelf,
+  listStoresShelfStatus,
 } from '../picks/claudeShelf.js';
 
 // promoteFinds lives in picks/repo.js — re-exported here for MCP layer

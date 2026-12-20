@@ -345,6 +345,8 @@ function migrate(db) {
   ensureColumn(db, 'stores', 'pick_departments', `TEXT NOT NULL DEFAULT '["women","men","home","misc"]'`);
   ensureColumn(db, 'stores', 'pick_daily_new', 'INTEGER NOT NULL DEFAULT 30');
   ensureColumn(db, 'stores', 'pick_finds_max', 'INTEGER NOT NULL DEFAULT 5');
+  // R98: AI Picks suggestion categories (womens_fashion, mens_fashion, home_kitchen, general).
+  ensureColumn(db, 'stores', 'pick_categories', `TEXT NOT NULL DEFAULT '["general"]'`);
   ensureColumn(db, 'stores', 'shopify_client_id_enc', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_client_secret_enc', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'stores', 'shopify_token_cache_enc', "TEXT NOT NULL DEFAULT ''");
@@ -875,6 +877,7 @@ function hydrateStore(row) {
     pick_daily_new: row.pick_daily_new ?? 30,
     pick_finds_max: row.pick_finds_max ?? 5,
     pick_departments: parseJson(row.pick_departments, ['women', 'men', 'home', 'misc']),
+    pick_categories: parseJson(row.pick_categories, ['general']),
     auto_approve: Boolean(row.auto_approve),
     generate_images: Boolean(row.generate_images),
     background_key: row.background_key || '',
@@ -926,6 +929,7 @@ export function toPublicStore(store) {
     pick_quota: store.pick_quota || 100,
     pick_lead_weeks: store.pick_lead_weeks ?? 12,
     pick_departments: store.pick_departments || ['women', 'men', 'home', 'misc'],
+    pick_categories: store.pick_categories || ['general'],
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
     background_key: store.background_key || '',
@@ -1031,6 +1035,7 @@ export function updateStore(db, slug, patch) {
     pick_daily_new: patch.pick_daily_new != null ? Math.round(Number(patch.pick_daily_new)) : (current.pick_daily_new ?? 30),
     pick_finds_max: patch.pick_finds_max != null ? Math.round(Number(patch.pick_finds_max)) : (current.pick_finds_max ?? 5),
     pick_departments: patch.pick_departments ?? current.pick_departments,
+    pick_categories: patch.pick_categories ?? current.pick_categories,
     daily_import_cap: patch.daily_import_cap != null ? Math.round(Number(patch.daily_import_cap)) : (current.daily_import_cap ?? 30),
     ready_max_cogs_pct: patch.ready_max_cogs_pct != null ? Number(patch.ready_max_cogs_pct) : (current.ready_max_cogs_pct ?? 45),
     daily_active_cap: patch.daily_active_cap != null ? Math.round(Number(patch.daily_active_cap)) : (current.daily_active_cap ?? 20),
@@ -1124,7 +1129,7 @@ export function updateStore(db, slug, patch) {
     `UPDATE stores SET
       cogs_target_pct = ?, launch_cogs_pct = ?, launch_until = ?, price_ending = ?, price_floor = ?,
       compare_at_multiplier = ?, pick_quota = ?, pick_lead_weeks = ?, pick_daily_new = ?, pick_finds_max = ?,
-      pick_departments = ?, daily_import_cap = ?, ready_max_cogs_pct = ?, daily_active_cap = ?,
+      pick_departments = ?, pick_categories = ?, daily_import_cap = ?, ready_max_cogs_pct = ?, daily_active_cap = ?,
       fx_updated_at = CASE WHEN ? = 1 THEN ? ELSE fx_updated_at END
      WHERE slug = ?`,
     Number(next.cogs_target_pct) || 0,
@@ -1138,6 +1143,7 @@ export function updateStore(db, slug, patch) {
     Math.max(0, Math.min(500, next.pick_daily_new ?? 30)),
     Math.max(0, Math.min(2000, next.pick_finds_max ?? 5)),
     JSON.stringify(next.pick_departments || ['women', 'men', 'home', 'misc']),
+    JSON.stringify(next.pick_categories?.length ? next.pick_categories : ['general']),
     Math.max(1, Math.min(200, next.daily_import_cap || 30)),
     Math.max(5, Math.min(90, Number(next.ready_max_cogs_pct) || 45)),
     Math.max(0, Math.min(200, Math.round(Number(next.daily_active_cap) ?? 20))),

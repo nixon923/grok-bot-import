@@ -6,6 +6,7 @@ import { resolveCostCny, resolveWeightG } from './importv2/pipelineEconomics.js'
 import { activeCogsPct, quoteFromCogsV2 } from './pricing.js';
 import { landedFromSupplier, landedFromCostUsd, detectShippingRoute } from './charmPricing.js';
 import { compareForTier } from './compareTiers.js';
+import { normalizeCategories, PICK_CATEGORIES } from './picks/categories.js';
 
 const ENDINGS = new Set(['none', '.99', '.95', 'whole']);
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
@@ -34,6 +35,7 @@ export function publicSettings(store) {
     pick_daily_new: store.pick_daily_new ?? 30,
     pick_finds_max: store.pick_finds_max ?? 5,
     pick_departments: store.pick_departments || DEPARTMENTS,
+    pick_categories: store.pick_categories || ['general'],
     auto_approve: Boolean(store.auto_approve),
     generate_images: Boolean(store.generate_images),
     background_key: store.background_key || '',
@@ -136,6 +138,14 @@ export function validateStoreSettings(body = {}) {
       throw new Error('Departments must be women, men, home, or misc.');
     }
     patch.pick_departments = clean;
+  }
+  if (body.pick_categories != null) {
+    const raw = Array.isArray(body.pick_categories) ? body.pick_categories : String(body.pick_categories).split(',');
+    const clean = normalizeCategories(raw);
+    if (!clean.length || clean.length !== raw.filter((x) => String(x).trim()).length) {
+      throw new Error(`Categories must be ${PICK_CATEGORIES.join(', ')}.`);
+    }
+    patch.pick_categories = clean;
   }
   return patch;
 }
