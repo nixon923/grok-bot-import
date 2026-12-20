@@ -36,6 +36,7 @@ import {
   addToShelf,
   hideFromShelf,
   unhideOnShelf,
+  listStoresShelfStatus,
 } from './tools.js';
 import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
@@ -110,7 +111,7 @@ function registerTools(server, db, opts = {}) {
   // ── shelf_status ───────────────────────────────────────────────────────────
   server.tool(
     'shelf_status',
-    'Shelf capacity for a store: open picks, limit, daily_new, added_today, slots_available = min(limit-open, daily_new-added_today), open counts by source (spy/find). spy_slots_available also holds back room for pending 1688 finds. See get_rules.',
+    'Shelf capacity for a store: open picks, limit, daily_new, added_today, slots_available = min(limit-open, daily_new-added_today), open counts by source (spy/find). spy_slots_available also holds back room for pending 1688 finds. Also the store\'s suggestion categories, next_refill_at and candidates_by_category. Research flow: shelf_status → list_spy_candidates (mode mix, compact) → judge fit for the categories → add_to_shelf. Claude suggests; a person imports. See get_rules.',
     { store: z.string().describe('Store slug, e.g. adler-house, adler-bay') },
     async ({ store }) => {
       try { return ok(shelfStatus(db, { store })); }
@@ -121,15 +122,37 @@ function registerTools(server, db, opts = {}) {
   // ── list_spy_candidates ────────────────────────────────────────────────────
   server.tool(
     'list_spy_candidates',
-    'Spy products NOT already on this store\'s shelf, not dismissed, not imported, not hidden, not in its catalog. One per product family. Sorted best_rank asc, competitor_stores desc, first_seen desc. Page with limit/offset using total_remaining. Claude judges fit; pass chosen refs to add_to_shelf.',
+    'Competitor (spy) products NOT already on this store\'s shelf, not dismissed, not imported, not hidden, not in its catalog. One per product family. Default mode=mix: 2 best sellers : 1 newest : 1 feed (competitors without best-seller ranks use newest ranks, then feed order); best/new/feed list that source first. Filtered to the store\'s suggestion categories (all_categories=true for all) and junk non-products (gift cards, shipping, insurance… include_junk=true to keep). Compact items: ref, title, price, cur, cat, dept, best, new, stores, src, seen; include_image=true adds img+url. Page with limit/offset using total_remaining. Claude judges fit; pass chosen refs to add_to_shelf.',
     {
       store: z.string().describe('Store slug'),
-      limit: z.number().int().min(1).max(200).optional().describe('Page size (default 100, max 200)'),
+      limit: z.number().int().min(1).max(200).optional().describe('Page size (default 40, max 100)'),
       offset: z.number().int().min(0).optional().describe('Skip this many (default 0)'),
       since: z.string().optional().describe('ISO date/time: only products first seen at or after this'),
+      mode: z.enum(['mix', 'best', 'new', 'feed']).optional().describe('Ordering (default mix)'),
+      categories: z.array(z.string()).optional().describe('Override the store categories: womens_fashion, mens_fashion, home_kitchen, general'),
+      all_categories: z.boolean().optional().describe('Ignore categories (default false)'),
+      competitor_store_ids: z.array(z.number().int().positive()).optional().describe('Only these competitor spy store ids'),
+      include_image: z.boolean().optional().describe('Add image and product URL (default false)'),
+      compact: z.boolean().optional().describe('Compact items (default true)'),
+      include_junk: z.boolean().optional().describe('Keep gift cards, shipping, insurance… (default false)'),
     },
-    async ({ store, limit, offset, since }) => {
-      try { return ok(listSpyCandidates(db, { store, limit: limit ?? 100, offset: offset ?? 0, since })); }
+    async (args) => {
+      try {
+        return ok(listSpyCandidates(db, {
+          ...args, mode: args.mode ?? 'mix', compact: args.compact ?? true, offset: args.offset ?? 0,
+        }));
+      }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── list_stores_shelf_status ──────────────────────────────────────────────
+  server.tool(
+    'list_stores_shelf_status',
+    'Compact shelf status for every store in one call: categories, open/limit, spy_slots_available, daily imports, next_refill_at. Use it to plan research across many stores.',
+    {},
+    async () => {
+      try { return ok(listStoresShelfStatus(db)); }
       catch (e) { return err(e.message); }
     },
   );
@@ -142,9 +165,10 @@ function registerTools(server, db, opts = {}) {
       store: z.string().describe('Store slug'),
       refs: z.array(z.string()).min(1).max(50).describe('Refs like spy:123 (max 50)'),
       dry_run: z.boolean().optional().describe('Report what would happen without changing anything (default false)'),
+      allow_off_category: z.boolean().optional().describe('Allow products outside the store suggestion categories (default false → category_mismatch)'),
     },
-    async ({ store, refs, dry_run }) => {
-      try { return ok(addToShelf(db, { store, refs, dry_run: dry_run ?? false })); }
+    async ({ store, refs, dry_run, allow_off_category }) => {
+      try { return ok(addToShelf(db, { store, refs, dry_run: dry_run ?? false, allow_off_category: allow_off_category ?? false })); }
       catch (e) { return err(e.message); }
     },
   );
@@ -180,13 +204,13 @@ function registerTools(server, db, opts = {}) {
   // ── import_from_shelf ──────────────────────────────────────────────────────
   server.tool(
     'import_from_shelf',
-    'Import shelf picks into the import pipeline as draft candidates. Imports are draft only — never published. Max 50 ids.',
+    'Import shelf picks through Import v2 (same as Spy Competitors import): fetches the competitor product, builds options + variant thumbnails, and queues the job for copy in the store language and Review. Returns per-pick results {id, job_id, error}. Draft only — never published. Max 50 ids.',
     {
       store: z.string().describe('Store slug'),
       ids: z.array(z.number().int().positive()).max(50).describe('Pick item ids to import'),
     },
     async ({ store, ids }) => {
-      try { return ok(importFromShelf(db, { store, ids })); }
+      try { return ok(await importFromShelf(db, { store, ids })); }
       catch (e) { return err(e.message); }
     },
   );

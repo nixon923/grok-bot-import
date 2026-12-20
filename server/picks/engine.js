@@ -1,5 +1,6 @@
 import { imageFilename, titleSignature } from '../spy/signals.js';
 import { seasonOfDate, seasonWindow } from './season.js';
+import { categoryAllowed } from './categories.js';
 export { seasonOfDate, seasonWindow } from './season.js';
 
 export const SCORER_VERSION = 3;
@@ -117,6 +118,7 @@ export function allocate(ranked, stores, { skips = new Set(), ownKeys = new Map(
     for (const store of stores) {
       const departments = store.departments?.length ? store.departments : DEPARTMENTS;
       if (!departments.includes(item.department || 'misc')) continue;
+      if (store.categories && !categoryAllowed(item, store.categories)) continue;
       if (skips.has(`${store.slug}|${item.family_key}`)) continue;
       if (ownKeys.get(store.slug)?.has(item.family_key)) continue;
       const cap = (Number(store.quota) || 100) + (Number(overflow[store.slug]) || 0);

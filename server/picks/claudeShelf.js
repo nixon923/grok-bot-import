@@ -9,7 +9,8 @@
 import { listStores } from '../db.js';
 import { writePushLog } from '../importv2/shopifyPush.js';
 import { familyKey } from './engine.js';
-import { storeProfiles, ownKeys, skipSet, computeTags, openedTodayCount, todayVancouver, dailyCapInfo } from './repo.js';
+import { storeProfiles, ownKeys, skipSet, computeTags, openedTodayCount, todayVancouver, dailyCapInfo, shelfFillStatus } from './repo.js';
+import { productCategory, categoryAllowed, normalizeCategories, isJunkProduct, PICK_CATEGORIES } from './categories.js';
 
 export const MAX_ADD_REFS = 50;
 const SHELF_WEEK = 'shelf';
@@ -65,7 +66,16 @@ export function shelfStatus(db, { store }, now = new Date()) {
     hidden: one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = ? AND store_slug = ? AND status = 'hidden'`, SHELF_WEEK, store).n,
     daily_import_cap: cap.daily_cap,
     daily_import_used: cap.daily_used,
+    categories: p.categories,
+    next_refill_at: (() => { const f = shelfFillStatus(db, store, now); return f.due ? null : f.next_at; })(),
   };
+}
+
+/** R98: candidate families still available for this store, by product category. */
+export function candidateCounts(db, store) {
+  const counts = Object.fromEntries([...PICK_CATEGORIES.filter((c) => c !== 'general'), 'fashion', 'misc'].map((c) => [c, 0]));
+  for (const { rep: r } of candidatePool(db, store)) counts[r.cat] = (counts[r.cat] || 0) + 1;
+  return counts;
 }
 
 // ─── candidate pool ────────────────────────────────────────────────────────────
@@ -83,33 +93,79 @@ function blockedFor(db, store) {
   return { blockedIds, blockedFamilies };
 }
 
-function loadSpy(db) {
-  const ranks = new Map(rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`).map((r) => [r.product_id, r.rank]));
-  return rows(
+// R98: the spy pool (~150k rows) is loaded once per change, not on every call.
+// Cache key = cheap aggregates over spy_products / spy_ranks; nothing stored.
+let spyCache = { key: '', rows: [] };
+
+function spyStamp(db) {
+  const p = one(db, 'SELECT COUNT(*) AS n, MAX(id) AS m, MAX(updated_at) AS u FROM spy_products');
+  const r = one(db, 'SELECT COUNT(*) AS n, MAX(id) AS m FROM spy_ranks');
+  const s = one(db, 'SELECT MAX(updated_at) AS u FROM spy_stores');
+  return `${p?.n}|${p?.m}|${p?.u}|${r?.n}|${r?.m}|${s?.u}`;
+}
+
+/** Latest-run rank per product for one list ('best' | 'new'), per competitor store. */
+function latestRanks(db, list) {
+  return new Map(rows(
     db,
-    `SELECT p.id, p.title, p.price, p.image_url, p.product_url, p.first_seen_at, p.store_id,
+    `WITH latest AS (
+       SELECT p.store_id, MAX(r.run_id) AS run_id
+       FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
+       WHERE r.list = ? AND r.rank IS NOT NULL GROUP BY p.store_id)
+     SELECT r.product_id, MIN(r.rank) AS rank
+     FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
+     JOIN latest l ON l.store_id = p.store_id AND l.run_id = r.run_id
+     WHERE r.list = ? AND r.rank IS NOT NULL GROUP BY r.product_id`,
+    list, list,
+  ).map((r) => [r.product_id, r.rank]));
+}
+
+function loadSpy(db) {
+  const key = spyStamp(db);
+  if (spyCache.key === key) return spyCache.rows;
+  const ranks = new Map(rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`).map((r) => [r.product_id, r.rank]));
+  const bestNow = latestRanks(db, 'best');
+  const newNow = latestRanks(db, 'new');
+  const out = rows(
+    db,
+    `SELECT p.id, p.title, p.price, p.image_url, p.product_url, p.first_seen_at, p.store_id, p.product_type,
             p.class_season AS season, p.class_department AS department, p.class_season_source AS season_source,
-            s.currency AS currency, s.baseline_at
+            p.category_path, s.category AS store_category, s.currency AS currency, s.baseline_at
      FROM spy_products p JOIN spy_stores s ON s.id = p.store_id
      WHERE p.status != 'skipped' AND s.cohort != 'own'`,
   ).map((r) => ({
     ...r,
     best_rank: ranks.get(r.id) || null,
+    best_now: bestNow.get(r.id) || null,
+    new_now: newNow.get(r.id) || null,
+    junk: isJunkProduct(r),
+    cat: productCategory(r),
     family_key: familyKey({ title: r.title, image_url: r.image_url, source: 'spy', source_id: r.id }),
   }));
+  spyCache = { key, rows: out };
+  return out;
 }
 
-/** One entry per product family, sorted best_rank asc, competitor_stores desc, first_seen desc. */
-function candidatePool(db, store, { since } = {}) {
+/** Test hook: forget the cached pool. */
+export function resetSpyPoolCache() { spyCache = { key: '', rows: [] }; }
+
+/**
+ * One entry per product family, sorted best_rank asc, competitor_stores desc, first_seen desc.
+ * opts: since, categories (null = no filter), junk (true = keep junk), storeIds (Set).
+ */
+function candidatePool(db, store, { since, categories = null, junk = false, storeIds = null } = {}) {
   const { blockedIds, blockedFamilies } = blockedFor(db, store);
   const families = new Map();
   for (const r of loadSpy(db)) {
+    if (!junk && r.junk) continue;
+    if (storeIds && !storeIds.has(r.store_id)) continue;
     const g = families.get(r.family_key) || { stores: new Set(), items: [] };
     g.stores.add(r.store_id);
     g.items.push(r);
     families.set(r.family_key, g);
   }
   const out = [];
+  const minOf = (items, k) => items.reduce((m, x) => (x[k] != null && (m == null || x[k] < m) ? x[k] : m), null);
   for (const [fk, g] of families) {
     if (blockedFamilies.has(fk)) continue;
     // Representative: best-ranked, then earliest-seen member not already blocked by id.
@@ -117,9 +173,10 @@ function candidatePool(db, store, { since } = {}) {
     if (!members.length) continue;
     members.sort((a, b) => (a.best_rank ?? Infinity) - (b.best_rank ?? Infinity) || String(b.first_seen_at).localeCompare(String(a.first_seen_at)));
     const rep = members[0];
-    const bestRank = g.items.reduce((m, x) => (x.best_rank != null && (m == null || x.best_rank < m) ? x.best_rank : m), null);
+    if (categories && !categoryAllowed({ _cat: rep.cat }, categories)) continue;
+    const bestRank = minOf(g.items, 'best_rank');
     if (since && String(rep.first_seen_at) < String(since)) continue;
-    out.push({ rep, competitor_stores: g.stores.size, best_rank: bestRank });
+    out.push({ rep, competitor_stores: g.stores.size, best_rank: bestRank, best_now: minOf(g.items, 'best_now'), new_now: minOf(g.items, 'new_now') });
   }
   out.sort((a, b) =>
     (a.best_rank ?? Infinity) - (b.best_rank ?? Infinity)
@@ -129,17 +186,88 @@ function candidatePool(db, store, { since } = {}) {
   return out;
 }
 
+/**
+ * R98 ordering. mix: 2 best sellers : 1 newest : 1 feed, no duplicates — a
+ * competitor without best-seller ranks shows up through its newest ranks, and
+ * one with neither through the feed (first seen desc). best / new / feed: that
+ * list first, then the rest. Each entry gets src = 'best' | 'new' | 'feed'.
+ */
+function orderPool(pool, mode) {
+  const byRank = (k) => pool.filter((e) => e[k] != null).sort((a, b) =>
+    a[k] - b[k] || b.competitor_stores - a.competitor_stores || String(b.rep.first_seen_at).localeCompare(String(a.rep.first_seen_at)) || a.rep.id - b.rep.id);
+  const feed = [...pool].sort((a, b) => String(b.rep.first_seen_at).localeCompare(String(a.rep.first_seen_at)) || a.rep.id - b.rep.id);
+  const best = byRank('best_now').map((e) => ({ ...e, src: 'best' }));
+  const fresh = byRank('new_now').map((e) => ({ ...e, src: 'new' }));
+  const tail = feed.map((e) => ({ ...e, src: 'feed' }));
+  const lists = mode === 'best' ? [best, fresh, tail]
+    : mode === 'new' ? [fresh, best, tail]
+      : mode === 'feed' ? [tail]
+        : null;
+  const seen = new Set();
+  const out = [];
+  const push = (e) => { if (!seen.has(e.rep.family_key)) { seen.add(e.rep.family_key); out.push(e); } };
+  if (lists) { for (const list of lists) for (const e of list) push(e); return out; }
+  // mix: feed slot only takes products with no rank at all (rankless competitors + long tail).
+  const unranked = tail.filter((e) => e.best_now == null && e.new_now == null);
+  const queues = { best, new: fresh, feed: unranked };
+  const at = { best: 0, new: 0, feed: 0 };
+  const pattern = ['best', 'best', 'new', 'feed'];
+  const next = (k) => {
+    const q = queues[k];
+    while (at[k] < q.length) { const e = q[at[k]++]; if (!seen.has(e.rep.family_key)) return e; }
+    return null;
+  };
+  for (let i = 0; out.length < pool.length; i++) {
+    let e = next(pattern[i % pattern.length]);
+    if (!e) e = next('best') || next('new') || next('feed');
+    if (!e) break;
+    push(e);
+  }
+  for (const e of tail) push(e); // anything left (ranked elsewhere but already-seen lists exhausted)
+  return out;
+}
+
 // ─── list_spy_candidates ───────────────────────────────────────────────────────
-export function listSpyCandidates(db, { store, limit = 100, offset = 0, since }, now = new Date()) {
-  profileOf(db, store);
-  const lim = Math.min(200, Math.max(1, Number(limit) || 100));
+// Without `mode` the call keeps the original contract (rank order, full fields);
+// the MCP tool defaults to mode 'mix' + compact payload (R98).
+export function listSpyCandidates(db, {
+  store, limit, offset = 0, since, mode, categories, competitor_store_ids, include_image = false,
+  compact, include_junk = false, all_categories = false,
+}, now = new Date()) {
+  const p = profileOf(db, store);
+  const legacy = !mode;
+  const useCompact = compact ?? !legacy;
+  const max = legacy ? 200 : 100;
+  const lim = Math.min(max, Math.max(1, Number(limit) || (legacy ? 100 : 40)));
   const off = Math.max(0, Number(offset) || 0);
-  const pool = candidatePool(db, store, { since });
-  const items = pool.slice(off, off + lim).map(({ rep, competitor_stores, best_rank }) => {
+  const cats = all_categories ? null : (normalizeCategories(categories).length ? normalizeCategories(categories) : p.categories);
+  const storeIds = Array.isArray(competitor_store_ids) && competitor_store_ids.length ? new Set(competitor_store_ids.map(Number)) : null;
+  const base = candidatePool(db, store, { since, categories: cats, junk: include_junk, storeIds });
+  const pool = legacy ? base : orderPool(base, ['mix', 'best', 'new', 'feed'].includes(mode) ? mode : 'mix');
+  const items = pool.slice(off, off + lim).map((entry) => {
+    const { rep, competitor_stores, best_rank } = entry;
     const firstSeen = Date.parse(rep.first_seen_at || '');
     const baseline = Date.parse(rep.baseline_at || '');
     const days = Number.isFinite(firstSeen) ? (now.getTime() - firstSeen) / 86400000 : null;
     const is_new = days != null && days >= 0 && days <= 21 && (Number.isFinite(baseline) ? firstSeen > baseline : true);
+    if (useCompact) {
+      const out = {
+        ref: `spy:${rep.id}`,
+        title: (rep.title || '').slice(0, 80),
+        price: rep.price || '',
+        cur: rep.currency || '',
+        cat: rep.cat,
+        dept: rep.department || 'misc',
+        best: entry.best_now ?? null,
+        new: entry.new_now ?? null,
+        stores: competitor_stores,
+        src: entry.src || (best_rank != null ? 'best' : 'feed'),
+        seen: String(rep.first_seen_at || '').slice(0, 10),
+      };
+      if (is_new) out.is_new = true;
+      if (include_image) { out.img = rep.image_url || ''; out.url = rep.product_url || ''; }
+      return out;
+    }
     return {
       ref: `spy:${rep.id}`,
       title: (rep.title || '').slice(0, 160),
@@ -152,14 +280,30 @@ export function listSpyCandidates(db, { store, limit = 100, offset = 0, since },
       competitor_url: rep.product_url || '',
       image_url: rep.image_url || '',
       season: rep.season || '',
+      category: rep.cat,
+      ...(entry.src ? { rank_source: entry.src } : {}),
     };
   });
-  log(db, store, 'list_spy_candidates', 'done', `limit=${lim} offset=${off} since=${since || ''} returned=${items.length}`);
-  return { store, total_remaining: pool.length, offset: off, limit: lim, items };
+  log(db, store, 'list_spy_candidates', 'done', `mode=${mode || 'legacy'} limit=${lim} offset=${off} since=${since || ''} cats=${cats ? cats.join('+') : 'all'} returned=${items.length}`);
+  return { store, mode: mode || 'rank', categories: cats || ['all'], total_remaining: pool.length, offset: off, limit: lim, items };
+}
+
+/** R98: compact shelf status for every store in one call. */
+export function listStoresShelfStatus(db, now = new Date()) {
+  return {
+    stores: storeProfiles(db).map((p) => {
+      const st = shelfStatus(db, { store: p.slug }, now);
+      return {
+        store: p.slug, name: p.name, market: p.market, categories: st.categories,
+        open: st.open, limit: st.limit, spy_slots_available: st.spy_slots_available,
+        daily_import_used: st.daily_import_used, daily_import_cap: st.daily_import_cap, next_refill_at: st.next_refill_at,
+      };
+    }),
+  };
 }
 
 // ─── add_to_shelf ──────────────────────────────────────────────────────────────
-export function addToShelf(db, { store, refs, dry_run = false }, now = new Date()) {
+export function addToShelf(db, { store, refs, dry_run = false, allow_off_category = false }, now = new Date()) {
   const p = profileOf(db, store);
   const list = Array.isArray(refs) ? refs : [];
   if (!list.length) throw new Error('refs is empty.');
@@ -200,9 +344,11 @@ export function addToShelf(db, { store, refs, dry_run = false }, now = new Date(
       const prod = one(db,
         `SELECT p.id, p.title, p.price, p.image_url, p.product_url, p.status, p.class_season AS season,
                 p.class_season_source AS season_source, p.class_department AS department, p.first_seen_at,
+                p.category_path, p.product_type, s.category AS store_category,
                 s.currency AS currency, s.cohort, s.baseline_at
          FROM spy_products p JOIN spy_stores s ON s.id = p.store_id WHERE p.id = ?`, id);
       if (!prod || prod.cohort === 'own') { rejected.push({ ref, reason: 'not_found' }); continue; }
+      if (!allow_off_category && !categoryAllowed(prod, p.categories)) { rejected.push({ ref, reason: 'category_mismatch' }); continue; }
       const fk = familyKey({ title: prod.title, image_url: prod.image_url, source: 'spy', source_id: id });
       const existing = one(db, `SELECT status FROM pick_items WHERE week = ? AND store_slug = ? AND source = 'spy' AND source_id = ?`, SHELF_WEEK, store, id);
       if (existing?.status === 'open') { rejected.push({ ref, reason: 'already_on_shelf' }); continue; }
@@ -296,6 +442,7 @@ export function unhideOnShelf(db, { store, ids }, now = new Date()) {
 /** MCP entry for shelf_status: same data, plus a push_log row. */
 export function shelfStatusLogged(db, args, now = new Date()) {
   const out = shelfStatus(db, args, now);
+  try { out.candidates_by_category = candidateCounts(db, args.store); } catch { /* counts are a hint */ }
   log(db, args.store, 'shelf_status', 'done', `open=${out.open}/${out.limit} slots=${out.slots_available}`);
   return out;
 }

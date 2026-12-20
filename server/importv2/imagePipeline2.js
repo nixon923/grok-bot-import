@@ -20,6 +20,7 @@ import {
   runVisionTriage, heuristicTriage, splitCollageAndClassify, detectCompositeSeams, MAX_VISION_IMAGES,
 } from './imageVision.js';
 import { translateVariant, isColorOptionName } from './locale.js';
+import { sourceKey as imageSourceKey, normColour } from './colourMatch.js';
 import { sortPanelImages } from './panelImages.js';
 import { isAmateurSupplierShot, trayRow, mergeSupplierTray } from './supplierTray.js';
 
@@ -99,11 +100,13 @@ export function collectCandidates(payload) {
       if (colourKey) {
         const existing = candidates.find((c) => c.url === norm);
         if (existing && !existing.colourKey) existing.colourKey = colourKey;
+        // R98: two colours that really share one supplier photo both keep it.
+        if (existing && !existing.colourKeys.includes(colourKey)) existing.colourKeys.push(colourKey);
       }
       return;
     }
     seen.add(norm);
-    candidates.push({ id: `img_${nextId++}`, url: norm, source, sourceIndex, colourKey });
+    candidates.push({ id: `img_${nextId++}`, url: norm, source, sourceIndex, colourKey, colourKeys: colourKey ? [colourKey] : [] });
   }
 
   // Gallery images (rank 0)
@@ -137,6 +140,14 @@ export function collectCandidates(payload) {
     if (descIdx >= MAX_DESCRIPTION_IMAGES) break;
     const url = typeof img === 'string' ? img : img?.url;
     add(url, 'description', descIdx++);
+  }
+
+  // R98: photos of colours the person deselected are never another colour's thumbnail.
+  const excludedKeys = new Set(Array.isArray(payload._excluded_image_keys) ? payload._excluded_image_keys : []);
+  if (excludedKeys.size) {
+    for (const c of candidates) {
+      if (!c.colourKeys.length && excludedKeys.has(imageSourceKey(c.url))) c.excludedColour = true;
+    }
   }
 
   return candidates;
@@ -330,11 +341,25 @@ const COMPOUND_STRIP_RE = /\s+(Fleece-Lined|Plush|Velvet|Lined|Thick|Warm)$/i;
 export function mapColourImages(keptImages, colourOptions, skuImageMap = {}, opts = {}) {
   const variantImages = new Map();
   const flags = [];
+  // R98: thumbnails are keyed by colour identity, never by position. A photo that
+  // is another colour's SKU photo, or a deselected colour's photo, is never given
+  // to this colour; no thumbnail beats a wrong or repeated one.
+  const excludedIds = opts.excludedIds instanceof Set ? opts.excludedIds : new Set(opts.excludedIds || []);
+  const skuByNorm = new Map();
+  const owners = new Map(); // image id → colour names (normalized) whose SKU photo it is
+  for (const [name, id] of Object.entries(skuImageMap || {})) {
+    if (!id) continue;
+    if (!skuByNorm.has(normColour(name))) skuByNorm.set(normColour(name), id);
+    if (!owners.has(id)) owners.set(id, new Set());
+    owners.get(id).add(normColour(name));
+  }
+  const kept = new Set(keptImages.map((img) => img.id));
+  const usableFor = (img, colour) => !excludedIds.has(img.id) && (!owners.has(img.id) || owners.get(img.id).has(normColour(colour)));
 
   for (const colour of colourOptions) {
     // 1. SKU image if kept
-    const skuId = skuImageMap[colour];
-    if (skuId && keptImages.some((img) => img.id === skuId)) {
+    const skuId = skuImageMap[colour] || skuByNorm.get(normColour(colour));
+    if (skuId && kept.has(skuId)) {
       variantImages.set(colour, skuId);
       continue;
     }
@@ -342,7 +367,7 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}, opt
     // 2. Highest hero_score kept image matching colour
     const colourLower = colour.toLowerCase();
     const matching = keptImages
-      .filter((img) => img.colour && img.colour.toLowerCase() === colourLower)
+      .filter((img) => img.colour && img.colour.toLowerCase() === colourLower && usableFor(img, colour))
       .sort((a, b) => b.hero_score - a.hero_score);
     if (matching.length) {
       variantImages.set(colour, matching[0].id);
@@ -359,7 +384,7 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}, opt
         continue;
       }
       const baseMatching = keptImages
-        .filter((img) => img.colour && img.colour.toLowerCase() === baseColour.toLowerCase())
+        .filter((img) => img.colour && img.colour.toLowerCase() === baseColour.toLowerCase() && usableFor(img, baseColour))
         .sort((a, b) => b.hero_score - a.hero_score);
       if (baseMatching.length) {
         variantImages.set(colour, baseMatching[0].id);
@@ -368,9 +393,14 @@ export function mapColourImages(keptImages, colourOptions, skuImageMap = {}, opt
       }
     }
 
-    // 4. First kept image when the quality scan is off.
-    if (opts.fallbackFirst && keptImages[0]) {
-      variantImages.set(colour, keptImages[0].id);
+    // 4. First kept image when the quality scan is off — only for a single-colour
+    //    product (then any product photo is right). With several colours the same
+    //    first photo would be repeated or shifted between colours.
+    const fallback = opts.fallbackFirst && colourOptions.length === 1
+      ? keptImages.find((img) => usableFor(img, colour))
+      : null;
+    if (fallback) {
+      variantImages.set(colour, fallback.id);
       flags.push(`variant_image_fallback:${colour}`);
       continue;
     }
@@ -873,19 +903,23 @@ export async function runImagePipeline2(params) {
   // ---------------------------------------------------------------------------
   t = Date.now();
   const skuImageMap = {};
+  const excludedImageIds = new Set();
   for (const img of croppedImages) {
     const src = afterCheap.find((a) => a.id === img.id);
-    if (src?.colourKey) {
+    if (src?.excludedColour) excludedImageIds.add(img.id);
+    const keys = src?.colourKeys?.length ? src.colourKeys : (src?.colourKey ? [src.colourKey] : []);
+    for (const key of keys) {
       // Translate the colourKey to English for matching
-      const translated = translateVariant(src.colourKey, 'en');
-      skuImageMap[translated] = img.id;
+      const translated = translateVariant(key, 'en');
+      if (!skuImageMap[translated]) skuImageMap[translated] = img.id;
       const renamed = colourRenames?.[translated];
-      if (renamed) skuImageMap[renamed] = img.id;
+      if (renamed && !skuImageMap[renamed]) skuImageMap[renamed] = img.id;
     }
     if (img.colour && colourRenames?.[img.colour]) img.colour = colourRenames[img.colour];
   }
   const { variantImages, flags: colourFlags } = mapColourImages(croppedImages, colourOptions, skuImageMap, {
     fallbackFirst: visionMode === 'sort_only',
+    excludedIds: excludedImageIds,
   });
   timings.colourMap = Date.now() - t;
 

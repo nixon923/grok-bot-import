@@ -7,6 +7,18 @@ import { createApp } from '../server/app.js';
 import { openDatabase, updateStore } from '../server/db.js';
 import { ensureShelf, listShelf, acceptPicks, skipPick, dailyCapInfo } from '../server/picks/repo.js';
 
+// R98: shelf import goes through Import v2 and fetches the competitor product — fake it.
+function fakeSpyFetch(url) {
+  const handle = String(url).split('/').pop().replace(/\.(json|js)$/, '');
+  const product = {
+    title: `Product ${handle}`, handle, body_html: '<p>Soft.</p>', product_type: 'Dress',
+    options: [{ name: 'Color' }, { name: 'Size' }],
+    images: [{ id: 1, src: `https://cdn.test/${handle}-1.jpg` }],
+    variants: [{ id: 11, option1: 'Black', option2: 'S', price: '49.00', available: true, image_id: 1 }],
+  };
+  return Promise.resolve({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ product }) });
+}
+
 function mkTmp() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'moar-r40-'));
 }
@@ -79,7 +91,7 @@ test('GET /api/shelf returns open items, newest-first, with daily cap fields', a
   })));
   ensureShelf(db, new Date());
 
-  const app = createApp(db);
+  const app = createApp(db, { spyFetch: fakeSpyFetch, shelfEnqueue: () => {} });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -114,9 +126,9 @@ test('GET /api/shelf returns open items, newest-first, with daily cap fields', a
 });
 
 // ─────────────────────────────────────────────────────────────
-// 2. POST /api/shelf/import creates candidate, no job, does not publish.
+// 2. POST /api/shelf/import creates an Import v2 job (R98), no legacy job, does not publish.
 // ─────────────────────────────────────────────────────────────
-test('POST /api/shelf/import creates candidate but no job, not published', async () => {
+test('POST /api/shelf/import creates an import v2 job, no legacy job, not published', async () => {
   const dir = mkTmp();
   const db = openDatabase({ dataDir: dir });
   updateStore(db, 'adler-house', { pick_quota: 3, pick_departments: ['women', 'men', 'home', 'misc'] });
@@ -127,7 +139,7 @@ test('POST /api/shelf/import creates candidate but no job, not published', async
   })));
   ensureShelf(db, new Date());
 
-  const app = createApp(db);
+  const app = createApp(db, { spyFetch: fakeSpyFetch, shelfEnqueue: () => {} });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -146,10 +158,12 @@ test('POST /api/shelf/import creates candidate but no job, not published', async
     assert.ok(Array.isArray(body.accepted), 'accepted should be array');
     assert.equal(body.accepted.length, 1);
 
-    const candidateId = body.accepted[0].candidate_id;
-    const candidate = db.prepare('SELECT status, store_slug FROM candidates WHERE id = ?').get(candidateId);
-    assert.equal(candidate.status, 'candidate', 'candidate status should be candidate');
-    assert.equal(candidate.store_slug, 'adler-house');
+    const jobId = body.accepted[0].job_id;
+    const job = db.prepare('SELECT source, store_slug, shopify_product_id FROM intake_jobs WHERE id = ?').get(jobId);
+    assert.equal(job.source, 'spy', 'import v2 spy job');
+    assert.equal(job.store_slug, 'adler-house');
+    assert.ok(!job.shopify_product_id, 'not pushed');
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM candidates WHERE supplier_url LIKE 'https://pending.sourcing.invalid/%'`).get().n, 0, 'no legacy candidate');
 
     const jobs = db.prepare('SELECT COUNT(*) AS n FROM jobs').get().n;
     assert.equal(jobs, 0, 'no jobs should be created');
@@ -178,7 +192,7 @@ test('POST /api/shelf/dismiss removes item from shelf and does not consume cap',
   })));
   ensureShelf(db, new Date());
 
-  const app = createApp(db);
+  const app = createApp(db, { spyFetch: fakeSpyFetch, shelfEnqueue: () => {} });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -397,7 +411,7 @@ test('HTTP: POST /api/shelf/import returns 409 when daily cap is 0', async () =>
   })));
   ensureShelf(db, new Date());
 
-  const app = createApp(db);
+  const app = createApp(db, { spyFetch: fakeSpyFetch, shelfEnqueue: () => {} });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;

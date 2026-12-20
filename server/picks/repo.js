@@ -3,6 +3,7 @@ import { displayImageUrl } from '../spy/repo.js';
 import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
 import { isInSeason, seasonWindow, hemisphereOf } from './season.js';
+import { storeCategories, productCategory, isJunkProduct } from './categories.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((row) => ({ ...row }));
@@ -64,6 +65,7 @@ export function storeProfiles(db) {
     daily_new: store.pick_daily_new ?? 30,
     finds_max: store.pick_finds_max ?? 5,
     departments: departmentsOf(store),
+    categories: storeCategories(store),
     launch_active: Boolean(store.launch_cogs_pct) && String(store.launch_until || '') >= new Date().toISOString().slice(0, 10),
   }));
 }
@@ -74,11 +76,11 @@ function gather(db, now = new Date()) {
     `SELECT p.id, p.title, p.handle, p.product_url, p.price, p.compare_at_price, p.image_url,
       p.class_season AS season, p.class_season_source, p.class_department AS department, p.first_seen_at, p.available,
       p.price, p.store_id AS competitor_store_id, s.currency AS list_currency,
-      s.baseline_at AS store_baseline_at
+      s.baseline_at AS store_baseline_at, p.category_path, p.product_type, s.category AS store_category
      FROM spy_products p
      JOIN spy_stores s ON s.id = p.store_id
      WHERE p.status != 'skipped' AND s.cohort != 'own'`,
-  ).map((row) => {
+  ).filter((row) => !isJunkProduct(row)).map((row) => {
     // An item is "new" only when it was first seen AFTER the baseline crawl and within 21 days.
     // Items seen on or before the baseline crawl are not new — they were part of the initial seed.
     const firstSeen = Date.parse(row.first_seen_at || '');
@@ -104,6 +106,10 @@ function gather(db, now = new Date()) {
       cost_cny: 0,
       competitor_store_id: row.competitor_store_id,
       is_new,
+      _cat: productCategory({
+        department: row.department, category_path: row.category_path, product_type: row.product_type,
+        title: row.title, store_category: row.store_category,
+      }),
     };
   });
   const ranks = rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`);
@@ -371,7 +377,8 @@ export const SHELF_MAX_DAYS = 7;
 const MORE_BATCH = 'more';
 
 function lastFill(db, slug) {
-  return one(db, 'SELECT filled_at, batch_id, kind FROM pick_shelf_fills WHERE store_slug = ? ORDER BY filled_at DESC, id DESC LIMIT 1', slug);
+  // R98: 'more' rows (Ask for more / Refresh to full) never move the R95 clock.
+  return one(db, `SELECT filled_at, batch_id, kind FROM pick_shelf_fills WHERE store_slug = ? AND kind != 'more' ORDER BY filled_at DESC, id DESC LIMIT 1`, slug);
 }
 
 function openInBatch(db, slug, batchId) {
@@ -563,6 +570,7 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
       finds_max: profile?.finds_max ?? 5,
       finds_open,
       added_today,
+      categories: profile?.categories || ['general'],
     },
     items,
   };
@@ -599,6 +607,7 @@ function presentItem(db, row) {
     rank: row.rank,
     status: row.status,
     candidate_id: row.candidate_id || '',
+    job_id: row.job_id || '',
     price: row.list_price || '',
     price_currency: row.list_currency || store?.currency || '',
     cogs: quote?.cogs ?? null,
@@ -619,33 +628,53 @@ export function addOverflow(db, slug, add = 50, now = new Date()) {
   return listPicks(db, { store: slug, now });
 }
 
-export function requestMore(db, { store, season, department, query, limit = 24, now = new Date() } = {}) {
-  autoFillShelf(db, now); // only stores due under the R95 rule; overflow slots remain for us to fill
+// R98: manual "Ask for more" / "Refresh to full". Only adds into free slots
+// (room = limit − open items; accepted/imported rows never eat room), never
+// removes, replaces or reorders open picks, ignores daily_new and the R95
+// waiting period, and is logged in pick_shelf_more (kind 'more' | 'full'), never
+// in pick_shelf_fills, so the R95 clock is not moved.
+// `max` = most to add (null = fill every free slot).
+export function addMorePicks(db, { store, max = null, season, department, query, now = new Date() } = {}) {
   const profile = storeProfiles(db).find((item) => item.slug === store);
   if (!profile) throw new Error('Unknown shop.');
   const weekRow = one(db, `SELECT overflow FROM pick_weeks WHERE week = 'shelf' AND store_slug = ?`, store);
-  const cap = profile.quota + (weekRow?.overflow || 0);
-  const have = one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status NOT IN ('skipped', 'expired', 'hidden')`, store).n;
-  const room = Math.max(0, cap - have);
-  const take = Math.min(room, Math.max(1, Math.min(80, Number(limit) || 24)));
-  if (!room) return { ...listPicks(db, { store, now }), added: 0 };
+  const overflow = weekRow?.overflow || 0;
+  const limit = (profile.quota || 100) + overflow;
+  const openCount = () => one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, store).n;
+  const have = openCount();
+  const room = Math.max(0, limit - have);
+  if (!room) return { store, added: 0, open: have, limit, reason: 'Shelf is full' };
+  const take = max == null ? room : Math.min(room, Math.max(1, Number(max) || 0));
   const needle = String(query || '').trim().toLowerCase();
   let ranked = rankCandidates(gather(db, now), { now, leadWeeks: profile.lead_weeks });
   if (season) ranked = ranked.filter((item) => item.season === season);
   if (department) ranked = ranked.filter((item) => item.department === department);
   if (needle) ranked = ranked.filter((item) => String(item.title || '').toLowerCase().includes(needle));
-  const counts = {};
-  for (const row of rows(db, `SELECT store_slug, COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND status NOT IN ('skipped', 'expired', 'hidden') GROUP BY store_slug`)) {
-    counts[row.store_slug] = row.n;
+  const skips = skipSet(db);
+  for (const row of rows(db, `SELECT store_slug, family_key FROM pick_items WHERE status IN ('accepted', 'skipped', 'hidden')`)) {
+    skips.add(`${row.store_slug}|${row.family_key}`);
   }
   const assigned = allocate(ranked, [profile], {
-    skips: skipSet(db),
+    skips,
     ownKeys: ownKeys(db),
-    counts,
-    overflow: { [store]: weekRow?.overflow || 0 },
+    counts: { [store]: have },
+    overflow: { [store]: overflow },
   }).slice(0, take);
-  persistAssigned(db, SHELF_WEEK, assigned, now.toISOString(), () => MORE_BATCH);
-  return { ...listPicks(db, { store, now }), added: assigned.length };
+  const stamp = now.toISOString();
+  const added = assigned.length ? persistAssigned(db, SHELF_WEEK, assigned, stamp, () => MORE_BATCH) : 0;
+  if (added > 0) {
+    // Logged apart from pick_shelf_fills so the R95 clock never sees it.
+    db.prepare('INSERT INTO pick_shelf_more (store_slug, filled_at, kind, added) VALUES (?, ?, ?, ?)')
+      .run(store, stamp, max == null ? 'full' : 'more', added);
+  }
+  return { store, added, open: openCount(), limit, reason: added ? '' : 'No more matching products' };
+}
+
+export function requestMore(db, { store, season, department, query, limit = 24, now = new Date() } = {}) {
+  autoFillShelf(db, now); // only stores due under the R95 rule
+  const max = Math.max(1, Math.min(80, Number(limit) || 24));
+  const result = addMorePicks(db, { store, max, season, department, query, now });
+  return { ...listPicks(db, { store, now }), ...result };
 }
 
 function loadItem(db, id) {
@@ -682,6 +711,10 @@ export function acceptPicks(db, ids, now = new Date()) {
 
   for (const id of ids) {
     const row = loadItem(db, id);
+    if (row.status === 'accepted' && row.job_id) {
+      accepted.push({ id: row.id, job_id: row.job_id, candidate_id: row.candidate_id || '', idempotent: true });
+      continue;
+    }
     if (row.status === 'accepted' && row.candidate_id) {
       // Backfill accepted_at if missing.
       if (!row.accepted_at) {
@@ -778,6 +811,23 @@ export function skipPick(db, id) {
   ).run(row.store_slug, row.family_key, row.source, row.source_id, nowIso());
   db.prepare(`UPDATE pick_items SET status = 'skipped' WHERE id = ?`).run(row.id);
   return { id: row.id, skipped: true };
+}
+
+// R98: undo a dismissal from the shelf toast. Only rows that are still
+// 'skipped' come back as open; the store's never-return record for that
+// family is removed. A family that is open again elsewhere stays dismissed.
+export function undoDismiss(db, ids) {
+  const restored = [];
+  for (const id of ids) {
+    const row = one(db, 'SELECT * FROM pick_items WHERE id = ?', id);
+    if (!row || row.status !== 'skipped') continue;
+    const clash = one(db, `SELECT id FROM pick_items WHERE store_slug = ? AND family_key = ? AND status = 'open'`, row.store_slug, row.family_key);
+    if (clash) continue;
+    db.prepare('DELETE FROM pick_skips WHERE store_slug = ? AND family_key = ?').run(row.store_slug, row.family_key);
+    db.prepare(`UPDATE pick_items SET status = 'open' WHERE id = ?`).run(row.id);
+    restored.push(row.id);
+  }
+  return { restored };
 }
 
 export function reassignPick(db, id, storeSlug) {

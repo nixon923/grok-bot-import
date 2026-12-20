@@ -30,7 +30,20 @@ function SourceBadge({ item }) {
   return <span className={cls}>{label}</span>;
 }
 
-function ShelfCard({ item, selected, onToggle }) {
+const CATEGORY_CHIPS = [
+  { key: 'womens_fashion', label: "Women's Fashion" },
+  { key: 'mens_fashion', label: "Men's Fashion" },
+  { key: 'home_kitchen', label: 'Home & Kitchen' },
+  { key: 'general', label: 'General' },
+];
+
+function categoriesText(list) {
+  const keys = Array.isArray(list) && list.length ? list : ['general'];
+  if (keys.includes('general')) return 'General';
+  return CATEGORY_CHIPS.filter((c) => keys.includes(c.key)).map((c) => c.label).join(' · ');
+}
+
+function ShelfCard({ item, selected, onToggle, onDismiss, error }) {
   const badges = (item.tags || []).filter((b) => b !== 'OUR BEST' && b !== 'BEST SELLER');
   if (item.glyphs && item.glyphs.some((g) => g.key === 'gap') && !badges.includes('GAP')) badges.push('GAP');
 
@@ -41,11 +54,11 @@ function ShelfCard({ item, selected, onToggle }) {
   return (
     <div
       className={`shelf-card${selected ? ' shelf-card--selected' : ''}`}
-      onClick={() => onToggle(item.id)}
+      onClick={(e) => onToggle(item.id, e.shiftKey)}
       role="checkbox"
       aria-checked={selected}
       tabIndex={0}
-      onKeyDown={(e) => e.key === ' ' || e.key === 'Enter' ? onToggle(item.id) : null}
+      onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter' ? (e.preventDefault(), onToggle(item.id, e.shiftKey)) : null)}
     >
       <div className="shelf-card-img-wrap">
         <img
@@ -56,6 +69,15 @@ function ShelfCard({ item, selected, onToggle }) {
           referrerPolicy="no-referrer"
         />
         {selected && <div className="shelf-card-check" aria-hidden="true">✓</div>}
+        <button
+          type="button"
+          className="shelf-card-x"
+          aria-label="Dismiss"
+          title="Dismiss"
+          onClick={(e) => { e.stopPropagation(); onDismiss(item.id); }}
+        >
+          ×
+        </button>
       </div>
       <div className="shelf-card-body">
         <p className="shelf-card-title">{item.title || '—'}</p>
@@ -71,26 +93,45 @@ function ShelfCard({ item, selected, onToggle }) {
           {cogs != null && <span className="shelf-card-cogs">cost {sym}{Number(cogs).toFixed(2)}</span>}
         </div>
         {item.needs_1688 && <span className="shelf-card-needs1688">Needs 1688</span>}
+        {error && <p className="shelf-card-err">{error}</p>}
       </div>
     </div>
   );
 }
 
-function Toast({ msg, type, onDone }) {
+function Toast({ msg, type, onDone, action }) {
   useEffect(() => {
-    const t = setTimeout(onDone, 3200);
+    const t = setTimeout(onDone, action ? 6000 : 3200);
     return () => clearTimeout(t);
-  }, [onDone]);
-  return <div className={`shelf-toast shelf-toast--${type}`}>{msg}</div>;
+  }, [onDone, action]);
+  return (
+    <div className={`shelf-toast shelf-toast--${type}${action ? ' shelf-toast--action' : ''}`}>
+      {msg}
+      {action && (
+        <button type="button" className="shelf-toast-btn" onClick={() => { action.run(); onDone(); }}>
+          {action.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
   const [limit, setLimit] = useState(String(initialSettings?.limit ?? 100));
   const [dailyNew, setDailyNew] = useState(String(initialSettings?.daily_new ?? 30));
   const [findsMax, setFindsMax] = useState(String(initialSettings?.finds_max ?? 5));
+  const [cats, setCats] = useState(() => new Set(initialSettings?.categories?.length ? initialSettings.categories : ['general']));
   const [saving, setSaving] = useState(false);
-  const [filling, setFilling] = useState(false);
   const [err, setErr] = useState('');
+
+  function toggleCat(key) {
+    setCats((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next.size ? next : new Set(['general']);
+    });
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -98,7 +139,12 @@ function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
     try {
       await api(`/api/stores/${encodeURIComponent(activeStore)}/settings`, {
         method: 'PATCH',
-        body: JSON.stringify({ pick_quota: Number(limit), pick_daily_new: Number(dailyNew), pick_finds_max: Number(findsMax) }),
+        body: {
+          pick_quota: Number(limit),
+          pick_daily_new: Number(dailyNew),
+          pick_finds_max: Number(findsMax),
+          pick_categories: CATEGORY_CHIPS.map((c) => c.key).filter((k) => cats.has(k)),
+        },
       });
       onSaved();
       onClose();
@@ -106,20 +152,6 @@ function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
       setErr(e.message || 'Save failed.');
     } finally {
       setSaving(false);
-    }
-  }
-
-  async function handleFill() {
-    setFilling(true);
-    setErr('');
-    try {
-      await api('/api/shelf/refill', { method: 'POST', body: JSON.stringify({ store: activeStore, fill_to_limit: true }) });
-      onSaved();
-      onClose();
-    } catch (e) {
-      setErr(e.message || 'Fill failed.');
-    } finally {
-      setFilling(false);
     }
   }
 
@@ -131,6 +163,22 @@ function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
           <button className="shelf-settings-close" onClick={onClose}>×</button>
         </div>
         <div className="shelf-settings-body">
+          <div className="shelf-settings-field">
+            <span>Suggestion categories</span>
+            <div className="shelf-cat-chips">
+              {CATEGORY_CHIPS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  className={`shelf-cat-chip${cats.has(c.key) ? ' shelf-cat-chip--on' : ''}`}
+                  aria-pressed={cats.has(c.key)}
+                  onClick={() => toggleCat(c.key)}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <label className="shelf-settings-field">
             <span>Shelf size limit</span>
             <input type="number" min="1" max="2000" value={limit} onChange={(e) => setLimit(e.target.value)} />
@@ -145,9 +193,6 @@ function SettingsPanel({ activeStore, initialSettings, onClose, onSaved }) {
           </label>
           {err && <p className="shelf-settings-err">{err}</p>}
           <div className="shelf-settings-actions">
-            <button className="shelf-settings-btn shelf-settings-btn--fill" disabled={filling} onClick={handleFill}>
-              {filling ? 'Filling…' : 'Fill now'}
-            </button>
             <button className="shelf-settings-btn shelf-settings-btn--save" disabled={saving} onClick={handleSave}>
               {saving ? 'Saving…' : 'Save'}
             </button>
@@ -174,7 +219,10 @@ export function ShelfPage() {
   const [hiddenOffSeason, setHiddenOffSeason] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [sourceFilter, setSourceFilter] = useState('all');
+  const [errors, setErrors] = useState({});
+  const [filling, setFilling] = useState('');
   const abortRef = useRef(null);
+  const anchorRef = useRef(null);
 
   function load(store, sf = seasonFilter) {
     if (abortRef.current) abortRef.current.abort();
@@ -192,6 +240,8 @@ export function ShelfPage() {
         setSettings(data.settings || null);
         setHiddenOffSeason(data.hidden_off_season ?? 0);
         setSelected(new Set());
+        setErrors({});
+        anchorRef.current = null;
         setLoading(false);
       })
       .catch((err) => {
@@ -228,14 +278,43 @@ export function ShelfPage() {
     setSelected(new Set());
   }
 
-  function toggle(id) {
+  const visible = sourceFilter === 'competitor' ? items.filter((i) => i.source !== 'find')
+    : sourceFilter === 'find' ? items.filter((i) => i.source === 'find')
+      : items;
+
+  // Click toggles; shift-click selects the range from the last clicked card.
+  function toggle(id, range = false) {
+    const anchor = anchorRef.current;
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
+      const from = visible.findIndex((i) => i.id === anchor);
+      const to = visible.findIndex((i) => i.id === id);
+      if (range && from >= 0 && to >= 0) {
+        const [a, b] = from < to ? [from, to] : [to, from];
+        for (const item of visible.slice(a, b + 1)) next.add(item.id);
+      } else if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+    anchorRef.current = id;
   }
+
+  function selectAll() {
+    setSelected(new Set(visible.map((i) => i.id)));
+  }
+
+  function clearSelection() {
+    setSelected(new Set());
+    anchorRef.current = null;
+  }
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === 'Escape' && !showSettings) clearSelection();
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showSettings]);
 
   async function handleImport() {
     if (!selected.size || busy) return;
@@ -247,10 +326,13 @@ export function ShelfPage() {
     setBanner('');
     try {
       const ids = [...selected];
-      const data = await api('/api/shelf/import', { method: 'POST', body: JSON.stringify({ ids }) });
+      const data = await api('/api/shelf/import', { method: 'POST', body: { ids } });
       const acceptedIds = new Set((data.accepted || []).map((a) => a.id));
+      const failed = (data.results || []).filter((r) => r.error);
       setItems((prev) => prev.filter((item) => !acceptedIds.has(item.id)));
-      setSelected(new Set());
+      // Failed picks stay selected and show their error on the card.
+      setSelected(new Set(failed.map((r) => r.id)));
+      setErrors(Object.fromEntries(failed.map((r) => [r.id, r.error])));
       // Refresh cap counts
       setCap((prev) => {
         const newUsed = prev.daily_used + (data.accepted || []).filter((a) => !a.idempotent).length;
@@ -259,7 +341,8 @@ export function ShelfPage() {
       if (data.capMessage) {
         setBanner(data.capMessage);
       }
-      setToast({ msg: `Imported ${(data.accepted || []).length} as draft${(data.accepted || []).length !== 1 ? 's' : ''} — not published.`, type: 'ok' });
+      const done = (data.accepted || []).length;
+      setToast({ msg: `Imported ${done} to Review${failed.length ? ` · ${failed.length} failed` : ''}`, type: failed.length ? 'warn' : 'ok' });
     } catch (err) {
       const msg = err.message || 'Import failed.';
       setBanner(msg);
@@ -270,21 +353,64 @@ export function ShelfPage() {
     }
   }
 
-  async function handleDismiss() {
-    if (!selected.size || busy) return;
+  async function undoDismiss(ids, removed) {
+    try {
+      const data = await api('/api/shelf/undo-dismiss', { method: 'POST', body: { ids } });
+      const back = new Set((data.restored || []).map(Number));
+      setItems((prev) => {
+        const have = new Set(prev.map((i) => i.id));
+        const restored = removed.filter((i) => back.has(i.id) && !have.has(i.id));
+        return [...restored, ...prev];
+      });
+      setToast({ msg: `Restored ${back.size}`, type: 'ok' });
+    } catch (err) {
+      setBanner(err.message || 'Undo failed.');
+    }
+  }
+
+  async function dismiss(ids) {
+    if (!ids.length || busy) return;
     setBusy(true);
     setBanner('');
     try {
-      const ids = [...selected];
-      const data = await api('/api/shelf/dismiss', { method: 'POST', body: JSON.stringify({ ids }) });
+      const data = await api('/api/shelf/dismiss', { method: 'POST', body: { ids: ids.slice(0, 500) } });
       const dismissedIds = new Set((data.dismissed || []).map(Number));
+      const removed = items.filter((item) => dismissedIds.has(item.id));
       setItems((prev) => prev.filter((item) => !dismissedIds.has(item.id)));
-      setSelected(new Set());
-      setToast({ msg: `Dismissed ${dismissedIds.size} item${dismissedIds.size !== 1 ? 's' : ''}.`, type: 'ok' });
+      setSelected((prev) => new Set([...prev].filter((id) => !dismissedIds.has(id))));
+      setToast({
+        msg: `Dismissed ${dismissedIds.size}`,
+        type: 'ok',
+        action: { label: 'Undo', run: () => undoDismiss([...dismissedIds], removed) },
+      });
     } catch (err) {
       setBanner(err.message || 'Dismiss failed.');
     } finally {
       setBusy(false);
+    }
+  }
+
+  function handleDismiss() {
+    return dismiss([...selected]);
+  }
+
+  // Ask for more (up to 24) / Refresh to full: only add into free slots.
+  async function addMore(mode) {
+    if (filling) return;
+    setFilling(mode);
+    setBanner('');
+    try {
+      const data = await api('/api/shelf/more', { method: 'POST', body: { store: activeStore, mode } });
+      if (data.added > 0) {
+        setToast({ msg: `Added ${data.added} · ${data.open}/${data.limit}`, type: 'ok' });
+        load(activeStore);
+      } else {
+        setToast({ msg: data.reason || 'Nothing added', type: 'warn' });
+      }
+    } catch (err) {
+      setBanner(err.message || 'Could not add picks.');
+    } finally {
+      setFilling('');
     }
   }
 
@@ -308,6 +434,9 @@ export function ShelfPage() {
               </button>
             ))}
           </div>
+        )}
+        {settings && (
+          <span className="shelf-cats-note" title="Suggestion categories">{categoriesText(settings.categories)}</span>
         )}
         <button
           className="shelf-gear-btn"
@@ -336,7 +465,7 @@ export function ShelfPage() {
         </div>
       )}
 
-      {!loading && items.length > 0 && (() => {
+      {!loading && (() => {
         const nAll = items.length;
         const nComp = items.filter((i) => i.source !== 'find').length;
         const nFinds = items.filter((i) => i.source === 'find').length;
@@ -355,6 +484,13 @@ export function ShelfPage() {
                 {label}
               </button>
             ))}
+            <span className="shelf-source-spacer" />
+            <button className="shelf-source-chip" disabled={Boolean(filling)} onClick={() => addMore('more')}>
+              {filling === 'more' ? 'Adding…' : 'Ask for more'}
+            </button>
+            <button className="shelf-source-chip" disabled={Boolean(filling)} onClick={() => addMore('full')}>
+              {filling === 'full' ? 'Filling…' : 'Refresh to full'}
+            </button>
           </div>
         );
       })()}
@@ -365,27 +501,36 @@ export function ShelfPage() {
         {!loading && !error && items.length === 0 && (
           <p className="shelf-empty">No items on the shelf right now.</p>
         )}
-        {!loading && !error && items.length > 0 && (() => {
-          const filtered = sourceFilter === 'competitor' ? items.filter((i) => i.source !== 'find')
-            : sourceFilter === 'find' ? items.filter((i) => i.source === 'find')
-            : items;
-          return (
+        {!loading && !error && items.length > 0 && (
           <div className="shelf-grid">
-            {filtered.map((item) => (
+            {visible.map((item) => (
               <ShelfCard
                 key={item.id}
                 item={item}
                 selected={selected.has(item.id)}
                 onToggle={toggle}
+                onDismiss={(id) => dismiss([id])}
+                error={errors[item.id]}
               />
             ))}
           </div>
-          );
-        })()}
+        )}
       </div>
 
       <div className="shelf-bar">
-        <span className="shelf-bar-cap">{capLabel}</span>
+        <div className="shelf-bar-sel">
+          <button
+            className="shelf-bar-btn shelf-bar-btn--ghost"
+            disabled={!visible.length || n === visible.length}
+            onClick={selectAll}
+          >
+            Select all
+          </button>
+          {n > 0 && (
+            <button className="shelf-bar-btn shelf-bar-btn--ghost" onClick={clearSelection}>Clear</button>
+          )}
+          <span className="shelf-bar-cap">{capLabel}</span>
+        </div>
         <div className="shelf-bar-actions">
           <button
             className="shelf-bar-btn shelf-bar-btn--dismiss"
@@ -409,6 +554,7 @@ export function ShelfPage() {
           key={toast.msg}
           msg={toast.msg}
           type={toast.type}
+          action={toast.action}
           onDone={() => setToast(null)}
         />
       )}

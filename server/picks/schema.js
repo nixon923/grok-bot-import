@@ -61,6 +61,8 @@ export function ensurePicksSchema(db) {
   // R95: which shelf fill batch added this row ('' = legacy, 'more' = request more / overflow).
   if (!cols.includes('fill_batch')) db.exec(`ALTER TABLE pick_items ADD COLUMN fill_batch TEXT NOT NULL DEFAULT ''`);
   // Claude-fill: who put the row on the shelf ('' = desk/auto fill, 'claude' = MCP add_to_shelf).
+  // R98: import v2 job created when the pick was imported from the shelf.
+  if (!cols.includes('job_id')) db.exec(`ALTER TABLE pick_items ADD COLUMN job_id TEXT NOT NULL DEFAULT ''`);
   if (!cols.includes('added_by')) db.exec(`ALTER TABLE pick_items ADD COLUMN added_by TEXT NOT NULL DEFAULT ''`);
   // R95: one row per shelf fill (auto or manual) — drives the 3-day / 7-day refill rule.
   db.exec(`
@@ -73,6 +75,14 @@ export function ensurePicksSchema(db) {
       added INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_pick_shelf_fills_store ON pick_shelf_fills(store_slug, filled_at);
+    -- R98: manual Ask for more / Refresh to full (never part of the R95 clock).
+    CREATE TABLE IF NOT EXISTS pick_shelf_more (
+      id INTEGER PRIMARY KEY,
+      store_slug TEXT NOT NULL,
+      filled_at TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'more',
+      added INTEGER NOT NULL DEFAULT 0
+    );
   `);
   // Backfill season_source for existing open items
   db.prepare(`

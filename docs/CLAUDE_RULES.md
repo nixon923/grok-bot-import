@@ -136,13 +136,20 @@ Each store gets its own title, SEO title, and description — copy is never shar
 
 ## Filling the shelf with spy products (scheduled task)
 
-Claude does the judging (gender, category, fit per store). The app only exposes data and enforces limits.
+Claude does the judging (gender, category, fit per store). The app only exposes data and enforces limits. Claude suggests; a person imports from the AI Picks page.
 
-1. `shelf_status { store }` — if `spy_slots_available` is 0, stop. (`slots_available = min(limit - open, daily_new - added_today)`; `spy_slots_available` also holds back room for pending 1688 finds, which keep priority up to `finds_max`.)
-2. `list_spy_candidates { store, limit, offset, since? }` — spy products not on the shelf, not dismissed, not imported, not hidden. One per product family, sorted best_rank asc, competitor_stores desc, first_seen desc. Page with `total_remaining`.
-3. Pick only refs that fit the store's profile (e.g. no women's items on a men's store).
-4. `add_to_shelf { store, refs[], dry_run? }` — max 50 refs per call. Partial success: `added[]`, `rejected[{ref, reason}]`, new `shelf_status`. Reasons: `shelf_full`, `daily_new_reached`, `reserved_for_finds`, `already_on_shelf`, `already_imported`, `dismissed`, `hidden`, `dismissed_or_in_catalog`, `not_found`, `bad_ref`, `duplicate_in_call`. Safe to repeat. Rows are marked `source=spy`, `added_by=claude`. It never imports, publishes, or touches price / compare-at / COGS.
+**Research flow (R98, cheap on tokens):** `list_stores_shelf_status` (all stores in one call) → per store `shelf_status` → `list_spy_candidates` (default `mode: mix`, compact) → judge fit for the store's categories → `add_to_shelf`.
+
+1. `shelf_status { store }` — if `spy_slots_available` is 0, stop. (`slots_available = min(limit - open, daily_new - added_today)`; `spy_slots_available` also holds back room for pending 1688 finds, which keep priority up to `finds_max`.) Also returns the store's suggestion `categories` (`womens_fashion`, `mens_fashion`, `home_kitchen`, `general` = all), `next_refill_at` and `candidates_by_category`.
+2. `list_spy_candidates { store, mode?, limit?, offset?, since?, categories?, all_categories?, competitor_store_ids?, include_image?, compact?, include_junk? }` — competitor products not on the shelf, not dismissed, not imported, not hidden, not in the catalog. One per product family.
+   - `mode: mix` (default) interleaves 2 best sellers : 1 newest : 1 feed item. A competitor without best-seller ranks shows up through its newest ranks; one with neither through feed order (first seen desc). `best` / `new` / `feed` list that source first. Each item has `src` = `best` | `new` | `feed`.
+   - Compact items (default): `ref, title, price, cur, cat, dept, best, new, stores, src, seen`. Add `include_image: true` only when you need to look at a photo (adds `img`, `url`).
+   - Filtered to the store's categories (override with `categories`, or `all_categories: true`) and to real products — gift cards, shipping / shipping protection, insurance, warranties, tips, samples and test products are dropped (`include_junk: true` keeps them).
+   - Default page 40, max 100. Page with `offset` and `total_remaining`.
+3. Pick only refs that fit the store's profile and categories (e.g. no women's items on a men's store).
+4. `add_to_shelf { store, refs[], dry_run?, allow_off_category? }` — max 50 refs per call. Partial success: `added[]`, `rejected[{ref, reason}]`, new `shelf_status`. Reasons: `shelf_full`, `daily_new_reached`, `reserved_for_finds`, `already_on_shelf`, `already_imported`, `dismissed`, `hidden`, `dismissed_or_in_catalog`, `category_mismatch` (outside the store's categories unless `allow_off_category: true`), `not_found`, `bad_ref`, `duplicate_in_call`. Safe to repeat. Rows are marked `source=spy`, `added_by=claude`. It never imports, publishes, or touches price / compare-at / COGS.
 5. Off-profile picks already on a shelf: `hide_from_shelf { store, ids[] }` (reversible, frees the slot, not re-added by auto-fill) — `unhide_on_shelf` restores. Use `dismiss` only for "never show again".
+6. `import_from_shelf` (only when a person asked) runs the same Import v2 path as Spy Competitors import: the job lands in Review with options, variant thumbnails and copy in the store language. It returns `results[{ id, job_id, error }]`. Draft only.
 
 All of these calls are logged to `push_log` with `actor: 'mcp'` (modes `shelf_status`, `list_spy_candidates`, `add_to_shelf`, `hide_from_shelf`, `unhide_on_shelf`).
 
