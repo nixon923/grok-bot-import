@@ -160,6 +160,16 @@ export function extractText(payload) {
   return '';
 }
 
+// Attachment names only (photos of damage, labels). The bytes stay in Gmail.
+export function listAttachments(payload, out = []) {
+  if (!payload) return out;
+  if (payload.filename && payload.body?.attachmentId) {
+    out.push({ filename: String(payload.filename).slice(0, 120), mime_type: payload.mimeType || '', size: Number(payload.body.size) || 0 });
+  }
+  for (const part of payload.parts || []) listAttachments(part, out);
+  return out;
+}
+
 function parseMessage(message) {
   const headers = message.payload?.headers || [];
   const collected = {};
@@ -177,6 +187,7 @@ function parseMessage(message) {
     date: headerValue(headers, 'Date') || new Date(Number(message.internalDate) || Date.now()).toISOString(),
     headers: collected,
     bodyText: extractText(message.payload) || message.snippet || '',
+    attachments: listAttachments(message.payload),
   };
 }
 

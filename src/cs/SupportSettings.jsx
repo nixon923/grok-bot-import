@@ -23,7 +23,13 @@ const FIELDS = [
   ['currency', 'Currency', 'text'],
   ['ai_disclosure_mode', 'AI disclosure (on_ask / footer / off)', 'text'],
   ['tone_profile', 'Tone', 'text'],
+  ['va_refund_max_pct', 'VA can refund up to (%)', 'number'],
+  ['supplier_whatsapp', 'Supplier WhatsApp number', 'text'],
+  ['supplier_contact', 'Supplier contact (name / note)', 'text'],
 ];
+
+const POLL_LABELS = { 0: 'Off', 15: '15 minutes', 30: '30 minutes', 60: '1 hour', 180: '3 hours', 360: '6 hours', 720: '12 hours' };
+const SOURCE_LABELS = { claude: 'Claude (my Claude usage)', api: 'API (Gemini, instant)', auto: 'Auto (Claude if active, else API)' };
 
 const SEND_AS_MARK = { verified: '✓ verified', missing: '✗ missing', unknown: '? unknown' };
 
@@ -52,6 +58,8 @@ export function SupportSettings() {
   return (
     <div className="cs-settings">
       {data.mock ? <p className="ads-sample cs-mock">Sample mail mode — nothing real connects or sends.</p> : null}
+
+      <DeskSettings onError={flash} onSaved={() => flash('Saved')} />
 
       {data.mailboxes.map((mailbox) => (
         <MailboxCard
@@ -82,6 +90,8 @@ export function SupportSettings() {
 
       <Team onError={flash} />
       <Macros stores={data.stores} onError={flash} />
+      <Playbook stores={data.stores} onError={flash} />
+      <ChangeLog onError={flash} onUndone={() => { load(); flash('Undone'); }} />
       {toast ? <div className="spy2-toast">{toast}</div> : null}
     </div>
   );
@@ -139,6 +149,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   const [enabled, setEnabled] = useState(Boolean(store.enabled));
   const [claudeDrafting, setClaudeDrafting] = useState(store.claude_drafting !== 0);
   const [autoSend, setAutoSend] = useState(Boolean(store.auto_send_low_risk));
+  const [source, setSource] = useState(store.drafting_source || '');
   const [saving, setSaving] = useState(false);
 
   const set = (key) => (event) => setForm((old) => ({ ...old, [key]: event.target.value }));
@@ -146,7 +157,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   async function save() {
     setSaving(true);
     try {
-      const body = { ...form, enabled, claude_drafting: claudeDrafting, auto_send_low_risk: autoSend, locale, mailbox_slug: mailbox || null };
+      const body = { ...form, enabled, claude_drafting: claudeDrafting, auto_send_low_risk: autoSend, locale, mailbox_slug: mailbox || null, drafting_source: source || null };
       for (const [key, , type] of FIELDS) {
         if (type === 'number') body[key] = Number(form[key]);
       }
@@ -216,6 +227,13 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
           <select value={mailbox} onChange={(event) => setMailbox(event.target.value)}>
             <option value="">Own Gmail account</option>
             {ownerChoices.map((owner) => <option key={owner.store_slug} value={owner.store_slug}>Alias on {owner.display_name || owner.store_slug}</option>)}
+          </select>
+        </label>
+        <label className="cs-field">
+          <span>Revise uses</span>
+          <select value={source} onChange={(event) => setSource(event.target.value)}>
+            <option value="">Same as all stores</option>
+            {Object.entries(SOURCE_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select>
         </label>
         {FIELDS.map(([key, label, type]) => (
@@ -424,6 +442,135 @@ function Team({ onError }) {
         </select>
         <button type="submit" className="spy2-text" disabled={!name.trim()}>Add</button>
       </form>
+    </section>
+  );
+}
+
+// R99: global desk settings. Inbox check interval and who writes revisions.
+function DeskSettings({ onError, onSaved }) {
+  const [data, setData] = useState(null);
+  useEffect(() => { api('/api/cs/desk/settings').then(setData).catch(() => {}); }, []);
+  if (!data) return null;
+  async function change(patch) {
+    try {
+      const out = await api('/api/cs/desk/settings', { method: 'PUT', body: patch });
+      setData((old) => ({ ...old, settings: out.settings }));
+      onSaved();
+    } catch (err) {
+      onError(err.message || 'Save failed');
+    }
+  }
+  const poll = Number(data.settings.poll_minutes);
+  const choices = data.poll_choices.includes(poll) ? data.poll_choices : [...data.poll_choices, poll].sort((a, b) => a - b);
+  return (
+    <section className="cs-store">
+      <header className="cs-store-head"><div><h2>Desk</h2><p className="cs-dim">Checking email only reads and drafts. Nothing is ever sent without a click.</p></div></header>
+      <div className="cs-grid">
+        <label className="cs-field">
+          <span>Check email every</span>
+          <select value={String(poll)} onChange={(event) => change({ poll_minutes: Number(event.target.value) })}>
+            {choices.map((n) => <option key={n} value={String(n)}>{POLL_LABELS[n] || `${n} minutes`}</option>)}
+          </select>
+        </label>
+        <label className="cs-field">
+          <span>Revise uses</span>
+          <select value={data.settings.drafting_source} onChange={(event) => change({ drafting_source: event.target.value })}>
+            {data.drafting_sources.map((key) => <option key={key} value={key}>{SOURCE_LABELS[key] || key}</option>)}
+          </select>
+        </label>
+      </div>
+    </section>
+  );
+}
+
+// R99: the playbook drafting follows, editable as rules. Every edit is logged and undoable.
+function Playbook({ stores, onError }) {
+  const [store, setStore] = useState('');
+  const [rules, setRules] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const load = () => api(`/api/cs/playbook${store ? `?store=${store}` : ''}`).then((body) => setRules(body.rules)).catch(() => {});
+  useEffect(() => { load(); }, [store]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function save(rule) {
+    try {
+      await api('/api/cs/playbook', { method: 'POST', body: { ...rule, store_slug: store || undefined } });
+      setEditing(null);
+      load();
+    } catch (err) {
+      onError(err.message || 'Save failed');
+    }
+  }
+  return (
+    <section className="cs-store">
+      <header className="cs-store-head">
+        <div><h2>Playbook</h2><p className="cs-dim">The rules every draft follows. Edit for one store to override just that store.</p></div>
+        <label className="cs-field"><span>For</span>
+          <select value={store} onChange={(event) => setStore(event.target.value)}>
+            <option value="">All stores</option>
+            {stores.map((s) => <option key={s.store_slug} value={s.store_slug}>{s.display_name || s.store_slug}</option>)}
+          </select>
+        </label>
+      </header>
+      {editing ? (
+        <div className="cs-macro-edit">
+          <label className="cs-field"><span>Title</span><input type="text" value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} /></label>
+          <label className="cs-field cs-field-wide"><span>Rule</span><textarea rows={10} value={editing.body} onChange={(event) => setEditing({ ...editing, body: event.target.value })} /></label>
+          <div className="cs-actions">
+            <button type="button" className="spy2-primary" onClick={() => save(editing)}>Save</button>
+            <button type="button" className="spy2-text" onClick={() => setEditing(null)}>Cancel</button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <ul className="cs-macro-list">
+            {(rules || []).map((rule) => (
+              <li key={rule.id}>
+                <div className="cs-macro-row">
+                  <button type="button" className="ads-clear" onClick={() => setEditing({ id: rule.id, title: rule.title, body: rule.body })}>{rule.title}{rule.store_slug ? ' · this store' : ''}</button>
+                  <label className="cs-kill"><input type="checkbox" checked={Boolean(rule.enabled)} onChange={(event) => save({ id: rule.id, enabled: event.target.checked })} /> On</label>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="cs-actions"><button type="button" className="spy2-text" onClick={() => setEditing({ title: '', body: '' })}>Add rule</button></div>
+        </>
+      )}
+    </section>
+  );
+}
+
+// R99: who changed what, with one-click undo.
+function ChangeLog({ onError, onUndone }) {
+  const [changes, setChanges] = useState(null);
+  const load = () => api('/api/cs/changes?limit=30').then((body) => setChanges(body.changes)).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function undo(id) {
+    try {
+      await api(`/api/cs/changes/${id}/undo`, { method: 'POST', body: {} });
+      load();
+      onUndone();
+    } catch (err) {
+      onError(err.message || 'Undo failed');
+    }
+  }
+  if (!changes?.length) return null;
+  const short = (v) => (v === null || v === undefined || v === '' ? '—' : String(v).slice(0, 60));
+  return (
+    <section className="cs-store">
+      <header className="cs-store-head"><div><h2>Change log</h2><p className="cs-dim">Every settings and playbook change, from the desk or the CS manager bot.</p></div></header>
+      <table className="cs-sendas">
+        <thead><tr><th>When</th><th>Who</th><th>What</th><th>From → to</th><th /></tr></thead>
+        <tbody>
+          {changes.map((c) => (
+            <tr key={c.id}>
+              <td>{String(c.created_at).slice(0, 16).replace('T', ' ')}</td>
+              <td>{c.actor || '—'}{c.source === 'mcp' ? ' (bot)' : ''}</td>
+              <td>{c.entity === 'store' ? `${c.entity_key} · ` : c.entity === 'rule' ? 'playbook · ' : ''}{c.field}</td>
+              <td>{short(c.old_value)} → {short(c.new_value)}</td>
+              <td>{c.undone_at || c.undo_of ? <span className="cs-dim">{c.undo_of ? 'undo' : 'undone'}</span> : <button type="button" className="ads-clear" onClick={() => undo(c.id)}>Undo</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

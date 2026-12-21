@@ -1,0 +1,233 @@
+// R99 desk API. Mounted from mountCs on the admin-gated router. Reads, revisions,
+// human-confirmed refunds, supplier tracking, settings, playbook and the change log.
+// The only send paths stay in routes.js (approve-send, bulk-send, send-later).
+import { mockOrderLookup, supportMockEnabled } from './mock.js';
+import {
+  attachmentsOf, buildSupplierMessage, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, safety, viewCounts, waiting, whatsappLink,
+} from './desk.js';
+import { computeDeskMetrics } from './deskMetrics.js';
+import {
+  getSettings, listChanges, listPlaybookRules, POLL_CHOICES, undoChange, updateSettings, upsertPlaybookRule, DRAFTING_SOURCES,
+} from './deskSettings.js';
+import { RefundError, issueRefund, offersFor, refundOptions, refundsFor, settleOffer } from './refunds.js';
+import { ReviseError, listRevisions, reviseDraft, undoRevision } from './revise.js';
+import { getCsStore, storeDisplayName } from './schema.js';
+import { realOrderLookup } from './shopify.js';
+import { clearSchedule, denyVa, logEvent } from './workflow.js';
+
+const iso = (ms) => new Date(ms).toISOString();
+
+function safeJson(text) {
+  try { return text ? JSON.parse(text) : null; } catch { return null; }
+}
+
+function actorName(req) {
+  return req.csActor?.agent?.name || 'admin';
+}
+
+function fail(res, error) {
+  const status = error instanceof RefundError || error instanceof ReviseError ? error.status : error.status || 500;
+  return res.status(status).json({ error: error.message });
+}
+
+// Everything the right column needs for one ticket, in one payload.
+export function deskTicket(db, id, { now = Date.now() } = {}) {
+  const row = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(id));
+  if (!row) return null;
+  const ticket = { ...row };
+  const store = getCsStore(db, ticket.store_slug);
+  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m, attachments: attachmentsOf(m) }));
+  const drafts = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 10').all(ticket.id).map((d) => ({ ...d }));
+  const draft = drafts[0] || null;
+  const facts = safeJson(ticket.order_facts_json);
+  const others = ticket.customer_email
+    ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
+    : [];
+  const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: otherOpenCount(db, ticket) });
+  const supplier = buildSupplierMessage({ ticket, facts, store, now });
+  const lastFallbackError = db.prepare(`SELECT detail, created_at FROM cs_events WHERE ticket_id = ? AND kind IN ('claude_fallback_error', 'revise_failed') ORDER BY id DESC LIMIT 1`).get(ticket.id);
+  const draftFailed = draft?.model === 'template-fallback'
+    ? 'The writer failed, so this is the plain template. Retry for a proper draft.'
+    : (lastFallbackError && (!draft || lastFallbackError.created_at > draft.created_at) ? `Drafting failed: ${lastFallbackError.detail}` : null);
+  return {
+    ticket: { ...ticket, action: safeJson(ticket.action_json), facts },
+    store: store ? {
+      store_slug: store.store_slug, display_name: storeDisplayName(store), locale: store.locale, currency: store.currency, agent_name: store.agent_name,
+      support_email: store.support_email, sla_hours: store.sla_hours, timezone: store.timezone, mailbox_slug: store.mailbox_slug || null,
+      ladder_first_pct: store.ladder_first_pct, ladder_label_pct: store.ladder_label_pct, va_refund_max_pct: store.va_refund_max_pct,
+    } : null,
+    messages,
+    notes: db.prepare('SELECT * FROM cs_notes WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((n) => ({ ...n })),
+    draft,
+    drafts,
+    revisions: listRevisions(db, ticket.id).slice(-20),
+    wait: waiting(ticket, store?.sla_hours, now),
+    flags,
+    safety: safety({ ticket, draft, flags }),
+    refund: { ...refundOptions(db, ticket, { facts, store }), history: refundsFor(db, ticket.id) },
+    offers: offersFor(db, ticket.id),
+    supplier: supplier ? {
+      ...supplier,
+      contact: store?.supplier_contact || null,
+      whatsapp_url: whatsappLink(store?.supplier_whatsapp, supplier.text),
+      sent_at: ticket.supplier_sent_at || null,
+      replied_at: ticket.supplier_replied_at || null,
+    } : (ticket.supplier_sent_at ? { reason: 'manual', text: ticket.claude_supplier_note || '', sent_at: ticket.supplier_sent_at, replied_at: ticket.supplier_replied_at } : null),
+    other_open: others,
+    draft_failed: draftFailed,
+    gmail_url: ticket.gmail_thread_id && !String(ticket.gmail_thread_id).startsWith('mock') ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
+  };
+}
+
+export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundClient, reviseModel } = {}) {
+  const ticketOr404 = (req, res) => {
+    const row = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(req.params.id));
+    if (!row) res.status(404).json({ error: 'Ticket not found.' });
+    return row ? { ...row } : null;
+  };
+
+  api.get('/cs/desk/health', (_req, res) => res.json(deskHealth(db, { now: now(), mock: supportMockEnabled() })));
+
+  api.get('/cs/desk/tickets', (req, res) => {
+    const { view = 'open', store, q, limit, offset } = req.query;
+    const list = listDeskTickets(db, { view: String(view), store: store ? String(store) : undefined, q: q ? String(q) : undefined, limit, offset, now: now() });
+    res.json({ ...list, counts: viewCounts(db, { store: store ? String(store) : undefined, now: now() }) });
+  });
+
+  api.get('/cs/desk/tickets/:id', (req, res) => {
+    const payload = deskTicket(db, req.params.id, { now: now() });
+    if (!payload) return res.status(404).json({ error: 'Ticket not found.' });
+    res.json(payload);
+  });
+
+  api.get('/cs/desk/metrics', (req, res) => {
+    const store = req.query.store ? String(req.query.store) : null;
+    if (store && !getCsStore(db, store)) return res.status(404).json({ error: 'Unknown store.' });
+    res.json(computeDeskMetrics(db, { days: req.query.days, store, now: now() }));
+  });
+
+  // ---- Revise by chat (never sends) ----
+  api.post('/cs/tickets/:id/revise', async (req, res) => {
+    try {
+      const out = await reviseDraft(db, req.params.id, {
+        instruction: req.body?.instruction,
+        currentBody: req.body?.current_body,
+        source: DRAFTING_SOURCES.includes(req.body?.source) ? req.body.source : undefined,
+        actor: actorName(req),
+        model: reviseModel,
+        now: now(),
+      });
+      res.json(out);
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  api.post('/cs/tickets/:id/undo-revision', (req, res) => {
+    try {
+      res.json(undoRevision(db, req.params.id, { now: now() }));
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  // ---- Refunds and cancellations: only with confirm:true from a human click ----
+  api.post('/cs/tickets/:id/refund', async (req, res) => {
+    const ticket = ticketOr404(req, res);
+    if (!ticket) return;
+    try {
+      const body = req.body || {};
+      const out = await issueRefund(db, ticket.id, {
+        kind: String(body.kind || ''), pct: body.pct, amount: body.amount, confirm: body.confirm === true, actor: req.csActor,
+        money: typeof refundClient === 'function' ? refundClient(ticket.store_slug) : undefined, now: now(),
+      });
+      res.json(out);
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  api.post('/cs/tickets/:id/offer-outcome', (req, res) => {
+    const ticket = ticketOr404(req, res);
+    if (!ticket) return;
+    const status = String(req.body?.status || '');
+    if (!['accepted', 'declined'].includes(status)) return res.status(400).json({ error: "status must be 'accepted' or 'declined'." });
+    const result = settleOffer(db, ticket.id, status, 'manual', { now: now() });
+    if (!result) return res.status(404).json({ error: 'No partial-refund offer on this ticket.' });
+    logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: `offer_${status}`, detail: actorName(req), now: now() });
+    res.json({ offers: offersFor(db, ticket.id) });
+  });
+
+  // ---- Supplier: tracked by hand; the desk never messages the supplier itself ----
+  api.post('/cs/tickets/:id/supplier', (req, res) => {
+    const ticket = ticketOr404(req, res);
+    if (!ticket) return;
+    const stamp = iso(now());
+    const { sent, replied } = req.body || {};
+    if (sent !== undefined) db.prepare('UPDATE cs_tickets SET supplier_sent_at = ?, updated_at = ? WHERE id = ?').run(sent ? stamp : null, stamp, ticket.id);
+    if (replied !== undefined) db.prepare('UPDATE cs_tickets SET supplier_replied_at = ?, updated_at = ? WHERE id = ?').run(replied ? stamp : null, stamp, ticket.id);
+    logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'supplier', detail: JSON.stringify({ sent, replied }), now: now() });
+    res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
+  });
+
+  api.post('/cs/tickets/:id/close', (req, res) => {
+    const ticket = ticketOr404(req, res);
+    if (!ticket) return;
+    if (ticket.status === 'sent' || ticket.status === 'closed') return res.json({ ticket });
+    db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(iso(now()), ticket.id);
+    clearSchedule(db, ticket.id);
+    logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'closed_by_desk', detail: actorName(req), now: now() });
+    res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
+  });
+
+  // No order matched: search by order number or email and attach it to the ticket.
+  api.post('/cs/tickets/:id/find-order', async (req, res) => {
+    const ticket = ticketOr404(req, res);
+    if (!ticket) return;
+    const orderNumber = String(req.body?.order_number || '').trim().slice(0, 40);
+    const email = String(req.body?.email || '').trim().slice(0, 200);
+    if (!orderNumber && !email) return res.status(400).json({ error: 'Give an order number or an email.' });
+    try {
+      const find = lookupFor ? lookupFor(ticket.store_slug) : (supportMockEnabled() ? mockOrderLookup(ticket.store_slug) : realOrderLookup(db, ticket.store_slug));
+      const facts = await find({ orderNumber: orderNumber ? `#${orderNumber.replace(/^#/, '')}` : '', email });
+      if (!facts?.found) return res.json({ found: false });
+      db.prepare('UPDATE cs_tickets SET order_id = ?, order_number = ?, order_facts_json = ?, updated_at = ? WHERE id = ?')
+        .run(facts.order_id || null, facts.order_number || null, JSON.stringify(facts), iso(now()), ticket.id);
+      logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'order_linked', detail: facts.order_number || '', now: now() });
+      res.json({ found: true, order: facts });
+    } catch (error) {
+      res.status(502).json({ error: error.message });
+    }
+  });
+
+  // ---- Settings, playbook and the change log ----
+  api.get('/cs/desk/settings', (_req, res) => res.json({ settings: getSettings(db), poll_choices: POLL_CHOICES, drafting_sources: DRAFTING_SOURCES, grok_available: false }));
+
+  api.put('/cs/desk/settings', (req, res) => {
+    if (denyVa(req, res)) return;
+    const out = updateSettings(db, req.body || {}, { actor: actorName(req), source: 'desk', now: now() });
+    if (out.error) return res.status(400).json({ error: out.error });
+    res.json(out);
+  });
+
+  api.get('/cs/playbook', (req, res) => {
+    const store = req.query.store ? String(req.query.store) : null;
+    res.json({ rules: listPlaybookRules(db, { store }) });
+  });
+
+  api.post('/cs/playbook', (req, res) => {
+    if (denyVa(req, res)) return;
+    const out = upsertPlaybookRule(db, req.body || {}, { actor: actorName(req), source: 'desk', now: now() });
+    if (out.error) return res.status(400).json({ error: out.error });
+    res.json(out);
+  });
+
+  api.get('/cs/changes', (req, res) => res.json({ changes: listChanges(db, { limit: req.query.limit, entity: req.query.entity ? String(req.query.entity) : undefined }) }));
+
+  api.post('/cs/changes/:id/undo', (req, res) => {
+    if (denyVa(req, res)) return;
+    const out = undoChange(db, req.params.id, { actor: actorName(req), source: 'desk', now: now() });
+    if (out.error) return res.status(out.status || 400).json({ error: out.error });
+    res.json(out);
+  });
+}

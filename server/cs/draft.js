@@ -8,6 +8,7 @@ import { DRAFT_MODEL, PROMPT_VERSION, buildSystemPrompt, buildUserPrompt, isNonE
 import { qaDraft } from './qa.js';
 import { supportMockEnabled } from './mock.js';
 import { listCsStores } from './schema.js';
+import { playbookText } from './deskSettings.js';
 
 export { supportMockEnabled };
 
@@ -34,7 +35,7 @@ async function callText({ url, apiKey, bearer, system, user }) {
   return { text: text.trim(), tokens: (Number(usage.promptTokenCount) || 0) + (Number(usage.candidatesTokenCount) || 0) };
 }
 
-async function callVertexOrGemini(db, { system, user }) {
+export async function callVertexOrGemini(db, { system, user }) {
   const vertex = resolveVertex(db);
   const gemini = resolveGemini(db);
   const errors = [];
@@ -95,7 +96,7 @@ export async function draftReply(db, { store, decision, facts, thread, mockBody,
     return { ...base, body, model: 'mock', is_mock: 1, draft_source: 'mock', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
   }
   try {
-    const system = buildSystemPrompt(store);
+    const system = buildSystemPrompt(store, { playbook: db ? playbookText(db, store.store_slug) : undefined });
     const translate = isNonEnglishLocale(store.locale);
     const user = buildUserPrompt({ decision, facts, store, thread, instruction }) + (translate ? JSON_ASK : '');
     const result = await callVertexOrGemini(db, { system, user });

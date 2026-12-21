@@ -158,6 +158,103 @@ export function ensureCsSchema(db) {
   migrateV2(db);
   migrateR90(db);
   migrateR91(db);
+  migrateR99(db);
+}
+
+// R99 additive migration: desk settings, revise chat, refunds, offers, supplier,
+// playbook rules and the change log. Never drops or rewrites existing data.
+function migrateR99(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cs_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      instruction TEXT NOT NULL,
+      source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      from_draft_id INTEGER,
+      to_draft_id INTEGER,
+      error TEXT,
+      actor TEXT,
+      created_at TEXT NOT NULL,
+      done_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_revisions_ticket ON cs_revisions(ticket_id);
+    CREATE TABLE IF NOT EXISTS cs_refunds (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      store_slug TEXT NOT NULL,
+      order_id TEXT,
+      order_number TEXT,
+      kind TEXT NOT NULL,
+      pct INTEGER,
+      amount REAL NOT NULL DEFAULT 0,
+      currency TEXT,
+      status TEXT NOT NULL,
+      shopify_id TEXT,
+      error TEXT,
+      actor TEXT,
+      actor_role TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_refunds_ticket ON cs_refunds(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_cs_refunds_created ON cs_refunds(store_slug, created_at);
+    CREATE TABLE IF NOT EXISTS cs_offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      store_slug TEXT NOT NULL,
+      pct INTEGER NOT NULL,
+      amount REAL,
+      currency TEXT,
+      status TEXT NOT NULL DEFAULT 'offered',
+      outcome_source TEXT,
+      offered_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_offers_ticket ON cs_offers(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_cs_offers_offered ON cs_offers(store_slug, offered_at);
+    CREATE TABLE IF NOT EXISTS cs_playbook_rules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT,
+      rule_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      sort INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_playbook_store ON cs_playbook_rules(store_slug, sort);
+    CREATE TABLE IF NOT EXISTS cs_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor TEXT,
+      source TEXT NOT NULL,
+      entity TEXT NOT NULL,
+      entity_key TEXT,
+      field TEXT NOT NULL,
+      old_value TEXT,
+      new_value TEXT,
+      undone_at TEXT,
+      undo_of INTEGER,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_changes_created ON cs_changes(created_at);
+  `);
+  addColumnIfMissing(db, 'cs_stores', 'drafting_source', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'va_refund_max_pct', 'INTEGER NOT NULL DEFAULT 50');
+  addColumnIfMissing(db, 'cs_stores', 'supplier_whatsapp', 'TEXT');
+  addColumnIfMissing(db, 'cs_stores', 'supplier_contact', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'supplier_sent_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'supplier_replied_at', 'TEXT');
+  addColumnIfMissing(db, 'cs_messages', 'attachments_json', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_open ON cs_tickets(status, last_inbound_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_email ON cs_tickets(customer_email)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_kind ON cs_events(kind, created_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_ticket ON cs_events(ticket_id)');
 }
 
 // CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.
