@@ -13,6 +13,7 @@ import { getCsStore, listCsStores, mailboxSlugFor } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
 import { onCustomerReply } from './workflow.js';
+import { noteOfferReply } from './refunds.js';
 
 const locks = new Map(); // mailbox slug -> owner run id
 const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
@@ -242,7 +243,10 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, 
   }
 
   recordMessages(db, ticket, messages, isOwn, nowIso);
-  if (existing) onCustomerReply(db, existing, { now }); // wakes a snooze, drops a send-later, reopens manager review
+  if (existing) {
+    onCustomerReply(db, existing, { now }); // wakes a snooze, drops a send-later, reopens manager review
+    try { noteOfferReply(db, existing.id, latest.bodyText, { now }); } catch { /* offer tracking is best effort */ }
+  }
 
   // Header/bounce triage needs no order; pitch and thank-you rules want to know
   // whether the sender is a customer, so look the order up in between.
@@ -306,9 +310,10 @@ function recordMessages(db, ticket, messages, isOwn, nowIso) {
     if (seenMessage(db, message.id)) continue;
     const own = isOwn(message);
     const from = identify(message).email || senderEmail(message);
-    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ticket.id, own ? 'out' : 'in', message.id, from, String(message.bodyText || '').slice(0, 160), message.bodyText || '', isoDate(message.date, nowIso), nowIso);
+    const attachments = Array.isArray(message.attachments) && message.attachments.length ? JSON.stringify(message.attachments.slice(0, 20)) : null;
+    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at, attachments_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ticket.id, own ? 'out' : 'in', message.id, from, String(message.bodyText || '').slice(0, 160), message.bodyText || '', isoDate(message.date, nowIso), nowIso, attachments);
   }
 }
 
@@ -403,7 +408,12 @@ export async function runAllStores(db, options = {}) {
     const mailbox = mailboxSlugFor(store);
     if (done.has(mailbox)) continue;
     done.add(mailbox);
-    const result = await runMailbox(db, mailbox, options);
+    let result;
+    try {
+      result = await runMailbox(db, mailbox, options);
+    } catch (error) {
+      result = { status: 'error', error: error.message }; // one mailbox failing never stops the others
+    }
     if (result.skipped) {
       results[mailbox] = result;
       continue;

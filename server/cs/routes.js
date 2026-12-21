@@ -8,6 +8,8 @@ import { maybeAutoSend } from './autoSend.js';
 import { ClaudeQueueError, claudeQueueStatus, listPendingForClaude, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
+import { logStoreDiff } from './deskSettings.js';
+import { mountDesk } from './deskRoutes.js';
 import { computeSla } from './inbox.js';
 import { mountMacros } from './macros.js';
 import { pickAgentName, defaultSignature } from './names.js';
@@ -24,6 +26,7 @@ const EDITABLE_STORE_FIELDS = [
   'return_window_days', 'delay_comp_threshold_days', 'vip_order_value', 'duty_mode',
   'ai_disclosure_mode', 'qa_sample_rate', 'tone_profile',
   'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting', 'auto_send_low_risk',
+  'drafting_source', 'va_refund_max_pct', 'supplier_whatsapp', 'supplier_contact',
 ];
 
 const LOCALES = new Set(['en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'nl-NL', 'it-IT']);
@@ -105,7 +108,7 @@ function holdReason(ticket) {
   return 'Random QA sample';
 }
 
-export function mountCs(api, db, { random = Math.random, gmailFactory = realGmailAdapter, now = () => Date.now(), checkSendAsImpl, lookupFor, ordersFor } = {}) {
+export function mountCs(api, db, { random = Math.random, gmailFactory = realGmailAdapter, now = () => Date.now(), checkSendAsImpl, lookupFor, ordersFor, refundClient, reviseModel } = {}) {
   // Working-as role for every CS route (X-CS-Agent). A workflow role, not a security boundary.
   api.use('/cs', (req, _res, next) => {
     req.csActor = resolveActor(db, req);
@@ -114,6 +117,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   mountMacros(api, db);
   mountContext(api, db, { now, lookupFor, ordersFor });
   mountWorkflow(api, db, { now });
+  mountDesk(api, db, { now, lookupFor, refundClient, reviseModel });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {
@@ -560,6 +564,10 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const check = validateStoreFields(body, store.store_slug);
     if (check.error) return res.status(400).json({ error: check.error });
     if (body.auto_send_low_risk !== undefined && (body.auto_send_low_risk ? 1 : 0) !== (store.auto_send_low_risk ? 1 : 0) && denyVa(req, res)) return;
+    if (body.va_refund_max_pct !== undefined && Number(body.va_refund_max_pct) !== Number(store.va_refund_max_pct) && denyVa(req, res)) return;
+    if (body.drafting_source !== undefined && body.drafting_source !== null && body.drafting_source !== '' && !['claude', 'api', 'auto'].includes(body.drafting_source)) {
+      return res.status(400).json({ error: "drafting_source must be 'claude', 'api', 'auto' or empty." });
+    }
     const sets = [];
     const args = [];
     for (const field of EDITABLE_STORE_FIELDS) {
@@ -567,13 +575,16 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       sets.push(`${field} = ?`);
       let value = body[field];
       if (field === 'enabled' || field === 'claude_drafting' || field === 'auto_send_low_risk') value = value ? 1 : 0;
-      else if (field === 'mailbox_slug') value = value ? String(value) : null;
+      else if (field === 'mailbox_slug' || field === 'drafting_source' || field === 'supplier_contact') value = value ? String(value) : null;
+      else if (field === 'supplier_whatsapp') value = String(value || '').replace(/[^\d+]/g, '').slice(0, 20) || null;
+      else if (field === 'va_refund_max_pct') value = Math.min(100, Math.max(0, Math.round(Number(value) || 0)));
       else if (field === 'sla_hours') value = Math.round(Number(value));
       args.push(value);
     }
     if (sets.length) {
       db.prepare(`UPDATE cs_stores SET ${sets.join(', ')}, updated_at = ? WHERE store_slug = ?`)
         .run(...args, nowIso(), store.store_slug);
+      logStoreDiff(db, store, getCsStore(db, store.store_slug), { actor: req.csActor?.agent?.name || 'admin', source: 'desk', now: now() });
     }
     res.json({ store: getCsStore(db, store.store_slug) });
   });

@@ -69,9 +69,10 @@ export function startCsScheduler(db) {
   timer.unref?.();
 
   // Polling pulls and drafts only (newest 2 days, max 200 threads). It never sends.
-  // SUPPORT_POLL_MINUTES: default 15, 0 = off, minimum 5. Skipped in mock mode.
-  const pollMinutes = pollInterval(process.env.SUPPORT_POLL_MINUTES);
+  // R99: the interval is the desk setting "Check email every" (Support settings), read
+  // live each minute; unset = SUPPORT_POLL_MINUTES, else every 3 hours. 0 = off. Skipped in mock mode.
   let polling = false;
+  let lastPollAt = Date.now();
   async function poll() {
     if (polling) return;
     polling = true;
@@ -94,7 +95,17 @@ export function startCsScheduler(db) {
       polling = false;
     }
   }
-  const pollTimer = pollMinutes ? setInterval(poll, pollMinutes * 60 * 1000) : null;
+  async function pollTick() {
+    try {
+      const { pollMinutes } = await import('./deskSettings.js');
+      if (!shouldPoll(pollMinutes(db), lastPollAt, Date.now())) return;
+      lastPollAt = Date.now();
+      await poll();
+    } catch (error) {
+      console.error('Support poll tick failed', error?.message || error);
+    }
+  }
+  const pollTimer = setInterval(pollTick, 60 * 1000);
   pollTimer?.unref?.();
   const boot = setTimeout(() => {
     if ((process.env.SUPPORT_RUN_ON_BOOT || '').trim() === '1') runNow('boot');
@@ -109,6 +120,11 @@ export function startCsScheduler(db) {
       clearTimeout(boot);
     },
   };
+}
+
+// True when a check is due: interval on (minutes > 0) and that long since the last one.
+export function shouldPoll(minutes, lastAt, now) {
+  return Number(minutes) > 0 && now - lastAt >= Number(minutes) * 60 * 1000;
 }
 
 function clampHour(value, fallback) {

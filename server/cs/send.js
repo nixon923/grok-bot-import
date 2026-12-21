@@ -5,6 +5,7 @@
 // No poll, run, macro or webhook calls this.
 import { gmailAccount, realGmailAdapter } from './gmail.js';
 import { isOwnAddress } from './inbox.js';
+import { recordOfferFromSend } from './refunds.js';
 import { supportMockEnabled } from './mock.js';
 import { getCsStore, listCsStores, mailboxSlugFor, storeDisplayName } from './schema.js';
 
@@ -48,6 +49,7 @@ export function recordSend(db, ticket, body, kind, gmailMessageId, fromEmail = n
     .run(ticket.id, gmailMessageId, fromEmail, body.slice(0, 160), body, now, now);
   db.prepare(`UPDATE cs_tickets SET status = 'sent', updated_at = ? WHERE id = ?`).run(now, ticket.id);
   event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind });
+  try { recordOfferFromSend(db, ticket, body); } catch { /* offer tracking never blocks a send */ }
 }
 
 // The address and display name a reply to this ticket goes out from.

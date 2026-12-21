@@ -41,6 +41,7 @@ import {
 import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
 import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
+import { registerCsDeskTools } from '../cs/mcpDesk.js';
 
 /** SHA-256 digest of a string as a Buffer. */
 function sha256(s) {
@@ -449,7 +450,7 @@ function registerTools(server, db, opts = {}) {
   // ── cs_list_pending_drafts ─────────────────────────────────────────────────
   server.tool(
     'cs_list_pending_drafts',
-    'Customer support: list tickets waiting for a Claude draft (oldest first) with thread, order facts, the policy decision, store persona and the playbook. Read-only apart from marking them claimed. Never sends anything.',
+    'Customer support: list tickets waiting for a Claude draft (oldest first) with thread, order facts, the policy decision, store persona and the playbook. Revise requests carry revise.instruction and current_draft: rewrite it and submit with cs_submit_draft. Read-only apart from marking them claimed. Never sends anything.',
     {
       store: z.string().optional().describe('Store slug, e.g. adler-house'),
       limit: z.number().int().min(1).max(50).optional().describe('Max tickets (default 20)'),
@@ -486,6 +487,10 @@ function registerTools(server, db, opts = {}) {
       catch (e) { return err(e.message); }
     },
   );
+
+  // ── R99 CS desk tools: settings, playbook, change log, tickets, revise, metrics ──
+  // None of them can send an email, issue a refund or cancel an order.
+  registerCsDeskTools(server, db);
 
   // ── command_center_snapshot (R92, read-only) ───────────────────────────────
   server.tool(

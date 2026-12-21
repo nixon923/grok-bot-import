@@ -60,7 +60,7 @@ export function localeRule(store) {
   return lang ? `Write in natural ${lang}.` : US_RULE;
 }
 
-export function buildSystemPrompt(store) {
+export function buildSystemPrompt(store, { playbook } = {}) {
   const name = storeDisplayName(store);
   const lines = [
     `You are ${store.agent_name}, a customer support agent for ${name}.`,
@@ -79,8 +79,8 @@ export function buildSystemPrompt(store) {
     '',
     'Write one plain-text email reply. No subject line, no markdown.',
   ];
-  const playbook = loadPlaybook();
-  if (playbook) lines.push('', 'PLAYBOOK (follow it; App overrides and DECISION win on conflict):', playbook);
+  const rules = playbook === undefined ? loadPlaybook() : playbook;
+  if (rules) lines.push('', 'PLAYBOOK (follow it; App overrides and DECISION win on conflict):', rules);
   return lines.filter(Boolean).join('\n');
 }
 

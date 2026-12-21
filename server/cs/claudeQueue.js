@@ -3,7 +3,7 @@
 // SUPPORT_CLAUDE_FALLBACK_MINUTES the Gemini path drafts instead, so nothing sits.
 // Drafting only: nothing here sends, approves, marks spam or changes the offer.
 import { draftReply } from './draft.js';
-import { loadPlaybook } from './playbook.js';
+import { playbookText } from './deskSettings.js';
 import { decide } from './policy.js';
 import { isNonEnglishLocale, languageOf, PROMPT_VERSION } from './prompts.js';
 import { qaDraft } from './qa.js';
@@ -171,10 +171,17 @@ export function listPendingForClaude(db, { store, limit = 20, now = Date.now() }
         delay_code_pct: storeRow.delay_code_pct,
       },
       current_draft: draft ? { body: draft.body, source: draft.draft_source || null } : null,
+      ...(ticket.claude_request === 'revise' ? {
+        revise: {
+          instruction: ticket.claude_instruction || '',
+          earlier: db.prepare(`SELECT instruction FROM cs_revisions WHERE ticket_id = ? AND status = 'done' ORDER BY id DESC LIMIT 5`).all(ticket.id).map((r) => r.instruction).reverse(),
+          how: 'Rewrite current_draft so it follows the instruction; keep language, tone and the sign-off. For non-English stores also send draft_translation_en.',
+        },
+      } : {}),
     });
     claim.run(iso(now), ticket.id);
   }
-  return { tickets, playbook: loadPlaybook(), instructions: WORKER_INSTRUCTIONS };
+  return { tickets, playbook: playbookText(db, store ? String(store) : null), instructions: WORKER_INSTRUCTIONS };
 }
 
 function clean(value, max) {
@@ -239,13 +246,16 @@ export function submitClaudeDraft(db, ticketId, payload = {}, { now = Date.now()
     if (Number.isFinite(confidence)) setField('confidence', Math.min(1, Math.max(0, confidence)));
   }
   db.prepare(`UPDATE cs_tickets SET ${sets.join(', ')} WHERE id = ?`).run(...args, ticket.id);
+  if (ticket.claude_request === 'revise') {
+    db.prepare(`UPDATE cs_revisions SET status = 'done', to_draft_id = ?, done_at = ? WHERE ticket_id = ? AND status = 'pending'`).run(draftId, iso(now), ticket.id);
+  }
   event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'claude_drafted', detail: `v${version}`, now });
   return { ticket_id: ticket.id, draft_id: draftId, version, qa_ok: qa.ok, qa_reasons: qa.reasons, draft_status: 'drafted', sent: false };
 }
 
 // Gemini takes over for tickets that waited too long. Idempotent; never overwrites
 // a Claude draft or anything a human touched. `draft` is injectable for tests.
-export async function runClaudeFallback(db, { now = Date.now(), draft = draftReply, onDrafted } = {}) {
+export async function runClaudeFallback(db, { now = Date.now(), draft = draftReply, revise, onDrafted } = {}) {
   const cutoff = iso(now - fallbackMinutes() * 60000);
   const rows = db.prepare(`SELECT * FROM cs_tickets WHERE draft_status = 'pending_claude' AND claude_queued_at <= ? ORDER BY claude_queued_at ASC, id ASC`).all(cutoff);
   const result = { drafted: 0, skipped: 0 };
@@ -265,6 +275,22 @@ export async function runClaudeFallback(db, { now = Date.now(), draft = draftRep
     }
     const store = getCsStore(db, ticket.store_slug);
     if (!store) { result.skipped += 1; continue; }
+    if (ticket.claude_request === 'revise' && latest) {
+      // A revise Claude did not pick up in time: the API applies the same instruction.
+      try {
+        const pending = db.prepare(`SELECT id FROM cs_revisions WHERE ticket_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1`).get(ticket.id);
+        const apply = revise || (await import('./revise.js')).applyApiRevision;
+        await apply(db, ticket, { instruction: ticket.claude_instruction || '', now, revisionId: pending?.id || null });
+        settle('drafted');
+        db.prepare(`UPDATE cs_revisions SET status = 'failed', error = 'superseded', done_at = ? WHERE ticket_id = ? AND status = 'pending'`).run(iso(now), ticket.id);
+        event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'claude_fallback', detail: 'revise', now });
+        result.drafted += 1;
+      } catch (error) {
+        event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'claude_fallback_error', detail: error.message, now });
+        result.skipped += 1;
+      }
+      continue;
+    }
     try {
       const { facts, decision, threadText } = draftInputs(db, ticket, store, now);
       const out = await draft(db, { store, decision, facts, thread: threadText, instruction: ticket.claude_instruction || '' });
