@@ -3962,6 +3962,14 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
   .app.nav-closed > aside nav a.sb-item.sb-home::after { left: 4px; right: 4px; }
 }
 
+.cc-refresh { display: inline-flex; align-items: center; gap: 10px; }
+.cc-refresh-when { font-size: 12px; color: var(--ink-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cc-refresh-btn { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--ink); color: #0b0b0c; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.cc-refresh-btn:hover:not(:disabled) { background: #ffffff; }
+.cc-refresh-btn:disabled { background: var(--surface-3); color: var(--ink-2); cursor: default; }
+.cc-refresh-btn:focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; }
+@media (max-width: 520px) { .cc-refresh { width: 100%; justify-content: space-between; } .cc-refresh-btn { height: 40px; flex: 1; justify-content: center; } }
+
 /* R80 attribution */
 .at { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; min-width: 0; }
 .at-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -4017,3 +4025,37 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 .at-toggle-all:hover { color: var(--ink); }
 
 
+.at-chan { min-width: 150px; font-weight: 600; }
+.at-model { display: inline-flex; align-items: center; gap: 6px; }
+.at-src { display: inline-grid; place-items: center; width: 14px; height: 14px; margin-right: 5px; border-radius: 2px; font-style: normal; font-size: 9px; font-weight: 700; line-height: 1; flex: none; vertical-align: -2px; }
+.at-src-px { background: var(--amber); color: #0b0b0c; }
+.at-src-ad { background: var(--surface-3); color: var(--ink-2); border: 1px solid var(--line-strong); }
+.at-src-ad.g { background: #1f2a3d; color: #8ab4f8; border-color: #2c3c57; }
+.at-src-ad.m { background: #1b2742; color: #7fa8ff; border-color: #2a3a5f; }
+.at-table thead th.at-num button { justify-content: flex-end; }
+.at-table td.at-hl, .at-table th.at-hl { background: #17191c; }
+.at-table tbody tr:hover td.at-hl { background: #1d2024; }
+.at-table tfoot td.at-hl { background: #1f2226; }
+.at-table td.at-plat { color: var(--ink-2); }
+.at-table tbody tr.at-flat.at-l0 td { font-weight: 500; background: var(--surface-2); }
+.at-table tbody tr.at-flat.at-l0:hover td { background: #1a1a1c; }
+.at-table tbody tr.at-flat.at-l0:hover td.at-hl { background: #1d2024; }
+.at-label-btn { cursor: pointer; }
+.at-pick-wrap { position: relative; }
+.at-cols-btn { display: inline-grid; place-items: center; width: 32px; height: 30px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); color: var(--ink-2); cursor: pointer; }
+.at-cols-btn:hover, .at-cols-btn.on { background: var(--surface-3); color: var(--ink); border-color: var(--line-strong); }
+.at-cols-btn:focus-visible { outline: 1px solid var(--amber); outline-offset: 1px; }
+.at-pick { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; width: 320px; padding: 10px 12px; background: var(--surface-3); border: 1px solid var(--line-strong); border-radius: var(--r); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+.at-pick-title { display: flex; align-items: center; font-size: 11px; color: var(--ink-3); margin-bottom: 4px; }
+.at-pick-row { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: 12px; color: var(--ink); cursor: pointer; }
+.at-pick-row input { accent-color: var(--amber); }
+.at-pick-foot { grid-column: 1 / -1; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 4px; }
+.at-pick-reset { background: none; border: 0; padding: 0; color: var(--ink-2); font-size: 12px; cursor: pointer; }
+.at-pick-reset:hover { color: var(--ink); }
+.at-foot .at-src { margin-right: 3px; }
+@media (max-width: 860px) { .at-pick { right: auto; left: 0; width: min(320px, 90vw); } }
+@media (pointer: coarse) { .at-pick-row { min-height: 36px; } .at-cols-btn { width: 40px; height: 36px; } }
+.at-bar .ux-select { width: auto; max-width: 100%; }
+.at-pick-row { justify-content: flex-start; text-align: left; width: 100%; margin: 0; }
+.at-pick-row input { width: auto; height: auto; margin: 0; flex: none; }
+.at-pick-row span { flex: 1; }

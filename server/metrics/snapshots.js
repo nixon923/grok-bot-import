@@ -220,7 +220,15 @@ export async function refreshDailySnapshots(db, slug, { from, to, deps = {}, now
   const account = getAccount(db, slug);
   let gaqlOk = false;
   let gaqlCalls = 0;
+  // R101: reuse the account's daily spend from this run's campaign query when it covers the range.
+  const pre = deps.googleDaily;
   const gaql = async (acct, f, t) => {
+    if (pre?.spendByDay && pre.from <= f && pre.to >= t && String(pre.accountCurrency || 'CAD') === String(acct?.ads_currency || 'CAD')) {
+      const spendByDay = new Map();
+      for (const [d, v] of pre.spendByDay) if (d >= f && d <= t) spendByDay.set(d, v);
+      gaqlOk = true;
+      return { spendByDay, purchasesByDay: new Map(), purchasesByPurchaseDateByDay: new Map(), warnings: [], queryCount: 0 };
+    }
     gaqlCalls += 1;
     const out = await fetchGoogleDailySpendSingleQuery(acct, f, t, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl });
     gaqlOk = true;

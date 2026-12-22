@@ -179,7 +179,9 @@ test('static wiring: Shell, CC, Attribution, CSS', () => {
   assert.ok(!shell.includes('/api/queue/summary'));
   const cc = read('src/CommandCenter.jsx');
   // R95: the home page reads /api/command/home (built on the summary snapshots); scope/currency toggles were removed.
-  for (const needle of ['/api/command/home', '/api/metrics/refresh', 'cc.range']) assert.ok(cc.includes(needle), needle);
+  for (const needle of ['/api/command/home', 'RefreshButton', 'cc.range']) assert.ok(cc.includes(needle), needle);
+  // R101: one shared Refresh button for Command Center and Attribution.
+  assert.ok(read('src/RefreshButton.jsx').includes('/api/metrics/refresh'));
   const at = read('src/AttributionPage.jsx');
   for (const needle of ['/api/attribution/table', 'at.store', 'at.model', 'at.currency']) assert.ok(at.includes(needle), needle);
 

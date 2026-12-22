@@ -319,16 +319,35 @@ export async function syncGoogleEntities(db, slug, from, to, opts = {}) {
     const chunks = chunkRange(from, to, 31);
     let fxMaps = null;
     let total = 0;
+    let queries = 0;
+    // R101: campaign spend rows also give the account's daily spend (sum of all
+    // campaigns = customer total), so the snapshot writer needs no extra query.
+    const wantLevels = Array.isArray(opts.levels) && opts.levels.length ? opts.levels : null;
+    let dailySpend = null;
 
     for (const def of GOOGLE_LEVELS) {
+      if (wantLevels && !wantLevels.includes(def.level)) continue;
       levels[def.level] = { rows: 0 };
+      const daySpend = def.level === 'campaign' ? new Map() : null;
       try {
         const byKey = new Map();
         for (const [since, until] of chunks) {
           const where = `WHERE segments.date BETWEEN '${since}' AND '${until}'`;
           const spendQ = `SELECT segments.date, ${def.spendSelect}, metrics.cost_micros, metrics.clicks, metrics.impressions FROM ${def.from} ${where}`;
+          queries += 1;
           const spendRows = await searchGaqlImpl(spendQ, account, fetchImpl);
           for (const row of spendRows || []) {
+            if (daySpend) {
+              const d = rowDate(row);
+              const m = row.metrics || {};
+              if (d) {
+                const cur = daySpend.get(d) || { spend_cad: 0, clicks: 0, impressions: 0 };
+                cur.spend_cad += (Number(pick(m, 'costMicros', 'cost_micros')) || 0) / 1e6;
+                cur.clicks += Number(pick(m, 'clicks')) || 0;
+                cur.impressions += Number(pick(m, 'impressions')) || 0;
+                daySpend.set(d, cur);
+              }
+            }
             const date = rowDate(row);
             const ent = def.read(row);
             if (!date || ent.id == null || ent.id === '') continue;
@@ -348,6 +367,7 @@ export async function syncGoogleEntities(db, slug, from, to, opts = {}) {
 
           const purchQ = `SELECT segments.date, ${def.purchaseSelect}, segments.conversion_action_category, metrics.conversions, metrics.conversions_value FROM ${def.from} ${where}`;
           try {
+            queries += 1;
             const pRows = await searchGaqlImpl(purchQ, account, fetchImpl);
             for (const row of pRows || []) {
               const seg = row.segments || {};
@@ -381,6 +401,10 @@ export async function syncGoogleEntities(db, slug, from, to, opts = {}) {
             platform_conv: Math.round(r.platform_conv * 100) / 100,
             platform_value: round2(r.platform_value),
           }));
+        if (daySpend) {
+          dailySpend = new Map();
+          for (const [d, v] of daySpend) dailySpend.set(d, { ...v, spend_cad: Math.round(v.spend_cad * 100) / 100 });
+        }
         if (rows.length && !fxMaps) fxMaps = await buildFxMaps(db, [accountCurrency], storeCurrency, from, to, fxFetchImpl);
         if (rows.length) applyFx(rows, fxMaps);
         levels[def.level].rows = upsertEntityRows(db, 'metrics_google_entities_daily', rows);
@@ -390,7 +414,12 @@ export async function syncGoogleEntities(db, slug, from, to, opts = {}) {
         console.warn(`[metrics-sync] ${slug} google ${def.level}: ${levels[def.level].error}`);
       }
     }
-    return finishEntitySync(db, slug, 'google_entities', total, levels);
+    const done = finishEntitySync(db, slug, 'google_entities', total, levels);
+    return {
+      ...done,
+      queries,
+      ...(dailySpend ? { dailySpend: { from, to, accountCurrency, spendByDay: dailySpend } } : {}),
+    };
   } catch (err) {
     const detail = shortErr(err);
     writeSyncState(db, slug, 'google_entities', { status: 'error', detail });
