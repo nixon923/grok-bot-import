@@ -7,6 +7,8 @@ import { channelRollups } from './channels.js';
 import { dateAdd, daysBetween } from './storeDays.js';
 import { computeAlerts } from '../tracking/queue.js';
 import { computeSla } from '../cs/inbox.js';
+import { readSnapshots } from './snapshots.js';
+import { budgetMove } from './budgetRules.js';
 
 const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null ? null : Math.round(n * 10000) / 10000);
@@ -26,10 +28,135 @@ export function blendedCac(adCost, newCustomers) {
 
 /** New customers (is_returning = 0) in the store-timezone window, bucketed like channelRollups(). */
 export function newCustomers(db, slug, from, to, tz) {
+  return trackedCustomers(db, slug, from, to, tz).new;
+}
+
+/** Tracked orders split new / returning (tracking_order_attribution, store-timezone days). */
+export function trackedCustomers(db, slug, from, to, tz) {
   try {
     const lc = channelRollups(db, slug, from, to, tz).last_click;
-    return Object.values(lc).reduce((s, b) => s + (b.new || 0), 0);
+    const out = { new: 0, returning: 0 };
+    for (const b of Object.values(lc)) { out.new += b.new || 0; out.returning += b.returning || 0; }
+    return out;
+  } catch { return { new: 0, returning: 0 }; }
+}
+
+/**
+ * New customers for CAC. Only some orders carry tracking, so the raw tracked "new"
+ * count undercounts (and inflated CAC). Scale the tracked new share to all Shopify
+ * orders: new ≈ orders × new / (new + returning). No tracked orders → null (unknown).
+ */
+export function estimateNewCustomers(orders, tracked) {
+  const n = (tracked?.new || 0) + (tracked?.returning || 0);
+  if (!(n > 0) || !(orders > 0)) return null;
+  return Math.round(Math.max(orders, n) * (tracked.new / n) * 100) / 100;
+}
+
+/** Cost per order (CPA) = ad spend ÷ Shopify orders. 0 orders → null. */
+export function blendedCpa(adCost, orders) {
+  if (!(orders > 0) || adCost == null) return null;
+  return r2(adCost / orders);
+}
+
+const ratio = (v, s) => (s > 0 ? r4(v / s) : null);
+
+/**
+ * Per-day Google ROAS (Google Ads reported value ÷ cost) and Server ROAS
+ * (server-tracked Google value ÷ Google spend), each for the day, trailing 3d and 7d.
+ * Ends at `end`, `n` days long, newest first. Store currency + USD-converted CPC.
+ */
+export function roasDays(db, slug, end, n = 7) {
+  const first = dateAdd(end, -(n - 1));
+  const readFrom = dateAdd(first, -6);
+  const snaps = new Map(readSnapshots(db, slug, readFrom, end).map((r) => [r.date, r]));
+  const plat = new Map();
+  try {
+    for (const r of db.prepare(
+      `SELECT date, SUM(COALESCE(spend_store, spend)) spend, SUM(COALESCE(platform_value_store, platform_value)) value
+       FROM metrics_google_entities_daily WHERE store_slug = ? AND level = 'campaign' AND date BETWEEN ? AND ?
+       GROUP BY date`,
+    ).all(slug, readFrom, end)) plat.set(r.date, r);
+  } catch { /* table missing */ }
+  const win = (date, k) => {
+    let sSpend = 0; let sVal = 0; let gSpend = 0; let gVal = 0; let gAny = false;
+    for (let i = 0; i < k; i++) {
+      const d = dateAdd(date, -i);
+      const s = snaps.get(d);
+      if (s) { sSpend += s.google_spend || 0; sVal += s.google_server_value || 0; }
+      const p = plat.get(d);
+      if (p) { gAny = true; gSpend += p.spend || 0; gVal += p.value || 0; }
+    }
+    return { server: ratio(sVal, sSpend), google: gAny ? ratio(gVal, gSpend) : null, spend: r2(sSpend) };
+  };
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const date = dateAdd(end, -i);
+    const s = snaps.get(date);
+    const w1 = win(date, 1); const w3 = win(date, 3); const w7 = win(date, 7);
+    const fxRate = s?.usd_fx_rate > 0 ? s.usd_fx_rate : null;
+    const spend = s?.google_spend ?? 0;
+    const clicks = s?.google_clicks || 0;
+    const cpc = clicks > 0 ? r2(spend / clicks) : null;
+    const revenue = s?.net_revenue ?? 0;
+    const profit = s?.net_profit ?? 0;
+    const adCost = (s?.google_spend || 0) + (s?.meta_spend || 0);
+    out.push({
+      date,
+      has_data: !!s,
+      provisional: !!s?.provisional,
+      orders: s?.orders ?? 0,
+      revenue_net: r2(revenue),
+      profit: r2(profit),
+      margin_pct: revenue > 0 ? r4(profit / revenue) : null,
+      ad_cost: r2(adCost),
+      google_spend: r2(spend),
+      spend_usd: fxRate ? r2(spend * fxRate) : null,
+      clicks,
+      cpc,
+      cpc_usd: cpc != null && fxRate ? r2(cpc * fxRate) : null,
+      google: { d1: w1.google, d3: w3.google, d7: w7.google },
+      server: { d1: w1.server, d3: w3.server, d7: w7.server },
+    });
+  }
+  return out;
+}
+
+/** Days with Google spend in the 14 days to `end` (testing length for the 7d hard-cut rule). */
+function spendDays(db, slug, end) {
+  try {
+    return db.prepare(
+      `SELECT COUNT(*) c FROM metrics_daily_snapshot WHERE store_slug = ? AND date BETWEEN ? AND ? AND google_spend > 0`,
+    ).get(slug, dateAdd(end, -13), end)?.c || 0;
   } catch { return 0; }
+}
+
+/** Days since the last logged Google budget change (P&L desk change log), or null. */
+function daysSinceBudgetChange(db, slug, today) {
+  try {
+    const d = db.prepare(
+      `SELECT MAX(date) d FROM pnl_change_log WHERE store_slug = ? AND channel = 'google' AND kind = 'budget' AND date <= ?`,
+    ).get(slug, today)?.d;
+    return d ? daysBetween(d, today) : null;
+  } catch { return null; }
+}
+
+/** The store's budget move from today's Server ROAS windows (Google ROAS when server is missing). */
+export function storeBudget(db, slug, days, today) {
+  const t = days[0];
+  const y = days[1];
+  if (!t) return budgetMove({});
+  // Server tracking that reports nothing for 7 days is a tracking gap, not a 0x ROAS.
+  const useServer = t.server.d3 != null && t.server.d7 > 0;
+  const basis = useServer ? 'server' : 'google';
+  const b = useServer ? t.server : t.google;
+  const prev = y ? (useServer ? y.server.d1 : y.google.d1) : null;
+  const m = budgetMove({
+    d1: b.d1, d3: b.d3, d7: b.d7, prevD1: prev,
+    spendD1Usd: t.spend_usd, cpcUsd: t.cpc_usd, prevCpcUsd: y?.cpc_usd ?? null,
+    testingDays: spendDays(db, slug, today),
+    daysSinceChange: daysSinceBudgetChange(db, slug, today),
+  });
+  return { ...m, basis };
 }
 
 function marketOf(db, slug) {
@@ -135,17 +262,28 @@ export function quickAccess(db, { stores = [], nowMs = Date.now() } = {}) {
 
 // ── Payload ─────────────────────────────────────────────────────────────────
 
+const pct = (a, b) => (b > 0 && a != null ? r4(a / b) : null);
+
 function metricBlock(t, roas, cac) {
+  const revenue = t?.revenue_net ?? 0;
+  const sales = (t?.gross ?? 0) - (t?.discounts ?? 0);
   return {
-    revenue_net: t?.revenue_net ?? 0,
+    revenue_net: revenue,
     refunds: t?.refunds ?? 0,
     profit: t?.profit ?? 0,
     ad_cost: t?.ad_cost ?? 0,
     orders: t?.orders ?? 0,
     blended_cac: cac,
+    cpa: blendedCpa(t?.ad_cost ?? 0, t?.orders ?? 0),
+    margin_pct: pct(t?.profit ?? 0, revenue),
+    refund_pct: pct(t?.refunds ?? 0, sales),
+    ad_pct: pct(t?.ad_cost ?? 0, revenue),
     roas,
   };
 }
+
+const DAYS_MIN = 7;
+const DAYS_MAX = 14;
 
 export async function buildCommandHome(db, query = {}, deps = {}) {
   const q = parseCommandQuery(query, db); // validates (400 on bad input)
@@ -161,7 +299,8 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
   const m3 = by(p3);
 
   const stores = [];
-  const newAll = { main: 0, ok: true };
+  const newAll = { main: 0, known: false };
+  const moves = {};
   for (const st of main.stores) {
     if (st.error) { stores.push({ slug: st.slug, error: st.error }); continue; }
     const tz = st.timezone || 'UTC';
@@ -170,9 +309,15 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     const roas = isToday
       ? { today: blendedRoas(nat), p3d: blendedRoas(m3.get(st.slug)?.totals.native), p7d: blendedRoas(s7?.totals.native) }
       : { range: blendedRoas(nat) };
-    const nc = newCustomers(db, st.slug, st.range.from, st.range.to, tz);
-    if (main.all.stores_included.includes(st.slug)) newAll.main += nc;
+    const tracked = trackedCustomers(db, st.slug, st.range.from, st.range.to, tz);
+    const nc = estimateNewCustomers(nat.orders || 0, tracked);
+    if (nc != null && main.all.stores_included.includes(st.slug)) { newAll.main += nc; newAll.known = true; }
     const today = st.range.today || dayInZone(nowIso, tz);
+    const span = Math.min(DAYS_MAX, Math.max(DAYS_MIN, daysBetween(st.range.from, st.range.to) + 1));
+    const days = roasDays(db, st.slug, st.range.to, span);
+    const todays = st.range.to === today ? days : roasDays(db, st.slug, today, 2);
+    const budget = storeBudget(db, st.slug, todays, today);
+    moves[budget.id] = (moves[budget.id] || 0) + 1;
     const blended7 = blendedRoas(s7?.totals.native);
     const target = blended7 > 0 ? blended7 : null; // no 7-day revenue/spend → not enough data
     const actions = campaignActions(db, st.slug, today, { target, aov: s7?.totals.native?.aov ?? null });
@@ -185,7 +330,14 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       inactive: !((nat.orders || 0) > 0 || (nat.ad_cost || 0) > 0),
       sync: { status: st.sync?.status || 'never', last_ran_at: st.sync?.last_ran_at || null },
       new_customers: nc,
+      tracked_customers: tracked,
       ...metricBlock(nat, roas, blendedCac(nat.ad_cost, nc)),
+      google_roas: todays[0]?.google || null,
+      server_roas: todays[0]?.server || null,
+      cpc: todays[0]?.cpc ?? null,
+      cpc_usd: todays[0]?.cpc_usd ?? null,
+      budget,
+      days,
       actions,
     });
   }
@@ -202,8 +354,9 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     warnings: main.warnings,
     all: {
       currency: 'USD',
-      ...metricBlock(at, allRoas, blendedCac(at.ad_cost, newAll.main)),
-      new_customers: newAll.main,
+      ...metricBlock(at, allRoas, newAll.known ? blendedCac(at.ad_cost, newAll.main) : null),
+      new_customers: newAll.known ? r2(newAll.main) : null,
+      moves,
       stores_included: main.all.stores_included,
       bridge: at,
     },

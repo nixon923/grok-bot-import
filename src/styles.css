@@ -4463,6 +4463,73 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
   .pnl-copy .pnl-btn span, .pnl-copy .pnl-btn { font-size: 12px; }
 }
 
+/* ── Command Center: ROAS rule book, decision table, every-day ROAS ─────── */
+.ch-seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; margin-right: 8px; }
+.ch-seg button { border: 0; background: transparent; color: var(--ink-3); font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; }
+.ch-seg button.on { background: var(--surface-3); color: var(--ink); }
+.ch-move { display: inline-flex; align-items: baseline; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 2px; white-space: nowrap; border: 1px solid transparent; font-variant-numeric: tabular-nums; }
+.ch-move em { font-style: normal; font-weight: 500; opacity: 0.8; }
+.ch-move.pos { color: var(--pos); background: color-mix(in srgb, var(--pos) 12%, transparent); }
+.ch-move.neg { color: var(--neg); background: color-mix(in srgb, var(--neg) 14%, transparent); }
+.ch-move.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.ch-move.neutral { color: var(--ink-2); border-color: var(--line); }
+.ch-move.muted { color: var(--ink-3); border-color: var(--line); }
+.ch-movecounts { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.ch-card-move { margin-left: auto; }
+.ch-card .ux-dot.ch-sync { margin-left: 0; }
+:is(.ch-table, .ch-days, .ch-strip) .num { text-align: right; font-variant-numeric: tabular-nums; }
+:is(.ch-table, .ch-days, .ch-strip) td.pos { color: var(--pos); }
+:is(.ch-table, .ch-days, .ch-strip) td.neg { color: var(--neg); }
+:is(.ch-table, .ch-days, .ch-strip) td.warn { color: var(--warn); }
+:is(.ch-table, .ch-days, .ch-strip) td.mut { color: var(--ink-3); }
+
+.ch-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface-2); }
+.ch-table { width: 100%; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
+.ch-table th { font-weight: 500; font-size: 11px; color: var(--ink-3); text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface-2); }
+.ch-table th.num { text-align: right; }
+.ch-table th.grp, .ch-days th.grp { text-align: center; border-bottom: 1px solid var(--line); }
+.ch-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); color: var(--ink); }
+.ch-table tr.ch-tr { cursor: pointer; }
+.ch-table tr.ch-tr:hover td { background: var(--surface-3); }
+.ch-table tr.open td { background: var(--surface-3); }
+.ch-table td.store .cell { display: flex; align-items: center; gap: 6px; min-width: 180px; }
+.ch-table td.store .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.ch-table tr.detail td { padding: 10px 14px 12px; background: var(--bg); }
+.ch-table tr.err td { color: var(--neg); }
+.ch-table tbody tr:last-child td { border-bottom: 0; }
+.ch-why { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--ink-2); }
+
+.ch-strip { width: 100%; border-collapse: collapse; font-size: 12px; margin: 0 0 10px; caption-side: bottom; }
+.ch-strip th { font-weight: 500; font-size: 10px; color: var(--ink-3); text-align: right; padding: 2px 4px; }
+.ch-strip tbody th { text-align: left; font-size: 11px; color: var(--ink-2); }
+.ch-strip td { text-align: right; padding: 2px 4px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.ch-strip caption { text-align: right; font-size: 11px; color: var(--ink-3); padding-top: 2px; }
+
+.ch-card-days { margin: 0 -14px; border-top: 1px solid var(--line); }
+.ch-card-days > summary { list-style: none; cursor: pointer; padding: 8px 14px; font-size: 11px; color: var(--ink-3); }
+.ch-card-days > summary::-webkit-details-marker { display: none; }
+.ch-card-days[open] > summary { color: var(--ink-2); }
+.ch-card-days .ch-days-wrap { padding: 0 8px 10px; }
+.ch-days-wrap { overflow-x: auto; }
+.ch-days { width: 100%; border-collapse: collapse; font-size: 11px; white-space: nowrap; }
+.ch-days th { font-weight: 500; color: var(--ink-3); padding: 3px 6px; text-align: left; }
+.ch-days th.num { text-align: right; }
+.ch-days td { padding: 4px 6px; border-top: 1px solid var(--line); color: var(--ink); }
+.ch-days tr.mut td { color: var(--ink-3); }
+.ch-prov { font-style: normal; color: var(--warn); margin-left: 3px; }
+.ch-days-empty { font-size: 12px; color: var(--ink-3); margin: 0; }
+@media (max-width: 860px) {
+  .ch-movecounts { margin-left: 0; width: 100%; }
+  .ch-all > header { flex-wrap: wrap; }
+}
+.ch-rules { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; font-size: 11px; color: var(--ink-3); }
+.ch-rules > summary { cursor: pointer; list-style: none; }
+.ch-rules > summary::-webkit-details-marker { display: none; }
+.ch-rules ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 5px; }
+.ch-rules li { display: grid; grid-template-columns: 90px 150px 1fr; align-items: center; gap: 8px; }
+.ch-rules .chg { color: var(--ink-2); }
+@media (max-width: 599px) { .ch-rules li { grid-template-columns: 80px 1fr; } .ch-rules .when { grid-column: 1 / -1; } }
+
 /* R80 attribution */
 .at { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; min-width: 0; }
 .at-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -4555,4 +4622,5 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 .at-pick-row { justify-content: flex-start; text-align: left; width: 100%; margin: 0; }
 .at-pick-row input { width: auto; height: auto; margin: 0; flex: none; }
 .at-pick-row span { flex: 1; }
+
 

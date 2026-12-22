@@ -17,8 +17,20 @@ function ago(iso) {
 
 function add(out, item) { out.push({ fp: item.title + '|' + item.detail, ...item }); }
 
-export function buildNotifications({ cs = null, command = null, tracking = null } = {}) {
+// Budget moves worth acting on today (ROAS rule book). Hold / Wait / No data stay quiet.
+const MOVE_SEV = { hard_cut: 'bad', trim: 'warn', double: 'info', scale_hard: 'info', scale_steady: 'info' };
+
+export function buildNotifications({ cs = null, command = null, tracking = null, home = null } = {}) {
   const out = [];
+  try {
+    for (const s of Array.isArray(home?.stores) ? home.stores : []) {
+      const b = s?.budget;
+      const sev = b && MOVE_SEV[b.id];
+      if (!sev) continue;
+      const day = s.range?.today || s.range?.to || '';
+      add(out, { id: `budget:${s.slug}`, sev, group: 'Budget', title: `${s.name || s.slug}: ${b.label} ${b.change || ''}`.trim(), detail: String(b.reason || ''), href: '#command', fp: `budget:${b.id}:${day}` });
+    }
+  } catch { /* ignore */ }
   try {
     if (cs && typeof cs === 'object') {
       const mock = cs.mock ? ' (mock mode)' : '';

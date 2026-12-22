@@ -8,6 +8,8 @@ import { timeAgo } from './ads/format.js';
 import { Icon } from './ui.jsx';
 
 const COOL_KEY = 'metrics.refresh.until';
+/** Fired on window after any refresh finishes; every metrics page and the bell reload on it. */
+export const METRICS_REFRESHED = 'moar:metrics-refreshed';
 const COOLDOWN_MS = 60_000;
 const listeners = new Set();
 let busy = false;
@@ -18,6 +20,29 @@ function readUntil() {
 function writeUntil(ms) {
   try { localStorage.setItem(COOL_KEY, String(ms)); } catch { /* ignore */ }
   for (const fn of listeners) fn();
+}
+
+function announce() {
+  try { window.dispatchEvent(new Event(METRICS_REFRESHED)); } catch { /* ignore */ }
+}
+
+/**
+ * The one refresh path. Pulls every store (60 s shared cooldown); while cooling down
+ * it only re-reads saved rows. Always announces, so every open page reloads.
+ */
+export async function refreshAllMetrics() {
+  if (busy || readUntil() > Date.now()) { announce(); return { status: 'reloaded' }; }
+  busy = true;
+  writeUntil(Date.now() + COOLDOWN_MS);
+  try {
+    const res = await api('/api/metrics/refresh?wait=1', { method: 'POST', body: {} });
+    if (res?.status === 'cooldown') writeUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
+    return res;
+  } finally {
+    busy = false;
+    for (const fn of listeners) fn();
+    announce();
+  }
 }
 
 export function RefreshButton({ syncedAt, onDone, onError }) {
@@ -39,17 +64,11 @@ export function RefreshButton({ syncedAt, onDone, onError }) {
 
   const run = async () => {
     if (busy || cooling) return;
-    busy = true;
-    writeUntil(Date.now() + COOLDOWN_MS);
     try {
-      const res = await api('/api/metrics/refresh?wait=1', { method: 'POST', body: {} });
-      if (res?.status === 'cooldown') writeUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
+      await refreshAllMetrics();
       onDone?.();
     } catch (e) {
       onError?.(`Refresh failed: ${e.message || e}`);
-    } finally {
-      busy = false;
-      for (const fn of listeners) fn();
     }
   };
 

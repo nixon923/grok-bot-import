@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { Icon, IconButton } from './ui.jsx';
 import { timeAgo } from './ads/format.js';
 import { buildNotifications, markSeen, unreadIds } from './notifications.js';
+import { METRICS_REFRESHED, refreshAllMetrics } from './RefreshButton.jsx';
 
 export { Icon };
 
@@ -135,6 +136,7 @@ export function Shell({ section, children }) {
   const [up, setUp] = useState(true);
   const [cs, setCs] = useState(null);
   const [command, setCommand] = useState(null);
+  const [home, setHome] = useState(null);
   const [tracking, setTracking] = useState(null);
   const [failed, setFailed] = useState({ cs: false, command: false, tracking: 0 });
   const [loadedAt, setLoadedAt] = useState(0);
@@ -147,7 +149,7 @@ export function Shell({ section, children }) {
   const opener = useRef(null);
   const reload = useRef(null);
 
-  const items = useMemo(() => buildNotifications({ cs, command, tracking }), [cs, command, tracking]);
+  const items = useMemo(() => buildNotifications({ cs, command, tracking, home }), [cs, command, tracking, home]);
   const unread = useMemo(() => unreadIds(items, seen), [items, seen]);
   const unavailable = (failed.cs ? 1 : 0) + (failed.command ? 1 : 0) + (failed.tracking || 0);
   const supportOpen = useMemo(() => {
@@ -323,6 +325,8 @@ export function Shell({ section, children }) {
         return;
       }
       const slugs = (body.stores || []).filter((s) => s && s.slug && !s.error).map((s) => s.slug);
+      // Budget moves (ROAS rule book) for the bell. DB-only.
+      api('/api/command/home?range=today').then((h) => { if (!stop && id === seq.cmd) setHome(h); }).catch(() => {});
       const results = await Promise.allSettled(slugs.map((slug) => api(`/api/tracking/alerts/${encodeURIComponent(slug)}`)));
       if (stop || id !== seq.cmd) return;
       const map = {};
@@ -336,6 +340,9 @@ export function Shell({ section, children }) {
       setLoadedAt(Date.now());
     }
     reload.current = () => { loadCs(); loadCmd(); };
+    // Any metrics refresh anywhere also reloads the bell.
+    const onRefreshed = () => { loadCs(); loadCmd(); };
+    window.addEventListener(METRICS_REFRESHED, onRefreshed);
     loadCs();
     loadCmd();
     const t1 = setInterval(() => { if (!document.hidden) loadCs(); }, CS_MS);
@@ -351,6 +358,7 @@ export function Shell({ section, children }) {
       clearInterval(t1);
       clearInterval(t2);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener(METRICS_REFRESHED, onRefreshed);
     };
   }, []);
 
@@ -397,7 +405,7 @@ export function Shell({ section, children }) {
       onToggle={() => (bell ? closeBell() : setBell(true))}
       onClose={closeBell}
       onMarkAll={markAll}
-      onRefresh={() => reload.current?.()}
+      onRefresh={() => { refreshAllMetrics().catch(() => reload.current?.()); }}
     />
   );
 
