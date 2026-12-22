@@ -1,5 +1,5 @@
 /**
- * Paid API guard — blocks fetch to Gemini, Vertex, Kie, and Shopify hosts
+ * Paid API guard — blocks fetch to Gemini, Vertex, Claude, Kie, and Shopify hosts
  * unless ALLOW_PAID_TESTS=1 is set.
  *
  * Loaded via `node --test --import ./test/paid-guard.js`.
@@ -16,6 +16,7 @@ if (process.env.ALLOW_PAID_TESTS === '1') {
     'api.kie.ai',
     'myshopify.com',
     'shopify.com',
+    'api.anthropic.com',
   ];
 
   const originalFetch = globalThis.fetch;

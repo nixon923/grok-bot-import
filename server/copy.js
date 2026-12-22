@@ -1,6 +1,7 @@
 import { matchBrandContext } from './brandProfiles.js';
 import { withVertexGate } from './vertexGate.js';
 import { mintServiceAccountToken } from './vertexAuth.js';
+import { activeClaude, claudeGenerate, safeClaudeError } from './claude.js';
 import { languageName, marketVocabGuide } from './markets.js';
 import { poolForPath } from './names.js';
 import { COPY_PROMPT_DEFAULTS } from './pipelinePrompts.js';
@@ -525,6 +526,20 @@ export function vertexUrl({ project, location, model }) {
 }
 
 async function callModel({ gemini, vertex, model, system, user, thinkingBudget, image }) {
+  const errors = [];
+  // Claude override: when the Settings toggle is on, Claude writes the copy first.
+  const claude = activeClaude();
+  if (claude) {
+    try {
+      const parts = [{ text: user }];
+      if (image?.bytes) parts.push({ inlineData: { mimeType: image.mime || 'image/jpeg', data: Buffer.from(image.bytes).toString('base64') } });
+      const result = await claudeGenerate({ config: claude, system, parts });
+      console.log(`copy Claude ${result.model} ${result.tokens} tokens`);
+      return { text: result.text, tokens: result.tokens, source: 'claude', model: result.model, errors };
+    } catch (error) {
+      errors.push(`Claude: ${safeClaudeError(error)}`);
+    }
+  }
   const attempts = [];
   if (vertex?.project && (vertex.apiKey || vertex.credentials)) {
     attempts.push(['Vertex', async () => {
@@ -539,7 +554,6 @@ async function callModel({ gemini, vertex, model, system, user, thinkingBudget, 
   if (gemini?.apiKey) {
     attempts.push(['Gemini', () => generateWithEndpoint({ url: geminiUrl(model), apiKey: gemini.apiKey, system, user, thinkingBudget, image })]);
   }
-  const errors = [];
   for (const [label, run] of attempts) {
     try {
       const result = await withVertexGate(() => run());
@@ -550,7 +564,7 @@ async function callModel({ gemini, vertex, model, system, user, thinkingBudget, 
       errors.push(`${label}: ${safeModelError(error)}`);
     }
   }
-  const error = new Error(errors.join(' | ') || 'No Gemini or Vertex key.');
+  const error = new Error(errors.join(' | ') || 'No Claude, Gemini or Vertex key.');
   error.errors = errors;
   throw error;
 }
@@ -565,7 +579,7 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     };
   }
   const stamp = (copy) => ({ ...copy, prompts_used: promptUse(bundle), brand_context: copy.brand_context || bundle.contextKey });
-  const modelReady = Boolean(gemini?.apiKey || (vertex?.project && (vertex.apiKey || vertex.credentials)));
+  const modelReady = Boolean(activeClaude() || gemini?.apiKey || (vertex?.project && (vertex.apiKey || vertex.credentials)));
   if (forceStub || !modelReady) {
     const stub = stubCopy({ candidate, brand, store, brandName });
     stub.category = category;
@@ -597,7 +611,9 @@ export async function generateCopy({ candidate, brand, store, copyPrompts, prici
     if (!parsed.tags?.length) parsed.tags = tagsFrom(parsed.chosen_title, bundle.brandName, store, category);
     const provider = listing.source === 'vertex'
       ? { vertex, model }
-      : { gemini, model };
+      : listing.source === 'claude'
+        ? { vertex, gemini, model }
+        : { gemini, model };
     try {
       const seo = await callModel({ ...provider, ...bundle.seo });
       tokens += seo.tokens || 0;

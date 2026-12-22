@@ -310,8 +310,9 @@ export function SettingsPage({ route = [] } = {}) {
   const [stores, setStores] = useState([]);
   const [drafts, setDrafts] = useState({});
   const [defaults, setDefaults] = useState({});
-  const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
-  const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false, serviceAccount: false });
+  const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '', serviceAccount: '', anthropic: '' });
+  const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false, serviceAccount: false, anthropic: false });
+  const [claudeModel, setClaudeModel] = useState('claude-opus-5-6');
   const [tests, setTests] = useState({});
   const [model, setModel] = useState('gemini-2.5-flash');
   const [imageModel, setImageModel] = useState('gemini-2.5-flash-image');
@@ -342,8 +343,24 @@ export function SettingsPage({ route = [] } = {}) {
     setProject(settingsData.settings.vertex_project);
     setLocation(settingsData.settings.vertex_location);
     setBaseUrl(settingsData.settings.public_base_url || '');
-    setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
-    setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false });
+    setClaudeModel(settingsData.settings.claude_model || 'claude-opus-5-6');
+    setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '', anthropic: '' });
+    setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false, anthropic: false });
+  }
+
+  async function toggleClaude(next) {
+    setBusy('claude');
+    setError('');
+    setNotice('');
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body: { claude_copy_enabled: next } });
+      setSettings(data.settings);
+      setNotice(data.warnings?.[0] || (next ? 'Claude now writes copy for all new imports.' : 'Copy is back on Vertex.'));
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
   }
 
   useEffect(() => {
@@ -367,6 +384,9 @@ export function SettingsPage({ route = [] } = {}) {
       vertex_location: location,
       public_base_url: baseUrl,
     };
+    if (settings?.claude_model_source !== 'env' && claudeModel) body.claude_model = claudeModel;
+    if (secrets.anthropic) body.anthropic_api_key = secrets.anthropic;
+    if (clear.anthropic) body.clear_anthropic_api_key = true;
     if (secrets.gemini) body.gemini_api_key = secrets.gemini;
     if (secrets.vertex) body.vertex_api_key = secrets.vertex;
     if (secrets.openai) body.openai_api_key = secrets.openai;
@@ -379,8 +399,8 @@ export function SettingsPage({ route = [] } = {}) {
       const data = await api('/api/settings', { method: 'PUT', body });
       setSettings(data.settings);
       setNotice(data.warnings?.[0] || 'Keys saved.');
-      setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '' });
-      setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false });
+      setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '', anthropic: '' });
+      setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false, anthropic: false });
     } catch (err) {
       setError(err.message);
     } finally {
@@ -573,6 +593,23 @@ export function SettingsPage({ route = [] } = {}) {
       {!settings ? <p className="muted">Loading settings…</p> : (
         <>
           <section className="panel">
+            <header className="row">
+              <h2>Claude copy</h2>
+              <span className={settings.claude_active ? 'good' : 'muted'}>{settings.claude_active ? 'On' : settings.claude_copy_enabled ? 'On · no key' : 'Off'}</span>
+            </header>
+            <p className="muted">Titles, descriptions, SEO and variants for every import (1688, Spy, plugin, bot) use Claude ({settings.claude_model}). Falls back to Vertex if Claude fails. Photos stay on Kie.</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.claude_copy_enabled)}
+                disabled={busy === 'claude'}
+                onChange={(event) => toggleClaude(event.target.checked)}
+              />
+              Use Claude for copy
+            </label>
+            {!settings.claude_api_key_set ? <p className="warn">Add an Anthropic key under Model keys.</p> : null}
+          </section>
+          <section className="panel">
             <h2>Connections</h2>
             <p className="muted">Green means the credential is saved or set in the environment. Test asks the service itself. Shopify uses Admin API shop.json.</p>
             <div className="connect-grid">
@@ -619,6 +656,17 @@ export function SettingsPage({ route = [] } = {}) {
                   <p className={tests.vertex.ok ? 'good' : 'warn'}>{tests.vertex.ok ? tests.vertex.detail : tests.vertex.error}</p>
                 ) : null}
               </div>
+              <div className="connect-card">
+                <div className="row">
+                  <strong>Claude</strong>
+                  <span className={settings.claude_api_key_set ? 'good' : 'warn'}>{settings.claude_api_key_set ? 'Connected' : 'Not connected'}</span>
+                </div>
+                <p className="muted">{settings.claude_api_key_source === 'none' ? 'No API key' : `Key from ${settings.claude_api_key_source}`} · {settings.claude_model}</p>
+                <button className="btn ghost" type="button" onClick={() => runTest('claude', '/api/settings/test-claude')}>Test connection</button>
+                {tests.claude && !tests.claude.pending ? (
+                  <p className={tests.claude.ok ? 'good' : 'warn'}>{tests.claude.ok ? tests.claude.detail : tests.claude.error}</p>
+                ) : null}
+              </div>
             </div>
           </section>
           <section className="panel">
@@ -654,7 +702,7 @@ export function SettingsPage({ route = [] } = {}) {
 
           <form className="panel" onSubmit={saveKeys}>
             <h2>Model keys</h2>
-            <p className="muted">Text uses Vertex, then Gemini if that key is set, then a market template. Images are Nano Banana on Kie ({settings.kie_model}). {settings.kie_configured ? 'KIE_API_KEY is set in the environment.' : 'Set KIE_API_KEY on the host. No image is generated until it is set.'}</p>
+            <p className="muted">Text uses {settings.claude_active ? 'Claude, then ' : ''}Vertex, then Gemini if that key is set, then a market template. Images are Nano Banana on Kie ({settings.kie_model}). {settings.kie_configured ? 'KIE_API_KEY is set in the environment.' : 'Set KIE_API_KEY on the host. No image is generated until it is set.'}</p>
             <Field label="Gemini model" hint="Text and vision QA only.">
               <input value={model} onChange={(event) => setModel(event.target.value)} />
             </Field>
@@ -730,6 +778,33 @@ export function SettingsPage({ route = [] } = {}) {
                 onChange={(event) => setSecrets((current) => ({ ...current, vertex: event.target.value }))}
               />
             </Field>
+            <div className="form-grid">
+              <Field
+                label="Anthropic API key"
+                hint={settings.claude_api_key_source === 'env'
+                  ? 'ANTHROPIC_API_KEY is set in the environment.'
+                  : settings.claude_api_key_set
+                    ? `Saved ${settings.claude_api_key_hint}. Leave blank to keep it.`
+                    : 'Used only when Claude copy is on.'}
+              >
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={secrets.anthropic}
+                  disabled={settings.claude_api_key_source === 'env'}
+                  onChange={(event) => setSecrets((current) => ({ ...current, anthropic: event.target.value }))}
+                />
+              </Field>
+              <Field label="Claude model">
+                <input value={claudeModel} disabled={settings.claude_model_source === 'env'} onChange={(event) => setClaudeModel(event.target.value)} />
+              </Field>
+            </div>
+            {settings.claude_api_key_source === 'settings' && settings.claude_api_key_set ? (
+              <label className="check">
+                <input type="checkbox" checked={clear.anthropic} onChange={(event) => setClear((current) => ({ ...current, anthropic: event.target.checked }))} />
+                Remove saved Anthropic key
+              </label>
+            ) : null}
             <Field
               label="OpenAI key (stored, not called)"
               hint={settings.openai_api_key_set ? 'A key is already stored.' : 'Optional. Copy generation will not send it anywhere.'}

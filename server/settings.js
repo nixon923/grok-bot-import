@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { secretHint } from './crypto.js';
 import { getSetting, setSetting } from './db.js';
 import { parseServiceAccount } from './vertexAuth.js';
+import { DEFAULT_CLAUDE_MODEL } from './claude.js';
 
 function fromEnvOrStore(db, envNames, settingKey) {
   for (const name of envNames) {
@@ -100,7 +101,24 @@ export function resolveVertex(db) {
   };
 }
 
+export function resolveClaudeKey(db) {
+  return fromEnvOrStore(db, ['ANTHROPIC_API_KEY'], 'anthropic_api_key');
+}
+
+export function resolveClaudeModel(db) {
+  return (process.env.CLAUDE_COPY_MODEL || getSetting(db, 'claude_model') || DEFAULT_CLAUDE_MODEL).trim();
+}
+
+/** Claude copy override: on only when the toggle is on and a key is set. */
+export function resolveClaude(db) {
+  const enabled = getSetting(db, 'claude_copy_enabled') === '1';
+  const key = resolveClaudeKey(db);
+  return { enabled, apiKey: key.value, model: resolveClaudeModel(db), source: key.source };
+}
+
 export function copyMode(db) {
+  const claude = resolveClaude(db);
+  if (claude.enabled && claude.apiKey) return 'claude';
   if (resolveVertex(db)) return 'vertex';
   if (resolveGemini(db)) return 'gemini';
   return 'stub templates';
@@ -115,6 +133,7 @@ export function presentSettings(db, req) {
   const location = resolveVertexLocation(db);
   const account = resolveServiceAccount(db);
   const vertex = resolveVertex(db);
+  const claude = resolveClaude(db);
   return {
     bot_api_key: bot.source === 'settings' ? bot.value : '',
     bot_api_key_source: bot.source,
@@ -142,9 +161,17 @@ export function presentSettings(db, req) {
     vertex_service_account_error: account.error || '',
     openai_api_key_set: Boolean(openai.value),
     openai_api_key_source: openai.source,
+    claude_copy_enabled: claude.enabled,
+    claude_active: Boolean(claude.enabled && claude.apiKey),
+    claude_api_key_set: Boolean(claude.apiKey),
+    claude_api_key_hint: claude.source === 'settings' ? secretHint(claude.apiKey) : '',
+    claude_api_key_source: claude.source,
+    claude_model: claude.model,
+    claude_model_source: (process.env.CLAUDE_COPY_MODEL || '').trim() ? 'env' : 'settings',
+    copy_mode: copyMode(db),
     public_base_url: getSetting(db, 'public_base_url'),
     suggested_base_url: req ? `${req.protocol}://${req.get('host')}` : '',
-    copy_order: ['vertex', 'gemini', 'stub'],
+    copy_order: claude.enabled && claude.apiKey ? ['claude', 'vertex', 'gemini', 'stub'] : ['vertex', 'gemini', 'stub'],
     admin_password: Boolean((process.env.ADMIN_PASSWORD || '').trim()),
   };
 }
@@ -171,6 +198,21 @@ export function applySettings(db, body) {
   assignSecret(db, 'gemini_api_key', body.gemini_api_key, body.clear_gemini_api_key);
   assignSecret(db, 'vertex_api_key', body.vertex_api_key, body.clear_vertex_api_key);
   assignSecret(db, 'openai_api_key', body.openai_api_key, body.clear_openai_api_key);
+  assignSecret(db, 'anthropic_api_key', body.anthropic_api_key, body.clear_anthropic_api_key);
+  if ((process.env.ANTHROPIC_API_KEY || '').trim() && body.anthropic_api_key) {
+    warnings.push('ANTHROPIC_API_KEY is set in the environment, so the saved Anthropic key is unused.');
+  }
+  if (body.claude_copy_enabled !== undefined) {
+    setSetting(db, 'claude_copy_enabled', body.claude_copy_enabled === true || body.claude_copy_enabled === '1' ? '1' : '');
+    if (body.claude_copy_enabled === true && !resolveClaudeKey(db).value) {
+      warnings.push('Claude copy is on, but no Anthropic key is set. Copy keeps using Vertex until you add one.');
+    }
+  }
+  if (body.claude_model != null && String(body.claude_model).trim()) {
+    const model = String(body.claude_model).trim();
+    if (!/^claude-[\w.-]+$/.test(model)) throw new Error('Claude model must start with claude-.');
+    setSetting(db, 'claude_model', model);
+  }
   if (body.clear_vertex_service_account) {
     setSetting(db, 'vertex_service_account_json', '');
   } else if (body.vertex_service_account_json) {

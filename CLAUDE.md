@@ -108,6 +108,7 @@ Tiers are assigned by `perceived_value` and counted in `compare_batches`. Compar
 ## Model rules
 
 - **Vertex only for text.** Gemini is a fallback when Vertex is not configured. Do not generate images with Vertex or Gemini.
+- **Claude copy toggle (optional).** Settings → Claude copy. When on (and `ANTHROPIC_API_KEY` or a saved Anthropic key is set), every listing text call for every import (1688, Spy, plugin, bot, v2) goes to Claude first (`server/claude.js`, model `CLAUDE_COPY_MODEL`, default `claude-opus-5-6`), then falls back to Vertex → Gemini. Off by default. Text only — never images, never pricing.
 - **Kie only for images.** Do not use Kie for copy.
 - One listing text call per product. Keep it that way.
 - `MOAR_MODEL_MOCK=1` is local demo only. Label output as mock.
