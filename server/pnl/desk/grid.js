@@ -11,10 +11,12 @@
 //   ledger  the order ledger (Shopify orders, synced incrementally) — R108
 //   shopify Shopify unit cost per order (COGS when no invoice yet)
 
-export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', 'shop_rev', 'shop_ads', 'meta_ads', 'fees', 'cogs', 'va', 'clicks', 'orders'];
-const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'cogs', 'va', 'profit', 'ads_total',
-  'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'cogs_invoice', 'cancelled_lost'];
-const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped'];
+// email_ads = email tool / SMS cost on the day (typed, or Grok from QuickBooks);
+// other = any other variable cost (contractors, samples…).
+export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', 'shop_rev', 'shop_ads', 'meta_ads', 'email_ads', 'fees', 'cogs', 'va', 'other', 'clicks', 'orders'];
+export const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'email_ads', 'cogs', 'va', 'other', 'profit', 'ads_total',
+  'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'fees_est'];
+export const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped'];
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
@@ -78,6 +80,8 @@ export function resolveDay(date, input = {}, settings = {}) {
   set('shop_ads', [[manual.shop_ads, 'manual'], [sheet?.shop_ads, 'sheet'], [L && L.shop_ads > 0 ? L.shop_ads : null, 'est']]);
   set('meta_ads', [[manual.meta_ads, 'manual'], [live && Number(live.meta_spend) ? live.meta_spend : null, 'live']]);
   set('va', [[manual.va, 'manual']]);
+  set('other', [[manual.other, 'manual']]);
+  set('email_ads', [[manual.email_ads, 'manual']]);
   set('orders', [[manual.orders, 'manual'], [L?.orders, 'ledger'], [live?.online_orders ?? live?.orders, 'live']]);
   v.shop_orders = L ? L.shop_orders : (live?.shop_app_orders ?? null);
 
@@ -143,14 +147,15 @@ export function resolveDay(date, input = {}, settings = {}) {
   // Platform-reported value (server-tracked conversions sent to Google / Meta). 0 = not tracked.
   v.google_value = live && Number(live.google_server_value) > 0 ? Number(live.google_server_value) : null;
   v.meta_value = live && Number(live.meta_server_value) > 0 ? Number(live.meta_server_value) : null;
-  for (const k of ['google_rev', 'meta_rev', 'cogs_invoice', 'cancelled_lost', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped']) v[k] = L ? L[k] : null;
+  v.fees_est = L ? L.fees_est : (src.fees === 'est' ? v.fees : 0);
+  for (const k of ['google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped']) v[k] = L ? L[k] : null;
 
   const hasAny = has(v.revenue) || has(v.gads_ads) || has(v.shop_rev) || has(v.refunds);
-  v.ads_total = r2((Number(v.gads_store) || 0) + (Number(v.shop_ads) || 0) + (Number(v.meta_ads) || 0));
+  v.ads_total = r2((Number(v.gads_store) || 0) + (Number(v.shop_ads) || 0) + (Number(v.meta_ads) || 0) + (Number(v.email_ads) || 0));
   const refundCut = settings.profit_minus_refunds === false ? 0 : (Number(v.refunds) || 0) + (Number(v.shop_refunds) || 0);
   v.profit = hasAny
     ? r2(grossBase - refundCut - (Number(v.fees) || 0) - (Number(v.gads_store) || 0) - (Number(v.mb_fee) || 0)
-      - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0))
+      - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.email_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0) - (Number(v.other) || 0))
     : null;
   v.fixed = r2(Number(fixed) || 0);
   v.net_profit = v.profit == null && !v.fixed ? null : r2((Number(v.profit) || 0) - v.fixed);
@@ -175,6 +180,8 @@ function deriveRatios(v) {
   v.google_roas_actual = r2(div(v.google_rev, v.gads_store));
   v.meta_roas_platform = r2(div(v.meta_value, v.meta_ads));
   v.meta_roas_actual = r2(div(v.meta_rev, v.meta_ads));
+  v.email_roas = r2(div(v.email_rev, v.email_ads));
+  v.fee_pct = r4(div(v.fees, rev + shopRev || null));
   v.net_pct = r4(div(v.net_profit, rev + shopRev || null));
   v.invoiced_pct = r4(div(v.orders_invoiced, v.orders_costed || null));
   v.shop_roas = r2(div(v.shop_rev, v.shop_ads));
@@ -220,6 +227,20 @@ export function buildMonth({ month, settings = {}, inputs = new Map(), today = n
     if (row.future && !row.has_data) { row.v.fixed = null; row.v.net_profit = null; row.v.net_pct = null; }
     all.push(row);
   }
+  return assembleMonth({ month, settings, all });
+}
+
+/** Re-derive one row's ratios (after summing / converting money fields). */
+export function rederive(v) { deriveRatios(v); return v; }
+
+/**
+ * Weeks, totals, break-even targets and data quality from resolved day rows
+ * (weekRange(month), Mon..Sun). Also used by the all-stores roll-up.
+ * opts.mbPct overrides settings.mb_fee_pct (the roll-up uses the blended share).
+ */
+export function assembleMonth({ month, settings = {}, all = [], mbPct: mbOverride = null }) {
+  const from = all[0]?.date || weekRange(month).from;
+  const to = all[all.length - 1]?.date || weekRange(month).to;
   const days = all.filter((r) => r.in_month);
 
   // Sheet-style week ROAS on each Sunday (and the last day), week clipped to the month.
@@ -256,7 +277,7 @@ export function buildMonth({ month, settings = {}, inputs = new Map(), today = n
     fee_pct: div(total.fees, grossBase),
     refund_pct: settings.profit_minus_refunds === false ? 0 : div((total.refunds || 0) + (total.shop_refunds || 0), grossBase),
   };
-  const mbPct = Number(settings.mb_fee_pct) || 0;
+  const mbPct = mbOverride != null ? mbOverride : (Number(settings.mb_fee_pct) || 0);
   const targets = {
     cogs_target_pct: settings.cogs_target_pct,
     cogs_actual_pct: r4(shares.cogs_pct),
@@ -265,6 +286,15 @@ export function buildMonth({ month, settings = {}, inputs = new Map(), today = n
     at_target: targetRoas({ cogsPct: settings.cogs_target_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
     at_actual: shares.cogs_pct == null ? null : targetRoas({ cogsPct: shares.cogs_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
   };
+  // True break-even: also carry fixed costs, VA and other variable costs at this month's revenue.
+  // (Fixed costs are a smaller share as revenue grows — scaling lowers this line.)
+  const overhead = (total.fixed || 0) + (total.va || 0) + (total.other || 0);
+  targets.overhead = r2(overhead);
+  targets.overhead_pct = r4(div(overhead, grossBase));
+  targets.with_overhead = shares.cogs_pct == null ? null : targetRoas({
+    cogsPct: (shares.cogs_pct || 0) + (targets.overhead_pct || 0), feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [],
+  });
+  targets.mb_pct = r4(mbPct);
 
   const count = (pred) => past.filter(pred).length;
   const quality = {

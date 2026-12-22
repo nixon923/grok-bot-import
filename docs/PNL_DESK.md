@@ -75,9 +75,33 @@ The Aug–Dec 2026 history from both sheets is committed in `server/pnl/desk/see
 
 `GET /api/pnl/desk/stores` · `GET /api/pnl/desk/month?store=&month=YYYY-MM` · `PUT /api/pnl/desk/cell` · `GET|PUT /api/pnl/desk/settings` · `GET|POST|DELETE /api/pnl/desk/changes` · `GET|POST|DELETE /api/pnl/desk/invoices` (+ `/parse`, `/pdf`, `/drop?name=`) · `GET|POST|DELETE /api/pnl/desk/fixed` · `GET|POST|DELETE /api/pnl/desk/topups` · `POST /api/pnl/desk/import/{paste,sheet,seed}` · `POST /api/pnl/desk/refresh`
 
+## R109 — CFO
+
+**Fees (bug fixed).** The ledger asked Shopify for `rateFee`, which does not exist, so every order fell back to the estimate. It now reads `fees { type rateName amount flatFee taxAmount }` per transaction: the exact processing fee (domestic 2.8% + 30¢, international 3.5% + 30¢ on Basic, Canada) plus `international_currency_payout_fee` and any local-currency conversion fee. Real fees are used as-is. Orders without fee data (PayPal, or not re-read yet) use the estimate: `% + fixed + payout FX`, plus `local_fx_fee_pct` (1.5%) when the customer paid in another currency. Ledger v2 re-reads every order from Aug 2026 once (status `rereading`) to pick up fees, presentment currency and line items. The overview shows "Fees exact from Shopify" or the share still estimated.
+
+**FX.** Fixed costs in any currency convert at the ECB month rate (CAD costs were not converted before). Adler House Google spend now uses the daily rate. All-stores converts each store day at that day's USD rate.
+
+**Copy for the media buyer.** *Yesterday* copies yesterday, the day before, and month to date (through yesterday). *Month* copies the month. ROAS is actual (our revenue ÷ Google spend), profit is net (after fixed costs), CPC in store currency. `GET /api/pnl/desk/report?store=&kind=daily|yesterday|month`.
+
+**Channels per store** (Settings → Channels): Google, Shop, Meta, Email. Each shows Rev, Ads and actual ROAS (Meta revenue = last paid click Meta; Email = last click email/SMS). The `email_ads` and `other` cells can be typed.
+
+**All stores (USD).** Store dropdown → *All stores · USD*: the same Overview / Weekly / Monthly views, summed in USD, with a per-store table. Refresh refreshes every store.
+
+**Monthly boxes.**
+- *Break-even ROAS* at target COGS, actual COGS, and actual + fixed + VA, with 10–40% margin targets.
+- *Fixed costs*: each cost per month, its % of revenue, and how much it adds to break-even ROAS.
+- *Product COGS*: per product, invoiced cost (allocated across order lines) vs price. Over `cogs_high_pct` (33%) means raise the price; under `cogs_low_pct` (30%) means there's room. The suggested price is code-only: unit cost ÷ target %, grossed up for fees and refunds, snapped up to x4.99 / x9.99. *Apply* sets that price on every variant (mixed prices scale), keeps each compare-at discount (rounded up to $5, at most 2×, GMC rule) and, if ticked, sets the Shopify unit cost to the invoiced cost. It never changes product status. Every change is logged in `pnl_price_changes` and the change log.
+
+**Claude (MCP).** `pnl_cfo_brief` (all stores, ranked actions), `pnl_all_stores`, `pnl_media_buyer_update`, `pnl_products_cogs` (read-only; price changes stay a human click), `pnl_fixed_costs`, `pnl_variable_costs`.
+
+**Grok / QuickBooks (`/bot/v1`, Bearer intake token).**
+- `GET /bot/v1/pnl/stores` · `GET /bot/v1/pnl/brief?month=` · `GET /bot/v1/pnl/report?store=&kind=`
+- `GET|POST /bot/v1/pnl/fixed-costs` — `{store, costs:[{name, amount, currency, cadence: month|year|week|day, category, start_month, end_month, ext_id, note}]}`. Matches on `ext_id` (the QuickBooks id), then name; source `grok`.
+- `DELETE /bot/v1/pnl/fixed-costs/:id`
+- `POST /bot/v1/pnl/variable-costs` — `{store, entries:[{date: YYYY-MM-DD | YYYY-MM, field: va|other|email_ads|shop_ads|meta_ads, amount, mode: set|add}]}`. A month spreads evenly over its days.
+
 ## Not done yet
 
-- Exact payout FX fee (needs a Balance-transactions read); the per-order estimate is used unless Shopify lists a conversion fee.
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
 - Shop campaign spend has no API: CAC estimate or typed cells.
 - Team roles (VA access) — the desk is admin-only today; the VA column is ready for wages.

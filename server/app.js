@@ -155,6 +155,7 @@ import { createBotV2Router } from './importv2/botRoutes.js';
 import { createGeminiPool, createKiePool } from './importv2/keyPool.js';
 import { FIXED_CATEGORIES } from './importv2/categories.js';
 import { enqueueImportJob, startImportQueue } from './importv2/jobQueue.js';
+import { mountPnlBot } from './pnl/desk/bot.js';
 
 const STATUSES = ['candidate', 'approved', 'rejected', 'generating', 'published', 'failed'];
 
@@ -398,6 +399,8 @@ export function createApp(db, opts = {}) {
       knownError(res, error);
     }
   }));
+  // R109: P&L for Grok (QuickBooks fixed + variable costs, CFO brief, media-buyer text).
+  mountPnlBot(app, db, intakeAuth);
   app.get('/bot/v1/spy/stores', intakeAuth, (_req, res) => {
     res.json({ stores: listSpyForBot(db) });
   });

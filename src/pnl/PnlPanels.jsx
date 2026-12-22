@@ -4,6 +4,8 @@ import { api } from '../api.js';
 import { ChannelMark } from '../brand.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
+const CHANNEL_OPTS = [['google', 'Google'], ['shop', 'Shop'], ['meta', 'Meta'], ['email', 'Email']];
+const FIXED_CATS = [['', '—'], ['platform', 'Platform'], ['apps', 'Apps'], ['software', 'Software'], ['wages', 'Wages'], ['services', 'Services'], ['banking', 'Banking'], ['other', 'Other']];
 const money = (v, cur) => (v == null ? '' : `${({ USD: '$', GBP: '£', CAD: '$', CNY: '¥', EUR: '€' })[cur] ?? ''}${Number(v).toFixed(2)}`);
 
 function useList(path, deps) {
@@ -35,8 +37,25 @@ export function SettingsPanel({ store, settings, currency, onSaved }) {
       setMsg('Saved'); onSaved?.();
     } catch (e) { setMsg(e.message); }
   };
+  const chans = s.channels || ['google'];
+  const toggleChan = (c) => setS({ ...s, channels: chans.includes(c) ? chans.filter((x) => x !== c) : [...chans, c] });
   return (
     <div className="pnl-form">
+      <h4>Channels <small>columns and overview for this store</small></h4>
+      <div className="pnl-chips">
+        {CHANNEL_OPTS.map(([id, label]) => (
+          <label key={id} className={`pnl-chip${chans.includes(id) ? ' on' : ''}`}>
+            <input type="checkbox" checked={chans.includes(id)} onChange={() => toggleChan(id)} />
+            <ChannelMark id={id} size={13} />{label}
+          </label>
+        ))}
+      </div>
+      <h4>Product COGS check</h4>
+      <div className="pnl-grid3">
+        <Row label="Too high over %" hint="Raise price">{pctIn('cogs_high_pct')}</Row>
+        <Row label="Low under %" hint="Room to lower">{pctIn('cogs_low_pct')}</Row>
+        <Row label="Price at COGS %" hint="Blank = COGS target">{pctIn('price_target_pct')}</Row>
+      </div>
       <h4>Shop campaigns <small>no API — cost per Shop order</small></h4>
       <div className="pnl-grid3">
         <Row label={`CAC ${sym}`} hint="0 = off">{numIn('shop_cac')}</Row>
@@ -67,6 +86,7 @@ export function SettingsPanel({ store, settings, currency, onSaved }) {
             <select value={s.ads_day} onChange={set('ads_day')}><option value="shop">Shop timezone (hourly)</option><option value="ads">Ads account day</option></select>
           </Row>
           <Row label="PayPal fixed fee">{numIn('paypal_fee_fixed')}</Row>
+          <Row label="Local currency fee %" hint="Estimate only — real Shopify fees include it">{pctIn('local_fx_fee_pct')}</Row>
           <Row label="COGS % applies to">
             <select value={s.cogs_on} onChange={set('cogs_on')}><option value="gross">Revenue + Shop</option><option value="net">After refunds</option></select>
           </Row>
@@ -214,7 +234,7 @@ export function CogsPanel({ store, currency, month, overview, review, onFiles, o
 const FIXED_IDEAS = ['Shopify plan', 'Apps', 'chargeback.io', 'Software', 'API / AI', 'Domain & email'];
 export function FixedPanel({ store, currency, month, onChanged }) {
   const [rows, load, err, setErr] = useList(`/api/pnl/desk/fixed?store=${store}`, [store]);
-  const blank = { name: '', amount: '', currency: currency || 'USD', cadence: 'month', start_month: month, end_month: '' };
+  const blank = { name: '', amount: '', currency: currency || 'USD', cadence: 'month', start_month: month, end_month: '', category: '' };
   const [f, setF] = useState(blank);
   useEffect(() => setF((x) => ({ ...x, currency: currency || x.currency })), [currency]);
   const save = async () => {
@@ -227,20 +247,21 @@ export function FixedPanel({ store, currency, month, onChanged }) {
   const monthly = (c) => (c.cadence === 'year' ? c.amount / 12 : c.amount);
   const active = costs.filter((c) => (!c.start_month || c.start_month <= month) && (!c.end_month || c.end_month >= month));
   const sum = active.filter((c) => c.currency === currency).reduce((t, c) => t + monthly(c), 0);
+  const otherCur = active.some((c) => c.currency !== currency);
   return (
     <div className="pnl-form">
-      <p className="pnl-meta">Monthly costs that are not per order. Spread evenly over each day, so daily profit is real profit.</p>
+      <p className="pnl-meta">Monthly costs that are not per order. Spread evenly over each day, so daily profit is real profit. Grok can keep these in sync from QuickBooks.</p>
       <div className="pnl-list">
         {costs.map((c) => (
           <div key={c.id} className={`pnl-li${active.includes(c) ? '' : ' pnl-dim'}`}>
-            <span className="pnl-li-name">{c.name}</span>
+            <span className="pnl-li-name">{c.name}{c.category ? <small className="pnl-meta"> · {c.category}</small> : null}{c.source === 'grok' ? <small className="pnl-tag"> QuickBooks</small> : null}</span>
             <span className="pnl-meta">{c.start_month ? `from ${c.start_month}` : ''}{c.end_month ? ` to ${c.end_month}` : ''}</span>
             <span className="pnl-li-r">{money(c.amount, c.currency)}<small className="pnl-meta">/{c.cadence === 'year' ? 'yr' : 'mo'}</small></span>
             <button type="button" className="pnl-x" aria-label={`Delete ${c.name}`} onClick={() => del(c.id)}>×</button>
           </div>
         ))}
         {rows && !costs.length ? <div className="pnl-meta">Nothing yet.</div> : null}
-        {active.length ? <div className="pnl-li pnl-li-total"><span className="pnl-li-name">{month}</span><span className="pnl-li-r">{money(sum, currency)}<small className="pnl-meta">/mo</small></span><span className="pnl-x" /></div> : null}
+        {active.length ? <div className="pnl-li pnl-li-total"><span className="pnl-li-name">{month}{otherCur ? <small className="pnl-meta"> · other currencies convert at the ECB rate</small> : null}</span><span className="pnl-li-r">{money(sum, currency)}<small className="pnl-meta">/mo</small></span><span className="pnl-x" /></div> : null}
       </div>
       <div className="pnl-grid3">
         <Row label="Name"><input list="pnl-fixed-ideas" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Shopify plan" /></Row>
@@ -248,7 +269,8 @@ export function FixedPanel({ store, currency, month, onChanged }) {
         <Row label="Per">
           <select value={f.cadence} onChange={(e) => setF({ ...f, cadence: e.target.value })}><option value="month">Month</option><option value="year">Year</option></select>
         </Row>
-        <Row label="Currency"><select value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })}>{[...new Set([currency, 'USD'].filter(Boolean))].map((x) => <option key={x}>{x}</option>)}</select></Row>
+        <Row label="Currency"><select value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })}>{[...new Set([currency, 'USD', 'CAD', 'GBP'].filter(Boolean))].map((x) => <option key={x}>{x}</option>)}</select></Row>
+        <Row label="Type"><select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{FIXED_CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Row>
         <Row label="From"><input type="month" value={f.start_month} onChange={(e) => setF({ ...f, start_month: e.target.value })} /></Row>
         <Row label="Until" hint="Blank = ongoing"><input type="month" value={f.end_month} onChange={(e) => setF({ ...f, end_month: e.target.value })} /></Row>
       </div>

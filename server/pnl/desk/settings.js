@@ -23,15 +23,24 @@ export const BASE_DEFAULTS = {
   paypal_fee_fixed: 0.49,
   targets: [0.1, 0.2, 0.3, 0.4],
   topup_pool: '',               // stores with the same pool share 'shared' top-ups by revenue (USD)
+  // R109
+  channels: ['google'],         // channels this store runs (google, shop, meta, email) — columns + overview
+  cogs_low_pct: 0.30,           // product alerts: actual COGS under this = room to lower price for volume
+  cogs_high_pct: 0.33,          // …over this = raise price (the ones that cost money)
+  price_target_pct: null,       // COGS % suggested prices aim for (null = COGS target)
+  local_fx_fee_pct: 0.015,      // estimate only: Shopify conversion fee when the customer pays in a local currency
 };
 
+export const CHANNELS = ['google', 'shop', 'meta', 'email'];
+
 const STORE_DEFAULTS = {
-  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'fixed', ads_fx_fixed: 0.71, topup_pool: 'buckydrop', shop_cac: 30, shop_cac_small: 16.5, shop_cac_small_under: 60 },
-  'adler-bay': { cogs_target_pct: 0.36, mb_fee_pct: 0, ads_fx_mode: 'daily', ads_fx_fixed: 0.5371, topup_pool: 'buckydrop' },
+  // Daily ECB CAD → store rate; the fixed rate is only the fallback when a day has none.
+  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'daily', ads_fx_fixed: 0.71, topup_pool: 'buckydrop', shop_cac: 30, shop_cac_small: 16.5, shop_cac_small_under: 60, channels: ['google', 'shop'] },
+  'adler-bay': { cogs_target_pct: 0.36, mb_fee_pct: 0, ads_fx_mode: 'daily', ads_fx_fixed: 0.5371, topup_pool: 'buckydrop', channels: ['google', 'meta'] },
 };
 
 const NUM_KEYS = ['cogs_target_pct', 'mb_fee_pct', 'ads_fx_fixed', 'ads_fx_fee_pct', 'hist_fee_pct', 'hist_fee_fixed', 'roas_good', 'roas_great',
-  'shop_cac', 'shop_cac_small', 'shop_cac_small_under', 'paypal_fee_pct', 'paypal_fee_fixed'];
+  'shop_cac', 'shop_cac_small', 'shop_cac_small_under', 'paypal_fee_pct', 'paypal_fee_fixed', 'cogs_low_pct', 'cogs_high_pct', 'price_target_pct', 'local_fx_fee_pct'];
 const ENUMS = { ads_fx_mode: ['daily', 'fixed'], ads_day: ['shop', 'ads'], cogs_on: ['gross', 'net'] };
 const DATE_KEYS = ['mb_fee_from', 'invoice_start'];
 
@@ -76,6 +85,9 @@ export function saveSettings(db, slug, patch = {}) {
       clean[k] = String(v || '').trim().toLowerCase().slice(0, 40);
     } else if (k === 'profit_minus_refunds') {
       clean[k] = Boolean(v);
+    } else if (k === 'channels') {
+      if (!Array.isArray(v) || v.some((c) => !CHANNELS.includes(c))) return { ok: false, error: `channels are ${CHANNELS.join(', ')}.` };
+      clean[k] = CHANNELS.filter((c) => v.includes(c));
     } else if (k === 'targets') {
       if (!Array.isArray(v) || v.length > 6 || v.some((t) => !(Number(t) >= 0 && Number(t) < 1))) return { ok: false, error: 'targets are fractions under 1.' };
       clean[k] = v.map(Number);

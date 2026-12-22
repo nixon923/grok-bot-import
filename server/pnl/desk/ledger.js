@@ -22,24 +22,40 @@ export function orderKey(name) {
   return String(name || '').toUpperCase().replace(/[#\s]/g, '');
 }
 
-const FEES = 'fees { type flatFee { amount currencyCode } rateFee { amount currencyCode } }';
+// TransactionFee: `amount` is the whole fee (rate × amount + flat). There is no
+// `rateFee` field — asking for it failed the query and silently switched every
+// store to estimates (fixed in R109). Payout / local-currency conversion fees are
+// separate fee rows, so real fees are exact and nothing is added on top.
+const FEES = 'fees { type rateName amount { amount currencyCode } flatFee { amount currencyCode } taxAmount { amount currencyCode } }';
+/** Bump to re-read every order once (new fields or a fixed fee read). */
+export const LEDGER_VERSION = 2;
 export function ledgerQuery(withFees = true) {
   return `query PnlLedger($cursor: String, $q: String!) {
   orders(first: ${PAGE_SIZE}, after: $cursor, query: $q, sortKey: UPDATED_AT) {
     pageInfo { hasNextPage endCursor }
     nodes {
-      id name createdAt updatedAt cancelledAt test sourceName taxesIncluded
+      id name createdAt updatedAt cancelledAt test sourceName taxesIncluded presentmentCurrencyCode
       app { name }
       subtotalPriceSet { shopMoney { amount } }
       totalPriceSet { shopMoney { amount } }
       totalTaxSet { shopMoney { amount } }
       fulfillments(first: 2) { createdAt }
-      lineItems(first: 6) { nodes { quantity discountedTotalSet { shopMoney { amount } } variant { inventoryItem { unitCost { amount } } } } }
+      lineItems(first: 6) { nodes { quantity title sku discountedTotalSet { shopMoney { amount } } variant { id title product { id title } inventoryItem { id unitCost { amount } } } } }
       refunds { id createdAt totalRefundedSet { shopMoney { amount } } }
       transactions(first: 4) { kind status gateway ${withFees ? FEES : ''} }
     }
   }
 }`;
+}
+
+/** One TransactionFee → its total in the fee currency (incl. tax on the fee). */
+export function feeAmount(f) {
+  const total = f?.amount?.amount != null ? num(f.amount.amount) : num(f?.flatFee?.amount);
+  return total + num(f?.taxAmount?.amount);
+}
+/** Payout or local-currency conversion fee row (international_currency_payout_fee, currency_conversion_fee…). */
+export function isFxFee(f) {
+  return /conversion|payout|currency/i.test(`${f?.type || ''} ${f?.rateName || ''}`);
 }
 
 /** Shop app vs everything else (Online Store, draft orders, …). */
@@ -58,11 +74,23 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
   let unitCost = 0;
   let missing = 0;
   let anyCost = false;
+  const lines = [];
   for (const li of order.lineItems?.nodes || []) {
     const c = li.variant?.inventoryItem?.unitCost?.amount;
     const qty = Number(li.quantity) || 0;
     if (c != null && num(c) > 0) { unitCost += qty * num(c); anyCost = true; }
     else missing += num(li.discountedTotalSet?.shopMoney?.amount);
+    lines.push({
+      product_id: String(li.variant?.product?.id || ''),
+      product_title: String(li.variant?.product?.title || li.title || '').slice(0, 160),
+      variant_id: String(li.variant?.id || ''),
+      variant_title: String(li.variant?.title || '').slice(0, 80),
+      inventory_item_id: String(li.variant?.inventoryItem?.id || ''),
+      sku: String(li.sku || '').slice(0, 60),
+      qty,
+      gross: r2(num(li.discountedTotalSet?.shopMoney?.amount)),
+      unit_cost: c != null && num(c) > 0 ? r2(num(c)) : null,
+    });
   }
   let fees = 0;
   let feesKnown = false;
@@ -73,11 +101,11 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
     if (!['SALE', 'CAPTURE'].includes(kind) || String(t.status || '').toUpperCase() !== 'SUCCESS') continue;
     gateway = gateway || String(t.gateway || '');
     for (const f of t.fees || []) {
-      const cur = f.flatFee?.currencyCode || f.rateFee?.currencyCode;
+      const cur = f.amount?.currencyCode || f.flatFee?.currencyCode;
       if (cur && cur !== currency) continue; // other settlement currency: estimate instead
-      fees += num(f.flatFee?.amount) + num(f.rateFee?.amount);
+      fees += feeAmount(f);
       feesKnown = true;
-      if (/CONVERSION/i.test(String(f.type || ''))) fxFee = true;
+      if (isFxFee(f)) fxFee = true;
     }
   }
   const fulfilled = (order.fulfillments || []).map((f) => f.createdAt).filter(Boolean).sort()[0] || '';
@@ -100,6 +128,7 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
     fx_fee_real: fxFee ? 1 : 0,
     gateway,
     test: order.test ? 1 : 0,
+    presentment: String(order.presentmentCurrencyCode || currency),
   };
   const refunds = (order.refunds || []).map((r) => ({
     refund_id: String(r.id || ''),
@@ -108,7 +137,7 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
     amount: r2(num(r.totalRefundedSet?.shopMoney?.amount)),
     created_at: String(r.createdAt || ''),
   })).filter((r) => r.refund_id && r.amount > 0);
-  return { row, refunds };
+  return { row, refunds, lines };
 }
 
 function readState(db, slug) {
@@ -143,6 +172,14 @@ export async function syncLedger(db, slug, opts = {}) {
     graphql = makeGraphql(db, store, { fetchImpl: opts.fetchImpl });
   }
   const state = readState(db, slug);
+  // R109: re-read every order once — real fees (the old query failed on a
+  // field that does not exist) and line items for per-product COGS.
+  if ((state.version || 1) < LEDGER_VERSION) {
+    if (state.since) state.reread_until = state.since;
+    state.since = '';
+    state.no_fees = false;
+    state.version = LEDGER_VERSION;
+  }
   const since = state.since || LEDGER_START;
   const maxPages = opts.maxPages ?? DEFAULT_MAX_PAGES;
   // Re-read the last 2 minutes so orders written in the same second are not lost.
@@ -150,8 +187,11 @@ export async function syncLedger(db, slug, opts = {}) {
   const q = `updated_at:>='${sinceQ}'`;
   let withFees = state.no_fees ? false : true;
   const upOrder = db.prepare(`INSERT OR REPLACE INTO pnl_orders (store_slug, order_id, name, name_key, day, created_at, updated_at, channel, net, total, tax,
-    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at, presentment)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const delLines = db.prepare('DELETE FROM pnl_order_lines WHERE store_slug = ? AND order_id = ?');
+  const upLine = db.prepare(`INSERT INTO pnl_order_lines (store_slug, order_id, idx, product_id, product_title, variant_id, variant_title, inventory_item_id, sku, qty, gross, unit_cost)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const upRefund = db.prepare('INSERT OR REPLACE INTO pnl_order_refunds (store_slug, refund_id, order_id, day, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)');
   const now = opts.nowIso || new Date().toISOString();
   let cursor = null;
@@ -177,10 +217,12 @@ export async function syncLedger(db, slug, opts = {}) {
     db.exec('BEGIN');
     try {
       for (const node of conn.nodes || []) {
-        const { row, refunds: rs } = orderRow(node, { tz, currency: cfg.currency });
+        const { row, refunds: rs, lines } = orderRow(node, { tz, currency: cfg.currency });
         if (!row.order_id) continue;
         upOrder.run(slug, row.order_id, row.name, row.name_key, row.day, row.created_at, row.updated_at, row.channel, row.net, row.total, row.tax,
-          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now);
+          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now, row.presentment);
+        delLines.run(slug, row.order_id);
+        lines.forEach((l, i) => upLine.run(slug, row.order_id, i, l.product_id, l.product_title, l.variant_id, l.variant_title, l.inventory_item_id, l.sku, l.qty, l.gross, l.unit_cost));
         for (const r of rs) { upRefund.run(slug, r.refund_id, r.order_id, r.day, r.amount, r.created_at); refunds += 1; }
         orders += 1;
         if (row.updated_at > lastUpdated) lastUpdated = row.updated_at;
@@ -194,6 +236,7 @@ export async function syncLedger(db, slug, opts = {}) {
 
   const done = !more;
   const next = { ...state, since: lastUpdated, earliest_day: earliestDay, last_run: now };
+  if (next.reread_until && lastUpdated >= next.reread_until) delete next.reread_until;
   if (done && !state.backfill_done) {
     next.backfill_done = true;
     // Orders older than Shopify lets this token read (60 days without read_all_orders)
@@ -202,7 +245,7 @@ export async function syncLedger(db, slug, opts = {}) {
     next.covered_from = earliestDay && earliestDay > start ? earliestDay : start;
   }
   writeState(db, slug, next);
-  return { status: 'ok', pages, orders, refunds, done, backfill: !next.backfill_done ? 'in_progress' : 'done', fees: withFees ? 'real' : 'estimate' };
+  return { status: 'ok', pages, orders, refunds, done, backfill: !next.backfill_done ? 'in_progress' : (next.reread_until ? 'rereading' : 'done'), fees: withFees ? 'real' : 'estimate' };
 }
 
 /** Invoice COGS per order key, in store currency. */
@@ -221,8 +264,9 @@ export function invoiceCostByOrder(db, slug) {
 function paidChannelByOrder(db, slug) {
   const out = new Map();
   try {
-    for (const r of db.prepare("SELECT order_name, last_paid_channel c FROM tracking_order_attribution WHERE store_slug = ? AND last_paid_channel != ''").all(slug)) {
-      out.set(orderKey(r.order_name), String(r.c).toLowerCase());
+    // Paid click wins; otherwise an email / SMS last click counts for Email.
+    for (const r of db.prepare("SELECT order_name, last_paid_channel p, last_click_channel c FROM tracking_order_attribution WHERE store_slug = ? AND (last_paid_channel != '' OR last_click_channel = 'email')").all(slug)) {
+      out.set(orderKey(r.order_name), String(r.p || r.c).toLowerCase());
     }
   } catch { /* none */ }
   return out;
@@ -250,7 +294,7 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
         revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0,
         fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0, cogs_shopify: 0, cogs_est: 0,
         orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0,
-        google_rev: 0, meta_rev: 0, uninvoiced_shipped: 0,
+        google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0,
       });
     }
     return days.get(d);
@@ -260,6 +304,8 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
   const feePct = cfg.feePct ?? 0.029;
   const feeFixed = cfg.feeFixed ?? 0.3;
   const fxPct = cfg.payoutFxFeePct ?? 0;
+  const localFxPct = settings.local_fx_fee_pct ?? 0.015;
+  const storeCur = cfg.currency || '';
   const ppPct = settings.paypal_fee_pct ?? 0.0349;
   const ppFixed = settings.paypal_fee_fixed ?? 0.49;
   const byId = new Map();
@@ -279,10 +325,16 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
     if (o.total > 0 && (o.gateway || o.fees_real != null)) {
       let fee;
       let est = false;
+      // Real Shopify Payments fees already include the payout and local-currency
+      // conversion rows, so nothing is added on top of them.
       if (o.fees_real != null) fee = Number(o.fees_real);
       else if (/paypal/i.test(o.gateway || '')) { fee = o.total * ppPct + ppFixed; est = true; }
-      else { fee = o.total * feePct + feeFixed; est = true; }
-      if (!o.fx_fee_real && fxPct) { fee += o.total * fxPct; }
+      else {
+        fee = o.total * feePct + feeFixed + o.total * fxPct;
+        // Customer paid in a local currency (Markets): Shopify adds a conversion fee.
+        if (o.presentment && storeCur && o.presentment !== storeCur) fee += o.total * localFxPct;
+        est = true;
+      }
       d.fees += fee;
       if (est) d.fees_est += fee;
     }
@@ -317,6 +369,7 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
       const ch = paid.get(key);
       if (ch === 'google') d.google_rev += o.net;
       else if (ch === 'meta' || ch === 'facebook') d.meta_rev += o.net;
+      else if (ch === 'email') d.email_rev += o.net;
     }
   }
   // Refunds land on the day the money went back (cancelled orders: already out of revenue).
@@ -356,7 +409,7 @@ export function ledgerDays(db, slug, from, toIn, settings = {}) {
   const paid = paidChannelByOrder(db, slug);
   const days = aggregateLedger({ orders, refunds, settings, cfg, invoiceCost: invoiceCostByOrder(db, slug), paid, from: f, to });
   // No attribution data yet: "actual" channel revenue is unknown, not zero.
-  if (!paid.size) for (const v of days.values()) { v.google_rev = null; v.meta_rev = null; }
+  if (!paid.size) for (const v of days.values()) { v.google_rev = null; v.meta_rev = null; v.email_rev = null; }
   // Covered days with no orders are real zeros, not missing data.
   for (let d = f; d <= to; d = nextDay(d)) if (!days.has(d)) days.set(d, emptyDay());
   return { days, state: st };
@@ -365,7 +418,7 @@ export function ledgerDays(db, slug, from, toIn, settings = {}) {
 function emptyDay() {
   return {
     revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0, fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0,
-    cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, uninvoiced_shipped: 0,
+    cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0,
   };
 }
 function nextDay(d) { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }

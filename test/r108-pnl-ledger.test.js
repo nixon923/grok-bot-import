@@ -25,7 +25,7 @@ function gqlOrder(over = {}) {
     fulfillments: [{ createdAt: '2026-12-18T09:00:00Z' }],
     lineItems: { nodes: [{ quantity: 1, discountedTotalSet: { shopMoney: { amount: '60.00' } }, variant: { inventoryItem: { unitCost: { amount: '15.00' } } } }] },
     refunds: [],
-    transactions: [{ kind: 'SALE', status: 'SUCCESS', gateway: 'shopify_payments', fees: [{ type: 'CREDIT_CARD', flatFee: { amount: '0.20', currencyCode: 'GBP' }, rateFee: { amount: '1.50', currencyCode: 'GBP' } }] }],
+    transactions: [{ kind: 'SALE', status: 'SUCCESS', gateway: 'shopify_payments', fees: [{ type: 'processing_fee', rateName: 'domestic_card_not_present', amount: { amount: '1.70', currencyCode: 'GBP' }, flatFee: { amount: '0.20', currencyCode: 'GBP' }, taxAmount: { amount: '0.0', currencyCode: 'GBP' } }] }],
     ...over,
   };
 }

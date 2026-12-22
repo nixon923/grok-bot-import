@@ -87,16 +87,16 @@ const REFUNDS_FRAGMENT = `
 
 const TRANSACTIONS_FRAGMENT = `
   transactions(first: 20) {
-    nodes {
-      kind
-      status
-      processedAt
-      amountSet { shopMoney { amount } }
-      fees {
-        type
-        flatFee { amount currencyCode }
-        rateFee { amount currencyCode }
-      }
+    kind
+    status
+    processedAt
+    amountSet { shopMoney { amount } }
+    fees {
+      type
+      rateName
+      amount { amount currencyCode }
+      flatFee { amount currencyCode }
+      taxAmount { amount currencyCode }
     }
   }
 `;
@@ -180,7 +180,9 @@ function extractSpFees(order, date, timezone) {
   let conversionFeeAmount = 0;
   let hasConversionFee = false;
 
-  for (const txn of order.transactions?.nodes || []) {
+  // Order.transactions is a plain list (older fixtures used { nodes }).
+  const txns = (Array.isArray(order.transactions) ? order.transactions : order.transactions?.nodes) || [];
+  for (const txn of txns) {
     const kind = (txn.kind || '').toUpperCase();
     const status = (txn.status || '').toUpperCase();
     if (!['SALE', 'CAPTURE'].includes(kind)) continue;
@@ -190,12 +192,13 @@ function extractSpFees(order, date, timezone) {
 
     const fees = txn.fees || [];
     for (const fee of fees) {
+      // TransactionFee.amount is the whole fee; rateFee (old fixtures) is not a real field.
       const flat = parseFloat(fee.flatFee?.amount ?? 0) || 0;
       const rate = parseFloat(fee.rateFee?.amount ?? 0) || 0;
-      const feeTotal = flat + rate;
+      const feeTotal = (fee.amount?.amount != null ? parseFloat(fee.amount.amount) || 0 : flat + rate) + (parseFloat(fee.taxAmount?.amount ?? 0) || 0);
       total += feeTotal;
-      const feeType = (fee.type || '').toUpperCase();
-      if (feeType === 'PAYOUT_CONVERSION_FEE' || feeType === 'CURRENCY_CONVERSION') {
+      const feeType = `${fee.type || ''} ${fee.rateName || ''}`.toUpperCase();
+      if (/CONVERSION|PAYOUT|CURRENCY/.test(feeType)) {
         hasConversionFee = true;
         conversionFeeAmount += feeTotal;
       }

@@ -41,7 +41,18 @@ export function ShopMark({ size = 14, title = 'Shop' }) {
   );
 }
 
-const MARKS = { google: GoogleMark, meta: MetaMark, facebook: MetaMark, shop: ShopMark };
+export function EmailMark({ size = 14, title = 'Email' }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" role="img" aria-label={title} className="brand-mark">
+      <title>{title}</title>
+      <rect width="48" height="48" rx="12" fill="#2b2d33" />
+      <path d="M11 16h26v17H11z" fill="none" stroke="#e9e6df" strokeWidth="3" strokeLinejoin="round" />
+      <path d="M12 17l12 9 12-9" fill="none" stroke="#e9e6df" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const MARKS = { google: GoogleMark, meta: MetaMark, facebook: MetaMark, shop: ShopMark, email: EmailMark };
 
 /** Logo for a channel id (google / meta / shop); null for anything else. */
 export function ChannelMark({ id, size = 14 }) {

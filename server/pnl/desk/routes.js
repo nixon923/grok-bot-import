@@ -6,7 +6,11 @@ import express from 'express';
 import { getStoreConfig } from '../config.js';
 import { dayInZone } from '../../ads/shopify.js';
 import { refreshDailySnapshots } from '../../metrics/snapshots.js';
-import { buildDeskMonth, deskMonths, listDeskStores } from './build.js';
+import { buildAllStoresMonth, buildDeskMonth, deskMonths, listDeskStores } from './build.js';
+import { mediaBuyerReport } from './report.js';
+import { applyProductPrice, productCogs } from './products.js';
+import { makeGraphqlWithErrors } from '../../ads/shopify.js';
+import { getStore } from '../../db.js';
 import { getSettings, saveSettings } from './settings.js';
 import { INPUT_FIELDS, addDays, monthDays } from './grid.js';
 import { importSeed, parseSheetValues, tabToMonth, tsvToValues, writeImport } from './importer.js';
@@ -20,7 +24,8 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-\d{2}$/;
 const COOLDOWN_MS = 60_000;
 const KINDS = ['budget', 'troas', 'bid', 'pause', 'enable', 'creative', 'note'];
-const CHANNELS = ['google', 'meta', 'shop', 'other'];
+const CHANNELS = ['google', 'meta', 'shop', 'email', 'other'];
+const FIXED_CATEGORIES = ['platform', 'apps', 'software', 'wages', 'services', 'banking', 'other'];
 
 const wrap = (fn) => async (req, res) => {
   try { await fn(req, res); } catch (err) { res.status(500).json({ error: String(err?.message || err).slice(0, 240) }); }
@@ -42,10 +47,46 @@ export function mountPnlDesk(api, db, deps = {}) {
   }));
 
   api.get('/pnl/desk/month', wrap(async (req, res) => {
+    const month = String(req.query.month || '');
+    if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    // R109: store=all → every store in USD (same shape).
+    if (String(req.query.store || '') === 'all') return res.json(buildAllStoresMonth(db, month, { nowIso: nowIso() }));
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    res.json(buildDeskMonth(db, slug, month, { nowIso: nowIso() }));
+  }));
+
+  // R109: media-buyer text. kind=daily (yesterday + day before + MTD) | month. store=all → one block per store.
+  api.get('/pnl/desk/report', wrap(async (req, res) => {
+    const kind = ['daily', 'yesterday', 'month'].includes(req.query.kind) ? req.query.kind : 'daily';
+    const want = String(req.query.store || '');
+    const slugs = want === 'all' ? listDeskStores(db).map((s) => s.slug) : [storeOr400(db, res, want)];
+    if (!slugs[0]) return;
+    const texts = [];
+    for (const slug of slugs) texts.push(reportFor(db, slug, kind, String(req.query.month || ''), nowIso()));
+    res.json({ kind, text: texts.filter(Boolean).join('\n\n———\n\n') });
+  }));
+
+  // R109: products whose actual (invoiced) COGS is off target, with a suggested charm price.
+  api.get('/pnl/desk/products', wrap(async (req, res) => {
     const slug = storeOr400(db, res, req.query.store); if (!slug) return;
     const month = String(req.query.month || '');
     if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
-    res.json(buildDeskMonth(db, slug, month, { nowIso: nowIso() }));
+    const days = Math.min(180, Math.max(0, Number(req.query.days) || 0));
+    const days0 = monthDays(month);
+    const to = days0[days0.length - 1];
+    const from = days ? addDays(to, -days + 1) : days0[0];
+    res.json(productCogs(db, slug, from, to));
+  }));
+  // One click: set a product's price (all variants, compare-at kept ≤ 50% off) and/or its unit cost.
+  api.post('/pnl/desk/products/apply', wrap(async (req, res) => {
+    const b = req.body || {};
+    const slug = storeOr400(db, res, b.store); if (!slug) return;
+    const store = getStore(db, slug);
+    if (!store?.shopify_domain && !deps.priceGraphql) return res.status(400).json({ error: 'Store has no Shopify connection.' });
+    const graphql = deps.priceGraphql || makeGraphqlWithErrors(db, store, { fetchImpl: deps.fetchImpl });
+    const out = await applyProductPrice(db, slug, { product_id: b.product_id, price: b.price ?? null, unit_cost: b.unit_cost ?? null, author: 'desk', reason: b.reason || 'P&L COGS check' }, graphql);
+    if (!out.ok) return res.status(400).json(out);
+    res.json(out);
   }));
 
   // One cell. value null/'' clears the manual value (back to live / sheet / estimate).
@@ -194,12 +235,13 @@ export function mountPnlDesk(api, db, deps = {}) {
     const name = String(b.name || '').trim().slice(0, 60);
     if (!name || !(amount >= 0) || amount > 1e6) return res.status(400).json({ error: 'name and amount are required.' });
     const m = (v) => (MONTH.test(String(v || '')) ? String(v) : '');
-    const fields = [name, amount, String(b.currency || getStoreConfig(slug, db).currency || 'USD').toUpperCase().slice(0, 3), b.cadence === 'year' ? 'year' : 'month', m(b.start_month), m(b.end_month)];
+    const category = FIXED_CATEGORIES.includes(b.category) ? b.category : '';
+    const fields = [name, amount, String(b.currency || getStoreConfig(slug, db).currency || 'USD').toUpperCase().slice(0, 3), b.cadence === 'year' ? 'year' : 'month', m(b.start_month), m(b.end_month), category, String(b.note || '').slice(0, 200)];
     if (b.id) {
-      const info = db.prepare('UPDATE pnl_fixed_costs SET name = ?, amount = ?, currency = ?, cadence = ?, start_month = ?, end_month = ? WHERE id = ? AND store_slug = ?').run(...fields, Number(b.id), slug);
+      const info = db.prepare('UPDATE pnl_fixed_costs SET name = ?, amount = ?, currency = ?, cadence = ?, start_month = ?, end_month = ?, category = ?, note = ? WHERE id = ? AND store_slug = ?').run(...fields, Number(b.id), slug);
       return res.json({ ok: info.changes > 0, id: Number(b.id) });
     }
-    const info = db.prepare('INSERT INTO pnl_fixed_costs (store_slug, name, amount, currency, cadence, start_month, end_month, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    const info = db.prepare('INSERT INTO pnl_fixed_costs (store_slug, name, amount, currency, cadence, start_month, end_month, category, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(slug, ...fields, new Date().toISOString());
     res.json({ ok: true, id: Number(info.lastInsertRowid) });
   }));
@@ -245,19 +287,31 @@ export function mountPnlDesk(api, db, deps = {}) {
   // full=true rebuilds every snapshot day of the month.
   api.post('/pnl/desk/refresh', wrap(async (req, res) => {
     const b = req.body || {};
-    const slug = storeOr400(db, res, b.store); if (!slug) return;
     const month = String(b.month || '');
     if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    // R109: All stores → each store in turn (each keeps its own cooldown).
+    if (String(b.store || '') === 'all') {
+      const results = {};
+      for (const s of listDeskStores(db)) results[s.slug] = await refreshOne(s.slug, month, b);
+      const ran = Object.values(results).filter((r) => r.status !== 'cooldown');
+      if (!ran.length) return res.json({ ok: true, status: 'cooldown', retry_after_sec: Math.max(...Object.values(results).map((r) => r.retry_after_sec || 0)) });
+      return res.json({ ok: true, status: 'refreshed', stores: results });
+    }
+    const slug = storeOr400(db, res, b.store); if (!slug) return;
+    res.json({ ok: true, ...(await refreshOne(slug, month, b)) });
+  }));
+
+  async function refreshOne(slug, month, b) {
     const nowMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
     const last = cool.get(slug) || 0;
-    if (nowMs - last < COOLDOWN_MS) return res.json({ ok: true, status: 'cooldown', retry_after_sec: Math.ceil((COOLDOWN_MS - (nowMs - last)) / 1000) });
+    if (nowMs - last < COOLDOWN_MS) return { status: 'cooldown', retry_after_sec: Math.ceil((COOLDOWN_MS - (nowMs - last)) / 1000) };
     cool.set(slug, nowMs);
     const cfg = getStoreConfig(slug, db);
     const today = dayInZone(nowIso(), cfg.timezone || 'UTC');
     const days = monthDays(month);
     const mFrom = days[0];
     const mTo = days[days.length - 1] < today ? days[days.length - 1] : today;
-    if (mFrom > today) return res.json({ ok: true, status: 'future' });
+    if (mFrom > today) return { status: 'future' };
     const out = { status: 'refreshed', calls: 0 };
     const err = (e) => ({ status: 'error', reason: String(e?.message || e).slice(0, 200) });
 
@@ -287,6 +341,19 @@ export function mountPnlDesk(api, db, deps = {}) {
       catch (e) { out.changes = err(e); }
     }
     out.range = { from, to };
-    res.json({ ok: true, ...out });
-  }));
+    return out;
+  }
+}
+
+/** Media-buyer text for one store. Daily uses yesterday's month (so the 1st still reports the 30th/31st). */
+export function reportFor(db, slug, kind, monthIn, nowIso) {
+  const cfg = getStoreConfig(slug, db);
+  const today = dayInZone(nowIso, cfg.timezone || 'UTC');
+  const y = addDays(today, -1);
+  const month = MONTH.test(monthIn) ? monthIn : (kind === 'month' ? today.slice(0, 7) : y.slice(0, 7));
+  const m = buildDeskMonth(db, slug, month, { nowIso });
+  // The month view's "today" is the shop's real today; daily blocks use the day before it.
+  const before = addDays(y, -1);
+  const prev = before.slice(0, 7) !== month ? buildDeskMonth(db, slug, before.slice(0, 7), { nowIso }) : null;
+  return mediaBuyerReport(m, { kind, prev });
 }

@@ -69,6 +69,7 @@ const ICONS = {
   collapse: 'M3 3.5l5 3.5 5-3.5M3 12.5L8 9l5 3.5',
   calendar: 'M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.5v3M10.5 2.5v3',
   upload: 'M8 10.5V2.5M4.8 5.7L8 2.5l3.2 3.2M2.5 10.5v3h11v-3',
+  copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
 };
 
 export function Icon({ name, size = 16 }) {

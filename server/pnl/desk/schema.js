@@ -177,4 +177,43 @@ export function ensurePnlDeskSchema(db) {
   add('pnl_cogs_invoice_lines', 'qty', 'INTEGER');
   add('pnl_cogs_invoice_lines', 'shipped_on', "TEXT NOT NULL DEFAULT ''");
   add('pnl_cogs_invoices', 'store_label', "TEXT NOT NULL DEFAULT ''");
+  // R109: local (presentment) currency per order, line items for per-product COGS,
+  // fixed-cost categories + external ids (QuickBooks via Grok), price changes.
+  add('pnl_orders', 'presentment', "TEXT NOT NULL DEFAULT ''");
+  add('pnl_fixed_costs', 'category', "TEXT NOT NULL DEFAULT ''");
+  add('pnl_fixed_costs', 'source', "TEXT NOT NULL DEFAULT 'desk'");
+  add('pnl_fixed_costs', 'ext_id', "TEXT NOT NULL DEFAULT ''");
+  add('pnl_fixed_costs', 'note', "TEXT NOT NULL DEFAULT ''");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pnl_order_lines (
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      idx INTEGER NOT NULL DEFAULT 0,
+      product_id TEXT NOT NULL DEFAULT '',
+      product_title TEXT NOT NULL DEFAULT '',
+      variant_id TEXT NOT NULL DEFAULT '',
+      variant_title TEXT NOT NULL DEFAULT '',
+      inventory_item_id TEXT NOT NULL DEFAULT '',
+      sku TEXT NOT NULL DEFAULT '',
+      qty INTEGER NOT NULL DEFAULT 0,
+      gross REAL NOT NULL DEFAULT 0,
+      unit_cost REAL,
+      PRIMARY KEY (store_slug, order_id, idx)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pnl_order_lines_product ON pnl_order_lines(store_slug, product_id);
+    CREATE TABLE IF NOT EXISTS pnl_price_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      product_title TEXT NOT NULL DEFAULT '',
+      old_price REAL,
+      new_price REAL,
+      old_cost REAL,
+      new_cost REAL,
+      variants INTEGER NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL DEFAULT '',
+      author TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+  `);
 }

@@ -15,6 +15,7 @@ const QUICK = [
   ['imports', 'Import', 'radar', '#imports'],
   ['support', 'Customer Support', 'lines', '#support'],
   ['attribution', 'Attribution', 'chart', '#attribution'],
+  ['pnl', 'P&L', 'lines', '#pnl'],
 ];
 const ACTION_TEXT = { raise: 'Raise', lower: 'Lower', hold: 'Hold' };
 const MAX_CAMPAIGNS = 5;
