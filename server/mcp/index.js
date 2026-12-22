@@ -42,6 +42,7 @@ import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
 import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
 import { registerCsDeskTools } from '../cs/mcpDesk.js';
+import { registerPnlDeskTools } from '../pnl/desk/mcp.js';
 
 /** SHA-256 digest of a string as a Buffer. */
 function sha256(s) {
@@ -491,6 +492,9 @@ function registerTools(server, db, opts = {}) {
   // ── R99 CS desk tools: settings, playbook, change log, tickets, revise, metrics ──
   // None of them can send an email, issue a refund or cancel an order.
   registerCsDeskTools(server, db);
+
+  // ── R107 PNL desk tools (month read, invoices, change log, manual cells) ──
+  registerPnlDeskTools(server, db, opts);
 
   // ── command_center_snapshot (R92, read-only) ───────────────────────────────
   server.tool(

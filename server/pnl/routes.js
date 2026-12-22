@@ -2,12 +2,14 @@
 import { runDay } from './run.js';
 import { getStores } from './config.js';
 import { runTrueDay, isTrueEnabled, getTrueRow } from './true/index.js';
+import { mountPnlDesk } from './desk/routes.js';
 
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 }
 
-export function mountPnl(api, db) {
+export function mountPnl(api, db, deps = {}) {
+  mountPnlDesk(api, db, deps);
   /**
    * POST /api/pnl/run
    * Body: { store, date, dryRun?, rebuildTab? }
