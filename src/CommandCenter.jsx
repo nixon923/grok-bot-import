@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, timeAgo } from './ads/format.js';
-import { Banner, DatePill, Icon, IconButton, Skeleton } from './ui.jsx';
+import { Banner, DatePill, Icon, Skeleton } from './ui.jsx';
+import { RefreshButton } from './RefreshButton.jsx';
 import { flagFor } from './flags.js';
 import { hasNew, sectionSeenAt } from './route.js';
 
@@ -176,7 +177,6 @@ export function CommandCenter() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [coolUntil, setCoolUntil] = useState(0);
   const [showInactive, setShowInactive] = useState(false);
   const [bridge, setBridge] = useState(false);
   const [, setTick] = useState(0);
@@ -217,26 +217,6 @@ export function CommandCenter() {
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
   }, []);
 
-  const cooling = coolUntil > Date.now();
-  useEffect(() => {
-    if (!coolUntil) return undefined;
-    const t = setTimeout(() => setCoolUntil(0), Math.max(0, coolUntil - Date.now()) + 50);
-    return () => clearTimeout(t);
-  }, [coolUntil]);
-
-  const refresh = async () => {
-    if (cooling) return;
-    setCoolUntil(Date.now() + 60000);
-    try {
-      const res = await api('/api/metrics/refresh', { method: 'POST', body: {} });
-      if (res?.status === 'cooldown') setCoolUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
-      else setTimeout(() => loadRef.current(), 3000);
-    } catch (e) {
-      setError(`Refresh failed: ${e.message || e}`);
-      setCoolUntil(0);
-    }
-  };
-
   const pickRange = (id) => {
     setRange(id);
     if (id !== 'custom') writeLs('cc.range', id);
@@ -246,7 +226,6 @@ export function CommandCenter() {
   const stores = data?.stores || [];
   const inactive = stores.filter((s) => !s.error && s.inactive);
   const shown = stores.filter((s) => s.error || showInactive || !s.inactive);
-  const synced = data?.synced_at ? `Synced ${timeAgo(data.synced_at)}` : (data ? 'Not synced yet' : '');
 
   return (
     <div className={`hub-page cc ch${loading && data ? ' cc-updating' : ''}`}>
@@ -260,8 +239,8 @@ export function CommandCenter() {
           />
         </div>
         <div className="cc-tr">
-          <span className="cc-updated">{cooling ? 'Refreshing…' : synced}</span>
-          <IconButton icon="refresh" label={cooling ? 'Refreshing…' : 'Refresh'} busy={cooling} onClick={refresh} disabled={cooling} />
+          {/* R101: shared with Attribution; POSTs /api/metrics/refresh for all stores. */}
+          <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
         </div>
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}

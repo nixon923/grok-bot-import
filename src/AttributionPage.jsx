@@ -1,28 +1,38 @@
+// R80 / R101: Attribution. Triple Whale-style table: one channel at a time (or all),
+// campaigns expand to ad sets and ads, pixel vs platform columns side by side,
+// pick your own columns. Reads saved rows only; Refresh is the shared button.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
-import { fmtMoney, fmtInt, fmtRoas, timeAgo } from './ads/format.js';
-import { AlertStrip, Banner, DatePill, Icon, IconButton, RoasPill, Skeleton } from './ui.jsx';
+import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
+import { AlertStrip, Banner, DatePill, Icon, RoasPill, Skeleton } from './ui.jsx';
+import { RefreshButton } from './RefreshButton.jsx';
 
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
 const RANGE_IDS = RANGES.map(([id]) => id);
 const MODELS = [['last_paid', 'Last Paid'], ['last_click', 'Last Click'], ['first_click', 'First Click']];
 
+// [key, label, format, source, tip]. source: 'px' = our pixel (server attribution), 'ad' = the ad platform.
 const COLS = [
-  ['spend', 'Spend', 'money', ''],
-  ['clicks', 'Clicks', 'int', ''],
-  ['cpc', 'CPC', 'money', ''],
-  ['sessions', 'Sessions', 'int', 'Touch metric — does not change with the model'],
-  ['atc', 'ATC', 'int', 'Touch metric — does not change with the model'],
-  ['ic', 'IC', 'int', 'Touch metric — does not change with the model'],
-  ['purchases', 'Purchases', 'int', ''],
-  ['revenue', 'Revenue', 'money', 'Attributed revenue, net of refunds'],
-  ['cpa', 'CPA', 'money', ''],
-  ['server_roas', 'Server ROAS', 'roas', 'Attributed revenue (net of refunds) ÷ spend, from the attribution table — not the same source as Command Center\'s Google ROAS (click-id uploads)'],
-  ['platform_roas', 'Platform ROAS', 'roas', 'Platform-reported conversion value ÷ spend'],
+  ['spend', 'Spend', 'money', 'ad', 'Ad spend reported by the platform'],
+  ['server_roas', 'ROAS', 'roas', 'px', 'Pixel ROAS: attributed revenue (net of refunds) ÷ spend'],
+  ['platform_roas', 'ROAS', 'roas2', 'ad', 'Platform ROAS: platform conversion value ÷ spend'],
+  ['purchases', 'Purchases', 'int', 'px', 'Pixel purchases for the chosen attribution model'],
+  ['platform_purchases', 'Purchases', 'count', 'ad', 'Purchases reported by the platform'],
+  ['revenue', 'Revenue', 'money', 'px', 'Pixel attributed revenue, net of refunds'],
+  ['platform_value', 'Conv. value', 'money', 'ad', 'Conversion value reported by the platform'],
+  ['cpa', 'CPA', 'money', 'px', 'Spend ÷ pixel purchases'],
+  ['atc', 'ATC', 'int', 'px', 'Add to carts (touch metric — does not change with the model)'],
+  ['cost_atc', 'Cost ATC', 'money', 'px', 'Spend ÷ add to carts'],
+  ['ic', 'IC', 'int', 'px', 'Checkouts started (touch metric)'],
+  ['sessions', 'Sessions', 'int', 'px', 'Sessions (touch metric)'],
+  ['refunds', 'Refunds', 'money', 'px', 'Refunds on attributed orders'],
+  ['clicks', 'Clicks', 'int', 'ad', 'Clicks reported by the platform'],
+  ['cpc', 'CPC', 'money', 'ad', 'Spend ÷ clicks'],
 ];
-const DEFAULT_COLS = ['spend', 'purchases', 'revenue', 'server_roas', 'cpa'];
+const COL_KEYS = COLS.map((c) => c[0]);
+const DEFAULT_COLS = ['spend', 'server_roas', 'platform_roas', 'purchases', 'platform_purchases', 'revenue', 'atc', 'cost_atc', 'cpa'];
+const LEVEL_PLURAL = { channel: 'Channels', campaign: 'Campaigns', adset: 'Ad sets', ad: 'Ads' };
 const SYNTH_TIP = 'Orders or spend that could not be matched to a campaign (for example a click-ID order without utm_campaign, or spend from days before the ad sync).';
-const TIP = Object.fromEntries(COLS.map((c) => [c[0], c[3]]));
 
 const WARN_TEXT = {
   usd_fx_missing: 'USD rate missing → showing native',
@@ -37,6 +47,16 @@ function readLs(key, fallback) {
 function writeLs(key, value) {
   try { localStorage.setItem(key, value); } catch { /* ignore */ }
 }
+function readCols() {
+  try {
+    const v = JSON.parse(localStorage.getItem('at.cols') || 'null');
+    if (Array.isArray(v)) {
+      const ok = v.filter((k) => COL_KEYS.includes(k));
+      if (ok.length) return ok;
+    }
+  } catch { /* ignore */ }
+  return DEFAULT_COLS;
+}
 
 function warnText(w) {
   const i = w.lastIndexOf(':');
@@ -46,10 +66,16 @@ function warnText(w) {
   return slug ? `${slug}: ${text}` : text;
 }
 
+/** Display-only derived values (no new numbers on the server). */
+function derive(r) {
+  if (!r) return r;
+  return { ...r, cost_atc: r.spend > 0 && r.atc > 0 ? Math.round((r.spend / r.atc) * 100) / 100 : null };
+}
+
 function cmp(a, b, key, dir) {
   if (!!a.unattributed !== !!b.unattributed) return a.unattributed ? 1 : -1; // (no campaign) / (unallocated) sink to the bottom
-  const av = key === 'name' ? String(a.name || '').toLowerCase() : a[key];
-  const bv = key === 'name' ? String(b.name || '').toLowerCase() : b[key];
+  const av = key === 'name' ? String(a.name || '').toLowerCase() : derive(a)[key];
+  const bv = key === 'name' ? String(b.name || '').toLowerCase() : derive(b)[key];
   const an = av == null; const bn = bv == null;
   if (an && bn) return 0;
   if (an) return 1;
@@ -76,16 +102,66 @@ function collectKeys(rows, acc = []) {
   return acc;
 }
 
+function fmtCount(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
+  return Number.isInteger(n) ? fmtInt(n) : n.toFixed(2);
+}
+
 function Cell({ col, row, cur }) {
-  const [key, , type] = col;
+  const [key, , type, src] = col;
   const v = row[key];
   let content = '—';
   if (v != null) {
     if (type === 'money') content = fmtMoney(v, cur);
     else if (type === 'int') content = fmtInt(v);
+    else if (type === 'count') content = fmtCount(v);
+    else if (type === 'roas2') content = fmtRoas(v);
     else content = <RoasPill value={v} />;
   }
-  return <td className="at-num">{content}</td>;
+  return <td className={`at-num${key === 'server_roas' ? ' at-hl' : ''}${src === 'ad' ? ' at-plat' : ''}`}>{content}</td>;
+}
+
+function SrcBadge({ src, chan }) {
+  if (src === 'px') return <i className="at-src at-src-px" title="Our pixel (server attribution)">P</i>;
+  const g = chan === 'Google Ads'; const m = chan === 'Meta Ads';
+  const text = g ? 'G' : m ? 'M' : 'A';
+  return <i className={`at-src at-src-ad${g ? ' g' : m ? ' m' : ''}`} title={g || m ? `Reported by ${chan}` : 'Reported by the ad platform'}>{text}</i>;
+}
+
+function ColumnPicker({ cols, onChange, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const onDown = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [onClose]);
+  const toggle = (k) => {
+    const next = cols.includes(k) ? cols.filter((c) => c !== k) : COL_KEYS.filter((c) => c === k || cols.includes(c));
+    if (next.length) onChange(next);
+  };
+  const group = (src, title) => (
+    <div className="at-pick-group">
+      <div className="at-pick-title"><SrcBadge src={src} />{title}</div>
+      {COLS.filter((c) => c[3] === src).map(([k, label, , , tip]) => (
+        <label key={k} className="at-pick-row" title={tip}>
+          <input type="checkbox" checked={cols.includes(k)} onChange={() => toggle(k)} />
+          <span>{label}</span>
+        </label>
+      ))}
+    </div>
+  );
+  return (
+    <div className="at-pick" ref={ref} role="dialog" aria-label="Columns">
+      {group('px', 'Pixel')}
+      {group('ad', 'Platform')}
+      <div className="at-pick-foot">
+        <button type="button" className="at-pick-reset" onClick={() => onChange(DEFAULT_COLS)}>Reset to default</button>
+      </div>
+    </div>
+  );
 }
 
 export function AttributionPage() {
@@ -99,19 +175,19 @@ export function AttributionPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [search, setSearch] = useState('');
-  const [chan, setChan] = useState('all');
+  const [chan, setChan] = useState(() => readLs('at.chan', 'all'));
   const [sort, setSort] = useState({ key: 'spend', dir: 'desc' });
   const [expanded, setExpanded] = useState(() => new Set());
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [more, setMore] = useState(() => readLs('at.more', '0') === '1');
-  const [coolUntil, setCoolUntil] = useState(0);
-  const [, setTick] = useState(0);
+  const [colKeys, setColKeys] = useState(readCols);
+  const [picker, setPicker] = useState(false);
   const seq = useRef(0);
   const loadRef = useRef(null);
-  const cols = useMemo(() => (more ? COLS : COLS.filter((c) => DEFAULT_COLS.includes(c[0]))), [more]);
+  const cols = useMemo(() => COLS.filter((c) => colKeys.includes(c[0])), [colKeys]);
 
+  // DB-only read: opening the page, changing range or store never calls an ad platform.
   const load = useCallback(async () => {
     const qs = new URLSearchParams({ store, model, currency });
     if (range === 'custom') {
@@ -131,32 +207,9 @@ export function AttributionPage() {
     }
   }, [store, model, currency, range, from, to]);
   loadRef.current = load;
-
   useEffect(() => { load(); }, [load]);
-  const cooling = coolUntil > Date.now();
-  useEffect(() => {
-    if (!coolUntil) return undefined;
-    const t = setTimeout(() => setCoolUntil(0), Math.max(0, coolUntil - Date.now()) + 50);
-    return () => clearTimeout(t);
-  }, [coolUntil]);
-  const refresh = async () => {
-    if (cooling) return;
-    setCoolUntil(Date.now() + 60000);
-    try {
-      const res = await api('/api/metrics/refresh', { method: 'POST', body: {} });
-      if (res?.status === 'cooldown') setCoolUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
-      else setTimeout(() => loadRef.current(), 3000);
-    } catch (e) {
-      setError(`Refresh failed: ${e.message || e}`);
-      setCoolUntil(0);
-    }
-  };
-  const toggleMore = () => setMore((v) => { writeLs('at.more', v ? '0' : '1'); return !v; });
-  useEffect(() => {
-    const iv = setInterval(() => setTick((n) => n + 1), 30000);
-    return () => clearInterval(iv);
-  }, []);
 
+  const setCols = (next) => { setColKeys(next); writeLs('at.cols', JSON.stringify(next)); };
   const pick = (setter, key) => (v) => { setter(v); writeLs(key, v); };
   const pickRange = (id) => { setRange(id); if (id !== 'custom') writeLs('at.range', id); };
   const single = store !== 'all';
@@ -169,20 +222,20 @@ export function AttributionPage() {
     for (const r of data?.rows || []) if (r.channel_label && !seen.includes(r.channel_label)) seen.push(r.channel_label);
     return seen;
   }, [data]);
-  const activeChan = channels.includes(chan) ? chan : 'all';
+  const activeChan = chan === 'all' || !data || channels.includes(chan) ? chan : 'all';
+  const chanRow = activeChan === 'all' ? null : (data?.rows || []).find((r) => r.channel_label === activeChan) || null;
 
   const q = search.trim().toLowerCase();
-  const rows = useMemo(() => {
-    const base = (data?.rows || []).filter((r) => activeChan === 'all' || r.channel_label === activeChan);
-    return filterTree(base, q);
-  }, [data, q, activeChan]);
+  // One channel picked → its campaigns are the top level (like Triple Whale).
+  const baseRows = useMemo(() => (chanRow ? chanRow.children || [] : (data?.rows || [])), [data, chanRow]);
+  const rows = useMemo(() => filterTree(baseRows, q), [baseRows, q]);
 
   const toggle = (key) => setExpanded((prev) => {
     const next = new Set(prev);
     if (next.has(key)) next.delete(key); else next.add(key);
     return next;
   });
-  const allKeys = useMemo(() => collectKeys(data?.rows || []), [data]);
+  const allKeys = useMemo(() => collectKeys(baseRows), [baseRows]);
   const allOpen = allKeys.length > 0 && allKeys.every((k) => expanded.has(k));
   const toggleAll = () => setExpanded(allOpen ? new Set() : new Set(allKeys));
   const sortBy = (key) => setSort((s) => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: key === 'name' ? 'asc' : 'desc' }));
@@ -192,17 +245,18 @@ export function AttributionPage() {
   const out = [];
   const walk = (list, depth) => {
     const sorted = [...list].sort((a, b) => cmp(a, b, sort.key, sort.dir));
-    for (const r of sorted) {
+    for (const r0 of sorted) {
+      const r = derive(r0);
       const kids = r.children || [];
       const open = q ? kids.length > 0 : expanded.has(r.key);
       out.push(
-        <tr key={r.key} className={`at-row at-l${depth}${r.unattributed ? ' at-dim' : ''}`} title={r.unattributed ? SYNTH_TIP : undefined}>
+        <tr key={r.key} className={`at-row at-l${depth}${chanRow ? ' at-flat' : ''}${r.unattributed ? ' at-dim' : ''}`} title={r.unattributed ? SYNTH_TIP : undefined}>
           <td className="at-name" style={{ '--lvl': depth }}>
             <div className="at-name-in">
               {kids.length ? (
                 <button type="button" className={`at-chev${open ? ' open' : ''}`} onClick={() => toggle(r.key)} aria-expanded={open} aria-label={open ? 'Collapse' : 'Expand'}><Icon name="chevron-right" size={12} /></button>
               ) : <span className="at-chev-sp" />}
-              <span className="at-label" title={r.id ? `${r.name} (${r.id})` : r.name}>{r.name}</span>
+              <span className={`at-label${kids.length ? ' at-label-btn' : ''}`} title={r.id ? `${r.name} (${r.id})` : r.name} onClick={kids.length ? () => toggle(r.key) : undefined}>{r.name}</span>
               {r.level === 'campaign' && !single && r.store ? <span className="at-tag">{r.store}</span> : null}
               {r.unmatched ? <span className="at-tag" title="ID not found in synced ad data">unmatched</span> : null}
             </div>
@@ -215,7 +269,10 @@ export function AttributionPage() {
   };
   walk(rows, 0);
 
-  const t = data?.totals;
+  const foot = derive(chanRow || data?.totals);
+  const topLevel = chanRow ? 'campaign' : 'channel';
+  const footCount = baseRows.filter((r) => !r.unattributed).length;
+  const footLabel = `(${footCount} ${footCount === 1 ? LEVEL_PLURAL[topLevel].replace(/s$/, '') : LEVEL_PLURAL[topLevel]})`;
   const warns = data?.warnings || [];
   const excluded = data?.stores_excluded || [];
   const issues = [...warns.map(warnText), ...excluded.map((e) => `${e.slug} excluded: ${WARN_TEXT[e.reason] || e.reason}`)];
@@ -224,6 +281,10 @@ export function AttributionPage() {
   return (
     <div className={`hub-page at${loading && data ? ' cc-updating' : ''}`}>
       <div className="at-bar">
+        <select className="ux-select at-chan" aria-label="Channel" value={activeChan} onChange={(e) => pick(setChan, 'at.chan')(e.target.value)}>
+          <option value="all">All channels</option>
+          {channels.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
         <DatePill
           value={range}
           presets={RANGES}
@@ -235,66 +296,48 @@ export function AttributionPage() {
           {stores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
           {single && !stores.some((s) => s.slug === store) ? <option value={store}>{store}</option> : null}
         </select>
-        <div className="ux-seg" role="radiogroup" aria-label="Attribution model">
-          {MODELS.map(([id, text]) => (
-            <button key={id} type="button" role="radio" aria-checked={model === id} className={model === id ? 'on' : ''} onClick={() => pick(setModel, 'at.model')(id)}>{text}</button>
-          ))}
-        </div>
         {single ? (
           <div className="ux-seg" role="radiogroup" aria-label="Currency">
             {[['native', storeCur], ['USD', 'USD']].map(([id, text]) => (
               <button key={id} type="button" role="radio" aria-checked={currency === id} className={currency === id ? 'on' : ''} onClick={() => pick(setCurrency, 'at.currency')(id)}>{text}</button>
             ))}
           </div>
-        ) : <span className="ux-pill" style={{ cursor: 'default' }}>USD</span>}
+        ) : null}
         <span className="at-grow" />
-        {loading && data ? <span className="cc-dot" title="updating" /> : null}
-        <span className="at-updated">{cooling ? 'Refreshing…' : data ? (data.synced_at ? `Synced ${timeAgo(data.synced_at)}` : 'Not synced yet') : ''}</span>
-        <IconButton icon="refresh" label={cooling ? 'Refreshing…' : 'Refresh'} busy={cooling} onClick={refresh} disabled={cooling} />
+        <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
       </div>
       <div className="at-bar">
-        <div className="at-chips" role="group" aria-label="Channel">
-          {['all', ...channels].map((c) => (
-            <button key={c} type="button" className={`at-chip${activeChan === c ? ' on' : ''}`} aria-pressed={activeChan === c} onClick={() => setChan(c)}>{c === 'all' ? 'All' : c}</button>
-          ))}
-        </div>
         <input className="ux-input at-search" type="search" aria-label="Search" placeholder="Search campaigns, ad sets, ads" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <button type="button" className="cc-link" onClick={toggleMore} aria-pressed={more}>{more ? 'Fewer columns' : 'More columns'}</button>
+        <span className="at-grow" />
+        {loading && data ? <span className="cc-dot" title="updating" /> : null}
+        <label className="at-model">
+          <i className="at-src at-src-px" aria-hidden="true">P</i>
+          <select className="ux-select" aria-label="Attribution model" value={model} onChange={(e) => pick(setModel, 'at.model')(e.target.value)}>
+            {MODELS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+          </select>
+        </label>
+        <div className="at-pick-wrap">
+          <button type="button" className={`at-cols-btn${picker ? ' on' : ''}`} aria-label="Columns" title="Columns" aria-expanded={picker} onClick={() => setPicker((v) => !v)}>
+            <Icon name="lines" />
+          </button>
+          {picker ? <ColumnPicker cols={colKeys} onChange={setCols} onClose={() => setPicker(false)} /> : null}
+        </div>
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}
       {data?.coverage_warning ? <div className="at-coverage" role="note">{data.coverage_warning}</div> : null}
       <AlertStrip issues={issues} />
-      {t ? (
-        <div className="at-kpis">
-          {[['spend', 'Spend'], ['revenue', 'Attributed revenue'], ['purchases', 'Purchases'], ['server_roas', 'Server ROAS'], ['cpa', 'CPA']].map(([k, label]) => {
-            const v = t[k];
-            let content = '—';
-            if (v != null) {
-              if (k === 'server_roas') content = <RoasPill value={v} />;
-              else if (k === 'platform_roas') content = fmtRoas(v);
-              else if (k === 'purchases') content = fmtInt(v);
-              else content = fmtMoney(v, cur);
-            }
-            return (
-              <div key={k} className="at-kpi" title={TIP[k] || undefined}>
-                <span className="at-kpi-label">{label}</span>
-                <b className="at-kpi-value">{content}</b>
-                {k === 'server_roas' && t.platform_roas != null ? <small className="at-kpi-sub">Platform {fmtRoas(t.platform_roas)}</small> : null}
-              </div>
-            );
-          })}
-        </div>
-      ) : null}
       <div className="at-scroll at-table-wrap">
         <table className="at-table">
           <thead>
             <tr>
               <th className="at-name" aria-sort={ariaSort('name')}>
-                <button type="button" onClick={() => sortBy('name')}>Name {arrow('name')}</button>
+                <button type="button" onClick={() => sortBy('name')}>{chanRow ? 'Campaign' : 'Channel'} {arrow('name')}</button>
                 {allKeys.length ? <button type="button" className="at-toggle-all" onClick={toggleAll} title={allOpen ? 'Collapse all' : 'Expand all'} aria-label={allOpen ? 'Collapse all' : 'Expand all'}>{allOpen ? '−' : '+'}</button> : null}
               </th>
-              {cols.map(([key, label, , tip]) => (
-                <th key={key} className="at-num" title={tip || undefined} aria-sort={ariaSort(key)}><button type="button" onClick={() => sortBy(key)}>{label} {arrow(key)}</button></th>
+              {cols.map(([key, label, , src, tip]) => (
+                <th key={key} className={`at-num${key === 'server_roas' ? ' at-hl' : ''}`} title={tip || undefined} aria-sort={ariaSort(key)}>
+                  <button type="button" onClick={() => sortBy(key)}><SrcBadge src={src} chan={activeChan} />{label} {arrow(key)}</button>
+                </th>
               ))}
             </tr>
           </thead>
@@ -306,17 +349,20 @@ export function AttributionPage() {
               <tr><td className="at-empty" colSpan={cols.length + 1}>No attributed activity in this range.</td></tr>
             ) : null}
           </tbody>
-          {t ? (
+          {foot ? (
             <tfoot>
               <tr className="at-totals">
-                <td className="at-name">{activeChan === 'all' ? 'Totals' : 'Totals · all channels'}</td>
-                {cols.map((c) => <Cell key={c[0]} col={c} row={t} cur={cur} />)}
+                <td className="at-name">{footLabel}</td>
+                {cols.map((c) => <Cell key={c[0]} col={c} row={foot} cur={cur} />)}
               </tr>
             </tfoot>
           ) : null}
         </table>
       </div>
-      <div className="at-foot" title="Google + Meta attributed ÷ total spend">Totals ROAS = Google + Meta attributed ÷ total spend</div>
+      <div className="at-foot">
+        <i className="at-src at-src-px">P</i> pixel (our server attribution) · <i className="at-src at-src-ad">A</i> reported by the ad platform
+        {chanRow ? null : ' · Totals ROAS = Google + Meta attributed ÷ total spend'}
+      </div>
     </div>
   );
 }

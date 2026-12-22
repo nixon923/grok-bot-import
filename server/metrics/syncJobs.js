@@ -1,13 +1,14 @@
-// R78: Hourly metrics sync — Meta spend, Meta entities, Google entities.
+// R78: Metrics sync jobs — Meta spend, Meta entities, Google entities.
+// R101: scheduled once a day (early morning Vancouver); see startMetricsSyncScheduler.
 // One failing store or job never stops the others and never throws out of a tick.
 
 import { getToken, redactToken } from '../meta/routes.js';
-import { getStores } from '../pnl/config.js';
+import { getStores, getStoreConfig } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
 import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
-import { refreshRecentSnapshots, refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
+import { refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
 
 export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup', 'daily_snapshot'];
 const DEFAULT_JOBS = ['meta_spend', 'meta_entities', 'google_entities'];
@@ -165,55 +166,187 @@ export async function runMetricsSyncTick(db, opts = {}) {
   return out;
 }
 
+// ── R101: once-a-day sync + the shared Refresh ──────────────────────────────
+// Command Center / Attribution read only saved rows. The only writers are:
+//   • the daily sync (early morning Vancouver): last 7 days + today, all stores,
+//     Meta spend/entities, Google campaign + ad group + ad entities, snapshots;
+//   • the Refresh button (60 s cooldown): today + yesterday, campaign level.
+// Google: the campaign spend query doubles as the snapshot's account spend, so a
+// store costs 2 Composio calls per level (spend + purchases) and nothing more.
+
+export const DAILY_SYNC_KEY = 'metrics_daily_sync';
+export const DAILY_SYNC_TZ = 'America/Vancouver';
+const GOOGLE_ALL_LEVELS = ['campaign', 'adset', 'ad'];
+
+/** Google range the snapshot writer will ask for: (storeToday − lookback, capped at −8) − 8 .. today. */
+function snapshotGoogleRange(storeToday, lookbackDays, adsToday) {
+  const from = addDays(storeToday, -lookbackDays);
+  const computeFrom = from <= addDays(storeToday, -8) ? from : addDays(storeToday, -8);
+  return { from: addDays(computeFrom, -8), to: adsToday > storeToday ? adsToday : storeToday };
+}
+
+/**
+ * One store: Meta (spend + entities), Google entities, then snapshots for
+ * [today − lookbackDays .. today]. Never throws.
+ */
+export async function syncStoreRecent(db, slug, opts = {}) {
+  const {
+    lookbackDays = 1, googleLevels = ['campaign'], meta = true, catchUp = false,
+    fetchImpl, fxFetchImpl, searchGaqlImpl, adsMock, snapshotDeps = {},
+  } = opts;
+  const nowIso = opts.nowIso || new Date().toISOString();
+  const now = new Date(nowIso);
+  const results = {};
+  let win;
+  try {
+    win = defaultSyncWindow(db, slug, now);
+  } catch (err) {
+    return { slug, results: { window: { ok: false, status: 'error', reason: shortErr(err) } } };
+  }
+  const metaFrom = addDays(win.to, -lookbackDays);
+
+  if (catchUp) {
+    try {
+      const bf = await runMetaBackfill30(db, slug, { fetchImpl, fxFetchImpl, now });
+      if (bf.status !== 'done_already' && bf.status !== 'skipped') results.meta_backfill30 = bf;
+    } catch (err) { results.meta_backfill30 = { status: 'error', reason: shortErr(err) }; }
+    try {
+      const gb = await runGoogleEntitiesBackfill(db, slug, { searchGaqlImpl, fetchImpl, fxFetchImpl, adsMock, now });
+      if (gb.status !== 'done_already' && gb.status !== 'skipped') results.google_entities_backfill = gb;
+    } catch (err) { results.google_entities_backfill = { status: 'error', reason: shortErr(err) }; }
+  }
+
+  if (meta) {
+    try { results.meta_spend = await runMetaSpendSync(db, slug, { from: metaFrom, to: win.to, fetchImpl, fxFetchImpl }); }
+    catch (err) { results.meta_spend = { ok: false, status: 'error', reason: shortErr(err) }; }
+    try { results.meta_entities = await syncMetaEntities(db, slug, metaFrom, win.to, { fetchImpl, fxFetchImpl }); }
+    catch (err) { results.meta_entities = { ok: false, status: 'error', reason: shortErr(err) }; }
+  }
+
+  let storeCfg = null;
+  try { storeCfg = getStoreConfig(slug, db); } catch { storeCfg = null; }
+  const storeToday = storeCfg ? dayInZone(nowIso, storeCfg.timezone || 'UTC') : win.to;
+  const gRange = snapshotGoogleRange(storeToday, lookbackDays, win.to);
+
+  let googleDaily = null;
+  if (googleLevels.length) {
+    try {
+      const g = await syncGoogleEntities(db, slug, gRange.from, gRange.to, {
+        fetchImpl, fxFetchImpl, searchGaqlImpl, adsMock, levels: googleLevels,
+      });
+      googleDaily = g.dailySpend || null;
+      const { dailySpend, ...rest } = g;
+      results.google_entities = rest;
+    } catch (err) {
+      results.google_entities = { ok: false, status: 'error', reason: shortErr(err) };
+    }
+  }
+
+  if (storeCfg) {
+    try {
+      results.daily_snapshot = await refreshDailySnapshots(db, slug, {
+        from: addDays(storeToday, -lookbackDays), to: storeToday, nowIso,
+        deps: {
+          searchGaql: searchGaqlImpl, fetchImpl, fxFetchImpl, ...snapshotDeps,
+          ...(googleDaily ? { googleDaily } : {}),
+        },
+      });
+      writeSyncState(db, slug, 'daily_snapshot', { status: 'ok', detail: `${results.daily_snapshot.google}`, rows: results.daily_snapshot.rows });
+    } catch (err) {
+      const reason = shortErr(err);
+      results.daily_snapshot = { ok: false, status: 'error', reason };
+      writeSyncState(db, slug, 'daily_snapshot', { status: 'error', detail: reason });
+    }
+  }
+  return { slug, results };
+}
+
+/** Every store, one after another; one failing store never stops the rest. */
+export async function syncAllStoresRecent(db, opts = {}) {
+  const out = [];
+  let stores = [];
+  try {
+    const set = new Set(listSyncStores(db));
+    for (const s of getStores(db)) set.add(s.slug);
+    stores = opts.slugs?.length ? opts.slugs : [...set].filter(Boolean);
+  } catch { stores = opts.slugs || []; }
+  for (const slug of stores) {
+    try { out.push(await syncStoreRecent(db, slug, opts)); }
+    catch (err) { out.push({ slug, error: shortErr(err) }); }
+  }
+  return out;
+}
+
+/** The once-a-day job: 7 days back + today, every Google level, one-time catch-ups. */
+export function runDailyMetricsSync(db, opts = {}) {
+  return syncAllStoresRecent(db, { lookbackDays: 7, googleLevels: GOOGLE_ALL_LEVELS, meta: true, catchUp: true, ...opts });
+}
+
+export function vancouverClock(nowIso) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone: DAILY_SYNC_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+  }).formatToParts(new Date(nowIso)).map((p) => [p.type, p.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+export function lastDailySyncDate(db) {
+  try { return db.prepare('SELECT detail FROM metrics_backfill_state WHERE key = ?').get(DAILY_SYNC_KEY)?.detail || null; }
+  catch { return null; }
+}
+
+/** True once per Vancouver day, at or after `hour` local. */
+export function dailySyncDue(db, nowIso = new Date().toISOString(), hour = 4) {
+  const clock = vancouverClock(nowIso);
+  if (clock.hour < hour) return false;
+  return lastDailySyncDate(db) !== clock.date;
+}
+
+export function markDailySync(db, nowIso = new Date().toISOString()) {
+  try {
+    db.prepare('INSERT OR REPLACE INTO metrics_backfill_state (key, done_at, detail) VALUES (?, ?, ?)')
+      .run(DAILY_SYNC_KEY, nowIso, vancouverClock(nowIso).date);
+  } catch { /* best effort */ }
+}
+
+/** Run the daily job if it is due. Marks the day first so a crash never loops on Composio. */
+export async function maybeRunDailySync(db, { nowIso = new Date().toISOString(), hour = 4, ...opts } = {}) {
+  if (!dailySyncDue(db, nowIso, hour)) return { status: 'not_due' };
+  markDailySync(db, nowIso);
+  const results = await runDailyMetricsSync(db, { nowIso, ...opts });
+  return { status: 'ran', results };
+}
+
 export function startMetricsSyncScheduler(db) {
   if (process.env.NODE_ENV === 'test') return { stop() {} };
   if ((process.env.METRICS_SYNC_CRON || '').trim() === '0') return { stop() {} };
+  const hourEnv = Number.parseInt(process.env.METRICS_DAILY_HOUR || '', 10);
+  const hour = Number.isFinite(hourEnv) && hourEnv >= 0 && hourEnv <= 23 ? hourEnv : 4;
   let running = false;
-  let fastRunning = false;
-  async function tick() {
+  async function check() {
     if (running) return;
     running = true;
     try {
-      await runMetricsSyncTick(db);
-      // 7-day snapshot refresh rides the hourly tick.
-      await refreshRecentSnapshots(db, { lookbackDays: 6 });
+      await maybeRunDailySync(db, { hour, nowIso: new Date().toISOString() });
     } catch (err) {
-      console.warn(`[metrics-sync] tick failed: ${shortErr(err)}`);
+      console.warn(`[metrics-sync] daily sync failed: ${shortErr(err)}`);
     } finally {
       running = false;
     }
   }
-  // R92: every 15 min refresh today + yesterday (1 GAQL query per store).
-  async function fast() {
-    if (fastRunning || running) return;
-    fastRunning = true;
-    try {
-      await refreshRecentSnapshots(db, { lookbackDays: 1 });
-    } catch (err) {
-      console.warn(`[metrics-sync] snapshot refresh failed: ${shortErr(err)}`);
-    } finally {
-      fastRunning = false;
-    }
-  }
-  const boot = setTimeout(tick, 45_000);
+  // Checks are local (SQLite only); Composio is called at most once per Vancouver day.
+  const boot = setTimeout(check, 45_000);
   boot.unref?.();
-  const bootFast = setTimeout(fast, 30_000);
-  bootFast.unref?.();
   const bootBackfill = setTimeout(() => {
     backfillDailySnapshots(db).catch((err) => console.warn(`[metrics-sync] snapshot backfill failed: ${shortErr(err)}`));
   }, 60_000);
   bootBackfill.unref?.();
-  const timer = setInterval(tick, 60 * 60 * 1000);
+  const timer = setInterval(check, 10 * 60 * 1000);
   timer.unref?.();
-  const fastTimer = setInterval(fast, 15 * 60 * 1000);
-  fastTimer.unref?.();
   return {
     stop() {
       clearTimeout(boot);
-      clearTimeout(bootFast);
       clearTimeout(bootBackfill);
       clearInterval(timer);
-      clearInterval(fastTimer);
     },
   };
 }

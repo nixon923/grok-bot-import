@@ -2,8 +2,8 @@
 //   POST /api/metrics/sync         { store?, from?, to?, jobs? }
 //   GET  /api/metrics/sync-status  ?store=
 
-import { runMetricsSyncForStore, listSyncStores, SYNC_JOBS } from './syncJobs.js';
-import { refreshRecentSnapshots, latestSyncedAt } from './snapshots.js';
+import { runMetricsSyncForStore, listSyncStores, SYNC_JOBS, syncAllStoresRecent, lastDailySyncDate } from './syncJobs.js';
+import { latestSyncedAt } from './snapshots.js';
 
 export const REFRESH_COOLDOWN_MS = 60_000;
 const lastRefresh = new WeakMap();
@@ -67,7 +67,9 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
     res.json({ results });
   }));
 
-  // R92: the ONE refresh control. 60 s cooldown; refreshes today + yesterday snapshots.
+  // R92/R101: the ONE refresh control, shared by Command Center and Attribution.
+  // 60 s cooldown. All stores: today + yesterday — Meta, Google campaigns (2 Composio
+  // calls per store; the campaign query also gives the snapshot's spend), snapshots.
   api.post('/metrics/refresh', wrap(async (req, res) => {
     const store = String(req.body?.store || req.query?.store || '').trim();
     const key = store || '*';
@@ -85,22 +87,37 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
     }
     state.set(key, nowMs);
     const snapshotDeps = {
-      searchGaql: deps.searchGaqlImpl || deps.searchGaql,
-      fetchImpl: deps.fetchImpl,
-      fxFetchImpl: deps.fxFetchImpl,
       makeGraphql: deps.makeGraphql,
       makeGraphqlWithErrors: deps.makeGraphqlWithErrors,
       loadDisputesForStore: deps.loadDisputesForStore,
       ...(deps.snapshotDeps || {}),
     };
     const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
-    const run = () => refreshRecentSnapshots(db, { lookbackDays: 1, deps: snapshotDeps, slugs, nowIso });
+    const run = () => syncAllStoresRecent(db, {
+      lookbackDays: 1, googleLevels: ['campaign'], meta: true, catchUp: false,
+      slugs, nowIso, snapshotDeps,
+      searchGaqlImpl: deps.searchGaqlImpl || deps.searchGaql,
+      fetchImpl: deps.fetchImpl, fxFetchImpl: deps.fxFetchImpl, adsMock: deps.adsMock,
+    });
     if (req.query?.wait === '1') {
       const results = await run();
       return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results });
     }
     run().catch((err) => console.warn(`[metrics-refresh] ${String(err?.message || err).slice(0, 200)}`));
     return res.status(202).json({ ok: true, status: 'started', synced_at: latestSyncedAt(db, slugs) });
+  }));
+
+  // R101: DB-only status for the shared Refresh button.
+  api.get('/metrics/refresh-status', wrap(async (req, res) => {
+    const nowMs = typeof deps.nowMs === 'function' ? deps.nowMs() : Date.now();
+    const state = lastRefresh.get(db);
+    const last = state ? Math.max(0, ...state.values()) : 0;
+    const left = last ? REFRESH_COOLDOWN_MS - (nowMs - last) : 0;
+    res.json({
+      synced_at: latestSyncedAt(db),
+      daily_sync_date: lastDailySyncDate(db),
+      retry_after_sec: left > 0 ? Math.ceil(left / 1000) : 0,
+    });
   }));
 
   api.get('/metrics/sync-status', wrap(async (req, res) => {
