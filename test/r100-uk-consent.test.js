@@ -183,10 +183,24 @@ describe('UK explicit decline', () => {
     assert.deepEqual(parseConsentAttr('m=yes,a=no,p=,s='), { decision: 'granted', sale: '' });
   });
 
-  it('no Google click and no Google evidence: stays no_click_id', () => {
+  it('R103: no Google click, declined, with an email: sent hashed-only (choice recorded)', () => {
     const db = tempDb();
     const order = makeOrder(UK, { customerJourneySummary: null, customer: { ...makeOrder(UK).customer, email: 'nobody-r102@example.com', phone: '' } });
     pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-d-none', order_id: oid(order), consent_decision: 'declined', consent_ad_user_data: 'DENIED' });
+    assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
+    const row = rowOf(db, UK, order);
+    assert.equal(row.click_id, '');
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
+    assert.equal(row.consent_basis, 'all_orders');
+    assert.equal(row.consent_decision, 'declined');
+    const conv = buildConversionPayload(row, CFG, true).conversions[0];
+    assert.deepEqual(conv.user_identifiers, [{ hashed_email: hashEmail('nobody-r102@example.com') }]);
+    assert.equal(conv.gclid, undefined);
+  });
+
+  it('no Google click and no email or phone: stays no_click_id', () => {
+    const db = tempDb();
+    const order = makeOrder(UK, { customerJourneySummary: null, customer: { ...makeOrder(UK).customer, email: '', phone: '' } });
     assert.equal(ingestBackfillOrder(db, UK, order), 'no_click_id');
   });
 });
@@ -336,7 +350,8 @@ describe('re-check sends held Google clicks with full data', () => {
 
   it('a held row without a click whose click arrives later is queued with full data', () => {
     const db = tempDb();
-    const order = makeOrder(UK, { customerJourneySummary: null });
+    // R103: no email / phone on the order, so nothing to send until the pixel brings click + email.
+    const order = makeOrder(UK, { customerJourneySummary: null, customer: { ...makeOrder(UK).customer, email: '', phone: '' } });
     ingestBackfillOrder(db, UK, order);
     assert.equal(rowOf(db, UK, order).status, 'no_click_id');
     db.prepare(`UPDATE tracking_upload_queue SET recheck_until = ? WHERE store_slug = 'adler-bay'`).run(new Date(Date.now() + 3600_000).toISOString());
@@ -483,8 +498,11 @@ describe('health', () => {
     const h = buildUploadHealth(db, 'adler-bay', 30, now);
     assert.equal(h.counts.held_unanswered, 0);
     assert.equal(h.counts.held_declined, 0);
-    assert.equal(h.counts.queued, 2);
-    assert.equal(h.counts.no_click_id, 1);
+    // R103: c has no click but an email → queued hashed-only, not "no click id".
+    assert.equal(h.counts.queued, 3);
+    assert.equal(h.counts.no_click_id, 0);
+    assert.equal(h.counts.hashed_only, 1);
+    assert.equal(h.orders.find((x) => x.order_id === oid(c)).label, 'Sending hashed-only');
     assert.equal(h.orders.length, 3);
     assert.ok(h.silent, '48h alert');
     assert.equal(h.silent.held, 0);

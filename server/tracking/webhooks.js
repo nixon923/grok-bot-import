@@ -200,8 +200,9 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   else insertEvaluation(db, store, ev, { webhookId: webhookRowId ?? null });
 
   // R68: Attribution (try/catch — never blocks Google path)
+  // R103: a Shop-app order kept only for the Google upload is not attributed (unchanged).
   let attrResult = null;
-  try {
+  if (!ev.shopApp) try {
     const { attributeAndStore } = await import('./attribution.js');
     const pixelMergeRow = pixelMerge?.pixelRow || null;
     attrResult = attributeAndStore(db, store, order, { pixelRow: pixelMergeRow });

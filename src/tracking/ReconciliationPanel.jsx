@@ -3,11 +3,11 @@ import { api } from '../api.js';
 
 const CATS = [
   ['all', 'All'], ['no_consent', 'Held: consent'], ['one_per_click', 'One per click'],
-  ['rejected', 'Rejected'], ['retrying', 'Retrying'], ['no_click_id', 'No Google click'], ['skipped', 'Skipped'],
+  ['rejected', 'Rejected'], ['retrying', 'Retrying'], ['hashed_only', 'Hashed-only'], ['no_click_id', 'Nothing to send'], ['skipped', 'Skipped'],
 ];
 const COLOR = {
   no_consent: '#8b949e', one_per_click: '#d29922', rejected: '#f85149', retrying: '#d29922',
-  no_click_id: '#6e7681', skipped: '#484f58',
+  no_click_id: '#6e7681', skipped: '#484f58', hashed_only: '#3fb950',
 };
 const WINDOW = 14;
 const th = { fontWeight: 500, padding: '4px 8px', textAlign: 'left', color: '#8b949e', whiteSpace: 'nowrap' };

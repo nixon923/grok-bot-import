@@ -129,15 +129,26 @@ describe('90-day click cutoff', () => {
 });
 
 describe('no click id and idempotency', () => {
-  it('records an order with no ad click as no_click_id', () => {
+  it('records an order with no ad click and no email / phone as no_click_id', () => {
+    const db = makeDb();
+    const order = makeOrder({
+      customerJourneySummary: { firstVisit: { landingPage: 'https://adlerbay.com/products/coat', occurredAt: '2026-11-27T18:00:00Z' }, lastVisit: null },
+      customAttributes: [],
+      customer: { email: '', phone: '', firstName: 'A', lastName: 'B', defaultAddress: { country: 'GB', zip: 'SW1A 1AA' } },
+    });
+    assert.equal(ingestBackfillOrder(db, store, order), 'no_click_id');
+    const row = existingConversion(db, store.slug, '5000000001');
+    assert.equal(row.status, 'no_click_id');
+  });
+
+  it('R103: an order with no ad click but an email is queued hashed-only', () => {
     const db = makeDb();
     const order = makeOrder({
       customerJourneySummary: { firstVisit: { landingPage: 'https://adlerbay.com/products/coat', occurredAt: '2026-11-27T18:00:00Z' }, lastVisit: null },
       customAttributes: [],
     });
-    assert.equal(ingestBackfillOrder(db, store, order), 'no_click_id');
-    const row = existingConversion(db, store.slug, '5000000001');
-    assert.equal(row.status, 'no_click_id');
+    assert.equal(ingestBackfillOrder(db, store, order), 'queued');
+    assert.equal(existingConversion(db, store.slug, '5000000001').status, 'queued');
   });
 
   it('does not insert a second time for the same order', () => {
@@ -156,7 +167,7 @@ describe('runBackfillWithStore', () => {
     const db = makeDb();
     const now = Date.parse('2026-12-01T12:00:00Z');
     const page1 = {
-      nodes: [makeOrder(), makeOrder({ id: 'gid://shopify/Order/5000000002', name: '#1002', customerJourneySummary: { firstVisit: { landingPage: '/', occurredAt: '2026-11-28T10:00:00Z' } } })],
+      nodes: [makeOrder(), makeOrder({ id: 'gid://shopify/Order/5000000002', name: '#1002', customerJourneySummary: { firstVisit: { landingPage: '/', occurredAt: '2026-11-28T10:00:00Z' } }, customer: { email: '', phone: '', firstName: 'A', lastName: 'B', defaultAddress: { country: 'GB', zip: 'SW1A 1AA' } } })],
       pageInfo: { hasNextPage: true, endCursor: 'CURSOR1' },
     };
     const page2 = {

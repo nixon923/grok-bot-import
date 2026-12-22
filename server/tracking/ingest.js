@@ -20,6 +20,11 @@ export function isEeaMarket(market) {
 // uploads still carry no identifiers (composio.js drops them). Meta keeps its own rules.
 export const GOOGLE_CLICK_BASIS = 'google_click';
 export const GOOGLE_CLICK_CONSENT = Object.freeze({ ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' });
+// R103: every paid order with no Google click but a hashed email / phone is queued as a
+// hashed-only upload (organic, direct, Shop app, email, Meta, any channel), consent GRANTED,
+// whatever the cookie choice. Google credits only what it can match to an ad. Attribution
+// labels are not touched. No click and no hashed identifier → stays no_click_id.
+export const GOOGLE_ALL_ORDERS_BASIS = 'all_orders';
 
 // R100 (superseded for Google clicks by R102, kept for the settings API): what to do with a UK/EEA order that has a Google click but no cookie answer.
 // 'click_only' (default): upload click id + value only, consent DENIED, no hashed identifiers.
@@ -64,14 +69,16 @@ function orderTimeOf(order, fallback = Date.now()) {
 /**
  * Channel check with the R84 Shop-app rule: a Shop-app order is kept when it carries
  * a Google click / paid params, or when DB evidence (stored click) exists.
- * Returns { reason, evidence } (reason null = track it).
+ * Returns { reason, evidence, shopApp } (reason null = track it).
+ * R103: evaluateOrder no longer skips a Shop-app order here (it is kept with { shopApp: true }
+ * and skipped later only when it has neither a click nor a hashed email / phone).
  */
 export function googleSkipReason(db, store, order, pixelRow = null) {
   const reason = onlineStoreSkipReason(order, { allowShopWithGoogle: true });
-  if (!reason || !isShopAppReason(reason)) return { reason, evidence: null };
+  if (!reason || !isShopAppReason(reason)) return { reason, evidence: null, shopApp: false };
   const ev = db ? googleEvidence(db, store, order, pixelRow) : null;
-  if (ev?.strong) return { reason: null, evidence: ev };
-  return { reason, evidence: null };
+  if (ev?.strong) return { reason: null, evidence: ev, shopApp: false };
+  return { reason, evidence: null, shopApp: true };
 }
 
 /**
@@ -83,8 +90,9 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
   const orderId = String(order?.id || '').replace(/\D/g, '');
   if (!orderId) return { result: 'skipped', reason: 'missing_order_id', orderId: '' };
 
-  const { reason: skip } = googleSkipReason(db, store, order);
-  if (skip) return { result: 'skipped', reason: skip, orderId };
+  const { reason: skip, shopApp } = googleSkipReason(db, store, order);
+  // R103: a Shop-app order without Google evidence is kept for now (decided below).
+  if (skip && !shopApp) return { result: 'skipped', reason: skip, orderId };
 
   const { value, currency } = orderNetValue(order);
   if (value <= 0) return { result: 'skipped', reason: 'zero_value', orderId };
@@ -139,34 +147,34 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
   const storeCountry = market === 'UK' ? 'GB' : market;
   // R102: a Google-click order is always sent to Google with the full data we have,
   // whatever the cookie choice (granted, unanswered, declined, US opt-out / GPC).
+  // R103: the same for an order with no click: hashed email / phone, consent GRANTED.
   // The shopper's choice is still recorded in consent_decision / consent_source.
   const googleClick = Boolean(capture.click_id);
-  const sendConsent = googleClick ? GOOGLE_CLICK_CONSENT : consent;
+  const sendConsent = GOOGLE_CLICK_CONSENT;
   let userDataHash = buildUserDataHashes(order, sendConsent, storeCountry);
-  if (sendConsent.ad_user_data === 'DENIED') userDataHash = '{}';
-  if (pixelRow && sendConsent.ad_user_data !== 'DENIED') userDataHash = mergePixelHashes(userDataHash, pixelRow);
+  if (pixelRow) userDataHash = mergePixelHashes(userDataHash, pixelRow);
+  const hasIds = hasIdentifierHashes(userDataHash);
 
-  const declined = consent.decision === 'declined';
-  const holdReason = declined ? 'declined' : 'unanswered';
+  // R103: a Shop-app order is skipped only when there is nothing to send (no click, no hash).
+  if (shopApp && !googleClick && !hasIds) return { result: 'skipped', reason: skip, orderId };
+
   let status;
   let statusReason = '';
   if (googleClick) {
     status = 'queued';
-  } else if (evidence) {
-    // Google evidence, no click → hashed-only enhanced conversion (identifiers only, granted consent).
-    // Unchanged by R102: no click means the cookie choice still applies.
-    if (declined || consent.ad_user_data === 'DENIED') { status = 'no_consent'; statusReason = holdReason; }
-    else if (hasIdentifierHashes(userDataHash)) status = 'queued';
-    else { status = 'no_click_id'; statusReason = 'no_identifiers'; }
+  } else if (hasIds) {
+    // R103: no click → hashed-only enhanced conversion, any channel, with or without evidence.
+    status = 'queued';
   } else {
-    // No click and no Google evidence → never uploaded (even with hashed_only_fallback on).
+    // Nothing to match on: no click and no hashed email / phone. Never invent identifiers.
     status = 'no_click_id';
-    statusReason = 'no_evidence';
+    statusReason = evidence ? 'no_identifiers' : 'no_evidence';
   }
-  if (!googleClick && declined) userDataHash = '{}';
 
   const sources = [...(capture.sources_agreeing || []), ...extraSources];
   if (evidence) sources.push(`evidence:${evidence.kind}`);
+  if (!googleClick && status === 'queued') sources.push('hashed_only');
+  if (shopApp) sources.push('shop_app');
   const paidLikely = isPaidLikely(order, capture, pixelRow?.landing_params || '') ? 1 : 0;
   const cartItems = extractCartItems(order);
 
@@ -177,6 +185,8 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
     reason: statusReason,
     evidence,
     pixelRow,
+    // R103: a Shop-app order kept only for the Google upload. Attribution / Meta skip it as before.
+    shopApp: Boolean(shopApp),
     fields: {
       order_name: order?.name || '',
       click_id_type: capture.click_id_type || '',
@@ -193,7 +203,7 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
       capture_sources: JSON.stringify(sources),
       first_click_id: capture.first_click_id || '',
       first_click_ts: capture.first_click_ts ? String(capture.first_click_ts) : '',
-      consent_basis: googleClick ? GOOGLE_CLICK_BASIS : (consent.consent_basis || ''),
+      consent_basis: googleClick ? GOOGLE_CLICK_BASIS : (status === 'queued' ? GOOGLE_ALL_ORDERS_BASIS : (consent.consent_basis || '')),
       consent_decision: consent.decision || '',
       consent_source: consent.decision_source || '',
       order_created_at: order?.processedAt || order?.createdAt || '',

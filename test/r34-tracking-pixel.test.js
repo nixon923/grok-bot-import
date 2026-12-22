@@ -517,7 +517,7 @@ describe('ingestBackfillOrder — pixel click integration', () => {
     assert.equal(row.status, 'queued');
   });
 
-  it('stays no_click_id when pixel has no click either', () => {
+  it('R103: no click on order or pixel → sent hashed-only by email / phone', () => {
     const db = makeDb();
     const store = { slug: 'adler-bay', market: 'UK', shopify_domain: 'adlerbay.myshopify.com' };
     const order = makeOrder({
@@ -532,13 +532,25 @@ describe('ingestBackfillOrder — pixel click integration', () => {
     ).run('adler-bay', orderId, '{}', hashEmail('buyer@example.com'), '', new Date().toISOString(), '', '', '');
 
     const result = ingestBackfillOrder(db, store, order);
-    assert.equal(result, 'no_click_id');
+    assert.equal(result, 'queued');
     const row = db.prepare(`SELECT * FROM tracking_upload_queue WHERE order_id = ?`).get(orderId);
     assert.ok(row);
-    assert.equal(row.status, 'no_click_id');
-    // R52: UK with no consent evidence drops hashes (DENIED)
+    assert.equal(row.status, 'queued');
+    assert.equal(row.click_id, '');
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
     const hashes = JSON.parse(row.user_data_hash_json || '{}');
-    assert.equal(hashes.email, undefined);
+    assert.equal(hashes.email, hashEmail('buyer@example.com'));
+  });
+
+  it('stays no_click_id when there is no click and no email or phone', () => {
+    const db = makeDb();
+    const store = { slug: 'adler-bay', market: 'UK', shopify_domain: 'adlerbay.myshopify.com' };
+    const order = makeOrder({
+      id: 'gid://shopify/Order/9000000003',
+      customerJourneySummary: { firstVisit: null, lastVisit: null },
+      customer: { email: '', phone: '', firstName: 'Jane', lastName: 'Doe', defaultAddress: { country: 'GB', zip: 'EC1A' } },
+    });
+    assert.equal(ingestBackfillOrder(db, store, order), 'no_click_id');
   });
 });
 

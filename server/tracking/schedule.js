@@ -29,6 +29,13 @@ export async function runTrackingStartupRecovery(db) {
   } catch (err) {
     console.error('[tracking] R102 full send failed:', err?.message || err);
   }
+  // R103: once per store, queue past no-click and Shop-app orders hashed-only (email / phone).
+  try {
+    const { runGoogleAllOrdersBoot } = await import('./allOrders.js');
+    await runGoogleAllOrdersBoot(db);
+  } catch (err) {
+    console.error('[tracking] R103 all-orders send failed:', err?.message || err);
+  }
 }
 
 // Optional 15-minute queue runner for server-side conversion tracking.

@@ -933,6 +933,11 @@ export function TrackingPage() {
             <div style={{ fontSize: 12, color: '#8b949e' }}>
               Always sent to Google, whatever the cookie choice: click, value, order id, hashed email and phone, cart. Braid clicks (iOS) send no email or phone.
             </div>
+            {/* R103 */}
+            <div style={{ fontWeight: 500, fontSize: 13, marginTop: 8 }}>Every other order</div>
+            <div style={{ fontSize: 12, color: '#8b949e' }}>
+              Organic, direct, Shop app, email, Meta: sent hashed-only (email / phone, value, order id). Google credits only what it matches to an ad.
+            </div>
           </div>
 
           {/* Create conversion action panel */}
@@ -1024,15 +1029,15 @@ export function TrackingPage() {
                     </td>
                     <td style={{ padding: '5px 8px 5px 0' }}>{row.event_type}</td>
                     <td style={{ padding: '5px 8px 5px 0' }}>{row.currency} {Number(row.value).toFixed(2)}</td>
-                    <td style={{ padding: '5px 8px 5px 0', color: row.click_id_type ? '#e6edf3' : '#484f58' }}>
-                      {row.click_id_type ? `${row.click_id_type} · ${row.click_source}` : '—'}
+                    <td style={{ padding: '5px 8px 5px 0', color: row.click_id_type || row.hashed_only ? '#e6edf3' : '#484f58' }}>
+                      {row.click_id_type ? `${row.click_id_type} · ${row.click_source}` : row.hashed_only ? 'hashed-only' : '—'}
                     </td>
                     <td style={{ padding: '5px 8px 5px 0', color: '#8b949e', fontSize: 11 }}>
                       {row.consent_ad_user_data !== 'UNSPECIFIED' ? row.consent_ad_user_data : '—'}
                     </td>
                     <td style={{ padding: '5px 8px 5px 0' }}><StatusBadge status={row.status} /></td>
-                    <td style={{ padding: '5px 8px 5px 0', color: '#f85149', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {row.error ? row.error.slice(0, 80) : ''}
+                    <td style={{ padding: '5px 8px 5px 0', color: row.unmatched ? '#8b949e' : '#f85149', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {row.unmatched ? 'not matched to an ad' : row.error ? row.error.slice(0, 80) : ''}
                     </td>
                   </tr>
                 ))}
