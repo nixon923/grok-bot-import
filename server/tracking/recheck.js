@@ -2,9 +2,9 @@
 // Runs (a) when a checkout_completed pixel post arrives, and (b) every 15 min.
 import { buildOrderCandidates, pickBestClick, hashEmail, isPaidLikely, resolveConsent, orderConsentChoice, normalizeConsentDecision } from './capture.js';
 import { mergePixelClick, mergePixelHashes, latestClickForClient, latestClickForEmail, findPixelEvent } from './pixel.js';
-import { findStoredGoogleClick, rowEvidenceKind, hasIdentifierHashes } from './googleEvidence.js';
+import { findStoredGoogleClick, hasIdentifierHashes } from './googleEvidence.js';
 import { trackingSlugs } from './schedule.js';
-import { isEeaMarket, storeUnansweredMode, GOOGLE_CLICK_BASIS } from './ingest.js';
+import { isEeaMarket, storeUnansweredMode, GOOGLE_CLICK_BASIS, GOOGLE_ALL_ORDERS_BASIS } from './ingest.js';
 
 /**
  * R100: may this held / no-click row be queued, and with which consent? Uses the row's stored
@@ -52,6 +52,18 @@ export function googleClickGate(gate) {
   };
 }
 
+/**
+ * R103: a row with no Google click but a hashed email / phone is queued hashed-only, any
+ * channel, whatever the cookie choice, consent GRANTED. The recorded choice is kept.
+ */
+export function allOrdersGate(gate) {
+  return {
+    allow: true, clickOnly: false, granted: true, google: true,
+    consent: { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED', consent_basis: GOOGLE_ALL_ORDERS_BASIS },
+    decision: gate?.decision || '', source: gate?.source || '',
+  };
+}
+
 // Write a promotion: status queued + the consent the gate resolved (click-only rows carry no identifiers).
 function promote(db, row, gate, setSql = '', setVals = []) {
   const now = new Date().toISOString();
@@ -74,6 +86,17 @@ function promote(db, row, gate, setSql = '', setVals = []) {
     gate.clickOnly ? 1 : 0, gate.clickOnly ? 1 : 0, now, row.id,
   );
   return true;
+}
+
+// R103: hashed-only for every order with a hashed email / phone (organic, direct, Shop app,
+// Meta…), with or without Google evidence, whatever the cookie choice. Nothing to match on → false.
+function promoteHashedOnly(db, row, gate) {
+  if (row.click_id || !hasIdentifierHashes(row.user_data_hash_json)) return false;
+  let sources = [];
+  try { sources = JSON.parse(row.capture_sources || '[]'); } catch { sources = []; }
+  if (!Array.isArray(sources)) sources = [];
+  if (!sources.includes('hashed_only')) sources.push('hashed_only');
+  return promote(db, row, allOrdersGate(gate), 'capture_sources=?', [JSON.stringify(sources)]);
 }
 
 // Re-merge a single queue row from local DB data.
@@ -172,19 +195,12 @@ export function recheckRow(db, rowIn, store) {
         [stored.type, stored.id, String(stored.ts || ''), JSON.stringify(sources)]);
     }
 
-    // Hashed-only: only with Google evidence recorded on the row (never organic/direct),
-    // identifiers present and consent not denied — whatever hashed_only_fallback says.
-    // R100: hashed-only needs consent that is not DENIED (never click-only: there is no click).
-    if (gate.allow && row.status === 'no_click_id' && rowEvidenceKind(row) && hasIdentifierHashes(row.user_data_hash_json)
-      && row.consent_ad_user_data !== 'DENIED' && gate.consent.ad_user_data !== 'DENIED' && !gate.clickOnly) {
-      return promote(db, row, gate);
-    }
-    return false;
+    return promoteHashedOnly(db, row, gate);
   }
 
   const orderTimeMs = row.order_created_at ? new Date(row.order_created_at).getTime() : Date.now();
   const pick = pickBestClick(candidates, orderTimeMs);
-  if (!pick.click_id) return false;
+  if (!pick.click_id) return promoteHashedOnly(db, row, gate);
 
   return promote(db, row, clickGate,
     `click_id_type=?, click_id=?, click_source=?, click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?`,

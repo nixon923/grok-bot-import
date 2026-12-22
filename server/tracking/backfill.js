@@ -10,7 +10,7 @@ import { classifyMissReason } from './health.js';
 export const BACKFILL_MAX_DAYS = 90;
 export const BACKFILL_DEFAULT_DAYS = 7;
 
-const BACKFILL_QUERY = `
+export const BACKFILL_QUERY = `
 query TrackingBackfill($cursor: String, $filter: String!) {
   orders(first: 50, after: $cursor, query: $filter) {
     pageInfo { hasNextPage endCursor }
@@ -128,8 +128,9 @@ export function ingestBackfillOrder(db, store, order, { now = Date.now() } = {})
   }
   insertEvaluation(db, store, ev, { nowIso: new Date(now).toISOString() });
 
-  // R68: Attribution (try/catch — never blocks backfill)
-  try {
+  // R68: Attribution (try/catch — never blocks backfill). R103: Shop-app orders kept only
+  // for the Google upload are not attributed (unchanged).
+  if (!ev.shopApp) try {
     attributeAndStore(db, store, order, { pixelRow: ev.pixelRow || null });
   } catch { /* attribution failure must not block backfill */ }
 
@@ -180,7 +181,7 @@ export function planRepairOrder(db, store, order, { now = Date.now(), dryRun = t
     const nowIso = new Date(now).toISOString();
     if (existing) updateEvaluation(db, store, ev, { nowIso });
     else insertEvaluation(db, store, ev, { nowIso });
-    try { attributeAndStore(db, store, order, { pixelRow: ev.pixelRow || null }); } catch { /* never blocks */ }
+    if (!ev.shopApp) try { attributeAndStore(db, store, order, { pixelRow: ev.pixelRow || null }); } catch { /* never blocks */ }
   }
   return plan;
 }

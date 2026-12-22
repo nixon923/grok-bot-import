@@ -201,7 +201,7 @@ export async function runConsentRepairFull(db, slug, { days = 90, dryRun = true,
 }
 
 // ── R102 boot task: queue past missed Google-click orders once ───────────────
-function ensureOnceTable(db) {
+export function ensureOnceTable(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS tracking_once_tasks (
     name TEXT NOT NULL, store_slug TEXT NOT NULL, ran_at TEXT NOT NULL, result_json TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (name, store_slug)

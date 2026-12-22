@@ -53,6 +53,10 @@ export function classifyReconOrder(order, row, { live = false, allowReferrer = f
   const accepted = row?.status === 'accepted';
   const uploaded = Boolean(row && (accepted || PENDING_STATUSES.has(row.status)));
   if (accepted || (!evidence && !weakReferrer)) return { evidence, uploaded, accepted, missed: false, reason: '' };
+  // R103: no click, sent (or queued) by hashed email / phone — not a miss.
+  if (row && !row.click_id && (row.status === 'queued' || row.status === 'validated')) {
+    return { evidence, uploaded, accepted, missed: false, reason: 'hashed_only' };
+  }
   if (!evidence) return { evidence, uploaded, accepted, missed: true, reason: 'no_evidence' };
 
   let reason;

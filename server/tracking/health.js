@@ -8,7 +8,7 @@ import { ONE_PER_CLICK_BRAID_RE } from './queue.js';
 const SKIPPED_TEXT = {
   other_channel: 'Last paid click was Meta and this store uploads attributed-only.',
   expired: 'Click older than 90 days.',
-  shop_app_skipped: 'Shop app order without Google evidence.',
+  shop_app_skipped: 'Shop app order with no Google click and no email or phone to send.',
   not_in_tracker: 'Order not in the tracker.',
   no_evidence: 'No Google evidence found for this order.',
   pending: 'Waiting in the upload queue.',
@@ -26,6 +26,15 @@ function sourcesOf(row) {
   try { const v = JSON.parse(raw || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch { return []; }
 }
 
+// R103: a conversion row with no Google click that is sent (or queued) as a hashed-only
+// enhanced conversion — any channel. Not a "No Google click" miss.
+const HASHED_ONLY_SENT = new Set(['accepted', 'queued', 'validated', 'retrying']);
+export function isHashedOnlySent(row) {
+  if (!row || row.click_id_type || (row.event_type && row.event_type !== 'conversion')) return false;
+  // A sent conversion with no click type can only be a hashed-only upload.
+  return HASHED_ONLY_SENT.has(String(row.status || ''));
+}
+
 function isBraidRow(row) {
   if (row?.click_id_type === 'gbraid' || row?.click_id_type === 'wbraid') return true;
   return sourcesOf(row).some((s) => /^fallback_from:(gbraid|wbraid)$/.test(s));
@@ -41,7 +50,24 @@ export function classifyMissReason(row, { reconReason = '' } = {}) {
   const recon = String(reconReason || '');
   const reasonKey = recon.split(':')[0].trim();
 
+  if (status === 'accepted' && isHashedOnlySent(row)) {
+    const unmatched = String(row?.error || '') === 'accepted_unmatched';
+    return {
+      category: 'accepted', hashed_only: true, label: 'Sent hashed-only',
+      explanation: unmatched
+        ? 'Sent by hashed email / phone. Google could not match it to an ad, so it is not attributed (not a failure).'
+        : 'Accepted by Google by hashed email / phone (no click). Google credits it only if it matches an ad.',
+      resendable: false,
+    };
+  }
   if (status === 'accepted') return { category: 'accepted', label: 'Sent', explanation: 'Accepted by Google.', resendable: false };
+  if ((status === 'queued' || status === 'validated') && isHashedOnlySent(row)) {
+    return {
+      category: 'hashed_only', hashed_only: true, label: 'Sending hashed-only',
+      explanation: 'No Google click: queued for Google by hashed email / phone. Google credits it only if it matches an ad.',
+      resendable: false,
+    };
+  }
 
   if (status === 'no_consent' || (!row && reasonKey === 'no_consent')) {
     // R100: declined (shopper chose no / opted out of sale) vs unanswered (banner never answered).
@@ -80,7 +106,7 @@ export function classifyMissReason(row, { reconReason = '' } = {}) {
     const hasEvidence = sourcesOf(row).some((s) => s.startsWith('evidence:'));
     return {
       category: 'no_click_id', label: 'No Google click',
-      explanation: 'No Google click ID and no Google evidence found, so this order is not sent (correct for organic/direct).',
+      explanation: 'No Google click and no hashed email or phone, so there is nothing to send to Google.',
       resendable: hasEvidence,
     };
   }
@@ -112,7 +138,7 @@ export function buildReconciliation(db, slug, daysIn = 14) {
 
   const rows = db.prepare(
     `SELECT order_id, order_name, order_created_at, conversion_time, created_at, value, currency, status,
-            click_id_type, click_source, capture_sources, error, consent_decision
+            click_id_type, click_source, capture_sources, error, consent_decision, consent_basis, event_type
      FROM tracking_upload_queue
      WHERE store_slug = ? AND event_type = 'conversion' AND status != 'accepted'
        AND date(COALESCE(NULLIF(order_created_at, ''), created_at)) >= ?
@@ -121,7 +147,7 @@ export function buildReconciliation(db, slug, daysIn = 14) {
 
   const orders = [];
   const seenNames = new Set();
-  const summary = { accepted: 0, queued: 0, retrying: 0, rejected: 0, no_consent: 0, no_click_id: 0, skipped: 0, one_per_click: 0 };
+  const summary = { accepted: 0, queued: 0, retrying: 0, rejected: 0, no_consent: 0, no_click_id: 0, skipped: 0, one_per_click: 0, hashed_only: 0 };
   for (const r of rows) {
     const c = classifyMissReason(r);
     seenNames.add(String(r.order_name || '').toLowerCase());
@@ -131,7 +157,7 @@ export function buildReconciliation(db, slug, daysIn = 14) {
       value: r.value, currency: r.currency, status: r.status,
       click_id_type: r.click_id_type, click_source: r.click_source,
       category: c.category, label: c.label, explanation: c.explanation, resendable: c.resendable,
-      hold_reason: c.hold_reason || '', consent_decision: r.consent_decision || '',
+      hold_reason: c.hold_reason || '', consent_decision: r.consent_decision || '', hashed_only: Boolean(c.hashed_only),
       error: String(r.error || '').slice(0, 300),
     });
     if (r.status === 'queued' || r.status === 'validated') summary.queued += 1;
@@ -234,7 +260,7 @@ export function buildUploadHealth(db, slug, daysIn = 7, now = Date.now()) {
        AND date(COALESCE(NULLIF(order_created_at, ''), created_at)) >= ?
      ORDER BY COALESCE(NULLIF(order_created_at, ''), created_at) DESC LIMIT 500`,
   ).all(slug, since);
-  const counts = { uploaded: 0, click_only: 0, queued: 0, held_declined: 0, held_unanswered: 0, no_click_id: 0, rejected: 0, other: 0 };
+  const counts = { uploaded: 0, click_only: 0, hashed_only: 0, queued: 0, held_declined: 0, held_unanswered: 0, no_click_id: 0, rejected: 0, other: 0 };
   const orders = rows.map((r) => {
     let key;
     if (r.status === 'accepted') key = 'uploaded';
@@ -245,13 +271,15 @@ export function buildUploadHealth(db, slug, daysIn = 7, now = Date.now()) {
     else key = 'other';
     counts[key] += 1;
     if (r.consent_basis === 'click_only' && (r.status === 'accepted' || key === 'queued')) counts.click_only += 1;
+    const hashedOnly = isHashedOnlySent(r);
+    if (hashedOnly) counts.hashed_only += 1;
     const c = classifyMissReason(r);
     return {
       order_id: r.order_id, order_name: r.order_name,
       order_date: String(r.order_created_at || r.created_at || '').slice(0, 10),
       value: r.value, currency: r.currency, status: r.status, group: key,
       click_id_type: r.click_id_type || '', consent_decision: r.consent_decision || '',
-      consent_source: r.consent_source || '', click_only: r.consent_basis === 'click_only',
+      consent_source: r.consent_source || '', click_only: r.consent_basis === 'click_only', hashed_only: hashedOnly,
       label: r.consent_basis === 'click_only' && key !== 'rejected' ? `${c.label} · click only` : c.label,
       explanation: c.explanation,
     };

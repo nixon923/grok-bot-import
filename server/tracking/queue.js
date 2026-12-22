@@ -118,6 +118,23 @@ export const ONE_PER_CLICK_BRAID_RE = /one[- ]per[- ]click/i;
 // R88: Google refused the identifiers block (address_info). Recovered on boot.
 export const UNSUPPORTED_IDENTIFIERS_RE = /user identifiers are not supported/i;
 
+// R103: Google could not match a hashed-only upload (no click id) to an ad. Not a failure:
+// Google simply does not attribute it. Recorded as accepted (error 'accepted_unmatched'),
+// never retried. Click uploads keep the old rule (CLICK_NOT_FOUND there is transient).
+export const UNMATCHED_RE = /CLICK_NOT_FOUND|UNKNOWN_CLICK|unknown click|click (?:was )?not found|could not be matched|not be matched|could not match|NO_MATCH|unmatched/i;
+export const ACCEPTED_UNMATCHED = 'accepted_unmatched';
+export function isHashedOnlyRow(row) {
+  return (!row.event_type || row.event_type === 'conversion') && !row.click_id;
+}
+export function isUnmatchedHashedOnly(row, msg) {
+  return isHashedOnlyRow(row) && UNMATCHED_RE.test(String(msg || ''));
+}
+function markAcceptedUnmatched(db, row, msg, now) {
+  db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error=?, google_response=?, retries=?, next_retry_at='', updated_at=? WHERE id=?`)
+    .run(ACCEPTED_UNMATCHED, String(msg || '').slice(0, 1000), row.retries || 0, now, row.id);
+  return 'accepted';
+}
+
 // R84: can this click row fall back once to a hashed-only enhanced conversion?
 // kind 'cap'       — partial-failure retries hit MAX_RETRIES (any Google click type);
 // kind 'permanent' — Google permanently rejected a gbraid/wbraid (invalid / expired braid).
@@ -238,6 +255,11 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     try {
       const validateResult = asObject(await executeTracking(uploadSlug, build(cfg, true), composioConfig, fetchImpl));
       const pfOutcome = checkPartialFailure(validateResult);
+      if ((pfOutcome === 'rejected' || pfOutcome === 'retrying') && isUnmatchedHashedOnly(row, partialFailureText(validateResult))) {
+        // R103: unmatched hashed-only is valid — go on to the live upload.
+        db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='', updated_at=? WHERE id=?`).run(now, row.id);
+        break;
+      }
       if (pfOutcome === 'rejected' || pfOutcome === 'retrying') {
         const msg = partialFailureText(validateResult);
         const stripped = !isAdjustment && attempt < 2 ? stripOptionalFields(msg, cfg) : null;
@@ -254,6 +276,10 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
       break;
     } catch (err) {
       const msg = String(err?.message || err);
+      if (isUnmatchedHashedOnly(row, msg)) {
+        db.prepare(`UPDATE tracking_upload_queue SET status='validated', error='', updated_at=? WHERE id=?`).run(now, row.id);
+        break;
+      }
       const stripped = !isAdjustment && attempt < 2 ? stripOptionalFields(msg, cfg) : null;
       if (stripped) {
         console.warn('[tracking] optional fields dropped');
@@ -285,6 +311,9 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         .run(String(JSON.stringify(result) || '').slice(0, 1000), row.retries || 0, now, row.id);
       return 'accepted';
     }
+    if ((pfOutcome === 'rejected' || pfOutcome === 'retrying') && isUnmatchedHashedOnly(row, partialFailureText(result))) {
+      return markAcceptedUnmatched(db, row, partialFailureText(result), now);
+    }
     if (pfOutcome === 'rejected') {
       return partialFailureReject(db, row, `partial_failure_error: ${partialFailureText(result)}`, now);
     }
@@ -305,6 +334,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
         .run(row.retries || 0, now, row.id);
       return 'accepted';
     }
+    if (isUnmatchedHashedOnly(row, msg)) return markAcceptedUnmatched(db, row, msg, now);
     if (isBraidCountingError(row, msg)) return partialFailureReject(db, row, msg.slice(0, 400), now);
     const isPermanent = isPermError(msg);
     const retries = (row.retries || 0) + 1;
@@ -334,17 +364,19 @@ function isPermError(msg) {
 }
 
 // R88: startup recovery. Requeue conversion rows stuck on the two R84 upload bugs
-// (address_info refused, one-per-click braid refusal). Accepted rows are never touched;
+// (address_info refused, one-per-click braid refusal) and, R103, unmatched hashed-only rows. Accepted rows are never touched;
 // rows older than 90 days stay as they are (the queue expires them). Idempotent.
 export function recoverStuckUploads(db, slug, { log = true } = {}) {
   const cutoff = new Date(Date.now() - MAX_AGE_DAYS * 86_400_000).toISOString();
   const rows = db.prepare(
-    `SELECT id, error FROM tracking_upload_queue
+    `SELECT id, error, click_id, event_type FROM tracking_upload_queue
      WHERE store_slug = ? AND event_type = 'conversion' AND status IN ('retrying', 'rejected')
        AND (created_at = '' OR created_at IS NULL OR created_at >= ?)`,
   ).all(slug, cutoff);
+  // R103: + hashed-only rows stuck on an "unmatched" answer (the next run records them accepted).
   const ids = rows
-    .filter((r) => ONE_PER_CLICK_BRAID_RE.test(r.error || '') || UNSUPPORTED_IDENTIFIERS_RE.test(r.error || ''))
+    .filter((r) => ONE_PER_CLICK_BRAID_RE.test(r.error || '') || UNSUPPORTED_IDENTIFIERS_RE.test(r.error || '')
+      || isUnmatchedHashedOnly(r, r.error))
     .map((r) => r.id);
   const now = new Date().toISOString();
   const upd = db.prepare(

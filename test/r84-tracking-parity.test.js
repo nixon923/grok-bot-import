@@ -228,11 +228,29 @@ describe('Shop-app orders', () => {
     assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'queued');
     assert.equal(rowFor(db, order).click_id, GCLID);
   });
-  it('Shop-app order without Google evidence is skipped', () => {
+  it('R103: Shop-app order without Google evidence but with an email is sent hashed-only', () => {
     const db = tempDb();
     const order = makeOrder({ app: { name: 'Shop' }, sourceName: 'shop' });
+    assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'queued');
+    const row = rowFor(db, order);
+    assert.equal(row.click_id, '');
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
+    assert.ok(row.capture_sources.includes('shop_app'));
+    const conv = buildConversionPayload(row, { ads_customer_id: '1', conversion_action_id: '2' }, true).conversions[0];
+    assert.ok(conv.user_identifiers.some((u) => u.hashed_email === hashEmail('buyer@example.com')));
+    // Attribution unchanged: a Shop-app order is still not attributed here.
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM tracking_order_attribution WHERE order_id = ?').get(oid(order)).n, 0);
+  });
+  it('Shop-app order with no click and no email or phone is skipped', () => {
+    const db = tempDb();
+    const order = makeOrder({ app: { name: 'Shop' }, sourceName: 'shop', customer: { id: 'gid://shopify/Customer/43', email: '', phone: '', firstName: 'Ada', lastName: 'Lovelace', numberOfOrders: 1 } });
     assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'skipped');
     assert.equal(rowFor(db, order), undefined);
+  });
+  it('Shop-app order with zero value is skipped', () => {
+    const db = tempDb();
+    const order = makeOrder({ app: { name: 'Shop' }, sourceName: 'shop', currentSubtotalPriceSet: { shopMoney: { amount: '0', currencyCode: 'USD' } } });
+    assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'skipped');
   });
   it('POS order with a gclid stays excluded', () => {
     const db = tempDb();
@@ -304,21 +322,35 @@ describe('click recovery and Google evidence', () => {
     assert.ok(row.capture_sources.includes('evidence:stored_click'));
   });
 
-  it('91 days → not uploaded', () => {
+  it('91 days → the old click is not used; R103: sent hashed-only by email', () => {
     const db = tempDb();
     seedEmailClick(db, 91);
     const order = makeOrder();
-    assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'no_click_id');
+    assert.equal(ingestBackfillOrder(db, STORE, order, { now }), 'queued');
     assert.equal(rowFor(db, order).click_id, '');
   });
 
-  it('direct / organic with no stored Google click → never uploaded, even with hashed_only_fallback on', () => {
+  it('R103: direct / organic with no Google click → sent hashed-only (no click id)', () => {
     const db = tempDb();
-    db.prepare(`UPDATE tracking_config SET hashed_only_fallback = 1 WHERE store_slug = 'adler-house'`).run();
     const organic = makeOrder({ customerJourneySummary: { lastVisit: { landingPage: 'https://adlerhouse.com/?srsltid=abc', referrerUrl: '', occurredAt: '2026-12-10T17:00:00Z', utmParameters: {} } } });
-    assert.equal(ingestBackfillOrder(db, STORE, organic, { now }), 'no_click_id');
-    // Recheck does not promote it either.
+    assert.equal(ingestBackfillOrder(db, STORE, organic, { now }), 'queued');
     const row = rowFor(db, organic);
+    assert.equal(row.click_id, '');
+    assert.equal(row.consent_basis, 'all_orders');
+    assert.ok(row.capture_sources.includes('hashed_only'));
+    assert.ok(!row.capture_sources.includes('evidence:'), 'no Google evidence is invented');
+    const conv = buildConversionPayload(row, { ads_customer_id: '1', conversion_action_id: '2' }, true).conversions[0];
+    assert.equal(conv.gclid, undefined);
+    assert.equal(conv.gbraid, undefined);
+    assert.ok(conv.user_identifiers.length >= 2);
+  });
+
+  it('direct / organic with no click and no email or phone → stays no_click_id; recheck does not promote', () => {
+    const db = tempDb();
+    const organic = makeOrder({ customer: { id: 'gid://shopify/Customer/43', email: '', phone: '', firstName: 'Ada', lastName: 'Lovelace', numberOfOrders: 1 }, customerJourneySummary: { lastVisit: { landingPage: 'https://adlerhouse.com/?srsltid=abc', referrerUrl: '', occurredAt: '2026-12-10T17:00:00Z', utmParameters: {} } } });
+    assert.equal(ingestBackfillOrder(db, STORE, organic, { now }), 'no_click_id');
+    const row = rowFor(db, organic);
+    assert.equal(row.user_data_hash_json.includes('"email"'), false);
     assert.equal(recheckRow(db, row, { ...STORE }), false);
     assert.equal(rowFor(db, organic).status, 'no_click_id');
   });
@@ -338,7 +370,9 @@ describe('click recovery and Google evidence', () => {
     const db = tempDb();
     const journey = { lastVisit: { landingPage: '/', referrerUrl: 'https://www.google.com/', occurredAt: '2026-12-10T17:00:00Z', utmParameters: {} } };
     const o1 = makeOrder({ customerJourneySummary: journey });
-    assert.equal(ingestBackfillOrder(db, STORE, o1, { now }), 'no_click_id');
+    // R103: sent hashed-only anyway; the weak referrer is just not recorded as evidence.
+    assert.equal(ingestBackfillOrder(db, STORE, o1, { now }), 'queued');
+    assert.ok(!rowFor(db, o1).capture_sources.includes('evidence:google_referrer'));
     db.prepare(`UPDATE tracking_config SET allow_google_referrer_evidence = 1 WHERE store_slug = 'adler-house'`).run();
     const o2 = makeOrder({ customerJourneySummary: journey });
     assert.equal(ingestBackfillOrder(db, STORE, o2, { now }), 'queued');
@@ -346,13 +380,14 @@ describe('click recovery and Google evidence', () => {
     assert.equal(googleEvidence(db, STORE, makeOrder(), null), null);
   });
 
-  it('UK store: consent rules unchanged — no consent evidence → no identifiers, not uploaded', () => {
+  it('R103: UK store, no consent evidence, no click → sent hashed-only with consent GRANTED', () => {
     const db = tempDb();
     const uk = { ...STORE, slug: 'adler-bay', market: 'UK' };
     const order = makeOrder({ customerJourneySummary: { lastVisit: { landingPage: '/', occurredAt: '2026-12-10T17:00:00Z', utmParameters: { source: 'google', medium: 'cpc' } } } });
-    assert.equal(ingestBackfillOrder(db, uk, order, { now }), 'no_consent');
+    assert.equal(ingestBackfillOrder(db, uk, order, { now }), 'queued');
     const row = db.prepare(`SELECT * FROM tracking_upload_queue WHERE store_slug = 'adler-bay' AND order_id = ?`).get(oid(order));
-    assert.equal(row.user_data_hash_json, '{}');
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
+    assert.equal(JSON.parse(row.user_data_hash_json).email, hashEmail('buyer@example.com'));
   });
 });
 

@@ -110,7 +110,9 @@ function UploadsCard({ uploads }) {
         {GROUPS.map(([k, label, color]) => (
           <button key={k} onClick={() => setFilter(filter === k ? '' : k)} style={{ all: 'unset', cursor: 'pointer', flex: '1 1 110px' }}>
             <Tile label={label} value={c[k] || 0} color={c[k] ? color : undefined}
-              sub={k === 'uploaded' && c.click_only ? `${c.click_only} click only` : (filter === k ? 'showing' : '')} />
+              sub={k === 'uploaded' && (c.click_only || c.hashed_only)
+                ? [c.hashed_only ? `${c.hashed_only} hashed-only` : '', c.click_only ? `${c.click_only} click only` : ''].filter(Boolean).join(' · ')
+                : (filter === k ? 'showing' : '')} />
           </button>
         ))}
       </div>

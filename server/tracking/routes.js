@@ -664,6 +664,10 @@ export function mountTracking(api, db, opts = {}) {
       ...row,
       hold_reason: row.status === 'no_consent' ? holdReason(row) : '',
       click_only: row.consent_basis === 'click_only',
+      // R103: no click, sent (or queued) by hashed email / phone.
+      hashed_only: row.event_type === 'conversion' && !row.click_id_type
+        && ['queued', 'validated', 'retrying', 'accepted'].includes(row.status),
+      unmatched: row.error === 'accepted_unmatched',
       payload_hash: createHash('sha256').update(row.user_data_hash_json || '{}').digest('hex'),
     }));
 
