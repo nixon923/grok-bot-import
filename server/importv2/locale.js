@@ -59,7 +59,7 @@ export const CN_KEYWORD_MAP = {
   '增高': 'Height-Boosting',
   '冬季': 'Winter',
   '冬款': 'Winter',
-  '秋冬': 'Fall Winter',
+  '秋冬': 'Winter Spring',
   '单鞋': 'Flats',
   '高跟': 'High Heel',
   '低跟': 'Low Heel',

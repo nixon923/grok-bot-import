@@ -29,7 +29,7 @@ describe('S12 SEO_TITLE_SIMPLE prompt content', () => {
     assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /BUYER KEYWORDS/);
     assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /Women's → Vegan Leather/);
     assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /Men's → Man-Made Leather/);
-    assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /Fall Winter/);
+    assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /Winter Spring/);
     assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /NO stuffing/);
     assert.match(SEO_TITLE_SIMPLE_SYSTEM_PROMPT, /oversized bomber jacket/);
     assert.match(SEO_TITLE_SIMPLE_USER_PROMPT, /TITLE_KEYWORDS_JSON is \[\] or empty/);
