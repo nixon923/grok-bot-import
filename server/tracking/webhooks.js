@@ -5,8 +5,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
-import { resolveConsent, orderRestatementValue } from './capture.js';
-import { evaluateOrder, insertEvaluation, updateEvaluation, storeUnansweredMode } from './ingest.js';
+import { resolveConsent, orderRestatementValue, buildUserDataHashes } from './capture.js';
+import { evaluateOrder, insertEvaluation, updateEvaluation, GOOGLE_CLICK_BASIS, GOOGLE_CLICK_CONSENT } from './ingest.js';
+import { mergePixelHashes } from './pixel.js';
 
 export const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
@@ -195,7 +196,6 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
   const capture = { click_id: ev.fields.click_id, sources_agreeing: [] };
   const pixelMerge = { pixelRow: ev.pixelRow };
   const market = getStoreMarket(store);
-  const consent = { consent_basis: ev.fields.consent_basis };
   if (existing) updateEvaluation(db, store, ev);
   else insertEvaluation(db, store, ev, { webhookId: webhookRowId ?? null });
 
@@ -220,31 +220,25 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       // Use the click timestamp for age check
       const clickAge = attrResult.last_paid_ts ? (Date.now() - attrResult.last_paid_ts) : 0;
       if (clickAge < 90 * 86_400_000) {
-        // Consent still applies (R100: never for a decline; UK/EEA unanswered → click only, if allowed)
-        const isEea2 = market === 'UK' || market === 'DE' || market === 'EU';
-        const unanswered = isEea2 && consent.consent_basis === 'none';
-        const clickOnly = unanswered && storeUnansweredMode(db, store.slug) === 'click_only';
-        if (ev.fields.consent_decision !== 'declined' && (!unanswered || clickOnly)) {
-          const recoveryNow = new Date().toISOString();
-          const recoveryClickTs = attrResult.last_paid_ts ? String(attrResult.last_paid_ts) : '';
-          const newSources = JSON.stringify([...(capture.sources_agreeing || []), 'identity']);
-          db.prepare(
-            `UPDATE tracking_upload_queue SET
-               click_id_type=?, click_id=?, click_source=?, click_ts=?,
-               capture_sources=?, status='queued', error='', retries=0, next_retry_at='',
-               consent_basis = CASE WHEN ? = 1 THEN 'click_only' ELSE consent_basis END,
-               user_data_hash_json = CASE WHEN ? = 1 THEN '{}' ELSE user_data_hash_json END,
-               cart_json = CASE WHEN ? = 1 THEN '' ELSE cart_json END,
-               new_customer = CASE WHEN ? = 1 THEN NULL ELSE new_customer END,
-               updated_at=?
-             WHERE store_slug=? AND order_id=? AND event_type='conversion'
-               AND status IN ('no_click_id')`,
-          ).run(
-            attrResult.last_paid_click_type, attrResult.last_paid_click_id, 'identity', recoveryClickTs,
-            newSources, clickOnly ? 1 : 0, clickOnly ? 1 : 0, clickOnly ? 1 : 0, clickOnly ? 1 : 0,
-            recoveryNow, store.slug, orderId,
-          );
-        }
+        // R102: a Google click is sent whatever the cookie choice, with full data.
+        const recoveryNow = new Date().toISOString();
+        const recoveryClickTs = attrResult.last_paid_ts ? String(attrResult.last_paid_ts) : '';
+        const newSources = JSON.stringify([...(capture.sources_agreeing || []), 'identity']);
+        const storeCountry = market === 'UK' ? 'GB' : market;
+        let hashes = buildUserDataHashes(order, GOOGLE_CLICK_CONSENT, storeCountry);
+        if (pixelMerge?.pixelRow) hashes = mergePixelHashes(hashes, pixelMerge.pixelRow);
+        db.prepare(
+          `UPDATE tracking_upload_queue SET
+             click_id_type=?, click_id=?, click_source=?, click_ts=?,
+             capture_sources=?, status='queued', error='', retries=0, next_retry_at='',
+             consent_ad_user_data='GRANTED', consent_ad_personalization='GRANTED', consent_basis=?,
+             user_data_hash_json=?, updated_at=?
+           WHERE store_slug=? AND order_id=? AND event_type='conversion'
+             AND status IN ('no_click_id', 'no_consent')`,
+        ).run(
+          attrResult.last_paid_click_type, attrResult.last_paid_click_id, 'identity', recoveryClickTs,
+          newSources, GOOGLE_CLICK_BASIS, hashes, recoveryNow, store.slug, orderId,
+        );
       }
     }
   }

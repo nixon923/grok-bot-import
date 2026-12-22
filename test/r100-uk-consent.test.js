@@ -1,5 +1,6 @@
-// R100: Adler Bay (UK) Purchase (Server) — consent choice (granted / declined / unanswered),
-// "send click only" for UK orders without a cookie answer, held-order repair, health + 48h alert.
+// R100 → R102: Adler Bay (UK) Purchase (Server). R102: every order with a Google click is sent
+// with full data whatever the cookie choice (the choice is still recorded), held-order repair
+// with identifier recovery, the once-per-store boot task, health + 48h alert.
 // Mocks only: no Google, Shopify or Meta calls.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ import { ingestBackfillOrder } from '../server/tracking/backfill.js';
 import { evaluateOrder, unansweredConsentMode, storeUnansweredMode } from '../server/tracking/ingest.js';
 import { handlePixelPost, mergeConsentDecision, PIXEL_TEMPLATE_TEXT } from '../server/tracking/pixel.js';
 import { recheckNoClickRows, recheckRow } from '../server/tracking/recheck.js';
-import { runConsentRepair } from '../server/tracking/consentRepair.js';
+import { runConsentRepair, runConsentRepairFull, runGoogleFullSendBoot } from '../server/tracking/consentRepair.js';
 import { buildUploadHealth, buildHealth, silentStoreCheck, classifyMissReason } from '../server/tracking/health.js';
 import {
   hashEmail, hashPhone, resolveConsent, orderConsentChoice, parseConsentAttr, buildUserDataHashes,
@@ -79,91 +80,114 @@ function pixelPost(db, store, body) {
 const pixelRowOf = (db, store, orderId) => db.prepare('SELECT * FROM tracking_pixel_events WHERE store_slug = ? AND order_id = ?').get(store.slug, orderId);
 
 // ── 1. UK, click id, banner unanswered ───────────────────────────────────────
+// R102: every Google-click order is sent with full data, whatever the cookie choice.
+function assertFullData(row, order, { store = UK } = {}) {
+  assert.equal(row.status, 'queued');
+  assert.equal(row.click_id, GCLID);
+  assert.equal(row.consent_ad_user_data, 'GRANTED');
+  assert.equal(row.consent_ad_personalization, 'GRANTED');
+  assert.equal(row.consent_basis, 'google_click');
+  const hashes = JSON.parse(row.user_data_hash_json);
+  assert.equal(hashes.email, hashEmail('shopperName@gmail.com'));
+  assert.equal(hashes.phone, hashPhone(store.market === 'UK' ? '+447911123456' : '07911 123456', store.market === 'UK' ? 'GB' : 'US'));
+  assert.notEqual(row.cart_json, '');
+  assert.equal(row.new_customer, 1);
+  const conv = buildConversionPayload(row, CFG, true).conversions[0];
+  assert.equal(conv.gclid, GCLID);
+  assert.equal(conv.order_id, oid(order));
+  assert.equal(conv.conversion_value, 89.99);
+  assert.deepEqual(conv.consent, { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' });
+  assert.deepEqual(conv.user_identifiers, [{ hashed_email: hashes.email }, { hashed_phone_number: hashes.phone }]);
+  return conv;
+}
+
 describe('UK click with no cookie answer', () => {
-  it('"send click only" (default) queues it with DENIED signals and no identifiers', () => {
+  it('is queued with full data: GRANTED, hashed email / phone, cart, new customer', () => {
     const db = tempDb();
-    assert.equal(storeUnansweredMode(db, 'adler-bay'), 'click_only');
     const order = makeOrder(UK);
     assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
     const row = rowOf(db, UK, order);
-    assert.equal(row.status, 'queued');
-    assert.equal(row.click_id, GCLID);
-    assert.equal(row.consent_ad_user_data, 'DENIED');
-    assert.equal(row.consent_ad_personalization, 'DENIED');
-    assert.equal(row.user_data_hash_json, '{}');
-    assert.equal(row.consent_basis, 'click_only');
     assert.equal(row.consent_decision, 'unanswered');
-    assert.equal(row.cart_json, '');
-    assert.equal(row.new_customer, null);
-    const conv = buildConversionPayload(row, CFG, true).conversions[0];
-    assert.equal(conv.gclid, GCLID);
-    assert.equal(conv.order_id, oid(order));
-    assert.equal(conv.conversion_value, 89.99);
+    const conv = assertFullData(row, order);
     assert.equal(conv.currency_code, 'GBP');
-    assert.deepEqual(conv.consent, { ad_user_data: 'DENIED', ad_personalization: 'DENIED' });
-    assert.equal(conv.user_identifiers, undefined);
-    assert.equal(conv.cart_data, undefined);
-    assert.equal(conv.customer_type, undefined);
   });
 
-  it('"hold" keeps it as no_consent (unanswered)', () => {
+  it('the old "hold" setting no longer holds a Google click', () => {
     const db = tempDb();
     setMode(db, 'adler-bay', 'hold');
     const order = makeOrder(UK);
-    assert.equal(ingestBackfillOrder(db, UK, order), 'no_consent');
-    const row = rowOf(db, UK, order);
-    assert.equal(row.consent_decision, 'unanswered');
-    assert.equal(row.user_data_hash_json, '{}');
-    assert.equal(classifyMissReason(row).hold_reason, 'unanswered');
+    assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
+    assertFullData(rowOf(db, UK, order), order);
   });
 
-  it('old pixel (DENIED, no choice recorded) counts as unanswered → click only', () => {
+  it('old pixel (DENIED, no choice recorded): sent with full data, choice kept', () => {
     const db = tempDb();
     const order = makeOrder(UK);
     pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-old', order_id: oid(order), consent_ad_user_data: 'DENIED', consent_marketing: '0', consent_analytics: '0' });
     assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
     const row = rowOf(db, UK, order);
-    assert.equal(row.consent_basis, 'click_only');
     assert.equal(row.consent_source, 'legacy_pixel');
-    assert.equal(row.user_data_hash_json, '{}');
+    assertFullData(row, order);
   });
 
-  it('new pixel "unanswered" → click only, hashes from the pixel are not used', () => {
+  it('new pixel "unanswered": pixel hashes fill gaps', () => {
     const db = tempDb();
-    const order = makeOrder(UK);
+    const order = makeOrder(UK, { customer: null, email: '', phone: '' });
     pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-un', order_id: oid(order), consent_decision: 'unanswered', consent_source: 'consent_cookie', consent_ad_user_data: 'DENIED', hashed_email: hashEmail('x@example.com') });
     assert.equal(pixelRowOf(db, UK, oid(order)).consent_decision, 'unanswered');
     ingestBackfillOrder(db, UK, order);
     const row = rowOf(db, UK, order);
     assert.equal(row.status, 'queued');
-    assert.equal(row.user_data_hash_json, '{}');
+    assert.equal(JSON.parse(row.user_data_hash_json).email, hashEmail('x@example.com'));
     assert.equal(row.consent_source, 'consent_cookie');
+  });
+
+  it('braid-only click: queued, but no identifiers are sent', () => {
+    const db = tempDb();
+    const GBRAID = '0AAAAA_gbraidR102_0123456789abcdefghijklmn';
+    const order = makeOrder(UK, { customerJourneySummary: { lastVisit: { landingPage: `/?gbraid=${GBRAID}`, occurredAt: '2026-12-18T09:40:00Z' } } });
+    assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
+    const row = rowOf(db, UK, order);
+    assert.equal(row.click_id_type, 'gbraid');
+    const conv = buildConversionPayload(row, CFG, true).conversions[0];
+    assert.equal(conv.gbraid, GBRAID);
+    assert.equal(conv.gclid, undefined);
+    assert.equal(conv.user_identifiers, undefined);
+    assert.equal(conv.order_id, oid(order));
+    assert.equal(conv.conversion_value, 89.99);
   });
 });
 
 // ── 2. Explicit decline ──────────────────────────────────────────────────────
 describe('UK explicit decline', () => {
   for (const mode of ['click_only', 'hold']) {
-    it(`never queued in ${mode} mode, no hashes stored (pixel)`, () => {
+    it(`a Google click is still sent with full data (${mode} setting), decline recorded`, () => {
       const db = tempDb();
       setMode(db, 'adler-bay', mode);
       const order = makeOrder(UK);
       pixelPost(db, UK, { event: 'checkout_completed', checkout_token: `tok-d-${mode}`, order_id: oid(order), consent_decision: 'declined', consent_source: 'consent_event', consent_ad_user_data: 'DENIED', consent_marketing: '0' });
-      assert.equal(ingestBackfillOrder(db, UK, order), 'no_consent');
+      assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
       const row = rowOf(db, UK, order);
       assert.equal(row.consent_decision, 'declined');
-      assert.equal(row.user_data_hash_json, '{}');
-      assert.equal(classifyMissReason(row).hold_reason, 'declined');
+      assertFullData(row, order);
     });
   }
 
-  it('cart attribute from the theme snippet (m=no) declines when the pixel missed the order', () => {
+  it('cart attribute (m=no) is recorded as a decline; the click is still sent', () => {
     const db = tempDb();
     const order = makeOrder(UK, { customAttributes: [{ key: '_moar_consent', value: 'm=no,a=no,p=,s=' }] });
-    assert.equal(ingestBackfillOrder(db, UK, order), 'no_consent');
+    assert.equal(ingestBackfillOrder(db, UK, order), 'queued');
     assert.equal(rowOf(db, UK, order).consent_source, 'cart_attr');
+    assert.equal(rowOf(db, UK, order).consent_decision, 'declined');
     assert.deepEqual(parseConsentAttr('m=,a=,p=,s='), { decision: 'unanswered', sale: '' });
     assert.deepEqual(parseConsentAttr('m=yes,a=no,p=,s='), { decision: 'granted', sale: '' });
+  });
+
+  it('no Google click and no Google evidence: stays no_click_id', () => {
+    const db = tempDb();
+    const order = makeOrder(UK, { customerJourneySummary: null, customer: { ...makeOrder(UK).customer, email: 'nobody-r102@example.com', phone: '' } });
+    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-d-none', order_id: oid(order), consent_decision: 'declined', consent_ad_user_data: 'DENIED' });
+    assert.equal(ingestBackfillOrder(db, UK, order), 'no_click_id');
   });
 });
 
@@ -205,43 +229,33 @@ describe('marketing granted without analytics', () => {
 
 // ── 4. US opt-out of sale / GPC ──────────────────────────────────────────────
 describe('US opt-out of sale (GPC)', () => {
-  it('is never uploaded and stores no hashes', () => {
+  it('a Google click is still sent with full data; the opt-out is recorded', () => {
     const db = tempDb();
     const order = makeOrder(US);
     pixelPost(db, US, { event: 'checkout_completed', checkout_token: 'tok-gpc', order_id: oid(order), consent_sale_of_data: '0', consent_ad_user_data: 'DENIED', consent_marketing: '1' });
-    assert.equal(ingestBackfillOrder(db, US, order), 'no_consent');
+    assert.equal(ingestBackfillOrder(db, US, order), 'queued');
     const row = rowOf(db, US, order);
     assert.equal(row.consent_decision, 'declined');
     assert.equal(row.consent_source, 'sale_of_data');
-    assert.equal(row.user_data_hash_json, '{}');
+    assertFullData(row, order, { store: US });
   });
 });
 
-// ── 5. Adler House unchanged ─────────────────────────────────────────────────
+// ── 5. Adler House ───────────────────────────────────────────────────────────
 describe('Adler House (US) normal orders', () => {
-  it('gclid order without pixel: queued, UNSPECIFIED, hashes, market default', () => {
+  it('gclid order without pixel: queued with full data', () => {
     const db = tempDb();
     const order = makeOrder(US);
     assert.equal(ingestBackfillOrder(db, US, order), 'queued');
-    const row = rowOf(db, US, order);
-    assert.equal(row.consent_ad_user_data, 'UNSPECIFIED');
-    assert.equal(row.consent_basis, 'market_default');
-    assert.ok(JSON.parse(row.user_data_hash_json).email);
-    assert.notEqual(row.cart_json, '');
-    const conv = buildConversionPayload(row, CFG, true).conversions[0];
-    assert.equal(conv.consent, undefined);
-    assert.ok(conv.user_identifiers.length >= 1);
+    assertFullData(rowOf(db, US, order), order, { store: US });
   });
 
-  it('old pixel DENIED (ambiguous) in the US: queued click without identifiers, as before', () => {
+  it('old pixel DENIED in the US: queued with full data', () => {
     const db = tempDb();
     const order = makeOrder(US);
     pixelPost(db, US, { event: 'checkout_completed', checkout_token: 'tok-us-old', order_id: oid(order), consent_ad_user_data: 'DENIED', consent_marketing: '0' });
     assert.equal(ingestBackfillOrder(db, US, order), 'queued');
-    const row = rowOf(db, US, order);
-    assert.equal(row.consent_ad_user_data, 'DENIED');
-    assert.equal(row.user_data_hash_json, '{}');
-    assert.notEqual(row.consent_basis, 'click_only');
+    assertFullData(rowOf(db, US, order), order, { store: US });
   });
 
   it('marketing granted in the US: GRANTED', () => {
@@ -290,119 +304,176 @@ describe('pixel consent merge', () => {
   });
 });
 
+// Rows held under the R100 rules: no_consent, identifiers cleared, cart / new-customer cleared.
+function holdAsR100(db, store, order, { decision = '', clickOnly = false } = {}) {
+  db.prepare(
+    `UPDATE tracking_upload_queue SET status = 'no_consent', user_data_hash_json = '{}',
+       consent_ad_user_data = 'DENIED', consent_ad_personalization = 'DENIED', consent_basis = 'none',
+       consent_decision = ?, consent_source = '',
+       cart_json = CASE WHEN ? = 1 THEN '' ELSE cart_json END,
+       new_customer = CASE WHEN ? = 1 THEN NULL ELSE new_customer END,
+       recheck_until = ?
+     WHERE store_slug = ? AND order_id = ?`,
+  ).run(decision, clickOnly ? 1 : 0, clickOnly ? 1 : 0, new Date(Date.now() + 3600_000).toISOString(), store.slug, oid(order));
+}
+
 // ── 7. Re-check ──────────────────────────────────────────────────────────────
-describe('re-check applies the consent rule', () => {
-  it('never queues a held explicit decline, even when a click arrives', () => {
+describe('re-check sends held Google clicks with full data', () => {
+  it('queues a held explicit decline that has a click, GRANTED, pixel hashes recovered', () => {
     const db = tempDb();
     const order = makeOrder(UK);
-    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-rd', order_id: oid(order), consent_decision: 'declined', consent_ad_user_data: 'DENIED', click_id: GCLID, click_id_type: 'gclid', click_ts: String(Date.parse('2026-12-18T09:40:00Z')) });
+    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-rd', order_id: oid(order), consent_decision: 'declined', consent_ad_user_data: 'DENIED', hashed_email: hashEmail('pix@example.com') });
     ingestBackfillOrder(db, UK, order);
-    assert.equal(rowOf(db, UK, order).status, 'no_consent');
-    db.prepare(`UPDATE tracking_upload_queue SET recheck_until = ? WHERE store_slug = 'adler-bay'`).run(new Date(Date.now() + 3600_000).toISOString());
+    holdAsR100(db, UK, order, { decision: 'declined' });
     recheckNoClickRows(db, 'adler-bay');
-    assert.equal(rowOf(db, UK, order).status, 'no_consent');
-    assert.equal(recheckRow(db, rowOf(db, UK, order), UK), false);
+    const row = rowOf(db, UK, order);
+    assert.equal(row.status, 'queued');
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
+    assert.equal(row.consent_basis, 'google_click');
+    assert.equal(row.consent_decision, 'declined');
+    assert.equal(JSON.parse(row.user_data_hash_json).email, hashEmail('pix@example.com'));
   });
 
-  it('hold mode keeps unanswered; click-only mode queues it without identifiers; later consent grants it', () => {
+  it('a held row without a click whose click arrives later is queued with full data', () => {
     const db = tempDb();
-    setMode(db, 'adler-bay', 'hold');
-    const a = makeOrder(UK);
-    const b = makeOrder(UK);
-    ingestBackfillOrder(db, UK, a);
-    ingestBackfillOrder(db, UK, b);
-    assert.equal(recheckRow(db, rowOf(db, UK, a), UK), false);
-    // b: the shopper accepted later (pixel event after the order)
-    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-late', order_id: oid(b), consent_decision: 'granted', consent_source: 'consent_event', consent_ad_user_data: 'GRANTED', consent_ad_personalization: 'GRANTED', hashed_email: hashEmail('late@example.com') });
-    assert.equal(recheckRow(db, rowOf(db, UK, b), UK), true);
-    const rb = rowOf(db, UK, b);
-    assert.equal(rb.status, 'queued');
-    assert.equal(rb.consent_ad_user_data, 'GRANTED');
-    assert.equal(JSON.parse(rb.user_data_hash_json).email, hashEmail('late@example.com'));
-    setMode(db, 'adler-bay', 'click_only');
-    assert.equal(recheckRow(db, rowOf(db, UK, a), UK), true);
-    const ra = rowOf(db, UK, a);
-    assert.equal(ra.consent_basis, 'click_only');
-    assert.equal(ra.user_data_hash_json, '{}');
-    assert.equal(ra.consent_ad_user_data, 'DENIED');
+    const order = makeOrder(UK, { customerJourneySummary: null });
+    ingestBackfillOrder(db, UK, order);
+    assert.equal(rowOf(db, UK, order).status, 'no_click_id');
+    db.prepare(`UPDATE tracking_upload_queue SET recheck_until = ? WHERE store_slug = 'adler-bay'`).run(new Date(Date.now() + 3600_000).toISOString());
+    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-late', order_id: oid(order), consent_decision: 'declined', consent_ad_user_data: 'DENIED', click_id: GCLID, click_id_type: 'gclid', click_ts: String(Date.parse('2026-12-18T09:40:00Z')), hashed_email: hashEmail('late@example.com') });
+    recheckRow(db, rowOf(db, UK, order), UK);
+    const row = rowOf(db, UK, order);
+    assert.equal(row.status, 'queued');
+    assert.equal(row.click_id, GCLID);
+    assert.equal(row.consent_ad_user_data, 'GRANTED');
+    assert.ok(JSON.parse(row.user_data_hash_json).email);
   });
 });
 
-// ── 8. Repair ────────────────────────────────────────────────────────────────
-describe('held-order repair', () => {
+// ── 8. Repair + boot ─────────────────────────────────────────────────────────
+describe('held-order repair (R102 full send)', () => {
   function seedHeld(db) {
-    setMode(db, 'adler-bay', 'hold');
     const unanswered = makeOrder(UK);
     const declined = makeOrder(UK);
     const granted = makeOrder(UK);
     const old = makeOrder(UK);
-    for (const o of [unanswered, declined, granted, old]) ingestBackfillOrder(db, UK, o);
-    // Rows held under the old rule carry no recorded choice.
-    db.prepare(`UPDATE tracking_upload_queue SET consent_decision = '', consent_source = '' WHERE store_slug = 'adler-bay'`).run();
-    db.prepare(`UPDATE tracking_upload_queue SET consent_decision = 'declined' WHERE order_id = ?`).run(oid(declined));
+    const shopifyOnly = makeOrder(UK);
+    const nothing = makeOrder(UK);
+    for (const o of [unanswered, declined, granted, old, shopifyOnly, nothing]) ingestBackfillOrder(db, UK, o);
+    for (const o of [unanswered, granted, old, shopifyOnly, nothing]) holdAsR100(db, UK, o, { clickOnly: true });
+    holdAsR100(db, UK, declined, { decision: 'declined' });
     db.prepare(`UPDATE tracking_upload_queue SET click_ts = ? WHERE order_id = ?`).run(String(Date.now() - 95 * 86_400_000), oid(old));
     pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-rp', order_id: oid(granted), consent_ad_user_data: 'GRANTED', consent_marketing: '1', hashed_email: hashEmail('g@example.com') });
-    return { unanswered, declined, granted, old };
+    pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-rp2', order_id: oid(unanswered), consent_decision: 'unanswered', consent_ad_user_data: 'DENIED', hashed_email: hashEmail('u@example.com'), hashed_phone: hashPhone('+447700900123') });
+    return { unanswered, declined, granted, old, shopifyOnly, nothing };
+  }
+  function fakeShopify(o, calls) {
+    return async (query, vars) => {
+      calls.push(vars.ids);
+      assert.match(query, /nodes\(ids: \$ids\)/);
+      return { nodes: vars.ids.filter((id) => id.endsWith(oid(o.shopifyOnly))).map((id) => ({ id, email: 'Shop.Only@Example.com', phone: '07700 900456', customer: null })) };
+    };
   }
 
-  it('dry run classifies and writes nothing; confirm queues only eligible rows', () => {
+  it('dry run writes nothing; confirm queues every held click in 90 days with full data', async () => {
     const db = tempDb();
     const o = seedHeld(db);
-    setMode(db, 'adler-bay', 'click_only');
     const dry = runConsentRepair(db, 'adler-bay', { dryRun: true });
-    assert.equal(dry.counts.held, 4);
+    assert.equal(dry.counts.held, 6);
     assert.equal(dry.counts.declined, 1);
     assert.equal(dry.counts.granted, 1);
-    assert.equal(dry.counts.unanswered, 2);
     assert.equal(dry.counts.too_old, 1);
-    assert.equal(dry.eligible, 2);
+    assert.equal(dry.eligible, 5);
+    assert.equal(dry.counts.with_identifiers, 2);
+    assert.equal(dry.counts.need_shopify, 3);
     assert.ok(!JSON.stringify(dry).includes(GCLID), 'no click ids in the preview');
     for (const k of Object.values(o)) assert.equal(rowOf(db, UK, k).status, 'no_consent');
 
-    const done = runConsentRepair(db, 'adler-bay', { dryRun: false });
-    assert.equal(done.eligible, 2);
-    const ru = rowOf(db, UK, o.unanswered);
-    assert.equal(ru.status, 'queued');
-    assert.equal(ru.consent_basis, 'click_only');
-    assert.equal(ru.user_data_hash_json, '{}');
-    const rg = rowOf(db, UK, o.granted);
-    assert.equal(rg.status, 'queued');
-    assert.equal(rg.consent_ad_user_data, 'GRANTED');
-    assert.equal(JSON.parse(rg.user_data_hash_json).email, hashEmail('g@example.com'));
-    assert.equal(rowOf(db, UK, o.declined).status, 'no_consent');
+    const calls = [];
+    const done = await runConsentRepairFull(db, 'adler-bay', { dryRun: false, graphql: fakeShopify(o, calls) });
+    assert.equal(done.eligible, 5);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].length, 3); // only rows with no identifiers after row + pixel
+    for (const k of ['unanswered', 'declined', 'granted', 'shopifyOnly', 'nothing']) {
+      const r = rowOf(db, UK, o[k]);
+      assert.equal(r.status, 'queued', k);
+      assert.equal(r.consent_ad_user_data, 'GRANTED', k);
+      assert.equal(r.consent_ad_personalization, 'GRANTED', k);
+      assert.equal(r.consent_basis, 'google_click', k);
+    }
+    assert.equal(rowOf(db, UK, o.declined).consent_decision, 'declined');
+    const hu = JSON.parse(rowOf(db, UK, o.unanswered).user_data_hash_json);
+    assert.equal(hu.email, hashEmail('u@example.com'));
+    assert.equal(hu.phone, hashPhone('+447700900123'));
+    const hs = JSON.parse(rowOf(db, UK, o.shopifyOnly).user_data_hash_json);
+    assert.equal(hs.email, hashEmail('shop.only@example.com'));
+    assert.equal(hs.phone, hashPhone('+447700900456'));
+    // No identifiers anywhere: still sends the click and value.
+    const rn = rowOf(db, UK, o.nothing);
+    assert.equal(rn.user_data_hash_json, '{}');
+    const conv = buildConversionPayload(rn, CFG, true).conversions[0];
+    assert.equal(conv.gclid, GCLID);
+    assert.equal(conv.conversion_value, 89.99);
+    assert.equal(conv.user_identifiers, undefined);
+    const cs = buildConversionPayload(rowOf(db, UK, o.shopifyOnly), CFG, true).conversions[0];
+    assert.deepEqual(cs.user_identifiers, [{ hashed_email: hs.email }, { hashed_phone_number: hs.phone }]);
     assert.equal(rowOf(db, UK, o.old).status, 'no_consent');
     // Running again finds nothing new to send.
     assert.equal(runConsentRepair(db, 'adler-bay', { dryRun: false }).eligible, 0);
   });
 
-  it('hold mode: unanswered rows stay held', () => {
+  it('Shopify lookup failure still queues click + value', async () => {
     const db = tempDb();
-    seedHeld(db);
-    const r = runConsentRepair(db, 'adler-bay', { dryRun: true });
-    assert.equal(r.mode, 'hold');
-    assert.equal(r.eligible, 1); // granted only
+    const o = seedHeld(db);
+    const done = await runConsentRepairFull(db, 'adler-bay', { dryRun: false, graphql: async () => { throw new Error('Shopify down'); } });
+    assert.equal(done.eligible, 5);
+    assert.equal(rowOf(db, UK, o.shopifyOnly).status, 'queued');
+  });
+
+  it('boot task runs once per store and never re-queues accepted / queued rows', async () => {
+    const db = tempDb();
+    const o = seedHeld(db);
+    const us = makeOrder(US);
+    ingestBackfillOrder(db, US, us);
+    holdAsR100(db, US, us, { decision: 'declined' });
+    let fetched = 0;
+    const graphqlFor = () => async (q, v) => { fetched += 1; return { nodes: [] }; };
+    const first = await runGoogleFullSendBoot(db, { graphqlFor });
+    assert.equal(first['adler-bay'].queued, 5);
+    assert.equal(first['adler-house'].queued, 1);
+    assert.equal(rowOf(db, US, us).status, 'queued');
+    assert.equal(rowOf(db, US, us).consent_ad_user_data, 'GRANTED');
+    assert.ok(fetched >= 1);
+    // An upload is accepted, then a row is held again (e.g. restored backup): later boots skip.
+    db.prepare(`UPDATE tracking_upload_queue SET status = 'accepted' WHERE order_id = ?`).run(oid(o.unanswered));
+    holdAsR100(db, UK, o.granted);
+    const second = await runGoogleFullSendBoot(db, { graphqlFor });
+    assert.equal(second['adler-bay'].skipped, 'already_ran');
+    assert.equal(rowOf(db, UK, o.unanswered).status, 'accepted');
+    assert.equal(rowOf(db, UK, o.granted).status, 'no_consent');
+    const marks = db.prepare(`SELECT COUNT(*) AS n FROM tracking_once_tasks WHERE name = 'r102_google_full_send'`).get().n;
+    assert.ok(marks >= 2);
   });
 
   it('API: dry run by default, confirm with dry_run false', async () => {
     await withApp(async ({ db, call }) => {
       tempConfig(db);
       const o = seedHeld(db);
-      setMode(db, 'adler-bay', 'click_only');
       const dry = await (await call('POST', '/api/tracking/consent-repair/adler-bay', {})).json();
       assert.equal(dry.dry_run, true);
       assert.equal(rowOf(db, UK, o.unanswered).status, 'no_consent');
       const live = await (await call('POST', '/api/tracking/consent-repair/adler-bay', { dry_run: false })).json();
-      assert.equal(live.eligible, 2);
+      assert.equal(live.eligible, 5);
       assert.equal(rowOf(db, UK, o.unanswered).status, 'queued');
+      assert.equal(rowOf(db, UK, o.declined).status, 'queued');
     });
   });
 });
 
 // ── 9. Health + 48h alert ────────────────────────────────────────────────────
 describe('health', () => {
-  it('counts by reason and alerts when a live store sent nothing for 48h', () => {
+  it('Google-click orders count as queued / sent, not held; 48h alert still works', () => {
     const db = tempDb();
-    setMode(db, 'adler-bay', 'hold');
     const now = Date.now();
     const a = makeOrder(UK);
     const b = makeOrder(UK);
@@ -410,58 +481,61 @@ describe('health', () => {
     pixelPost(db, UK, { event: 'checkout_completed', checkout_token: 'tok-h', order_id: oid(b), consent_decision: 'declined', consent_ad_user_data: 'DENIED' });
     for (const o of [a, b, c]) ingestBackfillOrder(db, UK, o, { now });
     const h = buildUploadHealth(db, 'adler-bay', 30, now);
-    assert.equal(h.counts.held_unanswered, 1);
-    assert.equal(h.counts.held_declined, 1);
+    assert.equal(h.counts.held_unanswered, 0);
+    assert.equal(h.counts.held_declined, 0);
+    assert.equal(h.counts.queued, 2);
     assert.equal(h.counts.no_click_id, 1);
     assert.equal(h.orders.length, 3);
     assert.ok(h.silent, '48h alert');
-    assert.equal(h.silent.held, 2);
+    assert.equal(h.silent.held, 0);
     assert.ok(!JSON.stringify(h).includes(GCLID));
     const strip = buildHealth(db, 7).stores.find((s) => s.slug === 'adler-bay');
     assert.ok(strip.warnings.includes('nothing_sent_48h'));
-    assert.equal(strip.counts.held_declined, 1);
-    assert.equal(strip.counts.held_unanswered, 1);
-    // One accepted upload in the window clears the alert; not live → no alert.
+    assert.equal(strip.counts.held_declined, 0);
+    assert.equal(strip.counts.held_unanswered, 0);
     db.prepare(`UPDATE tracking_upload_queue SET status = 'accepted', updated_at = ? WHERE order_id = ?`).run(new Date(now).toISOString(), oid(a));
     assert.equal(silentStoreCheck(db, 'adler-bay', 'live', now), null);
-    db.prepare(`UPDATE tracking_upload_queue SET status = 'no_consent' WHERE order_id = ?`).run(oid(a));
+    assert.equal(buildUploadHealth(db, 'adler-bay', 30, now).counts.uploaded, 1);
+    db.prepare(`UPDATE tracking_upload_queue SET status = 'queued' WHERE order_id = ?`).run(oid(a));
     assert.equal(silentStoreCheck(db, 'adler-bay', 'validate', now), null);
     assert.ok(silentStoreCheck(db, 'adler-bay', 'live', now));
   });
 
-  it('log endpoint shows the decision and hold reason, diagnostics carries uploads', async () => {
+  it('log endpoint shows the recorded decision; legacy held rows still show their hold reason', async () => {
     await withApp(async ({ db, call }) => {
       tempConfig(db);
-      setMode(db, 'adler-bay', 'hold');
       const order = makeOrder(UK);
+      const held = makeOrder(UK);
       ingestBackfillOrder(db, UK, order);
+      ingestBackfillOrder(db, UK, held);
+      holdAsR100(db, UK, held, { decision: 'unanswered' });
       const log = await (await call('GET', '/api/tracking/log/adler-bay')).json();
       const r = log.rows.find((x) => x.order_id === oid(order));
       assert.equal(r.consent_decision, 'unanswered');
-      assert.equal(r.hold_reason, 'unanswered');
+      assert.equal(r.hold_reason, '');
+      assert.equal(log.rows.find((x) => x.order_id === oid(held)).hold_reason, 'unanswered');
       const diag = await (await call('GET', '/api/tracking/diagnostics/adler-bay?days=30')).json();
       assert.equal(diag.uploads.counts.held_unanswered, 1);
-      assert.ok(diag.alerts.some((x) => x.code === 'nothing_sent_48h'));
+      assert.equal(diag.uploads.counts.queued, 1);
     });
   });
 });
 
-// ── 10. The setting drives the upload path ───────────────────────────────────
+// ── 10. The old setting no longer gates Google clicks ────────────────────────
 describe('"UK orders without a cookie answer" setting', () => {
-  it('unanswered_consent_mode and the old upload_without_consent flag both drive evaluateOrder', async () => {
+  it('still saves (API compatible) but every Google click is queued', async () => {
     await withApp(async ({ db, call }) => {
       tempConfig(db);
       const put = async (body) => (await call('PUT', '/api/tracking/config/adler-bay', body)).json();
       let cfg = (await put({ upload_without_consent: false })).config;
       assert.equal(cfg.unanswered_consent_mode, 'hold');
-      assert.equal(evaluateOrder(db, UK, makeOrder(UK), { readOnly: true }).status, 'no_consent');
+      assert.equal(evaluateOrder(db, UK, makeOrder(UK), { readOnly: true }).status, 'queued');
       cfg = (await put({ upload_without_consent: true })).config;
       assert.equal(cfg.unanswered_consent_mode, 'click_only');
       assert.equal(evaluateOrder(db, UK, makeOrder(UK), { readOnly: true }).status, 'queued');
       cfg = (await put({ unanswered_consent_mode: 'hold' })).config;
       assert.equal(cfg.upload_without_consent, false);
-      assert.equal(db.prepare(`SELECT upload_without_consent FROM tracking_config WHERE store_slug = 'adler-bay'`).get().upload_without_consent, 0);
-      assert.equal(evaluateOrder(db, UK, makeOrder(UK), { readOnly: true }).status, 'no_consent');
+      assert.equal(evaluateOrder(db, UK, makeOrder(UK), { readOnly: true }).fields.consent_ad_user_data, 'GRANTED');
       assert.equal((await call('PUT', '/api/tracking/config/adler-bay', { unanswered_consent_mode: 'send_all' })).status, 400);
     });
     assert.equal(unansweredConsentMode({}), 'click_only');

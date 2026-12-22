@@ -4,7 +4,7 @@ import { buildOrderCandidates, pickBestClick, hashEmail, isPaidLikely, resolveCo
 import { mergePixelClick, mergePixelHashes, latestClickForClient, latestClickForEmail, findPixelEvent } from './pixel.js';
 import { findStoredGoogleClick, rowEvidenceKind, hasIdentifierHashes } from './googleEvidence.js';
 import { trackingSlugs } from './schedule.js';
-import { isEeaMarket, storeUnansweredMode } from './ingest.js';
+import { isEeaMarket, storeUnansweredMode, GOOGLE_CLICK_BASIS } from './ingest.js';
 
 /**
  * R100: may this held / no-click row be queued, and with which consent? Uses the row's stored
@@ -38,6 +38,18 @@ export function recheckConsentGate(db, row, store, pixelRow) {
   }
   // Non-EEA, no decline: unchanged (queued with whatever consent was resolved).
   return { allow: true, clickOnly: false, granted: false, consent, decision: consent.decision, source: consent.decision_source };
+}
+
+/**
+ * R102: a row with (or about to get) a Google click is queued whatever the cookie choice,
+ * with consent GRANTED and its identifiers. The shopper's recorded choice is kept.
+ */
+export function googleClickGate(gate) {
+  return {
+    allow: true, clickOnly: false, granted: true, google: true,
+    consent: { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED', consent_basis: GOOGLE_CLICK_BASIS },
+    decision: gate?.decision || '', source: gate?.source || '',
+  };
 }
 
 // Write a promotion: status queued + the consent the gate resolved (click-only rows carry no identifiers).
@@ -89,13 +101,13 @@ export function recheckRow(db, rowIn, store) {
     pixelRow = null;
   }
 
-  // R100: consent first — a held order is never queued without the consent rule.
+  // R100 consent rule — R102: it only still applies to hashed-only rows (no Google click).
   const gate = recheckConsentGate(db, row, store, pixelRow);
-  if (!gate.allow) return false;
-  // Granted consent: fill identifiers from the pixel (held rows were stored without them).
-  if (gate.granted && pixelRow) row = { ...row, user_data_hash_json: mergePixelHashes(row.user_data_hash_json || '{}', pixelRow) };
-  // A held row that already has its click: consent now allows it, so queue it.
-  if (row.status === 'no_consent' && row.click_id) return promote(db, row, gate);
+  const clickGate = googleClickGate(gate);
+  // Fill identifiers from the pixel (held rows were stored without them).
+  if (pixelRow) row = { ...row, user_data_hash_json: mergePixelHashes(row.user_data_hash_json || '{}', pixelRow) };
+  // R102: a held row that already has its Google click is queued with full data.
+  if (row.click_id) return promote(db, row, clickGate);
 
   // Build candidates from pixel data only (no Shopify calls)
   const candidates = [];
@@ -129,7 +141,7 @@ export function recheckRow(db, rowIn, store) {
         if (googleTypes.has(attr.last_paid_click_type)) {
           const clickAge = attr.last_paid_ts ? (Date.now() - attr.last_paid_ts) : 0;
           if (clickAge < 90 * 86_400_000) {
-            return promote(db, row, gate,
+            return promote(db, row, clickGate,
               `click_id_type=?, click_id=?, click_source='identity', click_ts=?, capture_sources=?`,
               [attr.last_paid_click_type, attr.last_paid_click_id,
                 attr.last_paid_ts ? String(attr.last_paid_ts) : '', JSON.stringify(['identity'])]);
@@ -139,8 +151,6 @@ export function recheckRow(db, rowIn, store) {
     } catch { /* attribution lookup failure — fall through */ }
 
     // R84: 90-day stored Google click for this visitor / customer / email / phone.
-    // R100: the gate above already refused declines (and unanswered rows in hold mode).
-    const consentBlocked = false;
     let hashes = {};
     try { hashes = JSON.parse(row.user_data_hash_json || '{}') || {}; } catch { hashes = {}; }
     const orderTs = row.order_created_at ? new Date(row.order_created_at).getTime() : Date.now();
@@ -152,12 +162,12 @@ export function recheckRow(db, rowIn, store) {
       phoneHash: hashes.phone || pixelRow?.hashed_phone || '',
       orderTs: Number.isNaN(orderTs) ? Date.now() : orderTs,
     });
-    if (stored && !consentBlocked) {
+    if (stored) {
       let sources = [];
       try { sources = JSON.parse(row.capture_sources || '[]'); } catch { sources = []; }
       if (!Array.isArray(sources)) sources = [];
       sources = [...sources.filter((x) => !String(x).startsWith('evidence:')), 'stored_click', 'evidence:stored_click'];
-      return promote(db, row, gate,
+      return promote(db, row, clickGate,
         `click_id_type=?, click_id=?, click_source='stored_click', click_ts=?, capture_sources=?`,
         [stored.type, stored.id, String(stored.ts || ''), JSON.stringify(sources)]);
     }
@@ -165,7 +175,7 @@ export function recheckRow(db, rowIn, store) {
     // Hashed-only: only with Google evidence recorded on the row (never organic/direct),
     // identifiers present and consent not denied — whatever hashed_only_fallback says.
     // R100: hashed-only needs consent that is not DENIED (never click-only: there is no click).
-    if (row.status === 'no_click_id' && rowEvidenceKind(row) && hasIdentifierHashes(row.user_data_hash_json)
+    if (gate.allow && row.status === 'no_click_id' && rowEvidenceKind(row) && hasIdentifierHashes(row.user_data_hash_json)
       && row.consent_ad_user_data !== 'DENIED' && gate.consent.ad_user_data !== 'DENIED' && !gate.clickOnly) {
       return promote(db, row, gate);
     }
@@ -176,7 +186,7 @@ export function recheckRow(db, rowIn, store) {
   const pick = pickBestClick(candidates, orderTimeMs);
   if (!pick.click_id) return false;
 
-  return promote(db, row, gate,
+  return promote(db, row, clickGate,
     `click_id_type=?, click_id=?, click_source=?, click_ts=?, capture_sources=?, first_click_id=?, first_click_ts=?`,
     [pick.click_id_type, pick.click_id, pick.click_source, pick.click_ts ? String(pick.click_ts) : '',
       JSON.stringify(pick.sources_agreeing || []), pick.first_click_id || '', pick.first_click_ts ? String(pick.first_click_ts) : '']);
