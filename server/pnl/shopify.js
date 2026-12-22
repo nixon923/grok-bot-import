@@ -72,7 +72,7 @@ export function classifyOrder(order) {
 }
 
 /** Returns true if sourceName looks like Online Store (web checkout). */
-function isOnlineStore(sourceName, appName) {
+export function isOnlineStore(sourceName, appName) {
   const s = (sourceName || '').toLowerCase();
   const a = (appName || '').toLowerCase();
   if (s === 'shop_app' || a.includes('shop app') || a === 'shop') return false;

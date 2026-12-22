@@ -12,6 +12,7 @@
 import { dayInZone } from '../ads/shopify.js';
 import { runShopifyQL, fetchDayRevenueAdmin } from '../pnl/shopify.js';
 import { getStores, findStoreConfig } from '../pnl/config.js';
+import { fetchRefundsForDay } from './refunds.js';
 
 // ── Date helpers ──────────────────────────────────────────────────────────────
 
@@ -32,31 +33,37 @@ function dateRange(from, to) {
   return days;
 }
 
-/** True if the day ended >= 60 min ago (day+1 midnight in shopTz < now - 60min). */
-function isDayFinal(date, shopTz) {
+/**
+ * UTC ms of the start of `date` (local midnight) in shopTz. R105: uses the full local
+ * wall clock (date, hour, minute, second) so zones behind UTC are correct.
+ */
+export function startOfDayMs(date, shopTz) {
+  const dtf = new Intl.DateTimeFormat('en-CA', {
+    timeZone: shopTz || 'UTC',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const target = new Date(`${date}T00:00:00Z`).getTime(); // wanted wall clock, as UTC ms
+  let utcMs = target;
+  for (let i = 0; i < 4; i++) {
+    const p = Object.fromEntries(dtf.formatToParts(new Date(utcMs)).map((x) => [x.type, x.value]));
+    const wall = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second);
+    const diff = wall - target;
+    if (diff === 0) break;
+    utcMs -= diff;
+  }
+  return utcMs;
+}
+
+/** True if the day ended >= 60 min ago (next local midnight in shopTz < now - 60min). */
+export function isDayFinal(date, shopTz, now = Date.now()) {
   try {
-    // Find UTC ms when date+1 midnight starts in shopTz
-    const nextDay = dateAdd(date, 1);
-    const dtf = new Intl.DateTimeFormat('en-CA', {
-      timeZone: shopTz || 'UTC',
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hour12: false,
-    });
-    let utcMs = new Date(`${nextDay}T00:00:00Z`).getTime();
-    for (let i = 0; i < 4; i++) {
-      const parts = dtf.formatToParts(new Date(utcMs));
-      const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
-      const localMidnight = new Date(`${p.year}-${p.month}-${p.day}T00:00:00Z`).getTime();
-      const diff = utcMs - localMidnight;
-      utcMs = new Date(`${nextDay}T00:00:00Z`).getTime() + diff;
-    }
-    // Day is final if the shop day ended >= 60 min ago
-    return (Date.now() - utcMs) >= 60 * 60 * 1000;
+    const endMs = startOfDayMs(dateAdd(date, 1), shopTz);
+    return (now - endMs) >= 60 * 60 * 1000;
   } catch {
-    // Fallback: check if date is at least 2 days ago
     const d = new Date(`${date}T00:00:00Z`);
-    return (Date.now() - d.getTime()) >= 2 * 86400 * 1000;
+    return (now - d.getTime()) >= 2 * 86400 * 1000;
   }
 }
 
@@ -82,29 +89,32 @@ export async function computeShopDay(graphql, date, shopTz, opts = {}) {
   const autoFinal = isDayFinal(date, shopTz);
   const mode = opts.mode || (autoFinal ? 'final' : 'live');
 
+  // R105: one refund source for live and final days. On failure keep the old values.
+  let refunds = null;
+  try {
+    refunds = await fetchRefundsForDay(graphql, date, shopTz);
+  } catch (err) {
+    console.warn(`[metrics/shopDay] refund fetch failed ${date}:`, err?.message || err);
+  }
+  const prevList = Array.isArray(opts.previousRefundList) ? opts.previousRefundList : [];
+  const refundList = refunds ? refunds.online : prevList;
+
   if (mode === 'final') {
-    // Use ShopifyQL for final settled data
+    // ShopifyQL for gross, discounts, net and orders; refunds from the Admin API.
     const ql = await runShopifyQL(graphql, date);
 
-    // Build refund list from Admin API
-    let refundList = [];
-    try {
-      const refundListResult = await _fetchRefundList(graphql, date, shopTz);
-      refundList = refundListResult;
-    } catch (err) {
-      console.warn(`[metrics/shopDay] refund list fetch failed ${date}:`, err?.message || err);
-    }
+    // gross = after-discount, before refunds (R71) — unchanged by the refund source.
+    const grossAfterDiscount = ql.onlineNet + ql.onlineReturns;
+    const onlineRefunds = refunds ? refunds.online_total : ql.onlineReturns;
+    const onlineNet = refunds ? Math.max(0, grossAfterDiscount - onlineRefunds) : ql.onlineNet;
 
-    // R71 fix (F1): store online_gross = after-discount gross (= net + refunds).
-    // gross_sales_pre_discount = ShopifyQL gross_sales (before discounts).
-    // discounts = ShopifyQL discounts value (normally negative).
     return {
       online: {
-        gross_sales: ql.onlineNet + ql.onlineReturns, // after-discount gross (before refunds)
-        gross_sales_pre_discount: ql.onlineGross,     // ShopifyQL gross_sales (pre-discount)
-        discounts: ql.onlineDiscounts,                // ShopifyQL sign (normally negative)
-        refunds: ql.onlineReturns,
-        net: ql.onlineNet,
+        gross_sales: grossAfterDiscount,
+        gross_sales_pre_discount: ql.onlineGross,
+        discounts: ql.onlineDiscounts,
+        refunds: onlineRefunds,
+        net: onlineNet,
         orders: ql.onlineOrders,
       },
       shop_app: {
@@ -115,83 +125,34 @@ export async function computeShopDay(graphql, date, shopTz, opts = {}) {
         orders: ql.shopOrders,
       },
       refund_list: refundList,
+      refund_source: refunds ? 'admin' : 'fallback',
       source: 'shopifyql_final',
     };
-  } else {
-    // Live mode: use Admin API
-    const rev = await fetchDayRevenueAdmin(graphql, date, shopTz);
-    return {
-      online: {
-        gross_sales: rev.onlineGross,
-        discounts: null,
-        refunds: rev.onlineReturns,
-        net: rev.onlineNet,
-        orders: rev.onlineOrders,
-      },
-      shop_app: {
-        gross_sales: rev.shopGross,
-        refunds: rev.shopReturns,
-        net: Math.max(0, (rev.shopGross || 0) - (rev.shopReturns || 0)),
-        orders: rev.shopOrders,
-      },
-      refund_list: [],
-      source: 'admin_live',
-    };
   }
-}
 
-/** Fetch refund list for a day from Admin API. */
-async function _fetchRefundList(graphql, date, shopTz) {
-  const [y, m, d] = date.split('-').map(Number);
-  const dayBefore = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
-  const dayAfter = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
-
-  const REFUND_ORDERS_QUERY = `
-  query RefundOrders($cursor: String, $q: String!) {
-    orders(first: 50, after: $cursor, query: $q) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        name
-        sourceName
-        app { name }
-        refunds {
-          createdAt
-          note
-          totalRefundedSet { shopMoney { amount } }
-        }
-      }
-    }
-  }`;
-
-  const q = `updated_at:>='${dayBefore}T00:00:00Z' updated_at:<='${dayAfter}T23:59:59Z' test:false`;
-  const list = [];
-  let cursor = null;
-  let page = 0;
-
-  do {
-    page++;
-    if (page > 20) break;
-    const data = await graphql(REFUND_ORDERS_QUERY, { cursor, q });
-    const conn = data.orders;
-    for (const order of conn.nodes || []) {
-      for (const refund of order.refunds || []) {
-        const refundDay = dayInZone(refund.createdAt, shopTz);
-        if (refundDay !== date) continue;
-        const amount = parseFloat(refund.totalRefundedSet?.shopMoney?.amount ?? 0) || 0;
-        if (amount === 0) continue;
-        list.push({
-          order: order.name,
-          refund_created_at: refund.createdAt,
-          amount,
-          channel: order.sourceName || 'web',
-          note: refund.note || null,
-        });
-      }
-    }
-    cursor = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
-  } while (cursor);
-
-  return list;
+  // Live mode: Admin API
+  const rev = await fetchDayRevenueAdmin(graphql, date, shopTz);
+  const grossAfterDiscount = (rev.onlineNet ?? 0) + (rev.onlineReturns ?? 0);
+  const onlineRefunds = refunds ? refunds.online_total : rev.onlineReturns;
+  const onlineNet = refunds ? Math.max(0, grossAfterDiscount - onlineRefunds) : rev.onlineNet;
+  return {
+    online: {
+      gross_sales: refunds ? grossAfterDiscount : rev.onlineGross,
+      discounts: null,
+      refunds: onlineRefunds,
+      net: onlineNet,
+      orders: rev.onlineOrders,
+    },
+    shop_app: {
+      gross_sales: rev.shopGross,
+      refunds: rev.shopReturns,
+      net: Math.max(0, (rev.shopGross || 0) - (rev.shopReturns || 0)),
+      orders: rev.shopOrders,
+    },
+    refund_list: refundList,
+    refund_source: refunds ? 'admin' : 'fallback',
+    source: 'admin_live',
+  };
 }
 
 // ── refreshShopDays ────────────────────────────────────────────────────────────
@@ -241,7 +202,14 @@ export async function refreshShopDays(db, { slug, from, to, force = false }) {
     try {
       const isFinal = isDayFinal(date, shopTz);
       const mode = isFinal ? 'final' : 'live';
-      const result = await computeShopDay(graphql, date, shopTz, { mode });
+      let previousRefundList = [];
+      try {
+        const prev = db.prepare(
+          `SELECT refund_list_json FROM metrics_shop_daily WHERE store_slug = ? AND date = ?`,
+        ).get(slug, date);
+        previousRefundList = JSON.parse(prev?.refund_list_json || '[]');
+      } catch { /* none */ }
+      const result = await computeShopDay(graphql, date, shopTz, { mode, previousRefundList });
 
       const fetchedAt = new Date().toISOString();
       db.prepare(
@@ -413,5 +381,48 @@ export function startShopBackfillJob(db) {
     console.log('[metrics/backfill] boot job: done');
   }, 120_000);
 
+  timer.unref?.();
+}
+
+// ── R105 refund backfill (one-time, after deploy) ──────────────────────────────
+
+export const REFUNDS_BACKFILL_KEY = 'shop_refunds_r105';
+
+/**
+ * Forced re-fetch of Nov 1 → yesterday for every store with the Admin refund source.
+ * Writes the marker only if no store had errors. deps: { refreshShopDays, stores, now }.
+ */
+export async function runRefundsBackfill(db, deps = {}) {
+  const refresh = deps.refreshShopDays || refreshShopDays;
+  const stores = deps.stores || getStores(db);
+  const marker = db.prepare(`SELECT key FROM metrics_backfill_state WHERE key = ?`).get(REFUNDS_BACKFILL_KEY);
+  if (marker) return { skipped: true };
+
+  const yesterday = new Date((deps.now ?? Date.now()) - 86400000).toISOString().slice(0, 10);
+  let failed = false;
+  for (const cfg of stores) {
+    try {
+      const stats = await refresh(db, { slug: cfg.slug, from: '2026-11-01', to: yesterday, force: true });
+      console.log(`[metrics/backfill] R105 ${cfg.slug} done:`, stats);
+      if (stats?.errors > 0) failed = true;
+    } catch (err) {
+      failed = true;
+      console.error(`[metrics/backfill] R105 ${cfg.slug} failed:`, err?.message || err);
+    }
+  }
+  if (failed) return { skipped: false, ok: false };
+  db.prepare(
+    `INSERT OR REPLACE INTO metrics_backfill_state (key, done_at, detail) VALUES (?, ?, ?)`,
+  ).run(REFUNDS_BACKFILL_KEY, new Date().toISOString(), JSON.stringify({ from: '2026-11-01', to: yesterday }));
+  return { skipped: false, ok: true };
+}
+
+export function startRefundsBackfillJob(db) {
+  if (process.env.NODE_ENV === 'test') return;
+  if (process.env.METRICS_SHOP_BACKFILL === '0') return;
+  const timer = setTimeout(() => {
+    runRefundsBackfill(db).catch((err) =>
+      console.error('[metrics/backfill] R105 job error:', err?.message || err));
+  }, 120_000);
   timer.unref?.();
 }
