@@ -46,6 +46,25 @@ describe('s6 part A', () => {
       assert.equal(aspect, '1:1');
     });
 
+    it('resolveV2GenAspect honours the plugin crop pick over the uncropped 1:1 placeholder', () => {
+      for (const ratio of ['2:3', '3:4', '4:5']) {
+        assert.equal(
+          imageGenTest.resolveV2GenAspect(
+            { image_pipeline: { shape: '1:1', shape_reason: 'uncropped' }, settings: { shape: ratio, imageAspectRatio: ratio, aspect: ratio } },
+            { default_aspect: '1:1' },
+          ),
+          ratio,
+        );
+      }
+      assert.equal(
+        imageGenTest.resolveV2GenAspect(
+          { image_pipeline: { shape: '1:1', shape_reason: 'uncropped' }, settings: { imageAspectRatio: '3:4' } },
+          {},
+        ),
+        '3:4',
+      );
+    });
+
     it('majorityShapeFromDimensions includes 2:3 bucket', () => {
       assert.equal(majorityShapeFromDimensions([{ width: 600, height: 1000 }]), '2:3');
       assert.equal(majorityShapeFromDimensions([{ width: 800, height: 1000 }]), '4:5');

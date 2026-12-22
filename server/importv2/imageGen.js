@@ -158,8 +158,11 @@ export function supplierColourOptions(payload = {}) {
  * @returns {Promise<{ urls: string[], errors: string[] }>}
  */
 export function resolveV2GenAspect(payload, storeRules = {}) {
+  const RATIO = /^[0-9]+:[0-9]+$/;
+  // Uncropped imports stamp image_pipeline.shape = '1:1' as a placeholder; it must
+  // not override the crop/aspect the person picked in the plugin.
   const pipeShape = payload?.image_pipeline?.shape;
-  if (pipeShape && /^[0-9]+:[0-9]+$/.test(String(pipeShape))) return pipeShape;
+  const pipeUncropped = String(payload?.image_pipeline?.shape_reason || '') === 'uncropped';
   if (payload?.settings?.shape_locked) {
     const locked = payload?.settings?.shape || payload?.settings?.aspect;
     if (locked && locked !== 'auto' && /^[0-9]+:[0-9]+$/.test(String(locked))) return locked;
@@ -174,6 +177,7 @@ export function resolveV2GenAspect(payload, storeRules = {}) {
   }
   const dockAspect = payload?.settings?.imageAspectRatio;
   if (dockAspect && /^[0-9]+:[0-9]+$/.test(String(dockAspect))) return dockAspect;
+  if (pipeShape && !pipeUncropped && RATIO.test(String(pipeShape))) return pipeShape;
   if (storeRules?.default_aspect && payload?.settings?.shape_locked) {
     return storeRules.default_aspect;
   }
