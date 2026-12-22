@@ -56,30 +56,41 @@ export function isProvisional(date, nowIso, tz) {
   return { provisional: false, reason: null };
 }
 
-export function zonedMidnightToUtc(dateStr, tz) {
-  // Find the UTC ms when dateStr T00:00:00 starts in `tz`
+// Offset of `tz` from UTC at instant `ms`, in ms (local wall clock − UTC).
+// Negative west of UTC, e.g. America/Vancouver → −7h.
+function zoneOffsetMs(ms, dtf) {
+  const p = Object.fromEntries(dtf.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  const hour = p.hour === '24' ? 0 : Number(p.hour); // some engines emit 24 for midnight
+  const wallAsUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), hour, Number(p.minute), Number(p.second));
+  return wallAsUtc - Math.floor(ms / 1000) * 1000;
+}
+
+// UTC ms of local wall-clock `dateStr` + `seconds` in `tz` (DST-safe).
+// Guess UTC, subtract the zone offset at the guess, then re-check once with the
+// offset at the corrected instant (handles a DST change between guess and answer).
+// A wall time that falls in a spring-forward gap resolves to the instant after the gap.
+export function zonedToUtc(dateStr, tz, seconds = 0) {
+  const guess = new Date(`${dateStr}T00:00:00Z`).getTime() + seconds * 1000;
   try {
-    // Use Intl.DateTimeFormat to detect the offset
-    const dtf = new Intl.DateTimeFormat('en-CA', {
+    const dtf = new Intl.DateTimeFormat('en-US', {
       timeZone: tz || 'UTC',
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hour12: false,
+      hourCycle: 'h23',
     });
-    // Binary-search for UTC midnight in the zone
-    // Start with a rough estimate: treat the date as UTC midnight
-    let utcMs = new Date(`${dateStr}T00:00:00Z`).getTime();
-    for (let i = 0; i < 4; i++) {
-      const parts = dtf.formatToParts(new Date(utcMs));
-      const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
-      const localMidnight = new Date(`${p.year}-${p.month}-${p.day}T00:00:00Z`).getTime();
-      const diff = utcMs - localMidnight;
-      utcMs = new Date(`${dateStr}T00:00:00Z`).getTime() + diff;
-    }
+    const off1 = zoneOffsetMs(guess, dtf);
+    let utcMs = guess - off1;
+    const off2 = zoneOffsetMs(utcMs, dtf);
+    if (off2 !== off1) utcMs = guess - off2;
     return utcMs;
   } catch {
-    return new Date(`${dateStr}T00:00:00Z`).getTime();
+    return guess;
   }
+}
+
+// UTC ms when `dateStr` 00:00:00 starts in `tz`.
+export function zonedMidnightToUtc(dateStr, tz) {
+  return zonedToUtc(dateStr, tz, 0);
 }
 
 /**
