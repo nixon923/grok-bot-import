@@ -4,6 +4,7 @@
 import zlib from 'node:zlib';
 import { dayInZone } from '../../ads/shopify.js';
 import { getStoreConfig } from '../config.js';
+import { ledgerOrderDays, orderKey } from './ledger.js';
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -99,11 +100,14 @@ export function pdfToText(buf) {
 export function orderDays(db, slug, names) {
   const out = new Map();
   if (!names.length) return out;
+  const fromLedger = ledgerOrderDays(db, slug, names);
+  for (const n of names) if (fromLedger.has(orderKey(n))) out.set(n, fromLedger.get(orderKey(n)));
   let tz = 'UTC';
   try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
   try {
     const q = db.prepare('SELECT order_ts FROM tracking_order_attribution WHERE store_slug = ? AND upper(replace(order_name, \' \', \'\')) = ? LIMIT 1');
     for (const n of names) {
+      if (out.has(n)) continue;
       const r = q.get(slug, n);
       if (r?.order_ts) out.set(n, dayInZone(new Date(Number(r.order_ts)).toISOString(), tz));
     }
@@ -136,7 +140,25 @@ export function createInvoice(db, slug, body = {}) {
       if (r?.rate > 0) fx = r.rate;
     } catch { /* none */ }
   }
+  if (fx == null && currency === 'USD') {
+    // USD invoice for a non-USD store: use the snapshot's USD rate (USD per 1 store unit).
+    try {
+      const r = db.prepare('SELECT usd_fx_rate r FROM metrics_daily_snapshot WHERE store_slug = ? AND usd_fx_rate > 0 ORDER BY date DESC LIMIT 1').get(slug);
+      if (r?.r > 0) fx = 1 / r.r;
+    } catch { /* none */ }
+    if (fx == null) {
+      try {
+        const r = db.prepare('SELECT rate FROM fx_daily WHERE base = ? AND quote = ? ORDER BY date DESC LIMIT 1').get(cfg.currency, 'USD');
+        if (r?.rate > 0) fx = 1 / r.rate;
+      } catch { /* none */ }
+    }
+  }
   if (!(fx > 0)) return { ok: false, error: `No ${currency}→${cfg.currency} rate. Enter fx_to_store.` };
+  const ref = String(body.ref || '').trim();
+  if (ref) {
+    const dup = db.prepare('SELECT id FROM pnl_cogs_invoices WHERE store_slug = ? AND ref = ? LIMIT 1').get(slug, ref.slice(0, 80));
+    if (dup) return { ok: false, duplicate: true, id: dup.id, error: `Invoice ${ref} is already saved.` };
+  }
   const prefix = orderPrefix(db, slug);
   const norm = lines.map((l) => ({ ...l, order_name: normOrder(l.order_name, prefix), amount: Number(l.amount) }));
   if (norm.some((l) => !Number.isFinite(l.amount))) return { ok: false, error: 'Every line needs an amount.' };
@@ -147,19 +169,22 @@ export function createInvoice(db, slug, body = {}) {
   let id;
   db.exec('BEGIN');
   try {
-    const info = db.prepare(`INSERT INTO pnl_cogs_invoices (store_slug, ref, supplier, currency, invoice_date, period_from, period_to, total, fx_to_store, file_name, note, source, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      slug, String(body.ref || '').slice(0, 80), String(body.supplier || '').slice(0, 80), currency, fallbackDay,
+    const info = db.prepare(`INSERT INTO pnl_cogs_invoices (store_slug, ref, supplier, currency, invoice_date, period_from, period_to, total, fx_to_store, file_name, note, source, created_at, store_label)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      slug, ref.slice(0, 80), String(body.supplier || '').slice(0, 80), currency, fallbackDay,
       String(body.period_from || ''), String(body.period_to || ''), total, fx, String(body.file_name || '').slice(0, 120),
-      String(body.note || '').slice(0, 300), String(body.source || 'desk').slice(0, 20), now,
+      String(body.note || '').slice(0, 300), String(body.source || 'desk').slice(0, 20), now, String(body.store_label || '').slice(0, 60),
     );
     id = Number(info.lastInsertRowid);
-    const ins = db.prepare('INSERT INTO pnl_cogs_invoice_lines (invoice_id, store_slug, order_name, order_date, date_source, amount, amount_store, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare(`INSERT INTO pnl_cogs_invoice_lines (invoice_id, store_slug, order_name, order_date, date_source, amount, amount_store, note,
+      product_cost, service_fee, duty, product, qty, shipped_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const opt = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
     for (const l of norm) {
       const matched = days.get(l.order_name);
       const given = /^\d{4}-\d{2}-\d{2}$/.test(String(l.date || '')) ? l.date : '';
       const date = matched || given || fallbackDay;
-      ins.run(id, slug, l.order_name, date, matched ? 'order' : given ? 'line' : date ? 'invoice' : '', l.amount, r2(l.amount * fx), String(l.note || '').slice(0, 120));
+      ins.run(id, slug, l.order_name, date, matched ? 'order' : given ? 'line' : date ? 'invoice' : '', l.amount, r2(l.amount * fx), String(l.note || '').slice(0, 120),
+        opt(l.product_cost), opt(l.service_fee), opt(l.duty), String(l.product || '').slice(0, 120), opt(l.qty), /^\d{4}-\d{2}-\d{2}$/.test(String(l.shipped_on || '')) ? l.shipped_on : '');
     }
     db.exec('COMMIT');
   } catch (err) {

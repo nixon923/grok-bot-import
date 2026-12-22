@@ -10,6 +10,7 @@ import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chu
 import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
 import { refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
 import { refreshAdsShopDays, syncGoogleChanges } from '../pnl/desk/googleSync.js';
+import { syncLedger } from '../pnl/desk/ledger.js';
 import { adsMockEnabled } from '../ads/mock.js';
 
 export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup', 'daily_snapshot'];
@@ -246,6 +247,13 @@ export async function syncStoreRecent(db, slug, opts = {}) {
 
   // R107 PNL desk: Google spend in the shop's own day (only when the zones differ,
   // e.g. Adler Bay London vs Vancouver Ads) and, once a day, budget/status changes.
+  // R108 P&L order ledger: incremental Shopify read (usually one call) so every refresh keeps the P&L exact.
+  if (storeCfg && !(adsMock ?? adsMockEnabled()) && opts.pnlDesk !== false && opts.ledger !== false) {
+    try {
+      const r = await (opts.syncLedgerImpl || syncLedger)(db, slug, { fetchImpl, nowIso });
+      if (r.status !== 'skipped') results.pnl_ledger = r;
+    } catch (err) { results.pnl_ledger = { ok: false, status: 'error', reason: shortErr(err) }; }
+  }
   if (storeCfg && googleLevels.length && !(adsMock ?? adsMockEnabled()) && opts.pnlDesk !== false) {
     try {
       const r = await refreshAdsShopDays(db, slug, addDays(storeToday, -lookbackDays - 1), storeToday, { searchGaqlImpl, fetchImpl, nowIso });

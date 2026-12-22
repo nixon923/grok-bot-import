@@ -111,5 +111,70 @@ export function ensurePnlDeskSchema(db) {
       synced_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (store_slug, channel, date)
     );
+    -- Order ledger (R108): one row per Shopify order, synced incrementally by
+    -- updated_at (usually one Admin call per refresh). Revenue, refunds, fees and
+    -- per-order COGS for the P&L are computed from here in SQLite.
+    CREATE TABLE IF NOT EXISTS pnl_orders (
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      name_key TEXT NOT NULL DEFAULT '',
+      day TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT '',
+      channel TEXT NOT NULL DEFAULT 'online',
+      net REAL NOT NULL DEFAULT 0,
+      total REAL NOT NULL DEFAULT 0,
+      tax REAL NOT NULL DEFAULT 0,
+      cancelled_at TEXT NOT NULL DEFAULT '',
+      fulfilled_at TEXT NOT NULL DEFAULT '',
+      unit_cost REAL,
+      cost_missing_value REAL NOT NULL DEFAULT 0,
+      fees_real REAL,
+      fx_fee_real INTEGER NOT NULL DEFAULT 0,
+      gateway TEXT NOT NULL DEFAULT '',
+      test INTEGER NOT NULL DEFAULT 0,
+      synced_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, order_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pnl_orders_day ON pnl_orders(store_slug, day);
+    CREATE INDEX IF NOT EXISTS idx_pnl_orders_name ON pnl_orders(store_slug, name_key);
+    CREATE TABLE IF NOT EXISTS pnl_order_refunds (
+      store_slug TEXT NOT NULL,
+      refund_id TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      day TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, refund_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pnl_order_refunds_day ON pnl_order_refunds(store_slug, day);
+    -- Fixed costs (R108): Shopify plan, apps, software, chargeback tools…
+    -- Spread evenly over the days of each month they apply to.
+    CREATE TABLE IF NOT EXISTS pnl_fixed_costs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      amount REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      cadence TEXT NOT NULL DEFAULT 'month',
+      start_month TEXT NOT NULL DEFAULT '',
+      end_month TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
   `);
+  // R108: richer invoice lines (WinWin settlement list) — additive columns.
+  const add = (table, col, type) => {
+    try {
+      const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+      if (!cols.includes(col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+    } catch { /* ignore */ }
+  };
+  add('pnl_cogs_invoice_lines', 'product_cost', 'REAL');
+  add('pnl_cogs_invoice_lines', 'service_fee', 'REAL');
+  add('pnl_cogs_invoice_lines', 'duty', 'REAL');
+  add('pnl_cogs_invoice_lines', 'product', "TEXT NOT NULL DEFAULT ''");
+  add('pnl_cogs_invoice_lines', 'qty', 'INTEGER');
+  add('pnl_cogs_invoice_lines', 'shipped_on', "TEXT NOT NULL DEFAULT ''");
+  add('pnl_cogs_invoices', 'store_label', "TEXT NOT NULL DEFAULT ''");
 }

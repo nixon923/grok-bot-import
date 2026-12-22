@@ -1,16 +1,37 @@
-# P&L desk (R107)
+# P&L desk (R107 → R108)
 
-The per-store Google Sheets P&L, rebuilt in the desk (sidebar → Ads → P&L). One row per **shop-timezone day**, the same columns as the old `DEC 26` tab, plus the weekly ROAS grid.
+The per-store P&L (sidebar → Ads → P&L). One row per **shop-timezone day**. Three views of the same month:
+
+- **Overview** (default) — net profit month to date, run-rate for the month, revenue / ad spend / ROAS vs break-even / MER, daily profit bars, where the money went (% of revenue), channels (reported vs actual ROAS), up to 3 alerts.
+- **Weekly** — the old weekly ROAS grid.
+- **Monthly** — the full day sheet. Read-only; **Edit** turns on typing over cells.
+
+One **Refresh** updates everything (see below). Drop supplier invoice PDFs anywhere on the page.
+
+## R108 order ledger (exact numbers)
+
+`pnl_orders` + `pnl_order_refunds`: every Shopify order, synced incrementally by `updated_at` (sorted ascending, so a capped run resumes). Normal refresh = **one Admin GraphQL call**. The first run backfills from 2026-08-01; Shopify only returns ~60 days without `read_all_orders`, so the ledger is trusted from the first day it actually holds (`covered_from`). Older days keep the snapshot / sheet values.
+
+From the ledger, per order:
+
+- **Revenue** = Online Store subtotal after discounts, ex VAT when prices include tax. **Shop app orders go to Shop Rev only** (fixes Revenue/ROAS inflated by Shop sales).
+- **Refunds** on the day the money went back. Chargebacks (disputes) still come from the snapshot and are added.
+- **Cancelled** orders are not sales (revenue and their refunds both drop out). If the order had already shipped or been invoiced, its COGS stays as a loss (`cancelled_lost`).
+- **Fees** = real Shopify Payments fees from the order's transactions (only when in store currency); else 2.9% + 0.30 (PayPal 3.49% + 0.49), plus the payout FX % unless Shopify already charged a conversion fee. Fees are kept on refunds/cancels (Shopify keeps them).
+- **COGS** = supplier invoice line for the order (exact) → Shopify unit cost × qty → target %. Cancelled or fully refunded **before shipping** = 0.
+- **Shop Ads** (no API) = Shop orders × CAC (Settings: CAC, small-order CAC, "small = under"). Typed cells still win.
 
 ## Where each number comes from (priority, top wins)
 
 | Cell | Sources |
 | --- | --- |
-| Revenue, Refunds, Fees, Orders | manual → live snapshot (`metrics_daily_snapshot`) → imported sheet |
+| Revenue, Refunds, Fees, Orders | manual → order ledger → live snapshot (`metrics_daily_snapshot`) → imported sheet |
 | GAds CAD, Clicks | manual → Google spend re-bucketed into the shop day (hourly) → live snapshot → sheet |
-| Shop Rev | manual → sheet → live Shop channel gross |
-| Shop Ads, VA | manual (→ sheet for Shop Ads) |
-| COGS | manual → supplier invoice (exact) → legacy top-up % for the month → target % |
+| Shop Rev | manual → order ledger → sheet → live Shop channel gross |
+| Shop Ads | manual → sheet → Shop orders × CAC |
+| VA | manual |
+| COGS | manual → order ledger (per order: invoice → Shopify cost → target %) → invoice-covered day → top-up % → target % |
+| Fixed | fixed costs (Shopify plan, apps, chargeback.io, API…) spread evenly over the month's days |
 
 Every cell shows its source (corner tick: amber manual, grey sheet, green invoice; italic = estimate). Imported sheet values that differ from the live value get a red corner (“sheet diffs”) so the old numbers can be reconciled. Click any input cell to type over it; empty restores live.
 
@@ -18,6 +39,9 @@ Every cell shows its source (corner tick: amber manual, grey sheet, green invoic
 
 - Revenue = Online Store gross after discounts, before refunds. Refunds are their own column. Shop channel is separate.
 - Profit = Revenue + Shop − Refunds − Fees − Google (store currency) − MB fee − Shop Ads − Meta − COGS − VA. The old sheet did not subtract refunds; Settings has a toggle.
+- Net profit = Profit − fixed costs. Overview "on pace for" = MTD profit + last-7-day average × days left − the month's fixed costs.
+- ROAS colours: red < 1, amber < break-even, plain, green ≥ 2, **solid green ≥ 3** (Settings).
+- Channels: *Reported* = server-tracked conversion value sent to Google / Meta; *Actual* = ledger orders whose last paid click was that channel (`tracking_order_attribution`).
 - Google spend is billed in CAD. CAD → store currency is fixed (Adler House 0.71) or daily ECB (Adler Bay), plus an optional card FX fee.
 - Shop day vs Ads day: Google Ads days are America/Vancouver, which is **UTC−7 all year since Nov 2026**. Adler House (Los Angeles) is an hour off in winter, Adler Bay (London) 8 hours. One hourly GAQL query per store per refresh moves spend into the shop’s own day (`pnl_ads_shopday`).
 - Fees on live days come from the snapshot (real Shopify Payments fees when known, else the estimate incl. the 1.5% payout conversion for GBP). Imported days use the sheet formula (Rev + Shop) × 2.9% + $0.30.
@@ -26,7 +50,9 @@ Every cell shows its source (corner tick: amber manual, grey sheet, green invoic
 
 ## COGS
 
-- **Invoices (current):** paste the supplier’s per-order text or upload the PDF (best-effort text read). Lines are matched to the order’s shop day via `tracking_order_attribution`; set “Covers orders from/to” so those days show as invoiced. Claude/Grok can add invoices with the MCP tool `pnl_add_invoice` (pass the text or the lines). Set **Invoices start** in Settings once the switch is final.
+- **WinWin (current):** one PDF per store per day via WhatsApp. Save the PDFs, then **drag them onto the P&L page** (many at once). The Settlement List is read with pdf.js: order ref (`ABAY2588`), product cost, ship + service fee, duty, total. The store comes from the order prefix, the invoice number dedupes, USD → store currency uses the latest rate. Each line makes that order's COGS exact; the Overview alert lists shipped orders still without an invoice after 3 days.
+- **BuckyDrop history:** Invoices & COGS → *Paste order costs* (`#AH1301 12.40` per line), or ask Claude/Grok to call `pnl_add_invoice` with `lines`. Replaces the top-up spread for those orders.
+- **Invoices (generic):** paste the supplier’s per-order text or upload the PDF (best-effort text read). Lines are matched to the order’s shop day via `tracking_order_attribution`; set “Covers orders from/to” so those days show as invoiced. Claude/Grok can add invoices with the MCP tool `pnl_add_invoice` (pass the text or the lines). Set **Invoices start** in Settings once the switch is final.
 - **Top-ups (legacy):** BuckyDrop prepay, spread over the month as one COGS %. December 2026 top-ups are marked *shared*: stores in the same `topup_pool` (buckydrop = Adler House + Adler Bay) split them by USD revenue share.
 
 ## Change log
@@ -36,9 +62,10 @@ Budget / tROAS / pause changes: logged by hand (click the Action cell), via MCP 
 ## Refresh / API use
 
 - Page loads read SQLite only.
-- “Refresh all stores” (shared with Command Center and Attribution) now also refreshes shop-day Google spend: +1 GAQL per store.
-- The daily sync adds one `change_event` query per store.
-- “Rebuild month” (60 s cooldown per store): month snapshots + hourly spend + change_event.
+- **Refresh** (60 s cooldown per store): order ledger (≈1 Shopify call) → snapshots only for days of the month that are missing plus the last 3 days → shop-day Google spend (1 GAQL) → budget / tROAS / status changes (1 GAQL).
+- ••• → *Rebuild whole month* re-reads every snapshot day of the month.
+- “Refresh all stores” (Command Center / Attribution) and the scheduled sync also run the incremental order ledger.
+- Budget changes on one day roll up into one total: `Budget 160→210` (hover for each campaign).
 
 ## Import
 
@@ -46,10 +73,11 @@ The Aug–Dec 2026 history from both sheets is committed in `server/pnl/desk/see
 
 ## API (admin)
 
-`GET /api/pnl/desk/stores` · `GET /api/pnl/desk/month?store=&month=YYYY-MM` · `PUT /api/pnl/desk/cell` · `GET|PUT /api/pnl/desk/settings` · `GET|POST|DELETE /api/pnl/desk/changes` · `GET|POST|DELETE /api/pnl/desk/invoices` (+ `/parse`, `/pdf`) · `GET|POST|DELETE /api/pnl/desk/topups` · `POST /api/pnl/desk/import/{paste,sheet,seed}` · `POST /api/pnl/desk/refresh`
+`GET /api/pnl/desk/stores` · `GET /api/pnl/desk/month?store=&month=YYYY-MM` · `PUT /api/pnl/desk/cell` · `GET|PUT /api/pnl/desk/settings` · `GET|POST|DELETE /api/pnl/desk/changes` · `GET|POST|DELETE /api/pnl/desk/invoices` (+ `/parse`, `/pdf`, `/drop?name=`) · `GET|POST|DELETE /api/pnl/desk/fixed` · `GET|POST|DELETE /api/pnl/desk/topups` · `POST /api/pnl/desk/import/{paste,sheet,seed}` · `POST /api/pnl/desk/refresh`
 
 ## Not done yet
 
-- Shopify Payments payout fee per transaction for Adler Bay (needs a Balance-transactions read; snapshot estimate used today).
+- Exact payout FX fee (needs a Balance-transactions read); the per-order estimate is used unless Shopify lists a conversion fee.
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
+- Shop campaign spend has no API: CAC estimate or typed cells.
 - Team roles (VA access) — the desk is admin-only today; the VA column is ready for wages.

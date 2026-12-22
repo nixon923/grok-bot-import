@@ -48,7 +48,7 @@ test('1 seed: Adler House December matches the old sheet; Nov/Oct COGS = top-up 
   assert.equal(nov.total.revenue, 8762.24);
   const oct = buildDeskMonth(db, 'adler-house', '2026-10', { nowIso: NOW });
   assert.equal(oct.total.cogs, 1818.38);
-  assert.equal(oct.days.find((d) => d.date === '2026-10-03').action, '130>160');
+  assert.equal(oct.days.find((d) => d.date === '2026-10-03').action, 'Budget 130→160');
   assert.equal(oct.days.find((d) => d.date === '2026-10-08').action, 'RESTART');
   // Media-buyer fee started Oct 14.
   assert.equal(oct.days.find((d) => d.date === '2026-10-13').v.mb_fee, 0);

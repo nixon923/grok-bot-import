@@ -1,0 +1,396 @@
+// R108 order ledger. One row per Shopify order, synced incrementally by
+// updated_at (sorted ascending, so a capped run resumes where it stopped).
+// A normal refresh is one Admin GraphQL call; the first run backfills.
+//
+// Everything the P&L needs per order lives here: Online Store vs Shop channel,
+// net revenue (after discounts, ex tax), refunds by refund day, cancellation and
+// fulfilment (for "cancelled before ship = no COGS"), Shopify unit cost and real
+// Shopify Payments fees.
+import { dayInZone, makeGraphql } from '../../ads/shopify.js';
+import { getStore } from '../../db.js';
+import { getStoreConfig } from '../config.js';
+
+export const LEDGER_START = '2026-08-01T00:00:00Z';
+const PAGE_SIZE = 20; // query cost stays under Shopify's 1000-point cap
+const DEFAULT_MAX_PAGES = 25;
+
+const num = (v) => { const n = parseFloat(v ?? 0); return Number.isFinite(n) ? n : 0; };
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+/** "#ABAY 2588" / "abay2588" → "ABAY2588" (join key for invoices and attribution). */
+export function orderKey(name) {
+  return String(name || '').toUpperCase().replace(/[#\s]/g, '');
+}
+
+const FEES = 'fees { type flatFee { amount currencyCode } rateFee { amount currencyCode } }';
+export function ledgerQuery(withFees = true) {
+  return `query PnlLedger($cursor: String, $q: String!) {
+  orders(first: ${PAGE_SIZE}, after: $cursor, query: $q, sortKey: UPDATED_AT) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      id name createdAt updatedAt cancelledAt test sourceName taxesIncluded
+      app { name }
+      subtotalPriceSet { shopMoney { amount } }
+      totalPriceSet { shopMoney { amount } }
+      totalTaxSet { shopMoney { amount } }
+      fulfillments(first: 2) { createdAt }
+      lineItems(first: 6) { nodes { quantity discountedTotalSet { shopMoney { amount } } variant { inventoryItem { unitCost { amount } } } } }
+      refunds { id createdAt totalRefundedSet { shopMoney { amount } } }
+      transactions(first: 4) { kind status gateway ${withFees ? FEES : ''} }
+    }
+  }
+}`;
+}
+
+/** Shop app vs everything else (Online Store, draft orders, …). */
+export function channelOf(order) {
+  const app = String(order?.app?.name || '').toLowerCase();
+  const src = String(order?.sourceName || '').toLowerCase();
+  if (src === 'shop_app' || app === 'shop' || app.includes('shop app')) return 'shop';
+  return 'online';
+}
+
+/** Pure: one GraphQL order → ledger row + refunds. */
+export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
+  const subtotal = num(order.subtotalPriceSet?.shopMoney?.amount);
+  const tax = num(order.totalTaxSet?.shopMoney?.amount);
+  const net = r2(order.taxesIncluded ? Math.max(0, subtotal - tax) : subtotal);
+  let unitCost = 0;
+  let missing = 0;
+  let anyCost = false;
+  for (const li of order.lineItems?.nodes || []) {
+    const c = li.variant?.inventoryItem?.unitCost?.amount;
+    const qty = Number(li.quantity) || 0;
+    if (c != null && num(c) > 0) { unitCost += qty * num(c); anyCost = true; }
+    else missing += num(li.discountedTotalSet?.shopMoney?.amount);
+  }
+  let fees = 0;
+  let feesKnown = false;
+  let fxFee = false;
+  let gateway = '';
+  for (const t of order.transactions || []) {
+    const kind = String(t.kind || '').toUpperCase();
+    if (!['SALE', 'CAPTURE'].includes(kind) || String(t.status || '').toUpperCase() !== 'SUCCESS') continue;
+    gateway = gateway || String(t.gateway || '');
+    for (const f of t.fees || []) {
+      const cur = f.flatFee?.currencyCode || f.rateFee?.currencyCode;
+      if (cur && cur !== currency) continue; // other settlement currency: estimate instead
+      fees += num(f.flatFee?.amount) + num(f.rateFee?.amount);
+      feesKnown = true;
+      if (/CONVERSION/i.test(String(f.type || ''))) fxFee = true;
+    }
+  }
+  const fulfilled = (order.fulfillments || []).map((f) => f.createdAt).filter(Boolean).sort()[0] || '';
+  const row = {
+    order_id: String(order.id || ''),
+    name: String(order.name || ''),
+    name_key: orderKey(order.name),
+    day: order.createdAt ? dayInZone(order.createdAt, tz) : '',
+    created_at: String(order.createdAt || ''),
+    updated_at: String(order.updatedAt || ''),
+    channel: channelOf(order),
+    net,
+    total: r2(num(order.totalPriceSet?.shopMoney?.amount)),
+    tax: r2(tax),
+    cancelled_at: String(order.cancelledAt || ''),
+    fulfilled_at: fulfilled,
+    unit_cost: anyCost ? r2(unitCost) : null,
+    cost_missing_value: r2(missing),
+    fees_real: feesKnown ? r2(fees) : null,
+    fx_fee_real: fxFee ? 1 : 0,
+    gateway,
+    test: order.test ? 1 : 0,
+  };
+  const refunds = (order.refunds || []).map((r) => ({
+    refund_id: String(r.id || ''),
+    order_id: row.order_id,
+    day: r.createdAt ? dayInZone(r.createdAt, tz) : '',
+    amount: r2(num(r.totalRefundedSet?.shopMoney?.amount)),
+    created_at: String(r.createdAt || ''),
+  })).filter((r) => r.refund_id && r.amount > 0);
+  return { row, refunds };
+}
+
+function readState(db, slug) {
+  try {
+    const r = db.prepare('SELECT value FROM pnl_desk_state WHERE key = ?').get(`ledger:${slug}`);
+    return r ? JSON.parse(r.value || '{}') : {};
+  } catch { return {}; }
+}
+function writeState(db, slug, state) {
+  db.prepare('INSERT OR REPLACE INTO pnl_desk_state (key, value, updated_at) VALUES (?, ?, ?)')
+    .run(`ledger:${slug}`, JSON.stringify(state), new Date().toISOString());
+}
+
+/** { synced, covered_from, since, last_run } — covered_from is the first shop day the ledger is complete for. */
+export function ledgerState(db, slug) {
+  const s = readState(db, slug);
+  return { ...s, ready: Boolean(s.backfill_done && s.covered_from) };
+}
+
+/**
+ * Incremental sync. Reads orders updated since the last run (first run: since
+ * LEDGER_START). Returns { status, pages, orders, refunds, done }.
+ * opts: { graphql, maxPages, nowIso }
+ */
+export async function syncLedger(db, slug, opts = {}) {
+  const cfg = getStoreConfig(slug, db);
+  const tz = cfg.timezone || 'UTC';
+  let graphql = opts.graphql;
+  if (!graphql) {
+    const store = getStore(db, slug);
+    if (!store?.shopify_domain) return { status: 'skipped', reason: 'no_shopify', pages: 0 };
+    graphql = makeGraphql(db, store, { fetchImpl: opts.fetchImpl });
+  }
+  const state = readState(db, slug);
+  const since = state.since || LEDGER_START;
+  const maxPages = opts.maxPages ?? DEFAULT_MAX_PAGES;
+  // Re-read the last 2 minutes so orders written in the same second are not lost.
+  const sinceQ = state.since ? new Date(Date.parse(since) - 120_000).toISOString() : since;
+  const q = `updated_at:>='${sinceQ}'`;
+  let withFees = state.no_fees ? false : true;
+  const upOrder = db.prepare(`INSERT OR REPLACE INTO pnl_orders (store_slug, order_id, name, name_key, day, created_at, updated_at, channel, net, total, tax,
+    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const upRefund = db.prepare('INSERT OR REPLACE INTO pnl_order_refunds (store_slug, refund_id, order_id, day, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+  const now = opts.nowIso || new Date().toISOString();
+  let cursor = null;
+  let pages = 0;
+  let orders = 0;
+  let refunds = 0;
+  let lastUpdated = since;
+  let earliestDay = state.earliest_day || '';
+  let more = false;
+  do {
+    let data;
+    try {
+      data = await graphql(ledgerQuery(withFees), { cursor, q });
+    } catch (err) {
+      // Some tokens cannot read transaction fees: drop them once, estimate instead.
+      if (withFees && /fee|access|permission/i.test(String(err?.message || ''))) {
+        withFees = false; state.no_fees = true;
+        data = await graphql(ledgerQuery(false), { cursor, q });
+      } else throw err;
+    }
+    pages += 1;
+    const conn = data.orders || { nodes: [], pageInfo: {} };
+    db.exec('BEGIN');
+    try {
+      for (const node of conn.nodes || []) {
+        const { row, refunds: rs } = orderRow(node, { tz, currency: cfg.currency });
+        if (!row.order_id) continue;
+        upOrder.run(slug, row.order_id, row.name, row.name_key, row.day, row.created_at, row.updated_at, row.channel, row.net, row.total, row.tax,
+          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now);
+        for (const r of rs) { upRefund.run(slug, r.refund_id, r.order_id, r.day, r.amount, r.created_at); refunds += 1; }
+        orders += 1;
+        if (row.updated_at > lastUpdated) lastUpdated = row.updated_at;
+        if (row.day && (!earliestDay || row.day < earliestDay)) earliestDay = row.day;
+      }
+      db.exec('COMMIT');
+    } catch (err) { db.exec('ROLLBACK'); throw err; }
+    more = Boolean(conn.pageInfo?.hasNextPage);
+    cursor = more ? conn.pageInfo.endCursor : null;
+  } while (cursor && pages < maxPages);
+
+  const done = !more;
+  const next = { ...state, since: lastUpdated, earliest_day: earliestDay, last_run: now };
+  if (done && !state.backfill_done) {
+    next.backfill_done = true;
+    // Orders older than Shopify lets this token read (60 days without read_all_orders)
+    // never arrive: trust the ledger only from the first day it actually holds.
+    const start = dayInZone(LEDGER_START, tz);
+    next.covered_from = earliestDay && earliestDay > start ? earliestDay : start;
+  }
+  writeState(db, slug, next);
+  return { status: 'ok', pages, orders, refunds, done, backfill: !next.backfill_done ? 'in_progress' : 'done', fees: withFees ? 'real' : 'estimate' };
+}
+
+/** Invoice COGS per order key, in store currency. */
+export function invoiceCostByOrder(db, slug) {
+  const out = new Map();
+  try {
+    for (const r of db.prepare('SELECT order_name, SUM(amount_store) s FROM pnl_cogs_invoice_lines WHERE store_slug = ? GROUP BY upper(order_name)').all(slug)) {
+      const k = orderKey(r.order_name);
+      out.set(k, (out.get(k) || 0) + Number(r.s || 0));
+    }
+  } catch { /* none */ }
+  return out;
+}
+
+/** Order key → last paid channel (google / meta / …) from the attribution table. */
+function paidChannelByOrder(db, slug) {
+  const out = new Map();
+  try {
+    for (const r of db.prepare("SELECT order_name, last_paid_channel c FROM tracking_order_attribution WHERE store_slug = ? AND last_paid_channel != ''").all(slug)) {
+      out.set(orderKey(r.order_name), String(r.c).toLowerCase());
+    }
+  } catch { /* none */ }
+  return out;
+}
+
+/** Shop campaign cost per Shop order (CAC): small orders can use a lower CAC. */
+export function shopCac(net, settings = {}) {
+  const cac = Number(settings.shop_cac) || 0;
+  if (!cac) return 0;
+  const small = Number(settings.shop_cac_small) || 0;
+  const under = Number(settings.shop_cac_small_under) || 0;
+  return small && under && net < under ? small : cac;
+}
+
+/**
+ * Pure day aggregation from ledger rows.
+ * orders: ledger rows; refunds: refund rows (with day); helpers: { invoiceCost: Map, paid: Map, topupPct(day) }
+ * Returns Map(day → ledger day object).
+ */
+export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg = {}, invoiceCost = new Map(), paid = new Map(), from = '', to = '' }) {
+  const days = new Map();
+  const get = (d) => {
+    if (!days.has(d)) {
+      days.set(d, {
+        revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0,
+        fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0, cogs_shopify: 0, cogs_est: 0,
+        orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0,
+        google_rev: 0, meta_rev: 0, uninvoiced_shipped: 0,
+      });
+    }
+    return days.get(d);
+  };
+  const inRange = (d) => d && (!from || d >= from) && (!to || d <= to);
+  const target = Number(settings.cogs_target_pct) || 0;
+  const feePct = cfg.feePct ?? 0.029;
+  const feeFixed = cfg.feeFixed ?? 0.3;
+  const fxPct = cfg.payoutFxFeePct ?? 0;
+  const ppPct = settings.paypal_fee_pct ?? 0.0349;
+  const ppFixed = settings.paypal_fee_fixed ?? 0.49;
+  const byId = new Map();
+  const paidBack = new Map();
+  for (const r of refunds) paidBack.set(r.order_id, (paidBack.get(r.order_id) || 0) + Number(r.amount || 0));
+  for (const o of orders) {
+    if (o.test) continue;
+    byId.set(o.order_id, o);
+    if (!inRange(o.day)) continue;
+    const d = get(o.day);
+    const key = o.name_key || orderKey(o.name);
+    const inv = invoiceCost.get(key);
+    const paidAll = paidBack.get(o.order_id) || 0;
+
+    // Fees: Shopify keeps processing fees on refunds and cancellations.
+    // No successful payment (no gateway) = no fee.
+    if (o.total > 0 && (o.gateway || o.fees_real != null)) {
+      let fee;
+      let est = false;
+      if (o.fees_real != null) fee = Number(o.fees_real);
+      else if (/paypal/i.test(o.gateway || '')) { fee = o.total * ppPct + ppFixed; est = true; }
+      else { fee = o.total * feePct + feeFixed; est = true; }
+      if (!o.fx_fee_real && fxPct) { fee += o.total * fxPct; }
+      d.fees += fee;
+      if (est) d.fees_est += fee;
+    }
+
+    // COGS: invoice (exact) > Shopify unit cost > target %.
+    const shipped = Boolean(o.fulfilled_at) || inv != null;
+    const refundedAll = paidAll >= (o.net || 0) * 0.99 && paidAll > 0;
+    let cogs = 0;
+    let kind = '';
+    if ((o.cancelled_at || refundedAll) && !shipped) { cogs = 0; kind = 'none'; }
+    else if (inv != null) { cogs = inv; kind = 'invoice'; }
+    else if (o.unit_cost != null) { cogs = Number(o.unit_cost) + Number(o.cost_missing_value || 0) * target; kind = 'shopify'; }
+    else { cogs = (o.net || 0) * target; kind = 'est'; }
+    d.cogs += cogs;
+    if (kind === 'invoice') { d.cogs_invoice += cogs; d.orders_invoiced += 1; }
+    else if (kind === 'shopify') d.cogs_shopify += cogs;
+    else if (kind === 'est') d.cogs_est += cogs;
+    if (kind && kind !== 'none') d.orders_costed += 1;
+    if (o.fulfilled_at && inv == null && !o.cancelled_at) d.uninvoiced_shipped += 1;
+
+    if (o.cancelled_at) {
+      // Cancelled: no sale. If it already shipped, the cost is a loss.
+      d.cancelled += 1;
+      if (shipped) d.cancelled_lost += cogs;
+      continue;
+    }
+    if (o.channel === 'shop') {
+      d.shop_rev += o.net; d.shop_orders += 1;
+      d.shop_ads += shopCac(o.net, settings);
+    } else {
+      d.revenue += o.net; d.orders += 1;
+      const ch = paid.get(key);
+      if (ch === 'google') d.google_rev += o.net;
+      else if (ch === 'meta' || ch === 'facebook') d.meta_rev += o.net;
+    }
+  }
+  // Refunds land on the day the money went back (cancelled orders: already out of revenue).
+  for (const r of refunds) {
+    if (!inRange(r.day)) continue;
+    const o = byId.get(r.order_id);
+    if (!o || o.cancelled_at) continue;
+    const d = get(r.day);
+    if (o.channel === 'shop') d.shop_refunds += Number(r.amount || 0);
+    else d.refunds += Number(r.amount || 0);
+  }
+  for (const v of days.values()) for (const k of Object.keys(v)) if (typeof v[k] === 'number' && !Number.isInteger(v[k])) v[k] = r2(v[k]);
+  return days;
+}
+
+/** Ledger day map for [from, to] (only days the ledger fully covers). */
+export function ledgerDays(db, slug, from, toIn, settings = {}) {
+  let to = toIn;
+  const st = ledgerState(db, slug);
+  if (!st.ready) return { days: new Map(), state: st };
+  const f = from > st.covered_from ? from : st.covered_from;
+  // Days after the last sync are unknown, not zero.
+  let tz = 'UTC';
+  try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
+  const lastDay = st.last_run ? dayInZone(st.last_run, tz) : to;
+  if (lastDay < to) to = lastDay;
+  if (f > to) return { days: new Map(), state: st };
+  let orders = [];
+  let refunds = [];
+  try {
+    orders = db.prepare('SELECT * FROM pnl_orders WHERE store_slug = ? AND (day BETWEEN ? AND ? OR order_id IN (SELECT order_id FROM pnl_order_refunds WHERE store_slug = ? AND day BETWEEN ? AND ?))')
+      .all(slug, f, to, slug, f, to);
+    refunds = db.prepare('SELECT * FROM pnl_order_refunds WHERE store_slug = ? AND order_id IN (SELECT order_id FROM pnl_orders WHERE store_slug = ? AND (day BETWEEN ? AND ? OR order_id IN (SELECT order_id FROM pnl_order_refunds WHERE store_slug = ? AND day BETWEEN ? AND ?)))')
+      .all(slug, slug, f, to, slug, f, to);
+  } catch { return { days: new Map(), state: st }; }
+  const cfg = getStoreConfig(slug, db);
+  const paid = paidChannelByOrder(db, slug);
+  const days = aggregateLedger({ orders, refunds, settings, cfg, invoiceCost: invoiceCostByOrder(db, slug), paid, from: f, to });
+  // No attribution data yet: "actual" channel revenue is unknown, not zero.
+  if (!paid.size) for (const v of days.values()) { v.google_rev = null; v.meta_rev = null; }
+  // Covered days with no orders are real zeros, not missing data.
+  for (let d = f; d <= to; d = nextDay(d)) if (!days.has(d)) days.set(d, emptyDay());
+  return { days, state: st };
+}
+
+function emptyDay() {
+  return {
+    revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0, fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0,
+    cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, uninvoiced_shipped: 0,
+  };
+}
+function nextDay(d) { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }
+
+/** Order key → shop day from the ledger (for matching invoice lines). */
+export function ledgerOrderDays(db, slug, keys) {
+  const out = new Map();
+  try {
+    const q = db.prepare('SELECT day FROM pnl_orders WHERE store_slug = ? AND name_key = ? LIMIT 1');
+    for (const k of keys) { const r = q.get(slug, orderKey(k)); if (r?.day) out.set(orderKey(k), r.day); }
+  } catch { /* none */ }
+  return out;
+}
+
+/** Store whose order names start with this prefix (ABAY → adler-bay). */
+export function storeForOrderPrefix(db, prefix) {
+  const p = String(prefix || '').toUpperCase();
+  if (!p) return null;
+  try {
+    const r = db.prepare("SELECT store_slug, COUNT(*) n FROM pnl_orders WHERE name_key LIKE ? GROUP BY store_slug ORDER BY n DESC LIMIT 1").get(`${p}%`);
+    if (r?.store_slug) return r.store_slug;
+  } catch { /* none */ }
+  try {
+    const r = db.prepare("SELECT store_slug, COUNT(*) n FROM tracking_order_attribution WHERE upper(replace(replace(order_name, '#', ''), ' ', '')) LIKE ? GROUP BY store_slug ORDER BY n DESC LIMIT 1").get(`${p}%`);
+    if (r?.store_slug) return r.store_slug;
+  } catch { /* none */ }
+  return null;
+}

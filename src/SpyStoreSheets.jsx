@@ -2,7 +2,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Seg, Sheet } from './Sheet.jsx';
-import { BUSY, CATEGORIES, COUNTRIES, countryName, flagEmoji, parseCountries } from './spyMeta.js';
+import { BUSY, CATEGORIES, COUNTRIES, countryName, parseCountries } from './spyMeta.js';
+import { Flag } from './brand.jsx';
 
 const CATEGORY_OPTIONS = CATEGORIES.map((name) => [name, name]);
 
@@ -74,7 +75,7 @@ export function CountryPicker({ value, onChange, label = 'Country' }) {
       <div className="spyx-country-box" onClick={() => { setOpen(true); box.current?.querySelector('input')?.focus(); }}>
         {selected.map((code) => (
           <span key={code} className="spyx-country-chip">
-            {flagEmoji(code)} {code}
+            <Flag code={code} size={11} /> {code}
             <button type="button" aria-label={`Remove ${countryName(code)}`} onClick={(event) => { event.stopPropagation(); set(selected.filter((item) => item !== code)); }}>×</button>
           </span>
         ))}
@@ -96,7 +97,7 @@ export function CountryPicker({ value, onChange, label = 'Country' }) {
           {matches.slice(0, 60).map((item) => (
             <li key={item.code}>
               <button type="button" role="option" aria-selected="false" onClick={() => add(item.code)}>
-                <span aria-hidden="true">{flagEmoji(item.code)}</span> {item.name} <small>{item.code}</small>
+                <Flag code={item.code} size={11} title="" /> {item.name} <small>{item.code}</small>
               </button>
             </li>
           ))}

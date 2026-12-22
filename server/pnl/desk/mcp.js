@@ -38,7 +38,7 @@ export function registerPnlDeskTools(server, db, opts = {}) {
 
   server.tool(
     'pnl_add_invoice',
-    'PNL desk: save a supplier invoice as exact COGS. Give either lines [{order_name, amount, date?}] or raw invoice text (one order + amount per line, as the supplier sends it). Lines are matched to the order\'s shop day; set period_from/period_to to the order days the invoice fully covers so those days show as invoiced. dry_run returns the parsed lines without saving.',
+    'PNL desk: save a supplier invoice (or a list of past order costs, e.g. BuckyDrop history) as exact COGS per order. Give either lines [{order_name, amount}] or raw text (one order + amount per line). Each line is matched to its Shopify order by order number, so that order\'s COGS becomes exact; orders without a line keep the Shopify product cost. The same ref twice is rejected as a duplicate. WinWin PDFs can also simply be dropped on the P&L page. dry_run returns the parsed lines without saving.',
     {
       store: z.string(),
       ref: z.string().optional().describe('Invoice number'),

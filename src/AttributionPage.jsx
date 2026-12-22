@@ -6,6 +6,7 @@ import { api } from './api.js';
 import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
 import { AlertStrip, Banner, DatePill, Icon, RoasPill, Skeleton } from './ui.jsx';
 import { RefreshButton } from './RefreshButton.jsx';
+import { ChannelMark, GoogleMark, MetaMark } from './brand.jsx';
 
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
 const RANGE_IDS = RANGES.map(([id]) => id);
@@ -122,11 +123,20 @@ function Cell({ col, row, cur }) {
   return <td className={`at-num${key === 'server_roas' ? ' at-hl' : ''}${src === 'ad' ? ' at-plat' : ''}`}>{content}</td>;
 }
 
+/** "Google Ads" / "Meta Ads" / "Shop" → logo id. */
+function chanId(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.startsWith('google')) return 'google';
+  if (n.startsWith('meta') || n.startsWith('facebook') || n.startsWith('instagram')) return 'meta';
+  if (n === 'shop' || n.startsWith('shop ')) return 'shop';
+  return '';
+}
+
 function SrcBadge({ src, chan }) {
   if (src === 'px') return <i className="at-src at-src-px" title="Our pixel (server attribution)">P</i>;
   const g = chan === 'Google Ads'; const m = chan === 'Meta Ads';
-  const text = g ? 'G' : m ? 'M' : 'A';
-  return <i className={`at-src at-src-ad${g ? ' g' : m ? ' m' : ''}`} title={g || m ? `Reported by ${chan}` : 'Reported by the ad platform'}>{text}</i>;
+  if (g || m) return <i className="at-src at-src-logo" title={`Reported by ${chan}`}>{g ? <GoogleMark size={12} /> : <MetaMark size={12} />}</i>;
+  return <i className="at-src at-src-ad" title="Reported by the ad platform">A</i>;
 }
 
 function ColumnPicker({ cols, onChange, onClose }) {
@@ -256,6 +266,7 @@ export function AttributionPage() {
               {kids.length ? (
                 <button type="button" className={`at-chev${open ? ' open' : ''}`} onClick={() => toggle(r.key)} aria-expanded={open} aria-label={open ? 'Collapse' : 'Expand'}><Icon name="chevron-right" size={12} /></button>
               ) : <span className="at-chev-sp" />}
+              {depth === 0 && !chanRow ? <span className="at-chan-mark"><ChannelMark id={chanId(r.name)} size={14} /></span> : null}
               <span className={`at-label${kids.length ? ' at-label-btn' : ''}`} title={r.id ? `${r.name} (${r.id})` : r.name} onClick={kids.length ? () => toggle(r.key) : undefined}>{r.name}</span>
               {r.level === 'campaign' && !single && r.store ? <span className="at-tag">{r.store}</span> : null}
               {r.unmatched ? <span className="at-tag" title="ID not found in synced ad data">unmatched</span> : null}

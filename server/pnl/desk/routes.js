@@ -12,6 +12,9 @@ import { INPUT_FIELDS, addDays, monthDays } from './grid.js';
 import { importSeed, parseSheetValues, tabToMonth, tsvToValues, writeImport } from './importer.js';
 import { createInvoice, deleteInvoice, getInvoice, listInvoices, orderPrefix, parseInvoiceText, pdfToText } from './invoices.js';
 import { refreshAdsShopDays, syncGoogleChanges } from './googleSync.js';
+import { syncLedger, storeForOrderPrefix } from './ledger.js';
+import { readInvoicePdf } from './pdfInvoice.js';
+import { readSnapshots } from '../../metrics/snapshots.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-\d{2}$/;
@@ -118,10 +121,36 @@ export function mountPnlDesk(api, db, deps = {}) {
     const parsed = parseInvoiceText(text, { prefix: orderPrefix(db, slug) });
     res.json({ text: text.slice(0, 20000), ...parsed, readable: Boolean(text.trim()) });
   }));
+  // Drag & drop: one PDF per request. Store comes from the order numbers (ABAY… → Adler Bay);
+  // the store in view is only a fallback. Same invoice number twice = skipped.
+  api.post('/pnl/desk/invoices/drop', express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '15mb' }), wrap(async (req, res) => {
+    const fallback = String(req.query.store || '');
+    const fileName = String(req.query.name || '').slice(0, 120);
+    const r = await readInvoicePdf(req.body, { prefix: '' });
+    if (!r.readable) return res.json({ status: 'unreadable', file: fileName, error: r.error || 'No text in this PDF (scanned image?).' });
+    if (!r.lines?.length) return res.json({ status: 'review', file: fileName, text: String(r.text || '').slice(0, 8000), error: 'No order lines found.' });
+    const prefix = (r.lines[0].order_name.match(/^#?([A-Z]+)\d/) || [])[1] || '';
+    let slug = storeForOrderPrefix(db, prefix);
+    if (!slug) {
+      try { getStoreConfig(fallback, db); slug = fallback; } catch { slug = null; }
+    }
+    if (!slug) return res.json({ status: 'review', file: fileName, error: `Which store is ${prefix || 'this'}?` });
+    const out = createInvoice(db, slug, {
+      ref: r.ref || fileName.replace(/\.pdf$/i, ''), supplier: r.supplier || '', currency: r.currency || 'USD',
+      invoice_date: r.invoice_date || '', file_name: fileName, store_label: r.store_label || '', source: 'drop', lines: r.lines,
+    });
+    if (out.duplicate) return res.json({ status: 'duplicate', file: fileName, store: slug, ref: r.ref });
+    if (!out.ok) return res.json({ status: 'error', file: fileName, store: slug, error: out.error });
+    const inv = out.invoice;
+    res.json({
+      status: 'added', file: fileName, store: slug, ref: inv.ref, supplier: inv.supplier, orders: inv.lines.length,
+      total: inv.total, currency: inv.currency, total_check: r.total, unmatched: inv.unmatched, id: inv.id,
+    });
+  }));
   api.post('/pnl/desk/invoices', wrap(async (req, res) => {
     const slug = storeOr400(db, res, req.body?.store); if (!slug) return;
     const out = createInvoice(db, slug, req.body || {});
-    if (!out.ok) return res.status(400).json({ error: out.error });
+    if (!out.ok) return res.status(out.duplicate ? 409 : 400).json({ error: out.error, duplicate: Boolean(out.duplicate) });
     res.json(out);
   }));
   api.delete('/pnl/desk/invoices/:id', wrap(async (req, res) => {
@@ -150,6 +179,32 @@ export function mountPnlDesk(api, db, deps = {}) {
   }));
   api.delete('/pnl/desk/topups/:id', wrap(async (req, res) => {
     const info = db.prepare('DELETE FROM pnl_cogs_topups WHERE id = ?').run(Number(req.params.id));
+    res.json({ ok: info.changes > 0 });
+  }));
+
+  // ── Fixed costs (R108) ────────────────────────────────────────────────────
+  api.get('/pnl/desk/fixed', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    res.json({ costs: db.prepare('SELECT * FROM pnl_fixed_costs WHERE store_slug = ? ORDER BY amount DESC, id').all(slug) });
+  }));
+  api.post('/pnl/desk/fixed', wrap(async (req, res) => {
+    const b = req.body || {};
+    const slug = storeOr400(db, res, b.store); if (!slug) return;
+    const amount = Number(b.amount);
+    const name = String(b.name || '').trim().slice(0, 60);
+    if (!name || !(amount >= 0) || amount > 1e6) return res.status(400).json({ error: 'name and amount are required.' });
+    const m = (v) => (MONTH.test(String(v || '')) ? String(v) : '');
+    const fields = [name, amount, String(b.currency || getStoreConfig(slug, db).currency || 'USD').toUpperCase().slice(0, 3), b.cadence === 'year' ? 'year' : 'month', m(b.start_month), m(b.end_month)];
+    if (b.id) {
+      const info = db.prepare('UPDATE pnl_fixed_costs SET name = ?, amount = ?, currency = ?, cadence = ?, start_month = ?, end_month = ? WHERE id = ? AND store_slug = ?').run(...fields, Number(b.id), slug);
+      return res.json({ ok: info.changes > 0, id: Number(b.id) });
+    }
+    const info = db.prepare('INSERT INTO pnl_fixed_costs (store_slug, name, amount, currency, cadence, start_month, end_month, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(slug, ...fields, new Date().toISOString());
+    res.json({ ok: true, id: Number(info.lastInsertRowid) });
+  }));
+  api.delete('/pnl/desk/fixed/:id', wrap(async (req, res) => {
+    const info = db.prepare('DELETE FROM pnl_fixed_costs WHERE id = ?').run(Number(req.params.id));
     res.json({ ok: info.changes > 0 });
   }));
 
@@ -182,7 +237,12 @@ export function mountPnlDesk(api, db, deps = {}) {
     res.json(importSeed(db, { force: true, stores: store }));
   }));
 
-  // ── Refresh one store/month (the only on-demand outbound path here) ───────
+  // ── Refresh: ONE call updates everything for the store ───────────────────
+  // 1. Shopify order ledger — incremental (usually 1 Admin call).
+  // 2. Daily snapshots — only days missing from this month + the last 3 days.
+  // 3. Google spend in the shop's day — same range, 1 GAQL.
+  // 4. Google budget / tROAS / status changes — 1 GAQL (≤ 30 days back).
+  // full=true rebuilds every snapshot day of the month.
   api.post('/pnl/desk/refresh', wrap(async (req, res) => {
     const b = req.body || {};
     const slug = storeOr400(db, res, b.store); if (!slug) return;
@@ -195,21 +255,38 @@ export function mountPnlDesk(api, db, deps = {}) {
     const cfg = getStoreConfig(slug, db);
     const today = dayInZone(nowIso(), cfg.timezone || 'UTC');
     const days = monthDays(month);
-    const from = days[0];
-    const to = days[days.length - 1] < today ? days[days.length - 1] : today;
-    if (from > today) return res.json({ ok: true, status: 'future' });
-    const out = { status: 'refreshed' };
-    const sd = deps.snapshotDeps || {};
-    try { out.snapshots = await (deps.refreshDailySnapshots || refreshDailySnapshots)(db, slug, { from, to, deps: sd, nowIso: nowIso() }); }
-    catch (err) { out.snapshots = { status: 'error', reason: String(err?.message || err).slice(0, 200) }; }
-    try { out.ads_shopday = await refreshAdsShopDays(db, slug, from, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl, nowIso: nowIso() }); }
-    catch (err) { out.ads_shopday = { status: 'error', reason: String(err?.message || err).slice(0, 200) }; }
-    // change_event only reaches 30 days back.
-    const cFrom = from > addDays(today, -29) ? from : addDays(today, -29);
-    if (b.changes !== false && cFrom <= to) {
-      try { out.changes = await syncGoogleChanges(db, slug, cFrom, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl }); }
-      catch (err) { out.changes = { status: 'error', reason: String(err?.message || err).slice(0, 200) }; }
+    const mFrom = days[0];
+    const mTo = days[days.length - 1] < today ? days[days.length - 1] : today;
+    if (mFrom > today) return res.json({ ok: true, status: 'future' });
+    const out = { status: 'refreshed', calls: 0 };
+    const err = (e) => ({ status: 'error', reason: String(e?.message || e).slice(0, 200) });
+
+    try {
+      out.orders = await (deps.syncLedger || syncLedger)(db, slug, { graphql: deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });
+      out.calls += out.orders.pages || 0;
+    } catch (e) { out.orders = err(e); }
+
+    // Snapshot range: earliest missing day of the month (or full), through today; min. the last 3 days.
+    let from = addDays(today, -2) < mFrom ? mFrom : addDays(today, -2);
+    if (b.full) from = mFrom;
+    else {
+      const have = new Set(readSnapshots(db, slug, mFrom, mTo).map((r) => r.date));
+      for (const d of days) { if (d > mTo) break; if (!have.has(d)) { if (d < from) from = d; break; } }
     }
+    const to = mTo;
+    if (from <= to) {
+      const sd = deps.snapshotDeps || {};
+      try { out.snapshots = await (deps.refreshDailySnapshots || refreshDailySnapshots)(db, slug, { from, to, deps: sd, nowIso: nowIso() }); }
+      catch (e) { out.snapshots = err(e); }
+      try { out.ads_shopday = await refreshAdsShopDays(db, slug, from, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl, nowIso: nowIso() }); out.calls += out.ads_shopday.queries || 0; }
+      catch (e) { out.ads_shopday = err(e); }
+    }
+    const cFrom = mFrom > addDays(today, -29) ? mFrom : addDays(today, -29);
+    if (b.changes !== false && cFrom <= mTo) {
+      try { out.changes = await syncGoogleChanges(db, slug, cFrom, mTo, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl }); out.calls += out.changes.queries || 0; }
+      catch (e) { out.changes = err(e); }
+    }
+    out.range = { from, to };
     res.json({ ok: true, ...out });
   }));
 }

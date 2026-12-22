@@ -1,6 +1,7 @@
-// R107 P&L desk drawers: settings, COGS (invoices + legacy top-ups), ad changes, import.
-import { useEffect, useState } from 'react';
+// P&L desk drawers: settings, invoices & COGS, fixed costs, ad changes, import.
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import { ChannelMark } from '../brand.jsx';
 
 const today = () => new Date().toISOString().slice(0, 10);
 const money = (v, cur) => (v == null ? '' : `${({ USD: '$', GBP: '£', CAD: '$', CNY: '¥', EUR: '€' })[cur] ?? ''}${Number(v).toFixed(2)}`);
@@ -18,12 +19,15 @@ function Row({ label, children, hint }) {
 }
 
 // ── Settings ──────────────────────────────────────────────────────────────
-export function SettingsPanel({ store, settings, onSaved }) {
+export function SettingsPanel({ store, settings, currency, onSaved }) {
   const [s, setS] = useState(settings);
   const [msg, setMsg] = useState('');
+  const [more, setMore] = useState(false);
   useEffect(() => setS(settings), [settings]);
   const set = (k) => (e) => setS({ ...s, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
   const pctIn = (k) => <input inputMode="decimal" value={s[k] == null ? '' : +(Number(s[k]) * 100).toFixed(3)} onChange={(e) => setS({ ...s, [k]: e.target.value === '' ? null : Number(e.target.value) / 100 })} />;
+  const numIn = (k) => <input inputMode="decimal" value={s[k] ?? ''} onChange={set(k)} />;
+  const sym = ({ USD: '$', GBP: '£' })[currency] || '';
   const save = async () => {
     setMsg('');
     try {
@@ -33,43 +37,64 @@ export function SettingsPanel({ store, settings, onSaved }) {
   };
   return (
     <div className="pnl-form">
-      <div className="pnl-grid2">
-        <Row label="COGS target %" hint="Estimate when no invoice or top-up covers a day">{pctIn('cogs_target_pct')}</Row>
-        <Row label="COGS applies to">
-          <select value={s.cogs_on} onChange={set('cogs_on')}><option value="gross">Revenue + Shop</option><option value="net">After refunds</option></select>
-        </Row>
-        <Row label="Invoices start" hint="First order day billed by invoice; earlier months use top-ups"><input type="date" value={s.invoice_start || ''} onChange={set('invoice_start')} /></Row>
-        <Row label="Top-up pool" hint="Stores in the same pool split shared top-ups by revenue"><input value={s.topup_pool || ''} onChange={set('topup_pool')} /></Row>
-        <Row label="Media buyer fee %">{pctIn('mb_fee_pct')}</Row>
-        <Row label="Fee starts"><input type="date" value={s.mb_fee_from || ''} onChange={set('mb_fee_from')} /></Row>
-        <Row label="Ads FX">
-          <select value={s.ads_fx_mode} onChange={set('ads_fx_mode')}><option value="daily">Daily (ECB)</option><option value="fixed">Fixed</option></select>
-        </Row>
-        <Row label="Fixed rate (CAD → store)"><input inputMode="decimal" value={s.ads_fx_fixed ?? ''} onChange={set('ads_fx_fixed')} /></Row>
-        <Row label="Card FX fee %" hint="Bank fee on CAD Ads charges">{pctIn('ads_fx_fee_pct')}</Row>
-        <Row label="Ads day">
-          <select value={s.ads_day} onChange={set('ads_day')}><option value="shop">Shop timezone (hourly)</option><option value="ads">Ads account day</option></select>
-        </Row>
-        <Row label="History fee %" hint="Imported days: (Rev + Shop) × % + fixed">{pctIn('hist_fee_pct')}</Row>
-        <Row label="History fee fixed / day"><input inputMode="decimal" value={s.hist_fee_fixed ?? ''} onChange={set('hist_fee_fixed')} /></Row>
-        <Row label="ROAS green at"><input inputMode="decimal" value={s.roas_good ?? ''} onChange={set('roas_good')} /></Row>
-        <Row label="ROAS dark green at"><input inputMode="decimal" value={s.roas_great ?? ''} onChange={set('roas_great')} /></Row>
+      <h4>Shop campaigns <small>no API — cost per Shop order</small></h4>
+      <div className="pnl-grid3">
+        <Row label={`CAC ${sym}`} hint="0 = off">{numIn('shop_cac')}</Row>
+        <Row label={`Small order CAC ${sym}`}>{numIn('shop_cac_small')}</Row>
+        <Row label={`Small = under ${sym}`}>{numIn('shop_cac_small_under')}</Row>
       </div>
-      <label className="pnl-check"><input type="checkbox" checked={s.profit_minus_refunds !== false} onChange={set('profit_minus_refunds')} />Profit subtracts refunds (the old sheet did not)</label>
+      <h4>Costs</h4>
+      <div className="pnl-grid2">
+        <Row label="COGS target %" hint="Orders with no invoice and no Shopify cost">{pctIn('cogs_target_pct')}</Row>
+        <Row label="Media buyer fee %" hint="On Google spend">{pctIn('mb_fee_pct')}</Row>
+        <Row label="Fee starts"><input type="date" value={s.mb_fee_from || ''} onChange={set('mb_fee_from')} /></Row>
+        <Row label="PayPal fee %" hint={`+ ${sym}${s.paypal_fee_fixed ?? ''} per order`}>{pctIn('paypal_fee_pct')}</Row>
+      </div>
+      <h4>ROAS colours</h4>
+      <div className="pnl-grid2">
+        <Row label="Green from">{numIn('roas_good')}</Row>
+        <Row label="Strong green from">{numIn('roas_great')}</Row>
+      </div>
+      <button type="button" className="pnl-link" onClick={() => setMore(!more)}>{more ? 'Fewer settings' : 'More settings'}</button>
+      {more ? (
+        <div className="pnl-grid2">
+          <Row label="Ads FX">
+            <select value={s.ads_fx_mode} onChange={set('ads_fx_mode')}><option value="daily">Daily (ECB)</option><option value="fixed">Fixed</option></select>
+          </Row>
+          <Row label="Fixed rate (CAD → store)">{numIn('ads_fx_fixed')}</Row>
+          <Row label="Card FX fee %" hint="Bank fee on CAD Ads charges">{pctIn('ads_fx_fee_pct')}</Row>
+          <Row label="Ads day">
+            <select value={s.ads_day} onChange={set('ads_day')}><option value="shop">Shop timezone (hourly)</option><option value="ads">Ads account day</option></select>
+          </Row>
+          <Row label="PayPal fixed fee">{numIn('paypal_fee_fixed')}</Row>
+          <Row label="COGS % applies to">
+            <select value={s.cogs_on} onChange={set('cogs_on')}><option value="gross">Revenue + Shop</option><option value="net">After refunds</option></select>
+          </Row>
+          <Row label="Invoices start" hint="Top-ups stop counting from this day"><input type="date" value={s.invoice_start || ''} onChange={set('invoice_start')} /></Row>
+          <Row label="Top-up pool">{<input value={s.topup_pool || ''} onChange={set('topup_pool')} />}</Row>
+          <Row label="History fee %" hint="Imported sheet days">{pctIn('hist_fee_pct')}</Row>
+          <Row label="History fee fixed / day">{numIn('hist_fee_fixed')}</Row>
+          <label className="pnl-check"><input type="checkbox" checked={s.profit_minus_refunds !== false} onChange={set('profit_minus_refunds')} />Profit subtracts refunds</label>
+        </div>
+      ) : null}
       <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={save}>Save</button><span className="pnl-meta">{msg}</span></div>
     </div>
   );
 }
 
-// ── COGS: invoices + top-ups ──────────────────────────────────────────────
-export function CogsPanel({ store, currency, month, onChanged }) {
+// ── Invoices & COGS ───────────────────────────────────────────────────────
+export function CogsPanel({ store, currency, month, overview, review, onFiles, onChanged }) {
   const [inv, loadInv, err, setErr] = useList(`/api/pnl/desk/invoices?store=${store}`, [store]);
   const [tops, loadTops] = useList(`/api/pnl/desk/topups?store=${store}`, [store]);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(review?.text || '');
   const [parsed, setParsed] = useState(null);
-  const [meta, setMeta] = useState({ ref: '', supplier: '', currency: currency || 'USD', invoice_date: today(), period_from: '', period_to: '', fx_to_store: '' });
+  const [meta, setMeta] = useState({ ref: '', supplier: 'BuckyDrop', currency: 'USD', invoice_date: today(), fx_to_store: '' });
   const [top, setTop] = useState({ date: today(), amount: '', currency: 'USD', shared: false });
   const [open, setOpen] = useState(null);
+  const [legacy, setLegacy] = useState(false);
+  const [paste, setPaste] = useState(Boolean(review));
+  const fileRef = useRef(null);
+  useEffect(() => { if (review?.text) { setText(review.text); setPaste(true); } }, [review]);
   const changed = () => { loadInv(); loadTops(); onChanged?.(); };
 
   const parse = async () => {
@@ -80,102 +105,156 @@ export function CogsPanel({ store, currency, month, onChanged }) {
       if (r.currency) setMeta((m) => ({ ...m, currency: r.currency }));
     } catch (e) { setErr(e.message); }
   };
-  const onPdf = async (file) => {
-    if (!file) return;
-    setErr('');
-    try {
-      const res = await fetch(`/api/pnl/desk/invoices/pdf?store=${encodeURIComponent(store)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/pdf', 'X-Admin-Password': sessionStorage.getItem('moar.admin') || '' },
-        body: file,
-      });
-      const r = await res.json();
-      if (!res.ok) throw new Error(r.error || 'Upload failed');
-      if (!r.readable || !r.lines.length) { setErr('Could not read lines from this PDF. Copy the text from the PDF (or WhatsApp) and paste it here, or send it to Claude with pnl_add_invoice.'); setText(r.text || ''); return; }
-      setText(r.text); setParsed(r);
-      setMeta((m) => ({ ...m, ref: m.ref || file.name.replace(/\.pdf$/i, ''), currency: r.currency || m.currency }));
-    } catch (e) { setErr(e.message); }
-  };
   const save = async () => {
     setErr('');
     try {
-      await api('/api/pnl/desk/invoices', { method: 'POST', body: { store, ...meta, lines: parsed.lines } });
-      setParsed(null); setText(''); changed();
+      await api('/api/pnl/desk/invoices', { method: 'POST', body: { store, ...meta, ref: meta.ref || `${meta.supplier || 'costs'} ${today()} ${Date.now() % 100000}`, lines: parsed.lines } });
+      setParsed(null); setText(''); setPaste(false); changed();
     } catch (e) { setErr(e.message); }
   };
-  const del = async (id) => { if (!window.confirm('Delete this invoice?')) return; await api(`/api/pnl/desk/invoices/${id}?store=${store}`, { method: 'DELETE' }); changed(); };
-  const view = async (id) => { const r = await api(`/api/pnl/desk/invoices/${id}`); setOpen(r.invoice); };
+  const del = async (id) => { if (!window.confirm('Delete this invoice?')) return; await api(`/api/pnl/desk/invoices/${id}?store=${store}`, { method: 'DELETE' }); setOpen(null); changed(); };
+  const view = async (id) => { if (open?.id === id) { setOpen(null); return; } const r = await api(`/api/pnl/desk/invoices/${id}`); setOpen(r.invoice); };
   const addTop = async () => {
     setErr('');
     try { await api('/api/pnl/desk/topups', { method: 'POST', body: { store, ...top } }); setTop({ ...top, amount: '' }); changed(); }
     catch (e) { setErr(e.message); }
   };
   const monthTops = (tops?.topups || []).filter((t) => t.date.startsWith(month));
+  const c = overview?.cogs || {};
+  const list = inv?.invoices || [];
 
   return (
     <div className="pnl-form">
-      <h4>Supplier invoice <small>exact COGS per order</small></h4>
-      <textarea rows={5} placeholder={'Paste the invoice text — one order and its cost per line, e.g.\n#AH1301  12.40\n#AH1302  2026-12-19  18.75'} value={text} onChange={(e) => setText(e.target.value)} />
-      <div className="pnl-actions">
-        <button type="button" className="pnl-btn" onClick={parse} disabled={!text.trim()}>Read lines</button>
-        <label className="pnl-btn pnl-file">PDF<input type="file" accept="application/pdf" onChange={(e) => onPdf(e.target.files?.[0])} /></label>
+      <button type="button" className="pnl-dropzone" onClick={() => fileRef.current?.click()}>
+        <b>Drop WinWin PDFs here</b>
+        <span>or anywhere on the P&L page · many at once · duplicates are skipped</span>
+        <input ref={fileRef} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files).then(changed); e.target.value = ''; }} />
+      </button>
+      {c.orders_costed ? (
+        <div className="pnl-cover">
+          <div className="pnl-cover-bar"><i style={{ width: `${Math.round((c.invoiced_pct || 0) * 100)}%` }} /></div>
+          <span><b>{c.orders_invoiced || 0}</b> of {c.orders_costed} orders invoiced this month · the rest use the Shopify product cost{c.cancelled ? ` · ${c.cancelled} cancelled` : ''}{c.cancelled_lost ? ` (${money(c.cancelled_lost, currency)} shipped before cancel)` : ''}</span>
+        </div>
+      ) : null}
+
+      <div className="pnl-list">
+        {list.map((i) => (
+          <div key={i.id} className="pnl-li-wrap">
+            <div className="pnl-li">
+              <button type="button" className="pnl-link" onClick={() => view(i.id)}>{i.ref || `Invoice ${i.id}`}</button>
+              <span className="pnl-meta">{i.supplier}</span>
+              <span>{i.invoice_date || i.period_from}</span>
+              <span>{i.line_count} orders{i.unmatched ? <em className="pnl-warn"> · {i.unmatched} unmatched</em> : null}</span>
+              <span className="pnl-li-r">{money(i.total, i.currency)}</span>
+              <button type="button" className="pnl-x" aria-label="Delete invoice" onClick={() => del(i.id)}>×</button>
+            </div>
+            {open?.id === i.id ? (
+              <div className="pnl-lines">
+                {open.lines.map((l) => (
+                  <div key={l.id}>
+                    <span>{l.order_name}</span>
+                    <span title={l.product || ''}>{l.product ? l.product.slice(0, 28) : (l.order_date || '—')}</span>
+                    <span title={l.product_cost != null ? `Product ${l.product_cost} · Ship+fee ${l.service_fee} · Duty ${l.duty}` : undefined}>{money(l.amount, open.currency)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {inv && !list.length ? <div className="pnl-meta">No invoices yet.</div> : null}
       </div>
-      {parsed ? (
+
+      <button type="button" className="pnl-link" onClick={() => setPaste(!paste)}>{paste ? 'Hide' : 'Paste order costs'} <small className="pnl-meta">— e.g. BuckyDrop history: one “order cost” per line</small></button>
+      {paste ? (
         <>
-          <div className="pnl-meta">{parsed.lines.length} lines · sum {money(parsed.sum, meta.currency)}{parsed.total != null ? ` · invoice total ${money(parsed.total, meta.currency)}${Math.abs(parsed.total - parsed.sum) > 0.01 ? ' ⚠ differs' : ''}` : ''}{parsed.skipped ? ` · ${parsed.skipped} lines skipped` : ''}</div>
-          <div className="pnl-lines">
-            {parsed.lines.slice(0, 200).map((l, i) => <div key={i}><span>{l.order_name}</span><span>{l.date}</span><span>{money(l.amount, meta.currency)}</span></div>)}
-          </div>
-          <div className="pnl-grid2">
-            <Row label="Invoice #"><input value={meta.ref} onChange={(e) => setMeta({ ...meta, ref: e.target.value })} /></Row>
-            <Row label="Supplier"><input value={meta.supplier} onChange={(e) => setMeta({ ...meta, supplier: e.target.value })} /></Row>
-            <Row label="Currency"><input value={meta.currency} onChange={(e) => setMeta({ ...meta, currency: e.target.value.toUpperCase() })} /></Row>
-            <Row label={`Rate → ${currency}`} hint="Blank = latest ECB rate"><input inputMode="decimal" value={meta.fx_to_store} onChange={(e) => setMeta({ ...meta, fx_to_store: e.target.value })} disabled={meta.currency === currency} /></Row>
-            <Row label="Covers orders from" hint="Days fully invoiced show exact COGS"><input type="date" value={meta.period_from} onChange={(e) => setMeta({ ...meta, period_from: e.target.value })} /></Row>
-            <Row label="to"><input type="date" value={meta.period_to} onChange={(e) => setMeta({ ...meta, period_to: e.target.value })} /></Row>
-          </div>
-          <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={save} disabled={!parsed.lines.length}>Save invoice</button></div>
+          <textarea rows={5} placeholder={'#AH1301  12.40\n#AH1302  18.75'} value={text} onChange={(e) => setText(e.target.value)} />
+          <div className="pnl-actions"><button type="button" className="pnl-btn" onClick={parse} disabled={!text.trim()}>Read</button></div>
+          {parsed ? (
+            <>
+              <div className="pnl-meta">{parsed.lines.length} orders · {money(parsed.sum, meta.currency)}{parsed.skipped ? ` · ${parsed.skipped} lines skipped` : ''}</div>
+              <div className="pnl-grid3">
+                <Row label="Supplier"><input value={meta.supplier} onChange={(e) => setMeta({ ...meta, supplier: e.target.value })} /></Row>
+                <Row label="Currency"><input value={meta.currency} onChange={(e) => setMeta({ ...meta, currency: e.target.value.toUpperCase() })} /></Row>
+                <Row label={`Rate → ${currency}`} hint="Blank = latest"><input inputMode="decimal" value={meta.fx_to_store} onChange={(e) => setMeta({ ...meta, fx_to_store: e.target.value })} disabled={meta.currency === currency} /></Row>
+              </div>
+              <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={save} disabled={!parsed.lines.length}>Save {parsed.lines.length} order costs</button></div>
+            </>
+          ) : null}
         </>
       ) : null}
       {err ? <div className="pnl-err">{err}</div> : null}
 
-      <div className="pnl-list">
-        {(inv?.invoices || []).map((i) => (
-          <div key={i.id} className="pnl-li">
-            <button type="button" className="pnl-link" onClick={() => view(i.id)}>{i.ref || `Invoice ${i.id}`}</button>
-            <span>{i.period_from ? `${i.period_from} → ${i.period_to}` : i.invoice_date}</span>
-            <span>{money(i.total, i.currency)}</span>
-            <span>{i.line_count} orders{i.unmatched ? ` · ${i.unmatched} unmatched` : ''}</span>
-            <button type="button" className="pnl-link pnl-neg" onClick={() => del(i.id)}>Delete</button>
+      <button type="button" className="pnl-link" onClick={() => setLegacy(!legacy)}>{legacy ? 'Hide' : 'Top-ups'} <small className="pnl-meta">— old BuckyDrop prepay, only for days without orders data</small></button>
+      {legacy ? (
+        <>
+          <div className="pnl-list">
+            {monthTops.map((t) => (
+              <div key={t.id} className="pnl-li">
+                <span>{t.date}</span><span>{money(t.amount, t.currency)}</span>
+                <label className="pnl-check"><input type="checkbox" checked={Boolean(t.shared)} onChange={async (e) => { await api(`/api/pnl/desk/topups/${t.id}/shared`, { method: 'POST', body: { shared: e.target.checked } }); changed(); }} />shared</label>
+                <button type="button" className="pnl-x" aria-label="Delete top-up" onClick={async () => { await api(`/api/pnl/desk/topups/${t.id}`, { method: 'DELETE' }); changed(); }}>×</button>
+              </div>
+            ))}
+            {tops && !monthTops.length ? <div className="pnl-meta">None in {month}.</div> : null}
           </div>
-        ))}
-        {inv && !inv.invoices.length ? <div className="pnl-meta">No invoices yet. Claude can also add them with the pnl_add_invoice tool.</div> : null}
-      </div>
-      {open ? (
-        <div className="pnl-lines">
-          {open.lines.map((l) => <div key={l.id}><span>{l.order_name}</span><span title={l.date_source}>{l.order_date || 'no date'}</span><span>{money(l.amount, open.currency)}</span></div>)}
-        </div>
+          <div className="pnl-inline">
+            <input type="date" value={top.date} onChange={(e) => setTop({ ...top, date: e.target.value })} />
+            <input inputMode="decimal" placeholder="Amount" value={top.amount} onChange={(e) => setTop({ ...top, amount: e.target.value })} />
+            <input value={top.currency} onChange={(e) => setTop({ ...top, currency: e.target.value.toUpperCase() })} style={{ width: 56 }} />
+            <label className="pnl-check"><input type="checkbox" checked={top.shared} onChange={(e) => setTop({ ...top, shared: e.target.checked })} />shared</label>
+            <button type="button" className="pnl-btn" onClick={addTop} disabled={!top.amount}>Add</button>
+          </div>
+        </>
       ) : null}
+    </div>
+  );
+}
 
-      <h4>Top-ups <small>legacy BuckyDrop prepay · {month}</small></h4>
+// ── Fixed costs ───────────────────────────────────────────────────────────
+const FIXED_IDEAS = ['Shopify plan', 'Apps', 'chargeback.io', 'Software', 'API / AI', 'Domain & email'];
+export function FixedPanel({ store, currency, month, onChanged }) {
+  const [rows, load, err, setErr] = useList(`/api/pnl/desk/fixed?store=${store}`, [store]);
+  const blank = { name: '', amount: '', currency: currency || 'USD', cadence: 'month', start_month: month, end_month: '' };
+  const [f, setF] = useState(blank);
+  useEffect(() => setF((x) => ({ ...x, currency: currency || x.currency })), [currency]);
+  const save = async () => {
+    setErr('');
+    try { await api('/api/pnl/desk/fixed', { method: 'POST', body: { store, ...f } }); setF(blank); load(); onChanged?.(); }
+    catch (e) { setErr(e.message); }
+  };
+  const del = async (id) => { await api(`/api/pnl/desk/fixed/${id}`, { method: 'DELETE' }); load(); onChanged?.(); };
+  const costs = rows?.costs || [];
+  const monthly = (c) => (c.cadence === 'year' ? c.amount / 12 : c.amount);
+  const active = costs.filter((c) => (!c.start_month || c.start_month <= month) && (!c.end_month || c.end_month >= month));
+  const sum = active.filter((c) => c.currency === currency).reduce((t, c) => t + monthly(c), 0);
+  return (
+    <div className="pnl-form">
+      <p className="pnl-meta">Monthly costs that are not per order. Spread evenly over each day, so daily profit is real profit.</p>
       <div className="pnl-list">
-        {monthTops.map((t) => (
-          <div key={t.id} className="pnl-li">
-            <span>{t.date}</span><span>{money(t.amount, t.currency)}</span>
-            <label className="pnl-check"><input type="checkbox" checked={Boolean(t.shared)} onChange={async (e) => { await api(`/api/pnl/desk/topups/${t.id}/shared`, { method: 'POST', body: { shared: e.target.checked } }); changed(); }} />shared</label>
-            <span className="pnl-meta">{t.source}</span>
-            <button type="button" className="pnl-link pnl-neg" onClick={async () => { await api(`/api/pnl/desk/topups/${t.id}`, { method: 'DELETE' }); changed(); }}>Delete</button>
+        {costs.map((c) => (
+          <div key={c.id} className={`pnl-li${active.includes(c) ? '' : ' pnl-dim'}`}>
+            <span className="pnl-li-name">{c.name}</span>
+            <span className="pnl-meta">{c.start_month ? `from ${c.start_month}` : ''}{c.end_month ? ` to ${c.end_month}` : ''}</span>
+            <span className="pnl-li-r">{money(c.amount, c.currency)}<small className="pnl-meta">/{c.cadence === 'year' ? 'yr' : 'mo'}</small></span>
+            <button type="button" className="pnl-x" aria-label={`Delete ${c.name}`} onClick={() => del(c.id)}>×</button>
           </div>
         ))}
-        {tops && !monthTops.length ? <div className="pnl-meta">None this month.</div> : null}
+        {rows && !costs.length ? <div className="pnl-meta">Nothing yet.</div> : null}
+        {active.length ? <div className="pnl-li pnl-li-total"><span className="pnl-li-name">{month}</span><span className="pnl-li-r">{money(sum, currency)}<small className="pnl-meta">/mo</small></span><span className="pnl-x" /></div> : null}
       </div>
-      <div className="pnl-inline">
-        <input type="date" value={top.date} onChange={(e) => setTop({ ...top, date: e.target.value })} />
-        <input inputMode="decimal" placeholder="Amount" value={top.amount} onChange={(e) => setTop({ ...top, amount: e.target.value })} />
-        <input value={top.currency} onChange={(e) => setTop({ ...top, currency: e.target.value.toUpperCase() })} style={{ width: 56 }} />
-        <label className="pnl-check"><input type="checkbox" checked={top.shared} onChange={(e) => setTop({ ...top, shared: e.target.checked })} />shared</label>
-        <button type="button" className="pnl-btn" onClick={addTop} disabled={!top.amount}>Add</button>
+      <div className="pnl-grid3">
+        <Row label="Name"><input list="pnl-fixed-ideas" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Shopify plan" /></Row>
+        <Row label="Amount"><input inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></Row>
+        <Row label="Per">
+          <select value={f.cadence} onChange={(e) => setF({ ...f, cadence: e.target.value })}><option value="month">Month</option><option value="year">Year</option></select>
+        </Row>
+        <Row label="Currency"><select value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })}>{[...new Set([currency, 'USD'].filter(Boolean))].map((x) => <option key={x}>{x}</option>)}</select></Row>
+        <Row label="From"><input type="month" value={f.start_month} onChange={(e) => setF({ ...f, start_month: e.target.value })} /></Row>
+        <Row label="Until" hint="Blank = ongoing"><input type="month" value={f.end_month} onChange={(e) => setF({ ...f, end_month: e.target.value })} /></Row>
       </div>
+      <datalist id="pnl-fixed-ideas">{FIXED_IDEAS.map((x) => <option key={x} value={x} />)}</datalist>
+      <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={save} disabled={!f.name || f.amount === ''}>Add</button></div>
+      {err ? <div className="pnl-err">{err}</div> : null}
     </div>
   );
 }
@@ -206,13 +285,13 @@ export function ChangesPanel({ store, month, date, adsCurrency, onChanged }) {
         {valued ? <Row label="To"><input inputMode="decimal" value={f.to_value} onChange={(e) => setF({ ...f, to_value: e.target.value })} /></Row> : null}
       </div>
       <Row label="Note"><input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} placeholder="Why" /></Row>
-      <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={add}>Log change</button><span className="pnl-meta">Google budget, tROAS and pause changes also sync on Rebuild month and in the daily sync.</span></div>
+      <div className="pnl-actions"><button type="button" className="pnl-btn pnl-primary" onClick={add}>Log change</button><span className="pnl-meta">Google budget, tROAS and pause changes sync on Refresh.</span></div>
       {err ? <div className="pnl-err">{err}</div> : null}
       <div className="pnl-list">
         {(rows?.changes || []).map((c) => (
           <div key={c.id} className="pnl-li">
             <span>{c.date}</span>
-            <span className="pnl-tag">{c.channel}</span>
+            <span className="pnl-tag">{ChannelMark({ id: c.channel, size: 12 }) || c.channel}</span>
             <span>{c.kind}{c.from_value != null || c.to_value != null ? ` ${c.from_value ?? ''}→${c.to_value ?? ''}` : ''}</span>
             <span>{c.campaign}</span>
             <span className="pnl-meta">{c.note}</span>

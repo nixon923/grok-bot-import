@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import { AddStoreSheet, CrawlState, EditStoreSheet, retryCrawl } from './SpyStoreSheets.jsx';
 import { BUSY, CATEGORIES, ago, countryName, flagEmoji } from './spyMeta.js';
+import { Flag } from './brand.jsx';
 
 const FILTER_KEY = 'spy.home.filters';
 const PAGE = 120;
@@ -209,7 +210,7 @@ function StoreRow({ store, onEdit, onRetry }) {
           : <span className="spyh-thumb empty" aria-hidden="true" />}
         <span className="spyh-name">
           <strong>{store.name || store.domain}</strong>
-          <small>{String(store.domain || '').replace(/^www\./, '')}{(store.countries || []).map((code) => <span key={code} className="spyx-flag" title={countryName(code)} aria-label={countryName(code)}>{flagEmoji(code)}</span>)}</small>
+          <small>{String(store.domain || '').replace(/^www\./, '')}{(store.countries || []).map((code) => <Flag key={code} code={code} title={countryName(code)} size={11} className="spyx-flag" />)}</small>
         </span>
       </a>
       <span className="c-category" role="cell">{store.category || '—'}</span>

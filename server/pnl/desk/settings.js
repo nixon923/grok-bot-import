@@ -15,17 +15,23 @@ export const BASE_DEFAULTS = {
   cogs_on: 'gross',             // COGS % applies to 'gross' (Revenue + Shop) or 'net' (after refunds)
   invoice_start: '',            // first order day billed by supplier invoice (exact COGS)
   roas_good: 2,                 // ROAS cell turns green at this
-  roas_great: 3.5,              // and dark green here
+  roas_great: 3,                // and dark green here (the line that matters)
+  shop_cac: 0,                  // Shop campaigns: cost per Shop order (no API) — 0 = off
+  shop_cac_small: 0,            // lower CAC for small orders…
+  shop_cac_small_under: 0,      // …under this order value
+  paypal_fee_pct: 0.0349,       // PayPal orders (no fee data from Shopify)
+  paypal_fee_fixed: 0.49,
   targets: [0.1, 0.2, 0.3, 0.4],
   topup_pool: '',               // stores with the same pool share 'shared' top-ups by revenue (USD)
 };
 
 const STORE_DEFAULTS = {
-  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'fixed', ads_fx_fixed: 0.71, topup_pool: 'buckydrop' },
+  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'fixed', ads_fx_fixed: 0.71, topup_pool: 'buckydrop', shop_cac: 30, shop_cac_small: 16.5, shop_cac_small_under: 60 },
   'adler-bay': { cogs_target_pct: 0.36, mb_fee_pct: 0, ads_fx_mode: 'daily', ads_fx_fixed: 0.5371, topup_pool: 'buckydrop' },
 };
 
-const NUM_KEYS = ['cogs_target_pct', 'mb_fee_pct', 'ads_fx_fixed', 'ads_fx_fee_pct', 'hist_fee_pct', 'hist_fee_fixed', 'roas_good', 'roas_great'];
+const NUM_KEYS = ['cogs_target_pct', 'mb_fee_pct', 'ads_fx_fixed', 'ads_fx_fee_pct', 'hist_fee_pct', 'hist_fee_fixed', 'roas_good', 'roas_great',
+  'shop_cac', 'shop_cac_small', 'shop_cac_small_under', 'paypal_fee_pct', 'paypal_fee_fixed'];
 const ENUMS = { ads_fx_mode: ['daily', 'fixed'], ads_day: ['shop', 'ads'], cogs_on: ['gross', 'net'] };
 const DATE_KEYS = ['mb_fee_from', 'invoice_start'];
 
@@ -58,7 +64,7 @@ export function saveSettings(db, slug, patch = {}) {
     if (NUM_KEYS.includes(k)) {
       if (v === null || v === '') { clean[k] = null; continue; }
       const n = Number(v);
-      if (!Number.isFinite(n) || n < 0 || n > 100) return { ok: false, error: `${k} must be a number.` };
+      if (!Number.isFinite(n) || n < 0 || n > (k === 'shop_cac_small_under' ? 100000 : 1000)) return { ok: false, error: `${k} must be a number.` };
       clean[k] = n;
     } else if (ENUMS[k]) {
       if (!ENUMS[k].includes(v)) return { ok: false, error: `${k} must be ${ENUMS[k].join(' or ')}.` };

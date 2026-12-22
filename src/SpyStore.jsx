@@ -4,7 +4,8 @@ import { useDensity } from './Pop.jsx';
 import { Seg, Sheet } from './Sheet.jsx';
 import { spyCardImageSrc } from './spyImage.js';
 import { copyTagsToSelected, importInChunks, importToast } from './spyImport.js';
-import { ago, countryName, flagEmoji } from './spyMeta.js';
+import { ago, countryName } from './spyMeta.js';
+import { Flag } from './brand.jsx';
 
 const SEASONS = [['', 'Any'], ['winter', 'Winter'], ['summer', 'Summer'], ['evergreen', 'Evergreen']];
 const DEPARTMENTS = [['', 'All'], ['women', 'Women'], ['men', 'Men'], ['home', 'Home'], ['misc', 'Misc']];
@@ -340,7 +341,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
         <a className="spy2-back" href="#spy" aria-label="All stores">‹</a>
         <div className="spy2-title">
           <h1>
-            {(store?.countries || []).map((code) => <span key={code} className="spyx-flag lead" title={countryName(code)} aria-label={countryName(code)}>{flagEmoji(code)}</span>)}
+            {(store?.countries || []).map((code) => <Flag key={code} code={code} title={countryName(code)} size={12} className="spyx-flag lead" />)}
             {title}
           </h1>
           <p>

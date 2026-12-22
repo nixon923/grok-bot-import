@@ -8,10 +8,13 @@
 //   invoice exact supplier invoice COGS
 //   topup   legacy BuckyDrop top-ups spread over the month as one COGS %
 //   est     target COGS % estimate
+//   ledger  the order ledger (Shopify orders, synced incrementally) — R108
+//   shopify Shopify unit cost per order (COGS when no invoice yet)
 
 export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', 'shop_rev', 'shop_ads', 'meta_ads', 'fees', 'cogs', 'va', 'clicks', 'orders'];
-const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'cogs', 'va', 'profit', 'ads_total'];
-const COUNT_SUM = ['clicks', 'orders'];
+const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'cogs', 'va', 'profit', 'ads_total',
+  'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'cogs_invoice', 'cancelled_lost'];
+const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped'];
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
@@ -51,24 +54,32 @@ function pick(cands) {
  * input: { live, sheet, manual, adsShop, invoice: {covered, cogs, lines}, topupPct, actions, sheetFx }
  */
 export function resolveDay(date, input = {}, settings = {}) {
-  const { live = null, sheet = null, manual = {}, adsShop = null, invoice = null, topupPct = null, actions = [], sheetFx = null } = input;
+  const { live = null, sheet = null, manual = {}, adsShop = null, invoice = null, topupPct = null, actions = [], sheetFx = null, ledger = null, fixed = 0, actionDetail = [] } = input;
   const v = {};
   const src = {};
   const diff = {};
   const set = (k, cands) => { const [val, s] = pick(cands); v[k] = val; src[k] = s; };
 
-  const liveRev = live ? (has(live.online_gross) ? live.online_gross : r2((live.gross_sales || 0) - (live.discounts || 0))) : null;
-  const liveRefunds = live ? r2((has(live.online_refunds) ? Number(live.online_refunds) : Number(live.refunds || 0)) + Number(live.chargebacks || 0)) : null;
-  const liveFees = live ? r2(Number(live.payment_fees || 0) + Number(live.chargeback_fees || 0)) : null;
+  // Revenue is Online Store only. Old snapshot rows without the channel split
+  // carried gross incl. the Shop app: take the Shop part out (it has its own column).
+  const liveRev = live ? (has(live.online_gross) && (Number(live.online_gross) > 0 || !has(live.gross_sales))
+    ? live.online_gross
+    : r2((live.gross_sales || 0) - (live.discounts || 0) - (live.shop_app_gross || 0))) : null;
+  const chargebacks = live ? Number(live.chargebacks || 0) : 0;
+  const cbFees = live ? Number(live.chargeback_fees || 0) : 0;
+  const liveRefunds = live ? r2((has(live.online_refunds) ? Number(live.online_refunds) : Number(live.refunds || 0)) + chargebacks) : null;
+  const liveFees = live ? r2(Number(live.payment_fees || 0) + cbFees) : null;
+  const L = ledger;
 
-  set('revenue', [[manual.revenue, 'manual'], [liveRev, 'live'], [sheet?.revenue, 'sheet']]);
-  set('refunds', [[manual.refunds, 'manual'], [liveRefunds, 'live'], [sheet?.refunds, 'sheet']]);
-  set('shop_refunds', [[manual.shop_refunds, 'manual'], [live?.shop_app_refunds, 'live']]);
-  set('shop_rev', [[manual.shop_rev, 'manual'], [sheet?.shop_rev, 'sheet'], [live && Number(live.shop_app_gross) > 0 ? live.shop_app_gross : null, 'live']]);
-  set('shop_ads', [[manual.shop_ads, 'manual'], [sheet?.shop_ads, 'sheet']]);
+  set('revenue', [[manual.revenue, 'manual'], [L?.revenue, 'ledger'], [liveRev, 'live'], [sheet?.revenue, 'sheet']]);
+  set('refunds', [[manual.refunds, 'manual'], [L ? r2(L.refunds + chargebacks) : null, 'ledger'], [liveRefunds, 'live'], [sheet?.refunds, 'sheet']]);
+  set('shop_refunds', [[manual.shop_refunds, 'manual'], [L?.shop_refunds, 'ledger'], [live?.shop_app_refunds, 'live']]);
+  set('shop_rev', [[manual.shop_rev, 'manual'], [L?.shop_rev, 'ledger'], [sheet?.shop_rev, 'sheet'], [live && Number(live.shop_app_gross) > 0 ? live.shop_app_gross : null, 'live']]);
+  set('shop_ads', [[manual.shop_ads, 'manual'], [sheet?.shop_ads, 'sheet'], [L && L.shop_ads > 0 ? L.shop_ads : null, 'est']]);
   set('meta_ads', [[manual.meta_ads, 'manual'], [live && Number(live.meta_spend) ? live.meta_spend : null, 'live']]);
   set('va', [[manual.va, 'manual']]);
-  set('orders', [[manual.orders, 'manual'], [live?.online_orders ?? live?.orders, 'live']]);
+  set('orders', [[manual.orders, 'manual'], [L?.orders, 'ledger'], [live?.online_orders ?? live?.orders, 'live']]);
+  v.shop_orders = L ? L.shop_orders : (live?.shop_app_orders ?? null);
 
   // Google spend in the Ads account currency (CAD).
   const useShopDay = settings.ads_day !== 'ads' && adsShop && has(adsShop.spend_ads);
@@ -101,8 +112,9 @@ export function resolveDay(date, input = {}, settings = {}) {
   const shopRev = Number(v.shop_rev) || 0;
   const grossBase = rev + shopRev;
 
-  // Fees: manual > live snapshot (real Shopify Payments fees when known) > old sheet formula.
+  // Fees: manual > ledger (real Shopify Payments fees per order) > live snapshot > old sheet formula.
   if (has(manual.fees)) { v.fees = Number(manual.fees); src.fees = 'manual'; }
+  else if (L) { v.fees = r2(L.fees + cbFees); src.fees = L.fees_est > 0.005 ? 'est' : 'ledger'; }
   else if (has(liveFees) && src.revenue === 'live') { v.fees = liveFees; src.fees = live.fees_is_estimate ? 'est' : 'live'; }
   else if (grossBase > 0) { v.fees = r2(grossBase * (Number(settings.hist_fee_pct) || 0) + (Number(settings.hist_fee_fixed) || 0)); src.fees = 'est'; }
   else { v.fees = null; src.fees = null; }
@@ -110,6 +122,11 @@ export function resolveDay(date, input = {}, settings = {}) {
   // COGS: manual > invoice > top-up % > target %.
   const cogsBase = settings.cogs_on === 'net' ? grossBase - (Number(v.refunds) || 0) - (Number(v.shop_refunds) || 0) : grossBase;
   if (has(manual.cogs)) { v.cogs = Number(manual.cogs); src.cogs = 'manual'; }
+  else if (L) {
+    // Per order: invoice (exact) > Shopify unit cost > target %. Cancelled / refunded before shipping = 0.
+    v.cogs = r2(L.cogs);
+    src.cogs = L.orders_costed > 0 && L.orders_invoiced >= L.orders_costed ? 'invoice' : (L.cogs_est > 0.005 ? 'est' : (L.cogs > 0 ? 'shopify' : 'ledger'));
+  }
   else if (invoice?.covered) { v.cogs = r2(invoice.cogs || 0); src.cogs = 'invoice'; }
   else if (has(topupPct) && cogsBase > 0) { v.cogs = r2(cogsBase * topupPct); src.cogs = 'topup'; }
   else if (cogsBase > 0) { v.cogs = r2(cogsBase * (Number(settings.cogs_target_pct) || 0)); src.cogs = 'est'; }
@@ -122,6 +139,12 @@ export function resolveDay(date, input = {}, settings = {}) {
     }
   }
 
+  // Ledger extras for the overview (attribution + COGS coverage).
+  // Platform-reported value (server-tracked conversions sent to Google / Meta). 0 = not tracked.
+  v.google_value = live && Number(live.google_server_value) > 0 ? Number(live.google_server_value) : null;
+  v.meta_value = live && Number(live.meta_server_value) > 0 ? Number(live.meta_server_value) : null;
+  for (const k of ['google_rev', 'meta_rev', 'cogs_invoice', 'cancelled_lost', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped']) v[k] = L ? L[k] : null;
+
   const hasAny = has(v.revenue) || has(v.gads_ads) || has(v.shop_rev) || has(v.refunds);
   v.ads_total = r2((Number(v.gads_store) || 0) + (Number(v.shop_ads) || 0) + (Number(v.meta_ads) || 0));
   const refundCut = settings.profit_minus_refunds === false ? 0 : (Number(v.refunds) || 0) + (Number(v.shop_refunds) || 0);
@@ -129,6 +152,8 @@ export function resolveDay(date, input = {}, settings = {}) {
     ? r2(grossBase - refundCut - (Number(v.fees) || 0) - (Number(v.gads_store) || 0) - (Number(v.mb_fee) || 0)
       - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0))
     : null;
+  v.fixed = r2(Number(fixed) || 0);
+  v.net_profit = v.profit == null && !v.fixed ? null : r2((Number(v.profit) || 0) - v.fixed);
   deriveRatios(v);
   return {
     date,
@@ -137,6 +162,7 @@ export function resolveDay(date, input = {}, settings = {}) {
     has_data: hasAny,
     v, src, diff,
     action: actions.join(' · '),
+    action_detail: actionDetail,
   };
 }
 
@@ -144,6 +170,13 @@ function deriveRatios(v) {
   const rev = Number(v.revenue) || 0;
   const shopRev = Number(v.shop_rev) || 0;
   v.roas = r2(div(v.revenue, v.gads_store));
+  v.mer = r2(div(rev + shopRev, v.ads_total || null));
+  v.google_roas_platform = r2(div(v.google_value, v.gads_store));
+  v.google_roas_actual = r2(div(v.google_rev, v.gads_store));
+  v.meta_roas_platform = r2(div(v.meta_value, v.meta_ads));
+  v.meta_roas_actual = r2(div(v.meta_rev, v.meta_ads));
+  v.net_pct = r4(div(v.net_profit, rev + shopRev || null));
+  v.invoiced_pct = r4(div(v.orders_invoiced, v.orders_costed || null));
   v.shop_roas = r2(div(v.shop_rev, v.shop_ads));
   v.cogs_pct = r4(div(v.cogs, rev + shopRev || null));
   v.profit_pct = r4(div(v.profit, rev + shopRev || null));
@@ -184,6 +217,7 @@ export function buildMonth({ month, settings = {}, inputs = new Map(), today = n
     const row = resolveDay(d, inputs.get(d) || {}, settings);
     row.in_month = d.slice(0, 7) === month;
     row.future = today ? d > today : false;
+    if (row.future && !row.has_data) { row.v.fixed = null; row.v.net_profit = null; row.v.net_pct = null; }
     all.push(row);
   }
   const days = all.filter((r) => r.in_month);
