@@ -13,7 +13,9 @@ import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './
 import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
-import { buildReconciliation, buildHealth } from './health.js';
+import { buildReconciliation, buildHealth, holdReason } from './health.js';
+import { runConsentRepair } from './consentRepair.js';
+import { unansweredConsentMode, UNANSWERED_MODES } from './ingest.js';
 import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
 import { runMetaBackfill } from './metaBackfill.js';
 import { attributionSummary } from '../metrics/channels.js';
@@ -133,6 +135,9 @@ function publicConfig(row) {
     kill_switch: Boolean(row.kill_switch),
     hashed_only_fallback: Boolean(row.hashed_only_fallback),
     allow_google_referrer_evidence: Boolean(row.allow_google_referrer_evidence),
+    // R100: "UK orders without a cookie answer" — hold | click_only (effective value)
+    unanswered_consent_mode: unansweredConsentMode(row),
+    upload_without_consent: unansweredConsentMode(row) === 'click_only',
     merchant_id: row.merchant_id || '',
     feed_country_code: row.feed_country_code || '',
     feed_language_code: row.feed_language_code || 'en',
@@ -430,7 +435,16 @@ export function mountTracking(api, db, opts = {}) {
       patch.live = body.live ? 1 : 0;
     }
     if (body.kill_switch != null) patch.kill_switch = body.kill_switch ? 1 : 0;
-    if (body.upload_without_consent != null) patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
+    // R100: one setting. The old upload_without_consent flag maps onto it (1 = send click only).
+    if (body.unanswered_consent_mode != null) {
+      const m = String(body.unanswered_consent_mode).trim().toLowerCase();
+      if (!UNANSWERED_MODES.includes(m)) return res.status(400).json({ error: 'unanswered_consent_mode must be hold or click_only.' });
+      patch.unanswered_consent_mode = m;
+      patch.upload_without_consent = m === 'click_only' ? 1 : 0;
+    } else if (body.upload_without_consent != null) {
+      patch.upload_without_consent = body.upload_without_consent ? 1 : 0;
+      patch.unanswered_consent_mode = body.upload_without_consent ? 'click_only' : 'hold';
+    }
     if (body.hashed_only_fallback != null) patch.hashed_only_fallback = body.hashed_only_fallback ? 1 : 0;
     if (body.allow_google_referrer_evidence != null) patch.allow_google_referrer_evidence = body.allow_google_referrer_evidence ? 1 : 0;
 
@@ -639,13 +653,17 @@ export function mountTracking(api, db, opts = {}) {
       `SELECT id, order_id, order_name, event_type, refund_id, click_id_type, click_source,
               conversion_time, value, currency, status, retries, error,
               consent_ad_user_data, consent_ad_personalization, user_data_hash_json,
+              consent_basis, consent_decision, consent_source,
               created_at, updated_at
        FROM tracking_upload_queue WHERE store_slug = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
     ).all(slug, limit, offset);
 
     // Add payload_hash (SHA-256 of user_data_hash_json — no raw PII).
+    // R100: + consent decision and hold reason (no raw customer data).
     const enriched = rows.map((row) => ({
       ...row,
+      hold_reason: row.status === 'no_consent' ? holdReason(row) : '',
+      click_only: row.consent_basis === 'click_only',
       payload_hash: createHash('sha256').update(row.user_data_hash_json || '{}').digest('hex'),
     }));
 
@@ -700,6 +718,19 @@ export function mountTracking(api, db, opts = {}) {
       res.status(status).json({ error: String(err?.message || err) });
     }
   }));
+
+  // R100: fix orders held for cookie consent (DB only). Dry run by default; confirm queues
+  // unanswered (click only) and granted rows. Explicit declines always stay held.
+  api.post('/tracking/consent-repair/:slug', (req, res) => {
+    const slug = req.params.slug;
+    if (!getStore(db, slug)) return res.status(404).json({ error: 'Store not found.' });
+    const dryRun = req.body?.dry_run !== false && req.body?.dry_run !== 'false' && req.body?.dry_run !== 0;
+    try {
+      res.json(runConsentRepair(db, slug, { days: req.body?.days ?? 90, dryRun }));
+    } catch (err) {
+      res.status(500).json({ error: String(err?.message || err).slice(0, 300) });
+    }
+  });
 
   // ── Webhook status (read-only) + registration ─────────────────────────────
 

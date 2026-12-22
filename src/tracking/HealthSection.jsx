@@ -93,6 +93,48 @@ function SurveyCard({ store }) {
   );
 }
 
+// R100: what happened to each order's Google upload, with the reason.
+const GROUPS = [
+  ['uploaded', 'Uploaded', '#3fb950'], ['queued', 'Queued', undefined], ['held_unanswered', 'Held: not answered', '#d29922'],
+  ['held_declined', 'Held: declined', '#8b949e'], ['no_click_id', 'No click id', '#6e7681'], ['rejected', 'Rejected', '#f85149'],
+];
+function UploadsCard({ uploads }) {
+  const [filter, setFilter] = useState('');
+  if (!uploads) return null;
+  const c = uploads.counts;
+  const shown = (uploads.orders || []).filter((o) => !filter || o.group === filter);
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>Google uploads · last {uploads.days}d</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+        {GROUPS.map(([k, label, color]) => (
+          <button key={k} onClick={() => setFilter(filter === k ? '' : k)} style={{ all: 'unset', cursor: 'pointer', flex: '1 1 110px' }}>
+            <Tile label={label} value={c[k] || 0} color={c[k] ? color : undefined}
+              sub={k === 'uploaded' && c.click_only ? `${c.click_only} click only` : (filter === k ? 'showing' : '')} />
+          </button>
+        ))}
+      </div>
+      {shown.length > 0 && (
+        <div style={{ maxHeight: 260, overflowY: 'auto', fontSize: 12 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <tbody>
+              {shown.slice(0, 200).map((o) => (
+                <tr key={`${o.order_id}-${o.order_name}`} style={{ borderTop: '1px solid #21262d' }}>
+                  <td style={{ padding: '3px 6px', whiteSpace: 'nowrap' }}>{o.order_name}</td>
+                  <td style={{ padding: '3px 6px', color: '#8b949e', whiteSpace: 'nowrap' }}>{o.order_date}</td>
+                  <td style={{ padding: '3px 6px', whiteSpace: 'nowrap' }}>{o.value} {o.currency}</td>
+                  <td style={{ padding: '3px 6px' }}>{o.label}</td>
+                  <td style={{ padding: '3px 6px', color: '#6e7681' }}>{o.consent_decision || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function HealthSection({ store }) {
   const [days, setDays] = useState(7);
   const [data, setData] = useState(null);
@@ -136,6 +178,8 @@ export function HealthSection({ store }) {
             </div>
           )}
 
+          <UploadsCard uploads={data.uploads} />
+
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
             <Tile label="Orders" value={s.orders} />
             <Tile label="Attributed" value={fmtPct(s.attributed_pct)} sub={`${fmtPct(data.attributed_with_survey_pct)} with survey`}
@@ -162,6 +206,7 @@ export function HealthSection({ store }) {
             <Tile label="Pixel" value={fmtPct(s.install.pixel_pct)}
               color={s.install.pixel_pct != null && s.install.pixel_pct < data.thresholds.pixel_pct ? '#f85149' : undefined} />
             <Tile label="Declined cookies" value={fmtPct(s.consent.denied_pct)} sub={`${s.consent.denied} orders`} />
+            <Tile label="Banner not answered" value={fmtPct(s.consent.unanswered_pct)} sub={`${s.consent.unanswered || 0} orders`} />
             <Tile label="Opted out of sale" value={s.consent.sale_opted_out} sub="US / GPC" />
             {m && (
               <Tile label="Meta reported / server" value={m.reported_purchases == null ? '—' : `${m.reported_purchases} / ${m.server_orders}`}

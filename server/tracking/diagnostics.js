@@ -7,6 +7,7 @@
 
 import { PAID_CHANNELS } from './attribution.js';
 import { surveyReport } from './survey.js';
+import { buildUploadHealth } from './health.js';
 
 const DAY_MS = 86_400_000;
 const pct = (n, d) => (d ? Math.round((n / d) * 1000) / 10 : null);
@@ -45,7 +46,7 @@ export function summarizeOrders(rows) {
     direct: { orders: 0, revenue: 0 },
     organic: { orders: 0, revenue: 0 },
     install: { measured: 0, snippet: 0, pixel: 0 },
-    consent: { granted: 0, denied: 0, unknown: 0, sale_opted_out: 0 },
+    consent: { granted: 0, denied: 0, unanswered: 0, unknown: 0, sale_opted_out: 0 },
   };
   for (const r of rows) {
     const value = Number(r.value) || 0;
@@ -67,6 +68,7 @@ export function summarizeOrders(rows) {
       if (sig.pixel) out.install.pixel++;
       if (sig.consent === 'granted') out.consent.granted++;
       else if (sig.consent === 'denied') out.consent.denied++;
+      else if (sig.consent === 'unanswered') out.consent.unanswered++;
       else out.consent.unknown++;
       if (sig.sale_of_data === 'opted_out') out.consent.sale_opted_out++;
     }
@@ -85,6 +87,7 @@ export function summarizeOrders(rows) {
   out.install.snippet_pct = pct(out.install.snippet, out.install.measured);
   out.install.pixel_pct = pct(out.install.pixel, out.install.measured);
   out.consent.denied_pct = pct(out.consent.denied, out.install.measured);
+  out.consent.unanswered_pct = pct(out.consent.unanswered, out.install.measured);
   return out;
 }
 
@@ -127,10 +130,13 @@ export function diagnosticsAlerts(d, { market = '' } = {}) {
     });
   }
   const eea = market === 'UK' || market === 'DE' || market === 'EU';
+  if (d.uploads?.silent) {
+    alerts.push({ level: 'error', code: 'nothing_sent_48h', message: d.uploads.silent.message });
+  }
   if (eea && enoughMeasured && s.consent.denied_pct != null && s.consent.denied_pct > 40) {
     alerts.push({
       level: 'info', code: 'consent_loss',
-      message: `${s.consent.denied_pct}% of orders declined marketing cookies. These are not sent to Google or Meta (UK GDPR).`,
+      message: `${s.consent.denied_pct}% of orders declined marketing cookies (old pixel: or left the banner unanswered). Declined orders are not sent to Google or Meta (UK GDPR).`,
     });
   }
   if (!d.survey?.enabled) {
@@ -213,6 +219,8 @@ export function trackingDiagnostics(db, store, { days = 7, nowMs = Date.now() } 
       : null,
     thresholds: THRESHOLDS,
   };
+  // R100: uploaded / held (declined) / held (unanswered) / no click / rejected + the 48h alert.
+  try { out.uploads = buildUploadHealth(db, slug, d, nowMs); } catch { out.uploads = null; }
   out.alerts = diagnosticsAlerts(out, { market: out.market });
   return out;
 }

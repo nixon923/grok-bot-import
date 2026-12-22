@@ -15,6 +15,11 @@ const SKIPPED_TEXT = {
   not_live: 'Store is not live, so uploads are validate-only.',
 };
 
+// R100: why a no_consent row is held. Old rows without a recorded choice count as unanswered.
+export function holdReason(row) {
+  return String(row?.consent_decision || '') === 'declined' ? 'declined' : 'unanswered';
+}
+
 function sourcesOf(row) {
   const raw = row?.capture_sources;
   if (Array.isArray(raw)) return raw.map(String);
@@ -39,9 +44,17 @@ export function classifyMissReason(row, { reconReason = '' } = {}) {
   if (status === 'accepted') return { category: 'accepted', label: 'Sent', explanation: 'Accepted by Google.', resendable: false };
 
   if (status === 'no_consent' || (!row && reasonKey === 'no_consent')) {
+    // R100: declined (shopper chose no / opted out of sale) vs unanswered (banner never answered).
+    if (holdReason(row) === 'declined') {
+      return {
+        category: 'no_consent', hold_reason: 'declined', label: 'Held: declined cookies',
+        explanation: 'The shopper declined marketing cookies (or opted out of sale), so this order is never sent to Google.',
+        resendable: false,
+      };
+    }
     return {
-      category: 'no_consent', label: 'Held: no cookie consent',
-      explanation: 'The shopper declined cookies, or (UK/EEA) left the cookie banner unanswered, so we do not send this order to Google.',
+      category: 'no_consent', hold_reason: 'unanswered', label: 'Held: cookie banner not answered',
+      explanation: 'The shopper did not answer the cookie banner and this store holds those orders. Switch "UK orders without a cookie answer" to Send click only, then run Fix held orders.',
       resendable: false,
     };
   }
@@ -99,7 +112,7 @@ export function buildReconciliation(db, slug, daysIn = 14) {
 
   const rows = db.prepare(
     `SELECT order_id, order_name, order_created_at, conversion_time, created_at, value, currency, status,
-            click_id_type, click_source, capture_sources, error
+            click_id_type, click_source, capture_sources, error, consent_decision
      FROM tracking_upload_queue
      WHERE store_slug = ? AND event_type = 'conversion' AND status != 'accepted'
        AND date(COALESCE(NULLIF(order_created_at, ''), created_at)) >= ?
@@ -118,6 +131,7 @@ export function buildReconciliation(db, slug, daysIn = 14) {
       value: r.value, currency: r.currency, status: r.status,
       click_id_type: r.click_id_type, click_source: r.click_source,
       category: c.category, label: c.label, explanation: c.explanation, resendable: c.resendable,
+      hold_reason: c.hold_reason || '', consent_decision: r.consent_decision || '',
       error: String(r.error || '').slice(0, 300),
     });
     if (r.status === 'queued' || r.status === 'validated') summary.queued += 1;
@@ -163,6 +177,90 @@ function oneAction(db, slug) {
   return { state: 'unknown', source: '' };
 }
 
+function heldCounts(db, slug, sinceDay) {
+  const r = db.prepare(
+    `SELECT SUM(CASE WHEN consent_decision = 'declined' THEN 1 ELSE 0 END) AS declined,
+            SUM(CASE WHEN consent_decision != 'declined' THEN 1 ELSE 0 END) AS unanswered
+     FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion' AND status = 'no_consent'
+       AND date(created_at) >= ?`,
+  ).get(slug, sinceDay);
+  return { declined: r?.declined || 0, unanswered: r?.unanswered || 0 };
+}
+
+const SILENT_HOURS = 48;
+
+/**
+ * R100: a live store that had orders with a Google click in the last 48 hours but sent
+ * nothing to Google in that time. Returns { hours, click_orders, held, message } or null.
+ */
+export function silentStoreCheck(db, slug, mode, now = Date.now()) {
+  if (mode !== 'live') return null;
+  const since = new Date(now - SILENT_HOURS * 3_600_000).toISOString();
+  const clicks = db.prepare(
+    `SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'no_consent' THEN 1 ELSE 0 END) AS held
+     FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion' AND click_id != '' AND created_at >= ?`,
+  ).get(slug, since);
+  if (!clicks?.n) return null;
+  const sent = db.prepare(
+    `SELECT COUNT(*) AS n FROM tracking_upload_queue WHERE store_slug = ? AND status = 'accepted' AND updated_at >= ?`,
+  ).get(slug, since).n;
+  if (sent > 0) return null;
+  const held = clicks.held || 0;
+  return {
+    hours: SILENT_HOURS, click_orders: clicks.n, held,
+    message: `Nothing sent to Google in ${SILENT_HOURS}h although ${clicks.n} order${clicks.n === 1 ? '' : 's'} had a Google click`
+      + (held ? ` (${held} held for cookie consent).` : '.'),
+  };
+}
+
+function trackingMode(cfg) {
+  if (!cfg) return 'off';
+  return cfg.kill_switch ? 'kill_switch' : (cfg.live && cfg.enabled) ? 'live' : cfg.enabled ? 'validate' : 'off';
+}
+
+/**
+ * R100: per-store upload health for the Health tab: uploaded / held (declined) / held
+ * (unanswered) / no click id / rejected, the order list with the reason, and the 48h alert.
+ * DB only; never returns click ids, hashes or customer data.
+ */
+export function buildUploadHealth(db, slug, daysIn = 7, now = Date.now()) {
+  const days = Math.min(90, Math.max(1, parseInt(daysIn, 10) || 7));
+  const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
+  const rows = db.prepare(
+    `SELECT order_id, order_name, order_created_at, created_at, value, currency, status, error,
+            click_id_type, consent_decision, consent_source, consent_basis, capture_sources
+     FROM tracking_upload_queue
+     WHERE store_slug = ? AND event_type = 'conversion'
+       AND date(COALESCE(NULLIF(order_created_at, ''), created_at)) >= ?
+     ORDER BY COALESCE(NULLIF(order_created_at, ''), created_at) DESC LIMIT 500`,
+  ).all(slug, since);
+  const counts = { uploaded: 0, click_only: 0, queued: 0, held_declined: 0, held_unanswered: 0, no_click_id: 0, rejected: 0, other: 0 };
+  const orders = rows.map((r) => {
+    let key;
+    if (r.status === 'accepted') key = 'uploaded';
+    else if (r.status === 'no_consent') key = holdReason(r) === 'declined' ? 'held_declined' : 'held_unanswered';
+    else if (r.status === 'no_click_id') key = 'no_click_id';
+    else if (r.status === 'rejected') key = 'rejected';
+    else if (r.status === 'queued' || r.status === 'validated' || r.status === 'retrying') key = 'queued';
+    else key = 'other';
+    counts[key] += 1;
+    if (r.consent_basis === 'click_only' && (r.status === 'accepted' || key === 'queued')) counts.click_only += 1;
+    const c = classifyMissReason(r);
+    return {
+      order_id: r.order_id, order_name: r.order_name,
+      order_date: String(r.order_created_at || r.created_at || '').slice(0, 10),
+      value: r.value, currency: r.currency, status: r.status, group: key,
+      click_id_type: r.click_id_type || '', consent_decision: r.consent_decision || '',
+      consent_source: r.consent_source || '', click_only: r.consent_basis === 'click_only',
+      label: r.consent_basis === 'click_only' && key !== 'rejected' ? `${c.label} · click only` : c.label,
+      explanation: c.explanation,
+    };
+  });
+  const cfg = db.prepare('SELECT * FROM tracking_config WHERE store_slug = ?').get(slug);
+  const silent = silentStoreCheck(db, slug, trackingMode(cfg), now);
+  return { store: slug, days, counts, orders, silent };
+}
+
 export function buildHealth(db, daysIn = 7) {
   const days = clampDays(daysIn, 7);
   const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
@@ -175,9 +273,11 @@ export function buildHealth(db, daysIn = 7) {
       `SELECT status, COUNT(*) AS n FROM tracking_upload_queue
        WHERE store_slug = ? AND event_type = 'conversion' AND date(created_at) >= ? GROUP BY status`,
     ).all(s.slug, since).map((r) => [r.status, r.n]));
+    const held = heldCounts(db, s.slug, since);
     const counts = {
       accepted: by.accepted || 0, queued: (by.queued || 0) + (by.validated || 0), retrying: by.retrying || 0,
       rejected: by.rejected || 0, no_consent: by.no_consent || 0, no_click_id: by.no_click_id || 0,
+      held_declined: held.declined, held_unanswered: held.unanswered,
     };
     const pl = db.prepare(
       `SELECT COUNT(*) AS total, SUM(CASE WHEN click_id != '' THEN 1 ELSE 0 END) AS with_click
@@ -194,9 +294,12 @@ export function buildHealth(db, daysIn = 7) {
     if (counts.retrying > 0) warnings.push('retrying');
     if (mode === 'validate') warnings.push('not_live');
     if (mode === 'kill_switch') warnings.push('kill_switch');
+    const silent = silentStoreCheck(db, s.slug, mode);
+    if (silent) warnings.push('nothing_sent_48h');
     stores.push({
       slug: s.slug, name: s.name, market: s.market, mode, capture_pct, counts,
       recon: rr ? { date: rr.date, status: rr.status } : null, one_per_click: one, warnings,
+      silent,
     });
   }
   return { days, stores };

@@ -4,7 +4,7 @@
 import {
   captureFromOrder, buildOrderCandidates, pickBestClick, buildUserDataHashes, resolveConsent,
   orderNetValue, onlineStoreSkipReason, isShopAppReason, hashEmail, isPaidLikely,
-  extractCartItems, extractNewCustomer, isValidClickId,
+  extractCartItems, extractNewCustomer, isValidClickId, orderConsentChoice,
 } from './capture.js';
 import { mergePixelClick, mergePixelHashes } from './pixel.js';
 import { googleEvidence, orderIdentityKeys, findStoredGoogleClick, hasIdentifierHashes, GOOGLE_CLICK_TYPES } from './googleEvidence.js';
@@ -13,6 +13,23 @@ const EEA_MARKETS = new Set(['UK', 'DE', 'EU']);
 
 export function isEeaMarket(market) {
   return EEA_MARKETS.has(String(market || '').toUpperCase());
+}
+
+// R100: what to do with a UK/EEA order that has a Google click but no cookie answer.
+// 'click_only' (default): upload click id + value only, consent DENIED, no hashed identifiers.
+// 'hold': keep it as no_consent. The old upload_without_consent flag maps onto this
+// (the API writes both); an explicit decline is never uploaded in either mode.
+export const UNANSWERED_MODES = ['hold', 'click_only'];
+export function unansweredConsentMode(cfg) {
+  const m = String(cfg?.unanswered_consent_mode || '').trim().toLowerCase();
+  if (UNANSWERED_MODES.includes(m)) return m;
+  return 'click_only';
+}
+export function storeUnansweredMode(db, slug) {
+  if (!db || !slug) return 'click_only';
+  try {
+    return unansweredConsentMode(db.prepare('SELECT unanswered_consent_mode, upload_without_consent FROM tracking_config WHERE store_slug = ?').get(slug));
+  } catch { return 'click_only'; }
 }
 
 // Shopify processedAt → Google 'YYYY-MM-DD HH:MM:SS+ZZ:ZZ' in the ads time zone.
@@ -70,7 +87,7 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
   const capture = captureFromOrder(order);
   if (tooOldCheck && capture.click_id && tooOldCheck(order, capture, now)) return { result: 'too_old', reason: 'too_old', orderId };
 
-  const orderEmail = order?.customer?.email || order?.webhookEmail || '';
+  const orderEmail = order?.customer?.email || order?.email || order?.webhookEmail || '';
   const emailHash = orderEmail ? hashEmail(orderEmail) : '';
   const pixelMerge = mergePixelClick(db, store, order, capture, { hashedEmail: emailHash, readOnly });
   const pixelRow = pixelMerge?.pixelRow || null;
@@ -108,20 +125,33 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
   if (!evidence) evidence = googleEvidence(db, store, order, pixelRow, { orderTs: orderTimeMs });
 
   const market = String(store?.market || '').toUpperCase();
+  const eea = isEeaMarket(market);
   const pixelConsent = pixelMerge?.pixelConsent || null;
-  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen: pixelRow?.cookie_seen || '' });
+  const choice = orderConsentChoice(order, pixelRow);
+  const consent = resolveConsent(order, market, pixelConsent, {
+    cookieSeen: pixelRow?.cookie_seen || '', decision: choice.decision, decisionSource: choice.source,
+  });
   const storeCountry = market === 'UK' ? 'GB' : market;
   let userDataHash = buildUserDataHashes(order, consent, storeCountry);
   if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
   if (pixelRow && consent.ad_user_data !== 'DENIED') userDataHash = mergePixelHashes(userDataHash, pixelRow);
 
+  // R100: an explicit decline is never uploaded (any market). A UK/EEA click with no cookie
+  // answer is sent click-only (consent DENIED, no identifiers) unless the store holds them.
+  const declined = consent.decision === 'declined';
+  const holdReason = declined ? 'declined' : 'unanswered';
+  let clickOnly = false;
   let status;
   let statusReason = '';
   if (capture.click_id) {
-    status = (isEeaMarket(market) && consent.consent_basis === 'none') ? 'no_consent' : 'queued';
+    if (declined) { status = 'no_consent'; statusReason = holdReason; }
+    else if (eea && consent.consent_basis === 'none') {
+      if (storeUnansweredMode(db, store?.slug) === 'click_only') { status = 'queued'; clickOnly = true; }
+      else { status = 'no_consent'; statusReason = holdReason; }
+    } else status = 'queued';
   } else if (evidence) {
-    // Google evidence, no click → hashed-only enhanced conversion (identifiers only).
-    if (consent.ad_user_data === 'DENIED') { status = 'no_consent'; statusReason = 'no_consent'; }
+    // Google evidence, no click → hashed-only enhanced conversion (identifiers only, granted consent).
+    if (declined || consent.ad_user_data === 'DENIED') { status = 'no_consent'; statusReason = holdReason; }
     else if (hasIdentifierHashes(userDataHash)) status = 'queued';
     else { status = 'no_click_id'; statusReason = 'no_identifiers'; }
   } else {
@@ -129,11 +159,13 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
     status = 'no_click_id';
     statusReason = 'no_evidence';
   }
+  if (clickOnly || declined) userDataHash = '{}';
 
   const sources = [...(capture.sources_agreeing || []), ...extraSources];
   if (evidence) sources.push(`evidence:${evidence.kind}`);
   const paidLikely = isPaidLikely(order, capture, pixelRow?.landing_params || '') ? 1 : 0;
-  const cartItems = extractCartItems(order);
+  // Click-only uploads carry the click, value, currency, time and order id — nothing about the shopper.
+  const cartItems = clickOnly ? [] : extractCartItems(order);
 
   return {
     result: 'ok',
@@ -158,13 +190,15 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
       capture_sources: JSON.stringify(sources),
       first_click_id: capture.first_click_id || '',
       first_click_ts: capture.first_click_ts ? String(capture.first_click_ts) : '',
-      consent_basis: consent.consent_basis || '',
+      consent_basis: clickOnly ? 'click_only' : (consent.consent_basis || ''),
+      consent_decision: consent.decision || '',
+      consent_source: consent.decision_source || '',
       order_created_at: order?.processedAt || order?.createdAt || '',
       paid_likely: paidLikely,
       recheck_until: (status === 'no_click_id' || status === 'no_consent')
         ? new Date(orderTimeMs + 72 * 3600_000).toISOString() : '',
       cart_json: cartItems.length ? JSON.stringify(cartItems) : '',
-      new_customer: extractNewCustomer(order),
+      new_customer: clickOnly ? null : extractNewCustomer(order),
     },
   };
 }
@@ -174,6 +208,7 @@ const FIELD_COLUMNS = [
   'consent_ad_user_data', 'consent_ad_personalization', 'user_data_hash_json', 'status',
   'click_ts', 'capture_sources', 'first_click_id', 'first_click_ts', 'consent_basis',
   'order_created_at', 'paid_likely', 'recheck_until', 'cart_json', 'new_customer',
+  'consent_decision', 'consent_source',
 ];
 
 // Insert a new conversion row from an evaluation.

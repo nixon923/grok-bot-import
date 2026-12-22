@@ -1,5 +1,8 @@
 {% comment %}
-  MOAR Click Capture (R97) — cart attribute snippet for Google + Meta click tracking.
+  MOAR Click Capture (R100) — cart attribute snippet for Google + Meta click tracking.
+  - R100: writes the shopper's cookie answer as `_moar_consent` ("m=yes,a=no,p=,s=";
+    empty = banner not answered) so the server can tell "declined" from "not answered"
+    for orders the pixel misses. It carries no click ids or identifiers, only the answer.
   - R97: also keeps the latest TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn
     click id for 90 days (`moar_aux`) and writes it as the `_moar_aux` cart attribute.
   - On every page view reads gclid / gbraid / wbraid from the URL (and _gcl_* cookies).
@@ -154,8 +157,29 @@
       }).then(function () { lsSet(SENT_KEY, sentVal); }).catch(function () {});
     }
 
+    // R100: the cookie answer itself (yes / no / '' = not answered). Only once a cart exists,
+    // and only when the answer changed.
+    function writeConsentAttr() {
+      try {
+        var cp = window.Shopify && Shopify.customerPrivacy;
+        if (!cp || !cp.currentVisitorConsent || !getCookie('cart')) return;
+        var c = cp.currentVisitorConsent() || {};
+        var val = 'm=' + (c.marketing || '') + ',a=' + (c.analytics || '') + ',p=' + (c.preferences || '') + ',s=' + (c.sale_of_data || '');
+        var key = 'moar_consent_sent', sent = '';
+        try { sent = sessionStorage.getItem(key) || ''; } catch (e) {}
+        if (sent === getCookie('cart') + '|' + val) return;
+        fetch('/cart/update.js', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ attributes: { _moar_consent: val } })
+        }).then(function () { try { sessionStorage.setItem(key, getCookie('cart') + '|' + val); } catch (e) {} }).catch(function () {});
+      } catch (e) {}
+    }
+    document.addEventListener('visitorConsentCollected', function () { setTimeout(writeConsentAttr, 0); });
+
     // Consent gate: store / write nothing until marketing is allowed.
     function tryRun() {
+      writeConsentAttr();
       if (window.Shopify && Shopify.customerPrivacy) {
         if (Shopify.customerPrivacy.marketingAllowed && !Shopify.customerPrivacy.marketingAllowed()) {
           document.addEventListener('visitorConsentCollected', function (ev) {

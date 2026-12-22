@@ -510,6 +510,14 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_pixel_events', 'aux_click_id', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_pixel_events', 'aux_click_ts', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing('tracking_pixel_events', 'consent_sale_of_data', "TEXT NOT NULL DEFAULT ''");
+  // R100: the shopper's real cookie choice — granted | declined | unanswered ('' = unknown)
+  // and where it came from (consent_event, consent_cookie, init, sale_of_data, cart_attr, legacy_pixel).
+  addColumnIfMissing('tracking_pixel_events', 'consent_decision', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_pixel_events', 'consent_source', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'consent_decision', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_upload_queue', 'consent_source', "TEXT NOT NULL DEFAULT ''");
+  // R100: UK/EEA orders with a click but no cookie answer: 'hold' | 'click_only' ('' = default click_only).
+  addColumnIfMissing('tracking_config', 'unanswered_consent_mode', "TEXT NOT NULL DEFAULT ''");
   // R97: post-purchase survey
   addColumnIfMissing('tracking_config', 'survey_enabled', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing('tracking_config', 'survey_secret', "TEXT NOT NULL DEFAULT ''");
