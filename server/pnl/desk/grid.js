@@ -1,0 +1,250 @@
+// R107 PNL desk — pure math. No DB, no network.
+// One row per shop-timezone day, the same columns as the old Google Sheet, with
+// each input cell tagged by where it came from:
+//   manual  typed in the desk (always wins)
+//   live    metrics_daily_snapshot (Shopify + Google + Meta, saved by the sync)
+//   shopday Google spend re-bucketed into the shop's own day (hourly)
+//   sheet   imported from the old Google Sheet
+//   invoice exact supplier invoice COGS
+//   topup   legacy BuckyDrop top-ups spread over the month as one COGS %
+//   est     target COGS % estimate
+
+export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', 'shop_rev', 'shop_ads', 'meta_ads', 'fees', 'cogs', 'va', 'clicks', 'orders'];
+const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'cogs', 'va', 'profit', 'ads_total'];
+const COUNT_SUM = ['clicks', 'orders'];
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
+const r4 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10000) / 10000);
+const has = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+const div = (a, b) => (has(a) && has(b) && Number(b) !== 0 ? Number(a) / Number(b) : null);
+
+export function addDays(date, n) {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+export function dowOf(date) { return new Date(`${date}T00:00:00Z`).getUTCDay(); }
+export function monthDays(month) {
+  const out = [];
+  for (let d = `${month}-01`; d.slice(0, 7) === month; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+/** Monday on/before the 1st .. Sunday on/after the last day. */
+export function weekRange(month) {
+  const days = monthDays(month);
+  const first = days[0];
+  const last = days[days.length - 1];
+  const from = addDays(first, -((dowOf(first) + 6) % 7));
+  const to = addDays(last, (7 - dowOf(last)) % 7);
+  return { from, to };
+}
+
+/** Pick the first defined value in priority order; returns [value, source]. */
+function pick(cands) {
+  for (const [v, src] of cands) if (has(v)) return [Number(v), src];
+  return [null, null];
+}
+
+/**
+ * Resolve one day's inputs.
+ * input: { live, sheet, manual, adsShop, invoice: {covered, cogs, lines}, topupPct, actions, sheetFx }
+ */
+export function resolveDay(date, input = {}, settings = {}) {
+  const { live = null, sheet = null, manual = {}, adsShop = null, invoice = null, topupPct = null, actions = [], sheetFx = null } = input;
+  const v = {};
+  const src = {};
+  const diff = {};
+  const set = (k, cands) => { const [val, s] = pick(cands); v[k] = val; src[k] = s; };
+
+  const liveRev = live ? (has(live.online_gross) ? live.online_gross : r2((live.gross_sales || 0) - (live.discounts || 0))) : null;
+  const liveRefunds = live ? r2((has(live.online_refunds) ? Number(live.online_refunds) : Number(live.refunds || 0)) + Number(live.chargebacks || 0)) : null;
+  const liveFees = live ? r2(Number(live.payment_fees || 0) + Number(live.chargeback_fees || 0)) : null;
+
+  set('revenue', [[manual.revenue, 'manual'], [liveRev, 'live'], [sheet?.revenue, 'sheet']]);
+  set('refunds', [[manual.refunds, 'manual'], [liveRefunds, 'live'], [sheet?.refunds, 'sheet']]);
+  set('shop_refunds', [[manual.shop_refunds, 'manual'], [live?.shop_app_refunds, 'live']]);
+  set('shop_rev', [[manual.shop_rev, 'manual'], [sheet?.shop_rev, 'sheet'], [live && Number(live.shop_app_gross) > 0 ? live.shop_app_gross : null, 'live']]);
+  set('shop_ads', [[manual.shop_ads, 'manual'], [sheet?.shop_ads, 'sheet']]);
+  set('meta_ads', [[manual.meta_ads, 'manual'], [live && Number(live.meta_spend) ? live.meta_spend : null, 'live']]);
+  set('va', [[manual.va, 'manual']]);
+  set('orders', [[manual.orders, 'manual'], [live?.online_orders ?? live?.orders, 'live']]);
+
+  // Google spend in the Ads account currency (CAD).
+  const useShopDay = settings.ads_day !== 'ads' && adsShop && has(adsShop.spend_ads);
+  const liveAds = live && has(live.google_spend_ads) ? live.google_spend_ads : null;
+  set('gads_ads', [[manual.gads_ads, 'manual'], [useShopDay ? adsShop.spend_ads : null, 'shopday'], [liveAds, 'live'], [sheet?.gads_ads, 'sheet']]);
+  // Old sheet rows only kept CPC (CAD): clicks ≈ spend ÷ CPC.
+  const sheetClicks = src.gads_ads === 'sheet' && has(sheet?.cpc_ads) && Number(sheet.cpc_ads) > 0 && has(v.gads_ads) ? Math.round(v.gads_ads / sheet.cpc_ads) : null;
+  set('clicks', [[manual.clicks, 'manual'], [useShopDay ? adsShop.clicks : null, 'shopday'], [live?.google_clicks, 'live'], [sheetClicks, 'sheet']]);
+
+  // CAD → store currency.
+  let fx = null;
+  let fxSrc = null;
+  if (src.gads_ads === 'sheet' && has(sheetFx)) { fx = Number(sheetFx); fxSrc = 'sheet'; }
+  else if (settings.ads_fx_mode === 'fixed' && has(settings.ads_fx_fixed)) { fx = Number(settings.ads_fx_fixed); fxSrc = 'fixed'; }
+  else if (live && has(live.ads_fx_rate)) { fx = Number(live.ads_fx_rate); fxSrc = 'daily'; }
+  else if (has(settings.ads_fx_fixed)) { fx = Number(settings.ads_fx_fixed); fxSrc = 'fixed'; }
+  else if (has(sheetFx)) { fx = Number(sheetFx); fxSrc = 'sheet'; }
+  const fxFee = 1 + (Number(settings.ads_fx_fee_pct) || 0);
+  v.fx = r4(fx);
+  src.fx = fxSrc;
+  if (has(v.gads_ads) && has(fx)) v.gads_store = r2(v.gads_ads * fx * fxFee);
+  else if (!has(manual.gads_ads) && live && has(live.google_spend) && src.gads_ads !== 'sheet') v.gads_store = r2(Number(live.google_spend) * fxFee);
+  else v.gads_store = null;
+  if (!has(v.gads_ads) && has(v.gads_store) && has(live?.ads_fx_rate)) v.gads_ads = r2(v.gads_store / fxFee / live.ads_fx_rate);
+
+  const mbOn = !settings.mb_fee_from || date >= settings.mb_fee_from;
+  v.mb_fee = has(v.gads_store) ? r2(v.gads_store * (mbOn ? Number(settings.mb_fee_pct) || 0 : 0)) : null;
+
+  const rev = Number(v.revenue) || 0;
+  const shopRev = Number(v.shop_rev) || 0;
+  const grossBase = rev + shopRev;
+
+  // Fees: manual > live snapshot (real Shopify Payments fees when known) > old sheet formula.
+  if (has(manual.fees)) { v.fees = Number(manual.fees); src.fees = 'manual'; }
+  else if (has(liveFees) && src.revenue === 'live') { v.fees = liveFees; src.fees = live.fees_is_estimate ? 'est' : 'live'; }
+  else if (grossBase > 0) { v.fees = r2(grossBase * (Number(settings.hist_fee_pct) || 0) + (Number(settings.hist_fee_fixed) || 0)); src.fees = 'est'; }
+  else { v.fees = null; src.fees = null; }
+
+  // COGS: manual > invoice > top-up % > target %.
+  const cogsBase = settings.cogs_on === 'net' ? grossBase - (Number(v.refunds) || 0) - (Number(v.shop_refunds) || 0) : grossBase;
+  if (has(manual.cogs)) { v.cogs = Number(manual.cogs); src.cogs = 'manual'; }
+  else if (invoice?.covered) { v.cogs = r2(invoice.cogs || 0); src.cogs = 'invoice'; }
+  else if (has(topupPct) && cogsBase > 0) { v.cogs = r2(cogsBase * topupPct); src.cogs = 'topup'; }
+  else if (cogsBase > 0) { v.cogs = r2(cogsBase * (Number(settings.cogs_target_pct) || 0)); src.cogs = 'est'; }
+  else { v.cogs = null; src.cogs = null; }
+
+  // Reconcile: imported sheet value vs what the desk now shows.
+  if (sheet) {
+    for (const k of ['revenue', 'refunds', 'gads_ads', 'shop_rev', 'shop_ads']) {
+      if (src[k] !== 'sheet' && has(sheet[k]) && Math.abs(Number(sheet[k]) - (Number(v[k]) || 0)) >= 0.01) diff[k] = Number(sheet[k]);
+    }
+  }
+
+  const hasAny = has(v.revenue) || has(v.gads_ads) || has(v.shop_rev) || has(v.refunds);
+  v.ads_total = r2((Number(v.gads_store) || 0) + (Number(v.shop_ads) || 0) + (Number(v.meta_ads) || 0));
+  const refundCut = settings.profit_minus_refunds === false ? 0 : (Number(v.refunds) || 0) + (Number(v.shop_refunds) || 0);
+  v.profit = hasAny
+    ? r2(grossBase - refundCut - (Number(v.fees) || 0) - (Number(v.gads_store) || 0) - (Number(v.mb_fee) || 0)
+      - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0))
+    : null;
+  deriveRatios(v);
+  return {
+    date,
+    dow: DOW[dowOf(date)],
+    provisional: Boolean(live?.provisional),
+    has_data: hasAny,
+    v, src, diff,
+    action: actions.join(' · '),
+  };
+}
+
+function deriveRatios(v) {
+  const rev = Number(v.revenue) || 0;
+  const shopRev = Number(v.shop_rev) || 0;
+  v.roas = r2(div(v.revenue, v.gads_store));
+  v.shop_roas = r2(div(v.shop_rev, v.shop_ads));
+  v.cogs_pct = r4(div(v.cogs, rev + shopRev || null));
+  v.profit_pct = r4(div(v.profit, rev + shopRev || null));
+  v.poas = r2(div(v.profit, v.ads_total || null));
+  v.cpc_ads = r2(div(v.gads_ads, v.clicks || null));
+  v.cpc_store = r2(div(v.gads_store, v.clicks || null));
+  v.cvr = r4(div(v.orders, v.clicks || null));
+  v.aov = r2(div(v.revenue, v.orders || null));
+}
+
+/** Sum rows (money + counts) and recompute ratios. */
+export function totalRows(rows) {
+  const v = {};
+  for (const k of [...MONEY_SUM, ...COUNT_SUM]) {
+    let s = 0; let any = false;
+    for (const r of rows) if (has(r.v[k])) { s += Number(r.v[k]); any = true; }
+    v[k] = any ? (COUNT_SUM.includes(k) ? s : r2(s)) : null;
+  }
+  deriveRatios(v);
+  return v;
+}
+
+/** Break-even and target ROAS (revenue ÷ Google spend) from cost shares of revenue. */
+export function targetRoas({ cogsPct, feePct = 0, refundPct = 0, mbPct = 0, targets = [] }) {
+  const base = 1 - (cogsPct || 0) - (feePct || 0) - (refundPct || 0);
+  const one = (t) => (base - t > 0 ? r2((1 + (mbPct || 0)) / (base - t)) : null);
+  return { beroas: one(0), troas: targets.map((t) => ({ margin: t, roas: one(t) })) };
+}
+
+/**
+ * Build the month view.
+ * inputs: Map(date → input) covering at least weekRange(month).
+ */
+export function buildMonth({ month, settings = {}, inputs = new Map(), today = null }) {
+  const { from, to } = weekRange(month);
+  const all = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) {
+    const row = resolveDay(d, inputs.get(d) || {}, settings);
+    row.in_month = d.slice(0, 7) === month;
+    row.future = today ? d > today : false;
+    all.push(row);
+  }
+  const days = all.filter((r) => r.in_month);
+
+  // Sheet-style week ROAS on each Sunday (and the last day), week clipped to the month.
+  let wk = [];
+  for (const r of days) {
+    wk.push(r);
+    const isEnd = r.dow === 'Sun' || r === days[days.length - 1];
+    if (isEnd) {
+      const t = totalRows(wk.filter((x) => !x.future));
+      r.week_roas = wk.some((x) => x.has_data) ? t.roas : null;
+      wk = [];
+    }
+  }
+
+  // Weekly view: full Mon–Sun weeks touching the month (like the old sheet grid).
+  const weeks = [];
+  for (let i = 0; i < all.length; i += 7) {
+    const cells = all.slice(i, i + 7);
+    weeks.push({
+      n: weeks.length + 1,
+      from: cells[0].date,
+      to: cells[cells.length - 1].date,
+      days: cells.map((c) => ({ date: c.date, dow: c.dow, in_month: c.in_month, future: c.future, has_data: c.has_data, v: c.v, action: c.action })),
+      total: totalRows(cells.filter((c) => !c.future)),
+      actions: cells.map((c) => c.action).filter(Boolean),
+    });
+  }
+
+  const past = days.filter((r) => !r.future);
+  const total = totalRows(past);
+  const grossBase = (total.revenue || 0) + (total.shop_rev || 0);
+  const shares = {
+    cogs_pct: div(total.cogs, grossBase),
+    fee_pct: div(total.fees, grossBase),
+    refund_pct: settings.profit_minus_refunds === false ? 0 : div((total.refunds || 0) + (total.shop_refunds || 0), grossBase),
+  };
+  const mbPct = Number(settings.mb_fee_pct) || 0;
+  const targets = {
+    cogs_target_pct: settings.cogs_target_pct,
+    cogs_actual_pct: r4(shares.cogs_pct),
+    fee_pct: r4(shares.fee_pct),
+    refund_pct: r4(shares.refund_pct),
+    at_target: targetRoas({ cogsPct: settings.cogs_target_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
+    at_actual: shares.cogs_pct == null ? null : targetRoas({ cogsPct: shares.cogs_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
+  };
+
+  const count = (pred) => past.filter(pred).length;
+  const quality = {
+    days: past.length,
+    with_data: count((r) => r.has_data),
+    live: count((r) => r.src.revenue === 'live'),
+    sheet: count((r) => r.src.revenue === 'sheet'),
+    manual_cells: past.reduce((n, r) => n + Object.values(r.src).filter((s) => s === 'manual').length, 0),
+    cogs_invoice: count((r) => r.src.cogs === 'invoice'),
+    cogs_topup: count((r) => r.src.cogs === 'topup'),
+    cogs_est: count((r) => r.src.cogs === 'est'),
+    provisional: count((r) => r.provisional),
+    diffs: past.reduce((n, r) => n + Object.keys(r.diff).length, 0),
+    ads_shopday: count((r) => r.src.gads_ads === 'shopday'),
+  };
+  return { month, from, to, days, weeks, total, targets, quality };
+}

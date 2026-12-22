@@ -95,8 +95,11 @@ test('1 Refresh: all stores, 2 Composio calls per store, same spend as the singl
     const post = () => fetch(`${base}/metrics/refresh?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json());
     const first = await post();
     assert.equal(first.status, 'refreshed');
-    assert.equal(calls.gaql, 4); // 2 stores × (campaign spend + campaign purchases)
-    assert.ok(calls.queries.every((q) => /FROM campaign /.test(q)));
+    // 2 stores × (campaign spend + campaign purchases + R107 hourly spend for the shop day;
+    // Vancouver Ads is UTC−7 all year, so it differs from both LA and London)
+    assert.equal(calls.gaql, 6);
+    assert.ok(calls.queries.every((q) => /FROM campaign /.test(q) || /segments\.hour.*FROM customer/.test(q)));
+    assert.equal(calls.queries.filter((q) => /segments\.hour/.test(q)).length, 2);
     const got = readSnapshots(db, 'adler-house', '2026-12-16', '2026-12-17');
     assert.deepEqual(got.map((x) => [x.date, x.google_spend, x.google_clicks, x.google_impressions]),
       expected.map((x) => [x.date, x.google_spend, x.google_clicks, x.google_impressions]));
@@ -105,7 +108,7 @@ test('1 Refresh: all stores, 2 Composio calls per store, same spend as the singl
     nowMs += 30_000;
     const second = await post();
     assert.equal(second.status, 'cooldown');
-    assert.equal(calls.gaql, 4);
+    assert.equal(calls.gaql, 6);
 
     const st = await fetch(`${base}/metrics/refresh-status`).then((x) => x.json());
     assert.ok(st.synced_at);
@@ -121,8 +124,10 @@ test('2 daily sync: 6 Composio calls per store (3 levels × spend + purchases), 
     snapshotDeps: { makeGraphql: deps.makeGraphql, loadDisputesForStore: deps.loadDisputesForStore },
   });
   assert.equal(out.length, 2);
-  assert.equal(calls.gaql, 12);
-  assert.ok(!calls.queries.some((q) => /FROM customer/.test(q)));
+  // 6 per store + R107: 1 hourly shop-day spend + 1 change_event (budget log) per store
+  assert.equal(calls.gaql, 16);
+  assert.ok(!calls.queries.some((q) => /FROM customer/.test(q) && !/segments\.hour/.test(q)));
+  assert.equal(calls.queries.filter((q) => /FROM change_event/.test(q)).length, 2);
   const rows = readSnapshots(db, 'adler-house', '2026-12-10', '2026-12-17');
   assert.equal(rows.length, 8); // today + last 7 days
   for (const level of ['campaign', 'adset', 'ad']) {

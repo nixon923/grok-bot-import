@@ -1,4 +1,12 @@
 // P&L daily run + cell-write audit tables.
+import { ensurePnlDeskSchema } from './desk/schema.js';
+import { importSeed } from './desk/importer.js';
+
+const SNAPSHOT_COLS = [
+  ['online_gross', 'REAL'], ['online_refunds', 'REAL'], ['shop_app_gross', 'REAL'], ['shop_app_refunds', 'REAL'],
+  ['google_spend_ads', 'REAL'], ['ads_fx_rate', 'REAL'],
+];
+
 export function ensurePnlSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS pnl_runs (
@@ -39,4 +47,16 @@ export function ensurePnlSchema(db) {
   db.exec(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_pnl_runs_live_ok ON pnl_runs(store, date) WHERE mode='live' AND status='ok'`,
   );
+  ensurePnlDeskSchema(db);
+  // R107: snapshot columns the PNL desk reads (channel split, raw Ads spend + FX).
+  try {
+    const cols = db.prepare('PRAGMA table_info(metrics_daily_snapshot)').all().map((c) => c.name);
+    if (cols.length) {
+      for (const [name, type] of SNAPSHOT_COLS) {
+        if (!cols.includes(name)) db.exec(`ALTER TABLE metrics_daily_snapshot ADD COLUMN ${name} ${type}`);
+      }
+    }
+  } catch { /* table missing in isolated tests */ }
+  // R107: the old Google Sheets history, once (re-import from the desk any time).
+  importSeed(db);
 }

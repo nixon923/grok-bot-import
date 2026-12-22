@@ -34,6 +34,7 @@ Do not modify the separate legacy v2 import app (its own repo).
   - `server/intake/` — plugin / bot intake
   - `server/spy/` — competitor store watches (image URLs only)
   - `server/meta/` — Meta Launch: schema, plan builder, API routes (R35)
+  - `server/pnl/desk/` — P&L desk (R107): the Google Sheets P&L per store, invoices/COGS, ad change log. See `docs/PNL_DESK.md`
 - `src/` — desk UI
   - `src/Shell.jsx` — sidebar. On mobile it is the same sidebar, behind a menu button. No bottom tab bar.
 - `test/` — `node --test`

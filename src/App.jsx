@@ -18,7 +18,7 @@ import { ShelfPage } from './ShelfPage.jsx';
 import { OverviewPage } from './OverviewPage.jsx';
 import { LookupPage } from './lookup/LookupPage.jsx';
 import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
-import { PnlPanel } from './PnlPanel.jsx';
+import { PnlDesk } from './pnl/PnlDesk.jsx';
 import { CommandCenter } from './CommandCenter.jsx';
 import { AttributionPage } from './AttributionPage.jsx';
 
@@ -139,7 +139,7 @@ export function App() {
       {section === 'tracking' && <TrackingPage />}
       {section === 'meta' && <MetaLaunchPage />}
       {section === 'lookup' && <LookupPage />}
-      {section === 'pnl' && <PnlPanel />}
+      {section === 'pnl' && <PnlDesk />}
       {section === 'command' && <CommandCenter />}
       {section === 'attribution' && <AttributionPage />}
       {section === 'labels' && <LabelsPage route={route.parts} />}

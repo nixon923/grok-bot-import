@@ -191,6 +191,13 @@ function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso) {
     meta_server_value: r2(num(day.meta?.server_value)) ?? 0,
     google_clicks: Math.round(num(day.ads?.clicks)),
     google_impressions: Math.round(num(day.ads?.impressions)),
+    // R107 (PNL desk): channel split + raw Ads-currency spend and its FX rate.
+    online_gross: r2(grossPost) ?? 0,
+    online_refunds: r2(num(day.refunds_shopify)) ?? 0,
+    shop_app_gross: r2(appGross) ?? 0,
+    shop_app_refunds: r2(num(app?.refunds)) ?? 0,
+    google_spend_ads: gaqlOk && day.ads?.spend_cad != null ? r2(num(day.ads.spend_cad)) : null,
+    ads_fx_rate: day.fx?.rate ?? null,
     provisional: day.provisional || !hasShop ? 1 : 0,
     synced_at: nowIso,
   };
@@ -201,6 +208,7 @@ const COLS = [
   'chargebacks', 'chargeback_fees', 'net_revenue', 'cogs', 'cogs_is_estimate', 'payment_fees', 'fees_is_estimate', 'mb_fee',
   'google_spend', 'meta_spend', 'net_profit', 'usd_fx_rate', 'google_server_value', 'meta_server_value', 'google_clicks',
   'google_impressions', 'provisional', 'synced_at',
+  'online_gross', 'online_refunds', 'shop_app_gross', 'shop_app_refunds', 'google_spend_ads', 'ads_fx_rate',
 ];
 
 export function upsertSnapshot(db, row) {
