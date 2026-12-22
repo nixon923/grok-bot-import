@@ -145,6 +145,10 @@ export function ensureSpySchema(db) {
     CREATE INDEX IF NOT EXISTS idx_spy_products_class ON spy_products(class_season, class_department, status);
     CREATE INDEX IF NOT EXISTS idx_spy_products_created ON spy_products(created_at_shop);
     CREATE INDEX IF NOT EXISTS idx_spy_ranks_product ON spy_ranks(product_id, list, rank);
+    -- R107: Spy home over ~500 stores (per-store thumb / last-ok lookups).
+    CREATE INDEX IF NOT EXISTS idx_spy_products_store_seen ON spy_products(store_id, first_seen_at);
+    CREATE INDEX IF NOT EXISTS idx_spy_runs_store ON spy_runs(store_id, health, finished_at);
+    CREATE INDEX IF NOT EXISTS idx_spy_signals_store ON spy_signals(store_id, detected_at);
   `);
 }
 

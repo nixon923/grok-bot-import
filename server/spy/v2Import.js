@@ -10,6 +10,7 @@ import { extractSpySizeChart } from './sizeChartExtract.js';
 import { applySpyShoeSizeOption } from './shoeNormalize.js';
 import { detectShoeListing } from '../importv2/shoeSizes.js';
 import { charmPrice, effectiveEnding } from '../pricing.js';
+import { textToSizeTableHtml } from '../importv2/sizeChart.js';
 
 function shopifyOptionsFromScraped(scraped, shopifyProduct) {
   const colors = new Set();
@@ -292,7 +293,7 @@ export async function buildSpyV2Import(db, productId, storeSlug, {
 
   // Size chart text
   if (sizeChartText) {
-    params.scraped.size_chart_paste = sizeChartText;
+    params.scraped.size_chart_paste = textToSizeTableHtml(sizeChartText);
   }
 
   // Mark estimated COGS

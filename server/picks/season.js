@@ -42,3 +42,11 @@ export function isInSeason(season, window) {
   if (!season || season === 'evergreen') return true;
   return season === window.current || season === window.ahead;
 }
+
+/** R107: 'now' (current season), 'ahead' (next season, stock early), 'all' (evergreen), 'off'. */
+export function seasonFit(season, window) {
+  if (!season || season === 'evergreen' || season === 'all') return 'all';
+  if (season === window.current) return 'now';
+  if (season === window.ahead) return 'ahead';
+  return 'off';
+}

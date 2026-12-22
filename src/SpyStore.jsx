@@ -428,7 +428,7 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                     ) : null}
                   </div>
                   <div className="spy2-igen">
-                    <span>Image generation</span>
+                    <span>Photos</span>
                     <button
                       type="button"
                       role="switch"
@@ -439,38 +439,50 @@ export function SpyStore({ storeId = '', weekOnly = false }) {
                     >
                       <i />
                     </button>
+                    <button
+                      type="button"
+                      className={`spy2-more-fields${cd.expanded ? ' on' : ''}${cd.cogs || cd.supplierUrl || cd.sizeChart ? ' dot' : ''}`}
+                      aria-expanded={cd.expanded ? 'true' : 'false'}
+                      aria-label="Cost, supplier link, size chart"
+                      title="Cost, supplier link, size chart"
+                      onClick={() => setCardData(product.id, { expanded: !cd.expanded })}
+                    >⋯</button>
                   </div>
-                  <label className="spy2-field">
-                    <span>COGS (USD)</span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      aria-label="COGS (USD)"
-                      value={cd.cogs || ''}
-                      onChange={(e) => setCardData(product.id, { cogs: e.target.value })}
-                    />
-                  </label>
-                  <label className="spy2-field">
-                    <span>Additional supplier link</span>
-                    <input
-                      type="url"
-                      aria-label="Additional supplier link"
-                      placeholder="1688 or other URL"
-                      value={cd.supplierUrl || cd.link1688 || ''}
-                      onChange={(e) => setCardData(product.id, { supplierUrl: e.target.value })}
-                    />
-                  </label>
-                  <label className="spy2-field">
-                    <span>Size chart</span>
-                    <textarea
-                      rows={1}
-                      className="spy2-size-chart-input"
-                      aria-label="Size chart"
-                      placeholder="Paste (optional)"
-                      value={cd.sizeChart || ''}
-                      onChange={(e) => setCardData(product.id, { sizeChart: e.target.value })}
-                    />
-                  </label>
+                  {cd.expanded ? (
+                    <>
+                      <label className="spy2-field">
+                        <span>COGS (USD)</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          aria-label="COGS (USD)"
+                          value={cd.cogs || ''}
+                          onChange={(e) => setCardData(product.id, { cogs: e.target.value })}
+                        />
+                      </label>
+                      <label className="spy2-field">
+                        <span>Supplier link</span>
+                        <input
+                          type="url"
+                          aria-label="Additional supplier link"
+                          placeholder="1688 or other URL"
+                          value={cd.supplierUrl || cd.link1688 || ''}
+                          onChange={(e) => setCardData(product.id, { supplierUrl: e.target.value })}
+                        />
+                      </label>
+                      <label className="spy2-field">
+                        <span>Size chart</span>
+                        <textarea
+                          rows={2}
+                          className="spy2-size-chart-input"
+                          aria-label="Size chart"
+                          placeholder="Paste (optional)"
+                          value={cd.sizeChart || ''}
+                          onChange={(e) => setCardData(product.id, { sizeChart: e.target.value })}
+                        />
+                      </label>
+                    </>
+                  ) : null}
                 </div>
               </article>
             );

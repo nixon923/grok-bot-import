@@ -140,10 +140,17 @@ Claude does the judging (gender, category, fit per store). The app only exposes 
 
 **Research flow (R98, cheap on tokens):** `list_stores_shelf_status` (all stores in one call) → per store `shelf_status` → `list_spy_candidates` (default `mode: mix`, compact) → judge fit for the store's categories → `add_to_shelf`.
 
-1. `shelf_status { store }` — if `spy_slots_available` is 0, stop. (`slots_available = min(limit - open, daily_new - added_today)`; `spy_slots_available` also holds back room for pending 1688 finds, which keep priority up to `finds_max`.) Also returns the store's suggestion `categories` (`womens_fashion`, `mens_fashion`, `home_kitchen`, `general` = all), `next_refill_at` and `candidates_by_category`.
+**R107 — act like a buyer, not a scraper (seasonal, usage-aware):**
+
+- Start with `list_stores_shelf_status`. Work only stores with `should_fill: true`. If none, **stop right away** — do not list candidates. `stop_reason`: `shelf_full`, `no_slots_today`, `not_reviewed_yet` (the person has not worked through the last batch), `refilled_recently` (filled under 3 days ago). A full or untouched shelf is never topped up; the person presses *Ask for more* or clears the shelf.
+- Your adds count as a fill on the same 3-day clock as auto-fill, so one good batch per cycle is enough. Fill at most `spy_slots_available`; don't page past what you need.
+- Seasonal first. `list_spy_candidates` already drops off-season products (`season: 'all'` turns that off) and ranks are the competitor's **current** best-seller / newest lists, not all-time. `sea` = `now` (in season), `ahead` (next season — list early), `all` (evergreen). Prefer `now` and `ahead`; a big summer seller is not a December pick.
+- Best picks: on several competitor stores (`stores` ≥ 2), on a current best-seller list (`best`), or newly stocked by a competitor (`new`, `is_new`). Skip near-duplicates of what is already on the shelf or in the catalog.
+
+1. `shelf_status { store }` — if `should_fill` is false or `spy_slots_available` is 0, stop. (`slots_available = min(limit - open, daily_new - added_today)`; `spy_slots_available` also holds back room for pending 1688 finds, which keep priority up to `finds_max`.) Also returns the store's suggestion `categories` (`womens_fashion`, `mens_fashion`, `home_kitchen`, `general` = all), `next_refill_at` and `candidates_by_category`.
 2. `list_spy_candidates { store, mode?, limit?, offset?, since?, categories?, all_categories?, competitor_store_ids?, include_image?, compact?, include_junk? }` — competitor products not on the shelf, not dismissed, not imported, not hidden, not in the catalog. One per product family.
    - `mode: mix` (default) interleaves 2 best sellers : 1 newest : 1 feed item. A competitor without best-seller ranks shows up through its newest ranks; one with neither through feed order (first seen desc). `best` / `new` / `feed` list that source first. Each item has `src` = `best` | `new` | `feed`.
-   - Compact items (default): `ref, title, price, cur, cat, dept, best, new, stores, src, seen`. Add `include_image: true` only when you need to look at a photo (adds `img`, `url`).
+   - Compact items (default): `ref, title, price, cur, cat, dept, best, new, stores, src, sea, seen`. Add `include_image: true` only when you need to look at a photo (adds `img`, `url`).
    - Filtered to the store's categories (override with `categories`, or `all_categories: true`) and to real products — gift cards, shipping / shipping protection, insurance, warranties, tips, samples and test products are dropped (`include_junk: true` keeps them).
    - Default page 40, max 100. Page with `offset` and `total_remaining`.
 3. Pick only refs that fit the store's profile and categories (e.g. no women's items on a men's store).

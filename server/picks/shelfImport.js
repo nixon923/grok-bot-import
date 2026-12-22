@@ -12,6 +12,7 @@ import { createImportGroup } from '../importv2/pipeline.js';
 import { enqueueImportJob } from '../importv2/jobQueue.js';
 import { enqueueIntake } from '../intake/run.js';
 import { todayVancouver } from './repo.js';
+import { textToSizeTableHtml } from '../importv2/sizeChart.js';
 
 const CONCURRENCY = 3;
 
@@ -32,41 +33,126 @@ function flagWarnings(db, jobs, warnings) {
   }
 }
 
-async function importOne(db, row, { fetchImpl, enqueue, mock }) {
+/** Per-pick import options from the desk (R107). All optional. */
+function cleanOptions(raw = {}) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  const cogs = Number(o.cogs);
+  return {
+    generateImages: o.generate_images === true,
+    sizeChartText: textToSizeTableHtml(String(o.size_chart_text || '').trim().slice(0, 20000)) || null,
+    supplierUrl: /^https?:\/\//i.test(String(o.supplier_url || '').trim()) ? String(o.supplier_url).trim() : null,
+    cogsOverride: Number.isFinite(cogs) && cogs > 0 ? { amount: cogs, currency: 'USD' } : null,
+  };
+}
+
+/**
+ * Import one pick into one or more stores. Spy picks share one import group
+ * across stores (same source, same photo edits — like a 1688 multi-store
+ * import); each store still gets its own job (currency, language, copy).
+ * Returns [{ store, job_id }] for the stores that worked; throws if none did.
+ */
+async function importOne(db, row, destinations, { fetchImpl, enqueue, mock, options }) {
   let pickTags = [];
   try { pickTags = JSON.parse(row.tags_json || '[]'); } catch { pickTags = []; }
+  const done = [];
+  const errors = [];
   if (row.source === 'spy') {
-    const { params, warnings } = await buildSpyV2Import(db, row.source_id, row.store_slug, {
-      fetchImpl,
-      tags: pickTags.filter((t) => t !== '1688 FIND'),
-    });
-    const result = createImportGroup(db, params);
-    setSpyProductStatus(db, row.source_id, 'approved');
-    flagWarnings(db, result.jobs, warnings);
-    const job = result.jobs[0];
-    if (!job) throw new Error('Import group returned no job.');
-    if (!job.deduped) enqueue(db, job.id, { mock });
-    return job.id;
-  }
-  if (row.source === 'find') {
+    let groupId = null;
+    for (const dest of destinations) {
+      try {
+        const { params, warnings } = await buildSpyV2Import(db, row.source_id, dest, {
+          fetchImpl,
+          tags: pickTags.filter((t) => t !== '1688 FIND' && t !== 'BEST SELLER' && t !== 'NEW' && t !== 'OUR BEST'),
+          generateImages: options.generateImages,
+          sizeChartText: options.sizeChartText,
+          supplierUrl: options.supplierUrl,
+          cogsOverride: options.cogsOverride,
+        });
+        if (groupId) params.existing_group_id = groupId;
+        const result = createImportGroup(db, params);
+        if (!groupId) groupId = result.group_id;
+        setSpyProductStatus(db, row.source_id, 'approved');
+        flagWarnings(db, result.jobs, warnings);
+        const job = result.jobs[0];
+        if (!job) throw new Error('Import group returned no job.');
+        if (!job.deduped) enqueue(db, job.id, { mock });
+        done.push({ store: dest, job_id: job.id });
+      } catch (err) {
+        errors.push(`${dest}: ${String(err?.message || err)}`);
+      }
+    }
+  } else if (row.source === 'find') {
     if (!row.product_url) throw new Error('Find has no 1688 link.');
-    const { jobs } = enqueueIntake(db, {
-      url: row.product_url,
-      source: 'finds',
-      store_slug: row.store_slug,
-      scraped: {
-        title: row.title,
-        price: row.cost_cny,
-        currency: 'CNY',
-        images: row.image_url ? [row.image_url] : [],
-      },
-    }, { kind: 'desk', id: 'shelf' });
-    const jobId = jobs?.[0]?.id;
-    if (!jobId) throw new Error('No job created.');
-    try { db.prepare(`UPDATE spy_finds SET status = 'imported', updated_at = ? WHERE id = ?`).run(new Date().toISOString(), row.source_id); } catch { /* non-critical */ }
-    return jobId;
+    for (const dest of destinations) {
+      try {
+        const { jobs } = enqueueIntake(db, {
+          url: row.product_url,
+          source: 'finds',
+          store_slug: dest,
+          scraped: {
+            title: row.title,
+            price: row.cost_cny,
+            currency: 'CNY',
+            images: row.image_url ? [row.image_url] : [],
+            ...(options.sizeChartText ? { size_chart_paste: options.sizeChartText } : {}),
+          },
+          ...(options.generateImages ? { generate_images: true } : {}),
+        }, { kind: 'desk', id: 'shelf' });
+        const jobId = jobs?.[0]?.id;
+        if (!jobId) throw new Error('No job created.');
+        done.push({ store: dest, job_id: jobId });
+      } catch (err) {
+        errors.push(`${dest}: ${String(err?.message || err)}`);
+      }
+    }
+    if (done.length) {
+      try { db.prepare(`UPDATE spy_finds SET status = 'imported', updated_at = ? WHERE id = ?`).run(new Date().toISOString(), row.source_id); } catch { /* non-critical */ }
+    }
+  } else {
+    throw new Error(`Unknown pick source "${row.source}".`);
   }
-  throw new Error(`Unknown pick source "${row.source}".`);
+  if (!done.length) throw new Error(errors.join(' · ') || 'Import failed.');
+  return { done, errors };
+}
+
+/**
+ * Mark the pick handled on every store it went to. The origin row becomes
+ * 'accepted' when its own store was a destination, else 'skipped' (the person
+ * sent it elsewhere). Other destination stores get an accepted row (counts
+ * toward their daily cap) and a never-return record; any open copy of the same
+ * product family on their shelf is closed.
+ */
+function settle(db, row, done, stamp) {
+  const skip = db.prepare(
+    `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`,
+  );
+  const own = done.find((d) => d.store === row.store_slug);
+  skip.run(row.store_slug, row.family_key, row.source, row.source_id, stamp);
+  if (own) db.prepare(`UPDATE pick_items SET status = 'accepted', job_id = ?, accepted_at = ? WHERE id = ?`).run(own.job_id, stamp, row.id);
+  else db.prepare(`UPDATE pick_items SET status = 'skipped', job_id = ? WHERE id = ?`).run(done[0]?.job_id || '', row.id);
+  const also = [];
+  for (const d of done) {
+    if (d.store === row.store_slug) continue;
+    skip.run(d.store, row.family_key, row.source, row.source_id, stamp);
+    const closed = db.prepare(
+      `UPDATE pick_items SET status = 'skipped', job_id = ? WHERE store_slug = ? AND family_key = ? AND status = 'open' AND NOT (week = ? AND source = ? AND source_id = ?)`,
+    ).run(d.job_id, d.store, row.family_key, row.week, row.source, row.source_id).changes;
+    db.prepare(
+      `INSERT INTO pick_items (week, store_slug, source, source_id, family_key, title, image_url, product_url, cost_cny,
+         list_price, list_currency, score, reasons_json, season, season_source, department, rank, tags_json, status,
+         candidate_id, created_at, job_id, accepted_at, fill_batch, added_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'accepted', '', ?, ?, ?, 'also', 'desk')
+       ON CONFLICT(week, store_slug, source, source_id) DO UPDATE SET status = 'accepted', job_id = excluded.job_id, accepted_at = excluded.accepted_at`,
+    ).run(
+      row.week, d.store, row.source, row.source_id, row.family_key, row.title || '', row.image_url || '', row.product_url || '',
+      row.cost_cny, row.list_price || '', row.list_currency || '', row.score || 0, row.reasons_json || '[]', row.season || '',
+      row.season_source || '', row.department || '', row.tags_json || '[]', stamp, d.job_id, stamp,
+    );
+    const mirror = one(db, 'SELECT id FROM pick_items WHERE week = ? AND store_slug = ? AND source = ? AND source_id = ?', row.week, d.store, row.source, row.source_id);
+    also.push({ store: d.store, job_id: d.job_id, pick_id: mirror?.id || null, closed });
+  }
+  return { own: own || null, also };
 }
 
 /**
@@ -77,12 +163,19 @@ async function importOne(db, row, { fetchImpl, enqueue, mock }) {
  */
 export async function importShelfPicks(db, ids, {
   now = new Date(), fetchImpl, enqueue = enqueueImportJob, mock = process.env.IMPORT_V2_MOCK === '1',
+  stores = null, options = {},
 } = {}) {
   const stamp = now.toISOString();
   const todayVan = todayVancouver(now);
   const dayStartUtc = `${todayVan}T08:00:00.000Z`;
   const dayEndUtc = new Date(new Date(dayStartUtc).getTime() + 86400000).toISOString().slice(0, 19) + '.000Z';
   const shops = listStores(db);
+  // R107: stores = destination stores for every pick (null → each pick's own shelf store).
+  const chosen = Array.isArray(stores) && stores.length ? [...new Set(stores.map(String))] : null;
+  if (chosen) {
+    const bad = chosen.filter((slug) => !shops.some((s) => s.slug === slug));
+    if (bad.length) throw Object.assign(new Error(`Unknown store: ${bad.join(', ')}`), { status: 400 });
+  }
   const caps = new Map();
   const capFor = (slug) => {
     if (!caps.has(slug)) {
@@ -115,31 +208,34 @@ export async function importShelfPicks(db, ids, {
       results.push({ id: row.id, job_id: '', error: `Pick is ${row.status}.` });
       continue;
     }
-    const info = capFor(row.store_slug);
-    if (info.used >= info.cap) {
-      heldBack.push(row.id);
-      if (!firstCapHit) firstCapHit = info;
-      continue;
+    const wanted = chosen || [row.store_slug];
+    const dests = [];
+    for (const slug of wanted) {
+      const info = capFor(slug);
+      if (info.used >= info.cap) { if (!firstCapHit) firstCapHit = info; continue; }
+      info.used++; // reserve; released if the import fails
+      dests.push(info);
     }
-    info.used++; // reserve; released if the import fails
-    work.push({ row, info });
+    if (!dests.length) { heldBack.push(row.id); continue; }
+    work.push({ row, dests, partial: dests.length < wanted.length });
   }
 
   let next = 0;
   async function runner() {
     while (next < work.length) {
-      const { row, info } = work[next++];
+      const { row, dests, partial } = work[next++];
       try {
-        const jobId = await importOne(db, row, { fetchImpl, enqueue, mock });
-        db.prepare(
-          `INSERT INTO pick_skips (store_slug, family_key, source, source_id, skipped_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(store_slug, family_key) DO UPDATE SET skipped_at = excluded.skipped_at`,
-        ).run(row.store_slug, row.family_key, row.source, row.source_id, stamp);
-        db.prepare(`UPDATE pick_items SET status = 'accepted', job_id = ?, accepted_at = ? WHERE id = ?`).run(jobId, stamp, row.id);
-        accepted.push({ id: row.id, job_id: jobId, candidate_id: '', idempotent: false });
-        results.push({ id: row.id, job_id: jobId, error: '' });
+        const { done, errors } = await importOne(db, row, dests.map((d) => d.shop.slug), {
+          fetchImpl, enqueue, mock, options: cleanOptions(options?.[row.id] ?? options?.[String(row.id)]),
+        });
+        for (const d of dests) if (!done.some((x) => x.store === d.shop.slug)) d.used--;
+        const { own, also } = settle(db, row, done, stamp);
+        const jobId = own?.job_id || done[0].job_id;
+        const warn = [...errors, ...(partial ? ['daily cap reached for a store'] : [])].join(' · ');
+        accepted.push({ id: row.id, job_id: jobId, candidate_id: '', idempotent: false, stores: done.map((d) => d.store), also });
+        results.push({ id: row.id, job_id: jobId, error: '', stores: done.map((d) => d.store), ...(warn ? { warning: warn.slice(0, 200) } : {}) });
       } catch (err) {
-        info.used--;
+        for (const d of dests) d.used--;
         results.push({ id: row.id, job_id: '', error: String(err?.message || err).slice(0, 200) });
       }
     }
