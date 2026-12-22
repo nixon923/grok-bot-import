@@ -3,7 +3,7 @@ import { seasonOfDate, seasonWindow } from './season.js';
 import { categoryAllowed } from './categories.js';
 export { seasonOfDate, seasonWindow } from './season.js';
 
-export const SCORER_VERSION = 3;
+export const SCORER_VERSION = 4;
 
 const DEPARTMENTS = ['women', 'men', 'home', 'misc'];
 
@@ -54,6 +54,9 @@ export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, le
     else if (rank <= 200) score += 12;
     reasons.push({ key: 'rank', label: `#${rank}` });
   }
+  // R107: on the competitor's current "newest" list = they are stocking it now.
+  const fresh = Number(item.new_rank);
+  if (Number.isFinite(fresh) && fresh > 0 && fresh <= 50) score += 10;
   const stores = Math.max(1, Number(replicas) || 1);
   if (stores >= 2) {
     score += 12 * Math.min(stores, 5);
@@ -65,7 +68,7 @@ export function scoreItem(item, { now = new Date(), replicas = 1, gap = true, le
   else if (season === window.ahead && window.ahead !== window.current) {
     score += 22;
     reasons.push({ key: 'ahead', label: 'Ahead' });
-  } else score -= 8;
+  } else score -= 30; // R107: off-season best sellers (e.g. summer hits in winter) sink.
   if (own_best) {
     score += 10;
     reasons.push({ key: 'own', label: 'Our best seller' });

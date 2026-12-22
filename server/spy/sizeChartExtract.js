@@ -50,5 +50,15 @@ export function extractSpySizeChart(product = {}) {
   if (img) return { image_url: img, source: 'body_html', found: true };
   const html = tableSnippet(body);
   if (html) return { html, source: 'body_html', found: true };
+  // R107: many stores put the size chart in the gallery (file name or alt says so).
+  for (const image of [...(product.images || []), ...(product.media || [])]) {
+    const src = typeof image === 'string' ? image : image?.src || image?.preview_image?.src || '';
+    const alt = typeof image === 'object' ? String(image?.alt || '') : '';
+    if (!src) continue;
+    const file = String(src).split('?')[0].split('/').pop() || '';
+    if (SIZE_IMG_RE.test(file) || SIZE_IMG_RE.test(alt) || /size\s*guide/i.test(alt)) {
+      return { image_url: absoluteImageUrl(src), source: 'gallery', found: true };
+    }
+  }
   return { found: false, source: null };
 }

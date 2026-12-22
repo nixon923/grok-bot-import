@@ -112,7 +112,7 @@ function registerTools(server, db, opts = {}) {
   // ── shelf_status ───────────────────────────────────────────────────────────
   server.tool(
     'shelf_status',
-    'Shelf capacity for a store: open picks, limit, daily_new, added_today, slots_available = min(limit-open, daily_new-added_today), open counts by source (spy/find). spy_slots_available also holds back room for pending 1688 finds. Also the store\'s suggestion categories, next_refill_at and candidates_by_category. Research flow: shelf_status → list_spy_candidates (mode mix, compact) → judge fit for the categories → add_to_shelf. Claude suggests; a person imports. See get_rules.',
+    'Shelf capacity for a store: open picks, limit, daily_new, added_today, slots_available = min(limit-open, daily_new-added_today), open counts by source (spy/find). spy_slots_available also holds back room for pending 1688 finds. Also the store\'s suggestion categories, next_refill_at, season {current, ahead} and candidates_by_category. should_fill=false (stop_reason shelf_full | no_slots_today | not_reviewed_yet | refilled_recently) means skip this store: a full or unreviewed shelf is not topped up. Research flow: shelf_status → list_spy_candidates (mode mix, compact) → judge fit for the categories → add_to_shelf. Claude suggests; a person imports. See get_rules.',
     { store: z.string().describe('Store slug, e.g. adler-house, adler-bay') },
     async ({ store }) => {
       try { return ok(shelfStatus(db, { store })); }
@@ -123,7 +123,7 @@ function registerTools(server, db, opts = {}) {
   // ── list_spy_candidates ────────────────────────────────────────────────────
   server.tool(
     'list_spy_candidates',
-    'Competitor (spy) products NOT already on this store\'s shelf, not dismissed, not imported, not hidden, not in its catalog. One per product family. Default mode=mix: 2 best sellers : 1 newest : 1 feed (competitors without best-seller ranks use newest ranks, then feed order); best/new/feed list that source first. Filtered to the store\'s suggestion categories (all_categories=true for all) and junk non-products (gift cards, shipping, insurance… include_junk=true to keep). Compact items: ref, title, price, cur, cat, dept, best, new, stores, src, seen; include_image=true adds img+url. Page with limit/offset using total_remaining. Claude judges fit; pass chosen refs to add_to_shelf.',
+    'Competitor (spy) products NOT already on this store\'s shelf, not dismissed, not imported, not hidden, not in its catalog. One per product family. Default mode=mix: 2 best sellers : 1 newest : 1 feed (competitors without best-seller ranks use newest ranks, then feed order); best/new/feed list that source first. Filtered to the store\'s suggestion categories (all_categories=true for all) and junk non-products (gift cards, shipping, insurance… include_junk=true to keep). Season: by default only in-season, next-season (ahead) and evergreen products — off-season best sellers (e.g. summer hits in winter) are left out; season=\'all\' turns that off. best/new ranks are the competitor\'s CURRENT lists only. Compact items: ref, title, price, cur, cat, dept, best, new, stores, src, sea (now|ahead|all), seen; include_image=true adds img+url. Page with limit/offset using total_remaining. Claude judges fit; pass chosen refs to add_to_shelf.',
     {
       store: z.string().describe('Store slug'),
       limit: z.number().int().min(1).max(200).optional().describe('Page size (default 40, max 100)'),
@@ -136,6 +136,7 @@ function registerTools(server, db, opts = {}) {
       include_image: z.boolean().optional().describe('Add image and product URL (default false)'),
       compact: z.boolean().optional().describe('Compact items (default true)'),
       include_junk: z.boolean().optional().describe('Keep gift cards, shipping, insurance… (default false)'),
+      season: z.enum(['in', 'all']).optional().describe('in (default): in season + ahead + evergreen; all: include off-season'),
     },
     async (args) => {
       try {
@@ -150,7 +151,7 @@ function registerTools(server, db, opts = {}) {
   // ── list_stores_shelf_status ──────────────────────────────────────────────
   server.tool(
     'list_stores_shelf_status',
-    'Compact shelf status for every store in one call: categories, open/limit, spy_slots_available, daily imports, next_refill_at. Use it to plan research across many stores.',
+    'Compact shelf status for every store in one call: should_fill + stop_reason, categories, open/limit, spy_slots_available, daily imports, next_refill_at. Call this first; if no store has should_fill=true, stop (saves usage).',
     {},
     async () => {
       try { return ok(listStoresShelfStatus(db)); }

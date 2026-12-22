@@ -185,6 +185,8 @@ const SIZE_RE = { test: (name) => isSizeOptionName(name) || /fit/i.test(String(n
 export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => value) {
   const gallery = [];
   const byId = new Map();
+  const alts = [];
+  const byVariant = new Map(); // R107: .json images list the variants they belong to
   const add = (value) => {
     const url = absoluteImageUrl(value);
     if (url && !gallery.includes(url)) gallery.push(url);
@@ -193,8 +195,11 @@ export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => val
   for (const image of product.images || []) {
     const url = add(image);
     if (image && typeof image === 'object' && image.id != null && url) byId.set(String(image.id), url);
+    if (image && typeof image === 'object' && url && Array.isArray(image.variant_ids)) {
+      for (const vid of image.variant_ids) if (!byVariant.has(String(vid))) byVariant.set(String(vid), url);
+    }
+    if (image && typeof image === 'object' && url && image.alt) alts.push({ url, alt: String(image.alt) });
   }
-  const alts = [];
   for (const media of product.media || []) {
     if (media?.media_type && media.media_type !== 'image') continue;
     const url = add(media?.src || media?.preview_image?.src);
@@ -211,7 +216,8 @@ export function scrapedFromShopifyProduct(product = {}, priceOf = (value) => val
     const values = [variant.option1, variant.option2, variant.option3].filter((value) => value != null && value !== '');
     const color = colorAt >= 0 ? String(values[colorAt] || '').trim() : '';
     const size = sizeAt >= 0 ? String(values[sizeAt] || '').trim() : '';
-    let image = add(variant.featured_image) || (variant.image_id != null ? byId.get(String(variant.image_id)) || '' : '');
+    let image = add(variant.featured_image) || (variant.image_id != null ? byId.get(String(variant.image_id)) || '' : '')
+      || (variant.id != null ? byVariant.get(String(variant.id)) || '' : '');
     if (!image && color) image = alts.find((item) => item.alt.toLowerCase().includes(color.toLowerCase()))?.url || '';
     if (color && image && !variantImages[color]) variantImages[color] = image;
     const name = color && size ? `${color} / ${size}` : (color || size || variant.title || variant.name || '');

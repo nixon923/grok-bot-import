@@ -242,8 +242,31 @@ function parseChartTable(html) {
  * Sanitize, then rebuild a pasted or AI-written chart in the canonical store markup.
  * A chart that cannot be read as a table is returned sanitized but otherwise untouched.
  */
+/**
+ * R107: a size table pasted as plain text (copied from a page, a sheet or typed:
+ * tab / | / comma / 2+ spaces between cells) becomes a simple HTML table.
+ * Returns the input unchanged when it already looks like HTML or is not tabular.
+ */
+export function textToSizeTableHtml(text) {
+  const raw = String(text || '').trim();
+  if (!raw || /<\s*(table|tr|td|th)\b/i.test(raw)) return raw;
+  const esc = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const split = (line) => {
+    if (line.includes('\t')) return line.split('\t');
+    if (line.includes('|')) return line.replace(/^\||\|$/g, '').split('|');
+    if (line.includes(',')) return line.split(',');
+    if (/\s{2,}/.test(line)) return line.split(/\s{2,}/);
+    return line.split(/\s+/);
+  };
+  const grid = lines.map((l) => split(l).map((c) => c.trim()).filter((c, i, a) => c || i < a.length - 1)).filter((r) => r.length >= 2 && !/^[-:| ]+$/.test(r.join('')));
+  if (grid.length < 2 || !grid.slice(1).some((r) => r.some((c) => /\d/.test(c)))) return raw;
+  const [head, ...body] = grid;
+  return `<table><thead><tr>${head.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+}
+
 export function normalizeSizeChartHtml(html) {
-  const clean = sanitizeSizeChartHtml(html);
+  const clean = sanitizeSizeChartHtml(textToSizeTableHtml(html));
   if (!clean) return '';
   const parsed = parseChartTable(clean);
   if (!parsed) return clean;

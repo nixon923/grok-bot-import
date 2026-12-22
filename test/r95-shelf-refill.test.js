@@ -1,5 +1,5 @@
 // R95 — AI Picks shelf refill rule: at most every 3 days; at 3 days only when the
-// last batch was cleared; otherwise at 7 days (leftovers kept, fill up to quota).
+// last batch was cleared; at 7 days only when less than half is still open (R107).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -54,21 +54,33 @@ test('2 days after a cleared fill → no refill; 3 days + cleared → refill', (
   assert.equal(fills(db).length, 2);
 });
 
-test('not cleared: no refill at 3 or 6 days; at 7 days refill keeps leftovers, fills only to quota', () => {
+test('not cleared: no refill at 3, 6 or 7 days while most of the shelf is open (R107)', () => {
   const db = setup();
   const t0 = new Date();
   autoFillShelf(db, t0, { only: ['adler-house'] });
   const first = open(db);
-  skipPick(db, first[0]); // one reviewed, two leftovers
+  skipPick(db, first[0]); // one reviewed, two leftovers (2 of 3 open = mostly full)
   autoFillShelf(db, at(t0, 3), { only: ['adler-house'] });
   assert.equal(open(db).length, 2, '3 days, not cleared: no refill');
   assert.equal(shelfFillStatus(db, 'adler-house', at(t0, 3)).reason, 'not_cleared');
+  autoFillShelf(db, at(t0, 7), { only: ['adler-house'] });
+  assert.equal(open(db).length, 2, '7 days, shelf still mostly full: no top-up');
+  assert.equal(shelfFillStatus(db, 'adler-house', at(t0, 7)).next_at, null, 'waits for the person');
+});
+
+test('mostly cleared: at 7 days refill keeps leftovers, fills only to quota (R107)', () => {
+  const db = setup();
+  const t0 = new Date();
+  autoFillShelf(db, t0, { only: ['adler-house'] });
+  const first = open(db);
+  skipPick(db, first[0]);
+  skipPick(db, first[1]); // one leftover of 3 (< half open)
   autoFillShelf(db, at(t0, 6), { only: ['adler-house'] });
-  assert.equal(open(db).length, 2, '6 days, not cleared: no refill');
+  assert.equal(open(db).length, 1, '6 days, not cleared: no refill');
   autoFillShelf(db, at(t0, 7), { only: ['adler-house'] });
   const now = open(db);
   assert.equal(now.length, 3, 'filled up to quota');
-  for (const id of first.slice(1)) assert.ok(now.includes(id), 'leftovers kept');
+  assert.ok(now.includes(first[2]), 'leftover kept');
   // Leftovers join the new batch: shelf is not "cleared" until they are reviewed too.
   assert.equal(shelfFillStatus(db, 'adler-house', at(t0, 10)).cleared, false);
 });

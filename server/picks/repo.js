@@ -2,7 +2,7 @@ import { putCandidate, listStores } from '../db.js';
 import { displayImageUrl } from '../spy/repo.js';
 import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
-import { isInSeason, seasonWindow, hemisphereOf } from './season.js';
+import { isInSeason, seasonWindow, hemisphereOf, seasonFit } from './season.js';
 import { storeCategories, productCategory, isJunkProduct } from './categories.js';
 
 function rows(db, sql, ...params) {
@@ -51,6 +51,29 @@ export function dailyCapInfo(db, storeSlug, now = new Date()) {
 function departmentsOf(store) {
   const list = Array.isArray(store.pick_departments) ? store.pick_departments : [];
   return list.length ? list : ['women', 'men', 'home', 'misc'];
+}
+
+/**
+ * Latest-run rank per product for one list ('best' | 'new'), per competitor store.
+ * A product that was a best seller months ago (e.g. in summer) but is not on the
+ * store's current list gets no rank: seasonality first, all-time history never.
+ */
+export function currentRanks(db, list, productIds = null) {
+  const ids = Array.isArray(productIds) ? productIds.map(Number).filter((n) => n > 0) : null;
+  if (ids && !ids.length) return new Map();
+  const only = ids ? ` AND r.product_id IN (${ids.map(() => '?').join(',')})` : '';
+  return new Map(rows(
+    db,
+    `WITH latest AS (
+       SELECT p.store_id, MAX(r.run_id) AS run_id
+       FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
+       WHERE r.list = ? AND r.rank IS NOT NULL GROUP BY p.store_id)
+     SELECT r.product_id, MIN(r.rank) AS rank
+     FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
+     JOIN latest l ON l.store_id = p.store_id AND l.run_id = r.run_id
+     WHERE r.list = ? AND r.rank IS NOT NULL${only} GROUP BY r.product_id`,
+    list, list, ...(ids || []),
+  ).map((r) => [r.product_id, r.rank]));
 }
 
 export function storeProfiles(db) {
@@ -112,9 +135,13 @@ function gather(db, now = new Date()) {
       }),
     };
   });
-  const ranks = rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`);
-  const rankOf = new Map(ranks.map((row) => [row.product_id, row.rank]));
-  for (const item of spy) item.best_rank = rankOf.get(item.source_id) || null;
+  // Current lists only: an old best seller from another season is not a best seller now.
+  const rankOf = currentRanks(db, 'best');
+  const newOf = currentRanks(db, 'new');
+  for (const item of spy) {
+    item.best_rank = rankOf.get(item.source_id) || null;
+    item.new_rank = newOf.get(item.source_id) || null;
+  }
 
   // 1688 Finds are promoted manually via promote_finds — never auto-filled here.
   return spy.map((item) => ({ ...item, family_key: familyKey(item) }));
@@ -366,11 +393,12 @@ export function ensureShelf(db, now = new Date(), opts = {}) {
   return SHELF_WEEK;
 }
 
-// ── R95 shelf refill rule ────────────────────────────────────────────────────
-// Per store: at most one fill every 3 days. At 3 days refill only if the last
-// batch was cleared (none of its items still open); otherwise wait until 7 days,
-// then refill anyway (leftovers kept, new items only fill free slots up to quota).
-// A store that has never been filled is filled once right away.
+// ── R95 / R107 shelf refill rule ─────────────────────────────────────────────
+// Per store: at most one fill every 3 days, and only when the shelf was worked:
+//   - 3+ days and the last batch was cleared (none of its items still open), or
+//   - 7+ days and less than half the shelf is still open (mostly cleared).
+// A full or untouched shelf is never topped up automatically — "Ask for more"
+// or "Refresh to full" add on request. A store never filled is filled once now.
 const DAY_MS = 86400000;
 export const SHELF_MIN_DAYS = 3;
 export const SHELF_MAX_DAYS = 7;
@@ -385,6 +413,10 @@ function openInBatch(db, slug, batchId) {
   return one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open' AND fill_batch = ?`, slug, batchId).n;
 }
 
+function openOnShelf(db, slug) {
+  return one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = 'shelf' AND store_slug = ? AND status = 'open'`, slug).n;
+}
+
 /** { due, reason, last_filled_at, cleared, next_at } for one store. Pure read. */
 export function shelfFillStatus(db, slug, now = new Date()) {
   const last = lastFill(db, slug);
@@ -392,11 +424,15 @@ export function shelfFillStatus(db, slug, now = new Date()) {
   const at = Date.parse(last.filled_at);
   const age = now.getTime() - at;
   const cleared = openInBatch(db, slug, last.batch_id) === 0;
+  const profile = storeProfiles(db).find((p) => p.slug === slug);
+  const limit = profile?.quota || 100;
+  const mostlyCleared = openOnShelf(db, slug) < limit / 2;
   const nextMs = at + (cleared ? SHELF_MIN_DAYS : SHELF_MAX_DAYS) * DAY_MS;
-  const next_at = new Date(nextMs).toISOString();
-  if (age >= SHELF_MAX_DAYS * DAY_MS) return { due: true, reason: 'max_age', last_filled_at: last.filled_at, cleared, next_at };
+  // Not worked yet: no automatic date — it waits for the person (or "Ask for more").
+  const next_at = cleared || mostlyCleared ? new Date(nextMs).toISOString() : null;
   if (age >= SHELF_MIN_DAYS * DAY_MS && cleared) return { due: true, reason: 'cleared', last_filled_at: last.filled_at, cleared, next_at };
-  return { due: false, reason: cleared ? 'too_soon' : 'not_cleared', last_filled_at: last.filled_at, cleared, next_at };
+  if (age >= SHELF_MAX_DAYS * DAY_MS && mostlyCleared) return { due: true, reason: 'mostly_cleared', last_filled_at: last.filled_at, cleared, next_at };
+  return { due: false, reason: cleared || mostlyCleared ? 'too_soon' : 'not_cleared', last_filled_at: last.filled_at, cleared, next_at };
 }
 
 // Record a fill: leftover shelf items (not request-more) join the new batch so
@@ -412,6 +448,14 @@ function recordFill(db, slug, batchId, kind, now) {
 }
 
 const batchIdFor = (slug, now) => `${now.toISOString()}|${slug}`;
+
+/**
+ * R107: Claude's add_to_shelf counts as a fill on the same clock, so the shelf is
+ * not auto-topped-up again until the person has worked through it.
+ */
+export function recordClaudeFill(db, slug, now = new Date()) {
+  return recordFill(db, slug, batchIdFor(slug, now), 'claude', now);
+}
 
 /** Automatic fill (scheduler, post-Spy, lazy list). Fills only stores that are due. */
 export function autoFillShelf(db, now = new Date(), { only = null } = {}) {
@@ -529,10 +573,21 @@ export function listShelf(db, { store, now = new Date(), season = 'auto' } = {})
   const window = seasonWindow(now, profile?.lead_weeks ?? 12, hemisphere);
   const current_season = window.current;
 
-  const allItemsWithSeason = allItems.map((item) => ({
-    ...item,
-    in_season: isInSeason(item.season, window),
-  }));
+  const facts = spyFacts(db, allItems.filter((item) => item.source === 'spy').map((item) => item.source_id), now);
+  const allItemsWithSeason = allItems.map((item) => {
+    const extra = item.source === 'spy' ? facts.get(item.source_id) || null : null;
+    // Tags follow the competitor's current lists, not what was true when the pick was added.
+    const tags = extra
+      ? [...(item.tags || []).filter((t) => t !== 'BEST SELLER' && t !== 'NEW'), ...(extra.best_now ? ['BEST SELLER'] : []), ...(extra.is_new ? ['NEW'] : [])]
+      : item.tags;
+    return {
+      ...item,
+      ...(extra || {}),
+      tags,
+      season_fit: seasonFit(item.season, window),
+      in_season: isInSeason(item.season, window),
+    };
+  });
 
   const hidden_off_season = season === 'auto'
     ? allItemsWithSeason.filter((i) => !i.in_season).length
@@ -582,6 +637,55 @@ export function gatherOwnBest(db) {
   return [];
 }
 
+/**
+ * R107: facts shown on shelf cards for spy picks, read in a few batched queries:
+ * competitor store, current best / new rank, how many competitor stores carry
+ * the same product, first seen, and the original image URL (for AliPrice / Lens).
+ */
+export function spyFacts(db, productIds, now = new Date()) {
+  const ids = [...new Set((productIds || []).map(Number).filter((n) => n > 0))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const marks = ids.map(() => '?').join(',');
+  const base = rows(
+    db,
+    `SELECT p.id, p.image_url, p.title_signature, p.first_seen_at, p.price, p.compare_at_price, p.available,
+            s.id AS store_id, s.name AS store_name, s.domain, s.baseline_at, s.currency
+     FROM spy_products p JOIN spy_stores s ON s.id = p.store_id WHERE p.id IN (${marks})`,
+    ...ids,
+  );
+  const best = currentRanks(db, 'best', ids);
+  const fresh = currentRanks(db, 'new', ids);
+  const sigs = [...new Set(base.map((r) => r.title_signature).filter((sig) => sig && sig.split(' ').length >= 2))];
+  const spread = new Map();
+  if (sigs.length) {
+    for (const r of rows(
+      db,
+      `SELECT p.title_signature AS sig, COUNT(DISTINCT p.store_id) AS n FROM spy_products p JOIN spy_stores s ON s.id = p.store_id
+       WHERE s.cohort != 'own' AND p.status != 'skipped' AND p.title_signature IN (${sigs.map(() => '?').join(',')}) GROUP BY p.title_signature`,
+      ...sigs,
+    )) spread.set(r.sig, r.n);
+  }
+  for (const r of base) {
+    const firstSeen = Date.parse(r.first_seen_at || '');
+    const baseline = Date.parse(r.baseline_at || '');
+    const days = Number.isFinite(firstSeen) ? (now.getTime() - firstSeen) / 86400000 : null;
+    out.set(r.id, {
+      competitor: r.store_name || String(r.domain || '').replace(/^www\./, ''),
+      competitor_id: r.store_id,
+      remote_image_url: r.image_url || '',
+      best_now: best.get(r.id) || null,
+      new_now: fresh.get(r.id) || null,
+      competitor_stores: spread.get(r.title_signature) || 1,
+      first_seen: String(r.first_seen_at || '').slice(0, 10),
+      is_new: days != null && days >= 0 && days <= 21 && (Number.isFinite(baseline) ? firstSeen > baseline : true),
+      compare_at_price: r.compare_at_price || '',
+      available: r.available !== 0,
+    });
+  }
+  return out;
+}
+
 function presentItem(db, row) {
   const store = listStores(db).find((item) => item.slug === row.store_slug);
   const quote = row.cost_cny > 0 && store ? quoteOffer(row.cost_cny, store) : null;
@@ -614,6 +718,7 @@ function presentItem(db, row) {
     suggested_price: quote?.price ?? null,
     currency: store?.currency || '',
     currency_symbol: store?.currency_symbol || '',
+    // Kept for the MCP get_shelf contract; the desk no longer shows it (R107).
     needs_1688: row.source !== 'find' || !row.product_url || row.product_url.includes('pending.sourcing.invalid'),
   };
 }

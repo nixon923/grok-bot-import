@@ -187,7 +187,12 @@ export function createApp(db, opts = {}) {
       const ids = pickIds(req.body).slice(0, 100);
       if (!ids.length) return res.status(400).json({ error: 'Send id or ids.' });
       // opts.spyFetch / opts.shelfEnqueue: test injection only.
-      res.json(await importShelfPicks(db, ids, { fetchImpl: opts.spyFetch, ...(opts.shelfEnqueue ? { enqueue: opts.shelfEnqueue } : {}) }));
+      // R107: stores = destination stores (also / only), options = per-pick { generate_images, size_chart_text, supplier_url, cogs }.
+      const stores = Array.isArray(req.body?.stores) ? req.body.stores.map(String).filter(Boolean).slice(0, 10) : null;
+      const options = req.body?.options && typeof req.body.options === 'object' ? req.body.options : {};
+      res.json(await importShelfPicks(db, ids, {
+        fetchImpl: opts.spyFetch, stores, options, ...(opts.shelfEnqueue ? { enqueue: opts.shelfEnqueue } : {}),
+      }));
     } catch (error) { knownError(res, error); }
   }
   function shelfDismissRoute(req, res) {
@@ -689,6 +694,14 @@ export function createApp(db, opts = {}) {
   });
   api.post('/shelf/import', asyncRoute(async (req, res) => shelfImportRoute(req, res)));
   api.post('/shelf/dismiss', (req, res) => shelfDismissRoute(req, res));
+  // R107: what the import will carry over from the competitor page (one fetch, no AI):
+  // variants, colour thumbnails, size chart found or missing.
+  api.get('/shelf/:id/source', asyncRoute(async (req, res) => {
+    try {
+      const { shelfSourceCheck } = await import('./picks/sourceCheck.js');
+      res.json(await shelfSourceCheck(db, Number(req.params.id), { fetchImpl: opts.spyFetch }));
+    } catch (error) { knownError(res, error); }
+  }));
   // R98: Undo for the dismiss toast.
   api.post('/shelf/undo-dismiss', (req, res) => {
     try {

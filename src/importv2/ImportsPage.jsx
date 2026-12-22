@@ -1633,8 +1633,8 @@ function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayI
   const hasPicks = allCandidates.length > 0 || tray.length > 0;
 
   return (
-    <details className="iv2-collapsible">
-      <summary>Size chart {busy ? <span className="iv2-sc-busy">…</span> : null}</summary>
+    <details className="iv2-collapsible" open={!hasContent ? true : undefined}>
+      <summary>Size chart {!hasContent ? <span className="iv2-sc-missing">· Missing — paste, pick or upload</span> : null} {busy ? <span className="iv2-sc-busy">…</span> : null}</summary>
       {hasContent ? (
         <div className="iv2-size-chart-body">
           {sizeChartHtml ? (
@@ -1674,9 +1674,18 @@ function SizeChartRepick({ jobId, sizeChartHtml, sizeChartImg, candidates, trayI
           <textarea
             className="iv2-sc-paste-input"
             rows={4}
-            placeholder="Paste HTML table or image data URL…"
+            placeholder="Paste a size table (text / HTML) or a screenshot…"
             value={pasteVal}
             onChange={(e) => setPasteVal(e.target.value)}
+            onPaste={(e) => {
+              // R107: a pasted screenshot goes straight to size-chart OCR.
+              const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+              if (!file) return;
+              e.preventDefault();
+              const reader = new FileReader();
+              reader.onload = () => doAction({ action: 'paste', imageDataUrl: String(reader.result || '') });
+              reader.readAsDataURL(file);
+            }}
           />
           <button type="button" className="iv2-sc-btn" onClick={handlePasteHtml} disabled={busy || !pasteVal.trim()}>Apply</button>
         </div>

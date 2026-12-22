@@ -246,9 +246,16 @@ export async function refreshSpyStore(db, storeId, options = {}) {
   return { store: getSpyStore(db, store.id), run_id: runId, products: result.products.length, signals: result.signals.length };
 }
 
-function pruneRuns(db, storeId) {
-  const keep = rows(db, 'SELECT id FROM spy_runs WHERE store_id = ? ORDER BY id DESC LIMIT 14', storeId).map((row) => row.id);
-  if (keep.length < 14) return;
+// R107: small landscape DB — keep the last 6 runs' ranks per store (current lists
+// + ~6 weeks of trend) and 120 days of signals. Products themselves are kept.
+export const KEEP_RUNS = 6;
+const SIGNAL_DAYS = 120;
+
+export function pruneRuns(db, storeId, now = new Date()) {
+  const cutoff = new Date(now.getTime() - SIGNAL_DAYS * 86400000).toISOString();
+  db.prepare('DELETE FROM spy_signals WHERE store_id = ? AND detected_at < ?').run(storeId, cutoff);
+  const keep = rows(db, `SELECT id FROM spy_runs WHERE store_id = ? ORDER BY id DESC LIMIT ${KEEP_RUNS}`, storeId).map((row) => row.id);
+  if (keep.length < KEEP_RUNS) return;
   const placeholders = keep.map(() => '?').join(',');
   db.prepare(`DELETE FROM spy_ranks WHERE run_id IN (SELECT id FROM spy_runs WHERE store_id = ? AND id NOT IN (${placeholders}))`).run(storeId, ...keep);
   db.prepare(`DELETE FROM spy_runs WHERE store_id = ? AND id NOT IN (${placeholders})`).run(storeId, ...keep);

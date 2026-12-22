@@ -9,7 +9,8 @@
 import { listStores } from '../db.js';
 import { writePushLog } from '../importv2/shopifyPush.js';
 import { familyKey } from './engine.js';
-import { storeProfiles, ownKeys, skipSet, computeTags, openedTodayCount, todayVancouver, dailyCapInfo, shelfFillStatus } from './repo.js';
+import { storeProfiles, ownKeys, skipSet, computeTags, openedTodayCount, todayVancouver, dailyCapInfo, shelfFillStatus, currentRanks, recordClaudeFill, SHELF_MIN_DAYS } from './repo.js';
+import { seasonWindow, hemisphereOf, seasonFit } from './season.js';
 import { productCategory, categoryAllowed, normalizeCategories, isJunkProduct, PICK_CATEGORIES } from './categories.js';
 
 export const MAX_ADD_REFS = 50;
@@ -53,21 +54,31 @@ export function shelfStatus(db, { store }, now = new Date()) {
   try { pendingFinds = one(db, `SELECT COUNT(*) AS n FROM spy_finds WHERE status = 'new'`)?.n || 0; } catch { /* table optional */ }
   const finds_reserved = Math.min(Math.max(0, (p.finds_max ?? 5) - findsOpen), pendingFinds);
   const cap = dailyCapInfo(db, store, now);
+  const fill = shelfFillStatus(db, store, now);
+  const spySlots = Math.max(0, slots_available - finds_reserved);
+  // R107: the scheduled routine fills only a shelf the person has worked through.
+  // A full or untouched shelf is left alone (saves usage); asked-for adds still work.
+  const stop_reason = spySlots <= 0 ? (free <= 0 ? 'shelf_full' : 'no_slots_today')
+    : !fill.due ? (now.getTime() - Date.parse(fill.last_filled_at || 0) < SHELF_MIN_DAYS * 86400000 ? 'refilled_recently' : 'not_reviewed_yet')
+      : '';
   return {
     store,
+    should_fill: !stop_reason,
+    stop_reason,
     open,
     limit,
     daily_new: dailyNew,
     added_today,
     slots_available,
     finds_reserved,
-    spy_slots_available: Math.max(0, slots_available - finds_reserved),
+    spy_slots_available: spySlots,
     by_source: { spy: bySource.spy || 0, find: findsOpen },
     hidden: one(db, `SELECT COUNT(*) AS n FROM pick_items WHERE week = ? AND store_slug = ? AND status = 'hidden'`, SHELF_WEEK, store).n,
     daily_import_cap: cap.daily_cap,
     daily_import_used: cap.daily_used,
     categories: p.categories,
-    next_refill_at: (() => { const f = shelfFillStatus(db, store, now); return f.due ? null : f.next_at; })(),
+    next_refill_at: fill.due ? null : fill.next_at,
+    season: (() => { const w = seasonWindow(now, p.lead_weeks ?? 12, hemisphereOf(p.market)); return { current: w.current, ahead: w.ahead }; })(),
   };
 }
 
@@ -104,28 +115,13 @@ function spyStamp(db) {
   return `${p?.n}|${p?.m}|${p?.u}|${r?.n}|${r?.m}|${s?.u}`;
 }
 
-/** Latest-run rank per product for one list ('best' | 'new'), per competitor store. */
-function latestRanks(db, list) {
-  return new Map(rows(
-    db,
-    `WITH latest AS (
-       SELECT p.store_id, MAX(r.run_id) AS run_id
-       FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
-       WHERE r.list = ? AND r.rank IS NOT NULL GROUP BY p.store_id)
-     SELECT r.product_id, MIN(r.rank) AS rank
-     FROM spy_ranks r JOIN spy_products p ON p.id = r.product_id
-     JOIN latest l ON l.store_id = p.store_id AND l.run_id = r.run_id
-     WHERE r.list = ? AND r.rank IS NOT NULL GROUP BY r.product_id`,
-    list, list,
-  ).map((r) => [r.product_id, r.rank]));
-}
-
 function loadSpy(db) {
   const key = spyStamp(db);
   if (spyCache.key === key) return spyCache.rows;
-  const ranks = new Map(rows(db, `SELECT product_id, MIN(rank) AS rank FROM spy_ranks WHERE list = 'best' AND rank IS NOT NULL GROUP BY product_id`).map((r) => [r.product_id, r.rank]));
-  const bestNow = latestRanks(db, 'best');
-  const newNow = latestRanks(db, 'new');
+  // R107: current lists only — an old (other-season) best seller is not ranked now.
+  const bestNow = currentRanks(db, 'best');
+  const newNow = currentRanks(db, 'new');
+  const ranks = bestNow;
   const out = rows(
     db,
     `SELECT p.id, p.title, p.price, p.image_url, p.product_url, p.first_seen_at, p.store_id, p.product_type,
@@ -153,7 +149,7 @@ export function resetSpyPoolCache() { spyCache = { key: '', rows: [] }; }
  * One entry per product family, sorted best_rank asc, competitor_stores desc, first_seen desc.
  * opts: since, categories (null = no filter), junk (true = keep junk), storeIds (Set).
  */
-function candidatePool(db, store, { since, categories = null, junk = false, storeIds = null } = {}) {
+function candidatePool(db, store, { since, categories = null, junk = false, storeIds = null, window = null } = {}) {
   const { blockedIds, blockedFamilies } = blockedFor(db, store);
   const families = new Map();
   for (const r of loadSpy(db)) {
@@ -174,6 +170,8 @@ function candidatePool(db, store, { since, categories = null, junk = false, stor
     members.sort((a, b) => (a.best_rank ?? Infinity) - (b.best_rank ?? Infinity) || String(b.first_seen_at).localeCompare(String(a.first_seen_at)));
     const rep = members[0];
     if (categories && !categoryAllowed({ _cat: rep.cat }, categories)) continue;
+    // R107: off-season products (e.g. summer best sellers in December) are left out.
+    if (window && seasonFit(rep.season, window) === 'off') continue;
     const bestRank = minOf(g.items, 'best_rank');
     if (since && String(rep.first_seen_at) < String(since)) continue;
     out.push({ rep, competitor_stores: g.stores.size, best_rank: bestRank, best_now: minOf(g.items, 'best_now'), new_now: minOf(g.items, 'new_now') });
@@ -232,17 +230,20 @@ function orderPool(pool, mode) {
 // the MCP tool defaults to mode 'mix' + compact payload (R98).
 export function listSpyCandidates(db, {
   store, limit, offset = 0, since, mode, categories, competitor_store_ids, include_image = false,
-  compact, include_junk = false, all_categories = false,
+  compact, include_junk = false, all_categories = false, season,
 }, now = new Date()) {
   const p = profileOf(db, store);
   const legacy = !mode;
+  // R107: MCP calls (mode set) default to in-season + ahead + evergreen. season: 'all' turns it off.
+  const window = seasonWindow(now, p.lead_weeks ?? 12, hemisphereOf(p.market));
+  const seasonOn = legacy ? season === 'in' : season !== 'all';
   const useCompact = compact ?? !legacy;
   const max = legacy ? 200 : 100;
   const lim = Math.min(max, Math.max(1, Number(limit) || (legacy ? 100 : 40)));
   const off = Math.max(0, Number(offset) || 0);
   const cats = all_categories ? null : (normalizeCategories(categories).length ? normalizeCategories(categories) : p.categories);
   const storeIds = Array.isArray(competitor_store_ids) && competitor_store_ids.length ? new Set(competitor_store_ids.map(Number)) : null;
-  const base = candidatePool(db, store, { since, categories: cats, junk: include_junk, storeIds });
+  const base = candidatePool(db, store, { since, categories: cats, junk: include_junk, storeIds, window: seasonOn ? window : null });
   const pool = legacy ? base : orderPool(base, ['mix', 'best', 'new', 'feed'].includes(mode) ? mode : 'mix');
   const items = pool.slice(off, off + lim).map((entry) => {
     const { rep, competitor_stores, best_rank } = entry;
@@ -262,6 +263,7 @@ export function listSpyCandidates(db, {
         new: entry.new_now ?? null,
         stores: competitor_stores,
         src: entry.src || (best_rank != null ? 'best' : 'feed'),
+        sea: seasonFit(rep.season, window),
         seen: String(rep.first_seen_at || '').slice(0, 10),
       };
       if (is_new) out.is_new = true;
@@ -284,8 +286,12 @@ export function listSpyCandidates(db, {
       ...(entry.src ? { rank_source: entry.src } : {}),
     };
   });
-  log(db, store, 'list_spy_candidates', 'done', `mode=${mode || 'legacy'} limit=${lim} offset=${off} since=${since || ''} cats=${cats ? cats.join('+') : 'all'} returned=${items.length}`);
-  return { store, mode: mode || 'rank', categories: cats || ['all'], total_remaining: pool.length, offset: off, limit: lim, items };
+  log(db, store, 'list_spy_candidates', 'done', `mode=${mode || 'legacy'} limit=${lim} offset=${off} since=${since || ''} cats=${cats ? cats.join('+') : 'all'} season=${seasonOn ? 'in' : 'all'} returned=${items.length}`);
+  return {
+    store, mode: mode || 'rank', categories: cats || ['all'],
+    season: seasonOn ? { filter: 'in', current: window.current, ahead: window.ahead } : { filter: 'all', current: window.current, ahead: window.ahead },
+    total_remaining: pool.length, offset: off, limit: lim, items,
+  };
 }
 
 /** R98: compact shelf status for every store in one call. */
@@ -295,6 +301,7 @@ export function listStoresShelfStatus(db, now = new Date()) {
       const st = shelfStatus(db, { store: p.slug }, now);
       return {
         store: p.slug, name: p.name, market: p.market, categories: st.categories,
+        should_fill: st.should_fill, stop_reason: st.stop_reason,
         open: st.open, limit: st.limit, spy_slots_available: st.spy_slots_available,
         daily_import_used: st.daily_import_used, daily_import_cap: st.daily_import_cap, next_refill_at: st.next_refill_at,
       };
@@ -387,6 +394,7 @@ export function addToShelf(db, { store, refs, dry_run = false, allow_off_categor
       added.push(ref);
     }
     if (!dry_run) db.exec('COMMIT');
+    if (!dry_run && added.length) recordClaudeFill(db, store, now);
   } catch (e) {
     if (!dry_run) db.exec('ROLLBACK');
     throw e;
