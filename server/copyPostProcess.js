@@ -44,7 +44,7 @@ export function enforceLeatherWordingOnCopy(copy, gender) {
 
 /**
  * Compute the current retail season from the current date in America/Vancouver.
- * Aug–Jan → "Fall Winter", Feb–Jul → "Spring Summer".
+ * Aug–Jan → "Winter Spring", Feb–Jul → "Spring Summer".
  */
 export function computeSeason(now = new Date()) {
   // Get month in America/Vancouver
@@ -52,8 +52,8 @@ export function computeSeason(now = new Date()) {
     new Intl.DateTimeFormat('en-US', { timeZone: 'America/Vancouver', month: 'numeric' })
       .format(now),
   );
-  // Aug (8) through Jan (1) → Fall Winter
-  return (vanMonth >= 8 || vanMonth <= 1) ? 'Fall Winter' : 'Spring Summer';
+  // Aug (8) through Jan (1) → Winter Spring
+  return (vanMonth >= 8 || vanMonth <= 1) ? 'Winter Spring' : 'Spring Summer';
 }
 
 /** Season-related words for detection in titles. */
@@ -69,7 +69,7 @@ const EVERGREEN_CATEGORIES = new Set([
 
 /** Product types where seasonal phrasing maps to natural search terms. */
 const SEASONAL_PRODUCT_PHRASES = {
-  'Fall Winter': {
+  'Winter Spring': {
     jacket: 'Winter Jacket', puffer: 'Winter Puffer', coat: 'Winter Coat',
     boots: 'Winter Boots', boot: 'Fall Boots', parka: 'Winter Parka',
     hoodie: 'Fall Hoodie', sweater: 'Fall Sweater', jumper: 'Autumn Jumper',
@@ -107,8 +107,10 @@ export function isEvergreen(category) {
  * Respects max 150 chars (leaves room for Simprosys color+size append).
  */
 export function ensureSeasonInSeoTitle(seoTitle, { category, season } = {}) {
-  const title = String(seoTitle || '').trim();
+  let title = String(seoTitle || '').trim();
   if (!title) return title;
+  // Old phrase from the model → current wording.
+  title = title.replace(/\bfall[\s/]+winter\b/gi, 'Winter Spring');
   if (isEvergreen(category)) return title;
   if (hasSeason(title)) return title;
   const currentSeason = season || computeSeason();

@@ -114,12 +114,12 @@ describe('enforceLeatherWordingOnCopy', () => {
 // ── Season ───────────────────────────────────────────────────────────────────
 
 describe('computeSeason', () => {
-  it('returns Fall Winter for October', () => {
-    assert.equal(computeSeason(new Date('2024-10-15T12:00:00-07:00')), 'Fall Winter');
+  it('returns Winter Spring for October', () => {
+    assert.equal(computeSeason(new Date('2024-10-15T12:00:00-07:00')), 'Winter Spring');
   });
 
-  it('returns Fall Winter for January', () => {
-    assert.equal(computeSeason(new Date('2024-01-15T12:00:00-08:00')), 'Fall Winter');
+  it('returns Winter Spring for January', () => {
+    assert.equal(computeSeason(new Date('2024-01-15T12:00:00-08:00')), 'Winter Spring');
   });
 
   it('returns Spring Summer for April', () => {
@@ -130,8 +130,8 @@ describe('computeSeason', () => {
     assert.equal(computeSeason(new Date('2024-07-15T12:00:00-07:00')), 'Spring Summer');
   });
 
-  it('returns Fall Winter for August', () => {
-    assert.equal(computeSeason(new Date('2024-08-15T12:00:00-07:00')), 'Fall Winter');
+  it('returns Winter Spring for August', () => {
+    assert.equal(computeSeason(new Date('2024-08-15T12:00:00-07:00')), 'Winter Spring');
   });
 });
 
@@ -151,24 +151,24 @@ describe('isEvergreen', () => {
 describe('ensureSeasonInSeoTitle', () => {
   it('adds season phrase naturally for jacket', () => {
     const title = "Women's Vegan Leather Bomber Jacket, Oversized Lightweight Zip Up";
-    const result = ensureSeasonInSeoTitle(title, { category: 'women-outerwear', season: 'Fall Winter' });
+    const result = ensureSeasonInSeoTitle(title, { category: 'women-outerwear', season: 'Winter Spring' });
     assert.ok(result.includes('Winter'), `Expected season in: ${result}`);
   });
 
   it('leaves title unchanged if season already present', () => {
     const title = "Women's Winter Puffer Jacket, Hooded Down Coat";
-    assert.equal(ensureSeasonInSeoTitle(title, { season: 'Fall Winter' }), title);
+    assert.equal(ensureSeasonInSeoTitle(title, { season: 'Winter Spring' }), title);
   });
 
   it('skips evergreen categories', () => {
     const title = 'Cotton Throw Blanket, Soft Lightweight';
-    assert.equal(ensureSeasonInSeoTitle(title, { category: 'home-throws', season: 'Fall Winter' }), title);
+    assert.equal(ensureSeasonInSeoTitle(title, { category: 'home-throws', season: 'Winter Spring' }), title);
   });
 
   it('respects length limit', () => {
     const result = ensureSeasonInSeoTitle(
       "Women's Vegan Leather Jacket, Oversized Fit",
-      { category: 'women-outerwear', season: 'Fall Winter' },
+      { category: 'women-outerwear', season: 'Winter Spring' },
     );
     assert.ok(result.length <= 140);
   });
@@ -226,7 +226,7 @@ describe('postProcessCopy', () => {
       seo_title: "Women's Faux Leather Bomber Jacket, Oversized Lightweight Zip Up",
       seo_titles: ["Women's PU Leather Bomber"],
     };
-    postProcessCopy(copy, { gender: 'women', category: 'women-outerwear', season: 'Fall Winter' });
+    postProcessCopy(copy, { gender: 'women', category: 'women-outerwear', season: 'Winter Spring' });
     assert.ok(copy.title.includes('Vegan Leather'));
     assert.ok(copy.seo_title.includes('Vegan Leather'));
     assert.ok(!copy.seo_titles[0].includes('PU Leather'));
@@ -398,5 +398,17 @@ describe('multi-store import group', () => {
     for (const stage of terminal) {
       assert.ok(typeof stage === 'string');
     }
+  });
+});
+
+describe('R104 Fall Winter → Winter Spring', () => {
+  it('rewrites an old Fall Winter phrase from the model', () => {
+    const out = ensureSeasonInSeoTitle("Women's Bomber Jacket, Fall Winter Zip Up Jacket", { category: 'women-outerwear' });
+    assert.match(out, /Winter Spring/);
+    assert.doesNotMatch(out, /Fall Winter/);
+  });
+  it('adds Winter Spring in December when no season word', () => {
+    const season = computeSeason(new Date('2026-12-21T12:00:00-08:00'));
+    assert.equal(season, 'Winter Spring');
   });
 });

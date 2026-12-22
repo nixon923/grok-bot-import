@@ -455,16 +455,26 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
         const { fetchDayRevenueAdmin } = await import('../pnl/shopify.js');
         const rev = await fetchDayRevenueAdmin(graphql, date, shopTz);
 
-        const onlineReturns = rev.onlineReturns ?? 0;
-        const onlineNet = rev.onlineNet ?? 0;
+        // R105: refunds from the Admin refund source (amount-only + Ethoca included).
+        let refundsRes = null;
+        try {
+          const { fetchRefundsForDay } = await import('./refunds.js');
+          refundsRes = await fetchRefundsForDay(graphql, date, shopTz);
+        } catch (err) {
+          console.warn(`[metrics/sources] refund fetch failed ${date}:`, err?.message || err);
+        }
+        const grossAfterDiscount = (rev.onlineNet ?? 0) + (rev.onlineReturns ?? 0);
+        const onlineReturns = refundsRes ? refundsRes.online_total : (rev.onlineReturns ?? 0);
+        const onlineNet = refundsRes ? Math.max(0, grossAfterDiscount - onlineReturns) : (rev.onlineNet ?? 0);
         const orders = rev.onlineOrders ?? 0;
         const fetchedAt = new Date().toISOString();
+        const refundListJson = refundsRes ? JSON.stringify(refundsRes.online) : null;
 
         // R71 fix: ON CONFLICT DO UPDATE preserves schema_v=2 rows and their extra columns
         db.prepare(
           `INSERT INTO metrics_shop_daily
-             (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at, schema_v)
-           VALUES (?, ?, ?, ?, ?, ?, 'admin_live', ?, 1)
+             (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at, schema_v, refund_list_json)
+           VALUES (?, ?, ?, ?, ?, ?, 'admin_live', ?, 1, ?)
            ON CONFLICT(store_slug, date) DO UPDATE SET
              online_net    = excluded.online_net,
              online_gross  = excluded.online_gross,
@@ -472,8 +482,9 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
              orders        = excluded.orders,
              source        = excluded.source,
              fetched_at    = excluded.fetched_at,
+             refund_list_json = COALESCE(excluded.refund_list_json, refund_list_json),
              schema_v      = CASE WHEN schema_v = 2 THEN 2 ELSE excluded.schema_v END`,
-        ).run(slug, date, onlineNet, rev.onlineGross, onlineReturns, orders, fetchedAt);
+        ).run(slug, date, onlineNet, refundsRes ? grossAfterDiscount : rev.onlineGross, onlineReturns, orders, fetchedAt, refundListJson);
 
         shopByDay.set(date, buildShopEntry({
           onlineNet,
@@ -486,7 +497,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
           shopGross: rev.shopGross != null ? (rev.shopGross + (rev.shopReturns ?? 0)) : null,
           shopRefunds: rev.shopReturns ?? null,
           shopOrders: rev.shopOrders ?? null,
-          refundListJson: null,
+          refundListJson,
           grossSalesPreDiscount: null,
         }));
         liveReads++;

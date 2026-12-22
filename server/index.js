@@ -8,7 +8,7 @@ import { startAdsScheduler } from './ads/schedule.js';
 import { startCsScheduler } from './cs/schedule.js';
 import { startTrackingQueueScheduler, startTrackingReconScheduler, runTrackingStartupRecovery } from './tracking/schedule.js';
 import { startPnlScheduler } from './pnl/schedule.js';
-import { startShopBackfillJob } from './metrics/shopDay.js';
+import { startShopBackfillJob, startRefundsBackfillJob } from './metrics/shopDay.js';
 import { startMetricsSyncScheduler } from './metrics/syncJobs.js';
 import { startFunnelMaintenanceJob } from './tracking/funnelMaintenance.js';
 import { initFxRates } from './fxRates.js';
@@ -47,6 +47,7 @@ const trackingQueueSchedule = startTrackingQueueScheduler(db);
 const trackingReconSchedule = startTrackingReconScheduler(db);
 const pnlSchedule = startPnlScheduler(db);
 startShopBackfillJob(db);
+startRefundsBackfillJob(db);
 const metricsSyncSchedule = startMetricsSyncScheduler(db);
 const funnelMaintenanceJob = startFunnelMaintenanceJob(db);
 if (process.env.IMPORT_V2_MOCK !== '1') {
