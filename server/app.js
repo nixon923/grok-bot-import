@@ -146,7 +146,8 @@ import {
   deleteBackground,
   savePromptOverride,
 } from './promptLibrary.js';
-import { applySettings, presentSettings, resolveBotKey, resolveGemini, resolveModel, resolveVertex } from './settings.js';
+import { applySettings, presentSettings, resolveBotKey, resolveClaude, resolveGemini, resolveModel, resolveVertex } from './settings.js';
+import { setClaudeResolver, testClaudeConnection } from './claude.js';
 import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
@@ -182,6 +183,8 @@ function knownError(res, error) {
 
 export function createApp(db, opts = {}) {
   runIntakeMigrations(db);
+  // Claude copy toggle (Settings): read live on every copy call.
+  setClaudeResolver(() => resolveClaude(db));
   // R98: AI Picks import runs through Import v2 (same as Spy Competitors import).
   async function shelfImportRoute(req, res) {
     try {
@@ -1626,6 +1629,9 @@ export function createApp(db, opts = {}) {
   }));
   api.post('/settings/test-vertex', asyncRoute(async (_req, res) => {
     res.json(await testVertexConnection(resolveVertex(db)));
+  }));
+  api.post('/settings/test-claude', asyncRoute(async (_req, res) => {
+    res.json(await testClaudeConnection(resolveClaude(db)));
   }));
   api.put('/stores/:slug/shopify', (req, res) => {
     try {

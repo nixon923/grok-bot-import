@@ -11,6 +11,7 @@
 import { applyMarketLanguage, titleCase, clip, sanitizeHtml, applySeoPattern, pickBrandName, collapseCopyWhitespace, fillTemplate, seoTitleBounds, shapeProductTitle, listingToCopy, geminiUrl, vertexUrl } from '../copy.js';
 import { R77_DESCRIPTION_SPEC, R87_LENGTH_RULE, R87_LENGTH_MARKER, R98_BULLETS_MARKER, R98_BULLETS_RULE, appendIfMissing } from '../copyPromptUpgrades.js';
 import { mintServiceAccountToken } from '../vertexAuth.js';
+import { activeClaude, claudeAsGemini, safeClaudeError } from '../claude.js';
 import { marketVocabGuide, languageName } from '../markets.js';
 import { COPY_PROMPT_DEFAULTS } from '../pipelinePrompts.js';
 import { generateBrandName } from './brandName.js';
@@ -288,6 +289,26 @@ export async function callV2Model({ vertex, geminiPool, model, systemText, parts
   });
 }
 
+/**
+ * Listing copy calls (understand, write, SEO, tone, option translation).
+ * Claude first when the Settings toggle is on; otherwise, or if Claude fails,
+ * the normal Vertex → Gemini path in callV2Model. Size-chart and image-vision
+ * calls keep using callV2Model directly.
+ */
+export async function callCopyModel(args) {
+  const claude = activeClaude();
+  if (claude) {
+    try {
+      const data = await claudeAsGemini({ config: claude, systemText: args.systemText, parts: args.parts });
+      console.log(`copy v2 Claude ${data.modelVersion} ${data.usageMetadata.totalTokenCount} tokens`);
+      return data;
+    } catch (error) {
+      console.error(`copy v2 Claude failed, falling back: ${safeClaudeError(error)}`);
+    }
+  }
+  return callV2Model(args);
+}
+
 function textFrom(data) {
   return (data?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
 }
@@ -358,7 +379,7 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
 
   const userParts = [{ text: supplierText }, ...imageParts];
 
-  const data = await callV2Model({
+  const data = await callCopyModel({
     vertex,
     geminiPool,
     model: UNDERSTAND_MODEL,
@@ -431,11 +452,11 @@ export async function runWrite({ stage1, store, storeRules, brandName, payload, 
 
   let data;
   try {
-    data = await callV2Model({ ...callArgs, model: WRITE_MODEL });
+    data = await callCopyModel({ ...callArgs, model: WRITE_MODEL });
   } catch (liteErr) {
     // Retry once on Flash if Lite fails
     try {
-      data = await callV2Model({ ...callArgs, model: UNDERSTAND_MODEL });
+      data = await callCopyModel({ ...callArgs, model: UNDERSTAND_MODEL });
     } catch {
       throw liteErr;
     }
@@ -452,7 +473,7 @@ export async function runWrite({ stage1, store, storeRules, brandName, payload, 
   result.description_chars = chars;
   if (!isMock && descDistance(chars) > 0) {
     try {
-      const retryData = await callV2Model({
+      const retryData = await callCopyModel({
         ...callArgs,
         model: UNDERSTAND_MODEL,
         parts: [{ text: `${user}\n\n${lengthCorrectionText(descriptionPlainText(result.description_html), chars)}` }],
@@ -937,7 +958,7 @@ export async function runSeoTitle({
     userText += `\n\nPrevious attempt failed these lint rules — please fix: ${failedNote}`;
   }
 
-  const data = await callV2Model({
+  const data = await callCopyModel({
     vertex, geminiPool,
     model: UNDERSTAND_MODEL,
     systemText,
@@ -1154,7 +1175,7 @@ ${hint ? `Extra instruction: ${hint}` : ''}
 
 Write description + bullets in the ${angle} angle. 650-950 plain-text characters.`;
 
-  let data = await callV2Model({
+  let data = await callCopyModel({
     vertex,
     geminiPool,
     model: WRITE_MODEL,
@@ -1171,7 +1192,7 @@ Write description + bullets in the ${angle} angle. 650-950 plain-text characters
   // R87 length guard: one correction call if outside 650-950; keep the closer result.
   if (descDistance(chars) > 0) {
     try {
-      const retryData = await callV2Model({
+      const retryData = await callCopyModel({
         vertex, geminiPool,
         model: UNDERSTAND_MODEL,
         systemText,
@@ -1206,7 +1227,7 @@ export async function regenDescriptionAtAngle(params) {
  * Never throws: on any model error it returns null and the deterministic result stands.
  * @returns {Promise<{labels: Object, values: Object}|null>}
  */
-export async function translateUnresolvedOptions({ labels = [], values = [], targetLang = 'en', vertex, geminiPool, callModel = callV2Model } = {}) {
+export async function translateUnresolvedOptions({ labels = [], values = [], targetLang = 'en', vertex, geminiPool, callModel = callCopyModel } = {}) {
   const wantLabels = [...new Set(labels.map((s) => String(s).trim()).filter(Boolean))].slice(0, 10);
   const wantValues = [...new Set(values.map((s) => String(s).trim()).filter(Boolean))].slice(0, 40);
   if (!wantLabels.length && !wantValues.length) return null;
