@@ -632,7 +632,7 @@
       settings.googleMode =
         importDock.getGoogleMode?.() === 'full' ? 'full' : 'simple';
       const aspect = String(importDock.getImageAspectRatio?.() || '').trim();
-      if (aspect === '1:1' || aspect === '2:3' || aspect === '4:5') {
+      if (aspect === '1:1' || aspect === '2:3' || aspect === '3:4' || aspect === '4:5') {
         settings.imageAspectRatio = aspect;
       } else {
         delete settings.imageAspectRatio;
