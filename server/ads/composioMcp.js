@@ -8,6 +8,7 @@
 // ~40,000-character stdout limit. Every pull is checked twice: the reassembled
 // rows must match the sandbox's own count and sums exactly, and (for shopping
 // pulls) the per-day sums must match an un-segmented GAQL total for the same days.
+import { countComposioCall, sourceForSlug } from '../composioMeter.js';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { adsToolArgs, digits, explainGoogleAdsError } from './googleAdsArgs.js';
@@ -77,6 +78,8 @@ export async function mcpCall(name, args, { fetchImpl = fetch, stats } = {}) {
   if (!key) throw mcpError('COMPOSIO_API_KEY is not set on the server.', 'NO_KEY');
   const url = process.env.COMPOSIO_MCP_URL || MCP_URL_DEFAULT;
   if (stats) stats.mcp_calls = (stats.mcp_calls || 0) + 1;
+  // R108: count every Composio call (free plan budget).
+  countComposioCall(sourceForSlug(name === 'COMPOSIO_MULTI_EXECUTE_TOOL' ? (args?.tools?.[0]?.tool_slug || name) : name));
   const res = await fetchImpl(url, {
     method: 'POST',
     headers: {

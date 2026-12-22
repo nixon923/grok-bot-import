@@ -714,6 +714,30 @@ export function ensureTrackingSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_metrics_daily_snapshot_slug_date ON metrics_daily_snapshot(store_slug, date);
   `);
 
+  // R108: indexes for the hot lookups (order join by cart / phone, prune by date, queue by store).
+  for (const sql of [
+    `CREATE INDEX IF NOT EXISTS idx_pixel_events_cart ON tracking_pixel_events(store_slug, cart_id) WHERE cart_id != ''`,
+    `CREATE INDEX IF NOT EXISTS idx_pixel_events_phone ON tracking_pixel_events(store_slug, hashed_phone) WHERE hashed_phone != ''`,
+    `CREATE INDEX IF NOT EXISTS idx_pixel_events_received ON tracking_pixel_events(store_slug, received_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_tracking_queue_store_status ON tracking_upload_queue(store_slug, status, next_retry_at)`,
+  ]) {
+    try { db.exec(sql); } catch { /* column missing on a very old table: skipped */ }
+  }
+
+  // R108: Composio call meter (free plan ≈ 10k calls / month). One row per month + source.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS composio_call_log (
+      month TEXT NOT NULL,
+      source TEXT NOT NULL,
+      calls INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (month, source)
+    );
+  `);
+
+  // R108: Meta for UK/EEA orders with no cookie answer: 'send' (default, banner off) | 'hold'.
+  addColumnIfMissing('tracking_meta_config', 'unanswered_mode', "TEXT NOT NULL DEFAULT ''");
+
   // R85: seed rows for every store that already exists (new stores call ensureTrackingForStore).
   ensureTrackingForAllStores(db);
 }

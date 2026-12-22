@@ -1,6 +1,7 @@
 // Composio client for Google Ads GAQL reads. No Google Ads writes anywhere.
 // Two transports: the Connect MCP (consumer `ck_` key, the default) and the
 // Platform REST API (an `ak_` project key). COMPOSIO_TRANSPORT=mcp|rest overrides.
+import { countComposioCall, sourceForSlug } from '../composioMeter.js';
 import { composioGoogleAdsAccount, mcpSearch, NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { adsToolArgs } from './googleAdsArgs.js';
 import { adsMockEnabled } from './mock.js';
@@ -23,6 +24,7 @@ export async function execute(slug, args, account = {}, fetchImpl = fetch) {
   const userId = account.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;
   const key = (process.env.COMPOSIO_API_KEY || '').trim();
+  countComposioCall(sourceForSlug(slug));
   const res = await fetchImpl(`${base}/tools/execute/${slug}`, {
     method: 'POST',
     headers: { 'x-api-key': key, 'Content-Type': 'application/json' },

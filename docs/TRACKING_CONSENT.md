@@ -1,51 +1,51 @@
 # Tracking Consent Policy (UK/EEA)
 
-R100: we store the shopper's real cookie choice and send every order Google is allowed to use.
+R108: this page describes what the code sends **today** (R102 / R103 / R108). The older R100 rules ("click only, no identifiers" for UK orders with no cookie answer) are no longer what Google receives.
 
-## The consent choice (per order)
+Tony turned the Shopify cookie banner off, and the MOAR Customer Events pixel is set to "not required" for permissions. So most UK orders have **no cookie answer**. The goal is maximum signal for Google (bidding) and Meta, with accurate attribution.
 
-`consent_decision` on `tracking_pixel_events` and `tracking_upload_queue`, with `consent_source`:
+## What is recorded per order
 
-| Decision | Meaning | Sources |
-| --- | --- | --- |
-| `granted` | Marketing allowed (analytics is **not** needed) | `consent_event` (shopper clicked Accept), `consent_cookie` (Shopify `_tracking_consent`), `init` (Shopify says marketing allowed), `cart_attr` (theme snippet), `legacy_pixel` (old pixel: marketing = 1 or GRANTED) |
-| `declined` | Shopper chose no, or opted out of sale / sharing (US, Global Privacy Control) | `consent_event`, `consent_cookie`, `sale_of_data`, `cart_attr` |
-| `unanswered` | Cookie banner never answered | `consent_cookie`, `cart_attr`, `legacy_pixel` |
+`consent_decision` + `consent_source` on `tracking_pixel_events` and `tracking_upload_queue`:
 
-- A later pixel event never downgrades `granted` (or a GRANTED ad signal) to unanswered. An explicit decline later does win; a later accept wins over an earlier decline.
-- Old pixels and rows from before R100 cannot tell declined from unanswered. They count as **unanswered unless an explicit decline is recorded** (pixel decision, `_moar_consent` = no, or opt-out of sale).
-- The gcl cookie rule stays: a `_gcl_aw` / `_gcl_gb` / `_gcl_dc` cookie means Google's tag had ad storage, so it counts as granted when there is no explicit choice.
-
-## Upload rules
-
-| Choice | Google upload |
+| Decision | Meaning |
 | --- | --- |
-| `declined` (any market) | **Never** uploaded (`no_consent`), no hashed identifiers stored (`user_data_hash_json = {}`). Not sent to Meta. |
-| `granted` | Click id plus hashed email / phone (gclid only), `ad_user_data = GRANTED`. Unchanged. |
-| UK/EEA `unanswered`, setting **Send click only** (default) | Click id (gclid / gbraid / wbraid), value, currency, time and order id, with `ad_user_data = DENIED`, `ad_personalization = DENIED`. **No hashed identifiers**, no cart data, no customer type. Row has `consent_basis = click_only`. |
-| UK/EEA `unanswered`, setting **Hold** | Held (`no_consent`), as before R100. |
-| No click id | Hashed-only rules unchanged: needs Google evidence, identifiers and consent that is not DENIED. |
+| `granted` | Shopper allowed marketing (banner, Shopify `_tracking_consent`, init, `_moar_consent` cart attribute, gcl cookie) |
+| `declined` | Shopper said no, or opted out of sale / sharing (US, Global Privacy Control) |
+| `unanswered` | No answer (the normal case with the banner off) |
 
-US (non-EEA) orders without a choice keep the old rule (market default, Google treats UNSPECIFIED as granted).
+This is stored for reporting. It does not change what Google gets (below).
 
-Meta CAPI is unchanged: UK/EEA orders without granted consent are not sent to Meta.
+## Google (R102 / R103)
 
-## Setting: "UK orders without a cookie answer"
+Every paid order goes to Google, whatever the cookie choice:
 
-Per store, on the Tracking page (`tracking_config.unanswered_consent_mode`: `click_only` | `hold`; empty = `click_only`).
+| Order | Sent |
+| --- | --- |
+| Google click id (gclid) | click id, value, currency, order id, time, hashed email + phone, consent `GRANTED`, new / returning, cart items (needs `merchant_id` + `send_cart_data`) |
+| gbraid / wbraid (iPhone) | click id, value, currency, order id, time (Google's API refuses identifiers and cart data on braids) |
+| No Google click (Meta, Shop app, organic, email, direct) | hashed email + phone, consent `GRANTED`: an enhanced conversion. Google credits what it can match to someone who saw or clicked an ad, which is how sales from other channels feed Google's learning |
+| No click and no email / phone | nothing (`no_click_id`); there is nothing to match |
 
-The old `upload_without_consent` flag was never read. It now maps onto this setting: the API writes both, and sending `upload_without_consent: 1 / 0` sets `click_only` / `hold`. Its old default (0) was never acted on, so existing stores start on the new default, **Send click only**.
+POS, draft and $0 orders are skipped. `unanswered_consent_mode` (`click_only` / `hold`) is kept for the settings API but no longer limits Google-click orders.
 
-## `no_consent` rows
+Google answers "could not match" for some email-only uploads. That is stored as `accepted` with `error = accepted_unmatched` and never retried.
 
-Kept in the DB with the click id intact. The re-check (every 15 min, 72h window) re-applies these rules with the latest pixel data: a decline is never queued; an unanswered row is queued click-only only when the store is on Send click only; a later accept queues it with identifiers from the pixel.
+## Meta (R108)
 
-**Fix held orders** (Reconciliation tab, `POST /api/tracking/consent-repair/:slug`) re-evaluates held rows with a click id from the last 90 days. Dry run first (nothing written), then confirm. Declines stay held; clicks older than 90 days stay held. Google dedupes by order id, so a re-send cannot double count. Nothing runs on deploy.
+`tracking_meta_config.unanswered_mode`:
+
+| Mode | UK/EEA order with no cookie answer |
+| --- | --- |
+| `send` (default, empty = send) | sent to Meta CAPI like any other order |
+| `hold` | `no_consent`, the pre-R108 rule |
+
+Always kept back from Meta, in every mode: an explicit decline and a US opt-out of sale / sharing (GPC). Add-to-cart / checkout forwarding follows the same rule. Set it with `PUT /api/tracking/meta-config/:slug` `{ "unanswered_mode": "hold" }`.
+
+## Legal note
+
+UK PECR / UK GDPR expect consent before marketing cookies and before sharing hashed customer data with ad platforms. Turning the banner off and sending every order as `GRANTED` is a business decision that Tony made. The code records each shopper's real choice (`consent_decision`) so the rules can be tightened per store without losing history: Meta `unanswered_mode = hold`, Google `unanswered_consent_mode = hold`.
 
 ## Health
 
-The Health tab shows uploaded / held (declined) / held (not answered) / no click id / rejected per store with the order list. A live store with Google-click orders that sent nothing to Google for 48 hours shows an alert on the Tracking page and the Health tab.
-
-## US: opt-out of sale / sharing (R97)
-
-When Shopify reports `saleOfDataAllowed === false` (the visitor opted out, including through Global Privacy Control where state law requires it), the order is an explicit decline: no Google upload, no hashed identifiers, no Meta CAPI event, no funnel forwarding.
+The Tracking page summary card (`GET /api/tracking/summary/:slug`) shows per store: orders, % sent to Google, % matched to a Google click, % sent to Meta, why anything was not sent, and what to fix. The Health tab keeps the per-order list.

@@ -1,5 +1,6 @@
 import './silence.js';
 import { createApp } from './app.js';
+import { setComposioMeterDb } from './composioMeter.js';
 import { openDatabase, getSetting, setSetting } from './db.js';
 import { copyMode } from './settings.js';
 import { startSpyScheduler } from './spy/schedule.js';
@@ -21,6 +22,7 @@ if (major < 22) {
 }
 
 const db = openDatabase();
+setComposioMeterDb(db);
 
 // R64: initialise live FX rates (applies stored rate immediately; fetches if stale).
 const fxSchedule = initFxRates(db);

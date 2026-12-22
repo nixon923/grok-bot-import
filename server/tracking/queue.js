@@ -1,8 +1,10 @@
 // Upload queue processor for server-side conversion tracking.
-// Runs validate_only first; goes live only when config.live = 1 and kill_switch = 0.
+// R108: batched. Validate-only mode sends validate_only batches; live mode (live = 1, kill switch off)
+// sends live batches with partial_failure (no separate validate call).
 // Exponential backoff; drops rows after 90 days since click.
 import { executeTracking, buildConversionPayload, buildAdjustmentPayload } from './composio.js';
 import { strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
+import { composioNearBudget } from '../composioMeter.js';
 import { hasIdentifierHashes, rowHasGoogleEvidence } from './googleEvidence.js';
 
 // Backoff intervals in ms: 15m, 1h, 4h, 24h, 48h
@@ -203,24 +205,16 @@ function partialFailureReject(db, row, msg, now) {
   return markRejected(db, row, msg, now);
 }
 
-// Process a single queue row.
-// Returns 'accepted' | 'validated' | 'retrying' | 'rejected' | 'expired' | 'fallback'.
-export async function processQueueRow(db, row, config, fetchImpl = fetch) {
-  const now = new Date().toISOString();
-
-  if (isExpired(row)) {
-    db.prepare(`UPDATE tracking_upload_queue SET status='expired', updated_at=? WHERE id=?`).run(now, row.id);
-    return 'expired';
-  }
-
-  const adsAccount = adsAccountFor(db, row.store_slug);
-  const composioConfig = {
+// Composio / Google settings for one store's uploads (shared by single-row and batch paths).
+function composioConfigFor(db, slug, config) {
+  const adsAccount = adsAccountFor(db, slug);
+  return {
     ads_customer_id: config.ads_customer_id || adsAccount.customer_id || '',
     conversion_action_id: config.conversion_action_id || '',
     composio_connected_account_id: adsAccount.composio_connected_account_id || '',
     composio_user_id: adsAccount.composio_user_id || '',
     // Per-store Google Ads Composio account for the write path (mirrors the read path).
-    composio_googleads_account: strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', row.store_slug),
+    composio_googleads_account: strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug),
     login_customer_id: adsAccount.login_customer_id || '',
     // R57: cart_data + customer_type config
     merchant_id: config.merchant_id || '',
@@ -230,6 +224,19 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
     send_cart_data: config.send_cart_data ?? 1,
     send_customer_type: config.send_customer_type ?? 1,
   };
+}
+
+// Process a single queue row.
+// Returns 'accepted' | 'validated' | 'retrying' | 'rejected' | 'expired' | 'fallback'.
+export async function processQueueRow(db, row, config, fetchImpl = fetch, { validateFirst = true } = {}) {
+  const now = new Date().toISOString();
+
+  if (isExpired(row)) {
+    db.prepare(`UPDATE tracking_upload_queue SET status='expired', updated_at=? WHERE id=?`).run(now, row.id);
+    return 'expired';
+  }
+
+  const composioConfig = composioConfigFor(db, row.store_slug, config);
 
   const missing = notConfiguredReason(db, row.store_slug, config);
   if (missing) {
@@ -249,9 +256,9 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch) {
 
   const liveMode = config.live === 1 && config.kill_switch !== 1;
 
-  // Always validate first (validate_only=true). At most two strip passes (cart, address).
+  // Validate first (validate_only=true) unless a live batch fallback skips it. At most two strip passes.
   let cfg = composioConfig;
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; validateFirst || !liveMode; attempt++) {
     try {
       const validateResult = asObject(await executeTracking(uploadSlug, build(cfg, true), composioConfig, fetchImpl));
       const pfOutcome = checkPartialFailure(validateResult);
@@ -389,8 +396,178 @@ export function recoverStuckUploads(db, slug, { log = true } = {}) {
   return requeued;
 }
 
-// Run the queue for one store. Processes up to `limit` rows per call.
-export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
+// R108: batching. One Composio call carries up to BATCH_MAX conversions (Google allows 2,000),
+// live uploads skip the separate validate_only call (partial_failure=true already checks each row),
+// and the 15-minute scheduler waits until a batch is worth sending. Free Composio ≈ 10k calls/month.
+export const BATCH_MAX = 200;
+export const BATCH_MIN_ROWS = 25;
+export const BATCH_WAIT_MS_DEFAULT = 3 * 60 * 60_000;
+export function batchWaitMs(db = null) {
+  const min = Number(process.env.TRACKING_BATCH_WAIT_MIN);
+  const base = Number.isFinite(min) && min >= 0 ? min * 60_000 : BATCH_WAIT_MS_DEFAULT;
+  // Near the monthly Composio budget: send at most about twice a day.
+  return composioNearBudget(db || undefined) ? Math.max(base, 12 * 60 * 60_000) : base;
+}
+
+// Google's partial_failure_error → Map(index → message) for one list field
+// ('conversions' or 'conversion_adjustments'), plus any text it could not place.
+export function partialFailureByIndex(data, listField = 'conversions') {
+  const obj = asObject(data);
+  const pfe = obj?.partial_failure_error ?? obj?.partialFailureError;
+  const map = new Map();
+  if (pfe == null || pfe === '') return { map, unmapped: '', present: false };
+  const add = (i, msg) => {
+    if (!Number.isInteger(i) || i < 0) return;
+    const prev = map.get(i);
+    map.set(i, String(prev ? `${prev}; ${msg}` : msg).slice(0, 400));
+  };
+  const details = Array.isArray(pfe?.details) ? pfe.details : [];
+  for (const d of details) {
+    for (const e of (Array.isArray(d?.errors) ? d.errors : [])) {
+      const loc = e?.location?.fieldPathElements || e?.location?.field_path_elements || [];
+      const el = (Array.isArray(loc) ? loc : []).find((x) => (x?.fieldName || x?.field_name) === listField);
+      const code = e?.errorCode || e?.error_code || {};
+      const codeName = typeof code === 'object' ? Object.values(code).filter(Boolean).join(' ') : String(code || '');
+      const msg = `${codeName ? `${codeName}: ` : ''}${e?.message || ''}`.trim();
+      if (el && el.index != null) add(Number(el.index), msg || JSON.stringify(e).slice(0, 400));
+    }
+  }
+  if (!map.size) {
+    // Text form: "..., at conversions[3].gclid, ... at conversions[7]".
+    const text = typeof pfe === 'string' ? pfe : String(pfe?.message || JSON.stringify(pfe));
+    const re = new RegExp(`${listField}\\[(\\d+)\\]`, 'g');
+    let last = 0;
+    let m;
+    while ((m = re.exec(text))) {
+      const seg = text.slice(last, re.lastIndex).replace(/^(\.[\w.]+)?[\s,;]*/, '').trim();
+      add(Number(m[1]), seg || text.slice(0, 400));
+      last = re.lastIndex;
+    }
+    if (!map.size) return { map, unmapped: text.slice(0, 400), present: true };
+  }
+  return { map, unmapped: '', present: true };
+}
+
+function markOk(db, row, status, cfg, response, now) {
+  db.prepare(`UPDATE tracking_upload_queue SET status=?, google_response=?, error=?, retries=?, next_retry_at='', updated_at=? WHERE id=?`)
+    .run(status, String(response || '').slice(0, 1000), cfg?._stripped ? 'optional_fields_dropped' : '', row.retries || 0, now, row.id);
+  return status;
+}
+
+// One row's Google error inside a batch. Returns the outcome, or 'strip' when an optional
+// field (cart / address) caused it and a stripped re-send could fix it.
+function handleRowError(db, row, msg, { liveMode, isAdjustment, cfg, now }) {
+  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+    db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
+      .run(row.retries || 0, now, row.id);
+    return 'accepted';
+  }
+  if (isUnmatchedHashedOnly(row, msg)) {
+    if (liveMode) return markAcceptedUnmatched(db, row, msg, now);
+    return markOk(db, row, 'validated', cfg, '', now);
+  }
+  if (!isAdjustment && !cfg._stripped && stripOptionalFields(msg, cfg)) return 'strip';
+  const kind = checkPartialFailure({ partial_failure_error: msg });
+  if (kind === 'accepted') return markOk(db, row, 'accepted', cfg, '', now);
+  if (kind === 'rejected') return partialFailureReject(db, row, `partial_failure_error: ${msg}`, now);
+  return partialFailureRetry(db, row, `partial_failure: ${msg}`, now);
+}
+
+// Send one batch (same tool, same config). Returns outcome counts.
+async function sendBatch(db, rows, config, cfg, { liveMode, isAdjustment, fetchImpl, results, stripPass = false }) {
+  const uploadSlug = isAdjustment ? 'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS' : 'GOOGLEADS_UPLOAD_CLICK_CONVERSIONS';
+  const listField = isAdjustment ? 'conversion_adjustments' : 'conversions';
+  const items = rows.map((r) => (isAdjustment
+    ? buildAdjustmentPayload(r, cfg, !liveMode).conversion_adjustments[0]
+    : buildConversionPayload(r, cfg, !liveMode).conversions[0]));
+  const payload = {
+    customer_id: String(cfg.ads_customer_id || ''),
+    [listField]: items,
+    partial_failure: true,
+    validate_only: !liveMode,
+  };
+  const now = new Date().toISOString();
+  const tally = (o) => { results.processed += 1; results[o] = (results[o] || 0) + 1; };
+  const okStatus = liveMode ? 'accepted' : 'validated';
+
+  let data;
+  try {
+    data = asObject(await executeTracking(uploadSlug, payload, cfg, fetchImpl));
+  } catch (err) {
+    const msg = String(err?.message || err);
+    // Optional field refused for the whole call → one stripped re-send of the same batch.
+    const stripped = !isAdjustment && !stripPass ? stripOptionalFields(msg, cfg) : null;
+    if (stripped) return sendBatch(db, rows, config, stripped, { liveMode, isAdjustment, fetchImpl, results, stripPass: true });
+    // A batch of one keeps the exact single-row rules.
+    if (rows.length === 1 || CONFIG_ERROR_RE.test(msg)) {
+      for (const row of rows) {
+        const o = handleThrown(db, row, msg, now);
+        tally(o);
+      }
+      return;
+    }
+    // Unknown batch-level failure: fall back to one call per row so one bad row
+    // cannot hold the rest (Google dedupes by order id, so a re-send never double counts).
+    console.warn(`[tracking] batch of ${rows.length} failed (${msg.slice(0, 160)}); sending one by one`);
+    for (const row of rows) {
+      try {
+        tally(await processQueueRow(db, row, config, fetchImpl, { validateFirst: false }));
+      } catch (e) {
+        tally(handleThrown(db, row, String(e?.message || e), now));
+      }
+    }
+    return;
+  }
+
+  const { map, unmapped, present } = partialFailureByIndex(data, listField);
+  if (present && !map.size && unmapped) {
+    if (rows.length === 1) map.set(0, unmapped);
+    else {
+      // Error text we cannot place on a row: resend one by one.
+      console.warn(`[tracking] batch partial failure not mapped to rows (${unmapped.slice(0, 160)}); sending one by one`);
+      for (const row of rows) tally(await processQueueRow(db, row, config, fetchImpl, { validateFirst: false }));
+      return;
+    }
+  }
+  const responseText = JSON.stringify(data || {}).slice(0, 1000);
+  const toStrip = [];
+  rows.forEach((row, i) => {
+    const msg = map.get(i);
+    if (!msg) { tally(markOk(db, row, okStatus, cfg, responseText, now)); return; }
+    const o = handleRowError(db, row, msg, { liveMode, isAdjustment, cfg, now });
+    if (o === 'strip') toStrip.push(row);
+    else tally(o);
+  });
+  if (toStrip.length) {
+    const stripped = stripOptionalFields(map.get(rows.indexOf(toStrip[0])) || '', cfg) || { ...cfg, _stripped: true };
+    // Strip everything Google might refuse on these rows in one go: one extra call, never more.
+    const all = toStrip.map((r) => map.get(rows.indexOf(r)) || '').join(' ');
+    const fully = stripOptionalFields(all, cfg) || stripped;
+    console.warn(`[tracking] optional fields dropped for ${toStrip.length} row(s)`);
+    await sendBatch(db, toStrip, config, { ...fully, _stripped: true }, { liveMode, isAdjustment, fetchImpl, results, stripPass: true });
+  }
+}
+
+// A thrown (whole call) error for one row: same rules as the single-row live path.
+function handleThrown(db, row, msg, now) {
+  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+    db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
+      .run(row.retries || 0, now, row.id);
+    return 'accepted';
+  }
+  if (isUnmatchedHashedOnly(row, msg)) return markAcceptedUnmatched(db, row, msg, now);
+  if (isBraidCountingError(row, msg)) return partialFailureReject(db, row, msg.slice(0, 400), now);
+  const retries = (row.retries || 0) + 1;
+  if (isPermError(msg) || retries > MAX_RETRIES) return markRejected(db, row, msg.slice(0, 400), now, retries);
+  db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=?, next_retry_at=?, updated_at=? WHERE id=?`)
+    .run(msg.slice(0, 400), retries, nextRetryAt(retries), now, row.id);
+  return 'retrying';
+}
+
+// Run the queue for one store. Processes up to `limit` rows, BATCH_MAX per Composio call.
+// opts.batchWait (scheduler only): skip the run until the oldest waiting row is older than
+// batchWaitMs() or BATCH_MIN_ROWS rows are waiting. Manual runs and tests send at once.
+export async function runQueue(db, slug, { fetchImpl, limit = 1000, batchWait = false } = {}) {
   const config = getTrackingConfig(db, slug);
   if (!config || !config.enabled || config.kill_switch) {
     return { processed: 0, skipped: config?.kill_switch ? 1 : 0, reason: config?.kill_switch ? 'kill_switch' : 'disabled' };
@@ -420,24 +597,55 @@ export async function runQueue(db, slug, { fetchImpl, limit = 20 } = {}) {
          ORDER BY created_at ASC LIMIT ?`,
       ).all(slug, now, limit);
 
-  const results = { processed: 0, accepted: 0, validated: 0, retrying: 0, rejected: 0, expired: 0, fallback: 0 };
-  for (const row of rows) {
-    try {
-      const outcome = await processQueueRow(db, row, config, fetchImpl || fetch);
-      results.processed += 1;
-      results[outcome] = (results[outcome] || 0) + 1;
-    } catch (err) {
-      // Unexpected error: mark retrying with max backoff
-      const rn = new Date().toISOString();
-      db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=retries+1, next_retry_at=?, updated_at=? WHERE id=?`)
-        .run(String(err?.message || err).slice(0, 400), nextRetryAt(999), rn, row.id);
-      results.processed += 1;
-      results.retrying = (results.retrying || 0) + 1;
+  const results = { processed: 0, accepted: 0, validated: 0, retrying: 0, rejected: 0, expired: 0, fallback: 0, calls_saved: 0 };
+  if (!rows.length) return results;
+
+  if (batchWait) {
+    const oldest = Math.min(...rows.map((r) => new Date(r.updated_at || r.created_at || now).getTime() || Date.now()));
+    const anyRetry = rows.some((r) => (r.retries || 0) > 0);
+    if (!anyRetry && rows.length < BATCH_MIN_ROWS && Date.now() - oldest < batchWaitMs(db)) {
+      return { ...results, reason: 'batching', waiting: rows.length };
     }
   }
 
+  const live = [];
+  for (const row of rows) {
+    if (isExpired(row)) {
+      db.prepare(`UPDATE tracking_upload_queue SET status='expired', updated_at=? WHERE id=?`).run(now, row.id);
+      results.processed += 1;
+      results.expired += 1;
+    } else live.push(row);
+  }
+
+  const cfg = composioConfigFor(db, slug, config);
+  const groups = [
+    { isAdjustment: false, rows: live.filter((r) => !r.event_type || r.event_type === 'conversion') },
+    { isAdjustment: true, rows: live.filter((r) => r.event_type === 'retraction' || r.event_type === 'restatement') },
+  ];
+  let batches = 0;
+  for (const g of groups) {
+    for (let i = 0; i < g.rows.length; i += BATCH_MAX) {
+      const chunk = g.rows.slice(i, i + BATCH_MAX);
+      batches += 1;
+      try {
+        await sendBatch(db, chunk, config, cfg, { liveMode, isAdjustment: g.isAdjustment, fetchImpl: fetchImpl || fetch, results });
+      } catch (err) {
+        // Unexpected error: mark the chunk retrying with max backoff
+        const rn = new Date().toISOString();
+        for (const row of chunk) {
+          db.prepare(`UPDATE tracking_upload_queue SET status='retrying', error=?, retries=retries+1, next_retry_at=?, updated_at=? WHERE id=?`)
+            .run(String(err?.message || err).slice(0, 400), nextRetryAt(999), rn, row.id);
+          results.processed += 1;
+          results.retrying = (results.retrying || 0) + 1;
+        }
+      }
+    }
+  }
+  // Old path: validate + live call per row. Now: one call per batch.
+  results.calls_saved = Math.max(0, live.length * (liveMode ? 2 : 1) - batches);
+
   if (results.processed > 0) {
-    console.log(`[tracking] queue ${slug}: processed=${results.processed} accepted=${results.accepted} validated=${results.validated} retrying=${results.retrying} rejected=${results.rejected} expired=${results.expired}`);
+    console.log(`[tracking] queue ${slug}: processed=${results.processed} accepted=${results.accepted} validated=${results.validated} retrying=${results.retrying} rejected=${results.rejected} expired=${results.expired} batches=${batches}`);
   }
 
   return results;
