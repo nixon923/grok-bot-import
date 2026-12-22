@@ -14,7 +14,7 @@ import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } fro
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
 import { buildReconciliation, buildHealth, holdReason } from './health.js';
-import { runConsentRepair } from './consentRepair.js';
+import { runConsentRepairFull } from './consentRepair.js';
 import { unansweredConsentMode, UNANSWERED_MODES } from './ingest.js';
 import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
 import { runMetaBackfill } from './metaBackfill.js';
@@ -719,18 +719,19 @@ export function mountTracking(api, db, opts = {}) {
     }
   }));
 
-  // R100: fix orders held for cookie consent (DB only). Dry run by default; confirm queues
-  // unanswered (click only) and granted rows. Explicit declines always stay held.
-  api.post('/tracking/consent-repair/:slug', (req, res) => {
+  // R100 → R102: fix orders held for cookie consent. Every held Google-click order (any cookie
+  // choice, last 90 days) is queued with full data. Dry run by default (DB only); confirm may
+  // read held orders' email / phone from Shopify when the row and pixel have none.
+  api.post('/tracking/consent-repair/:slug', asyncRoute(async (req, res) => {
     const slug = req.params.slug;
     if (!getStore(db, slug)) return res.status(404).json({ error: 'Store not found.' });
     const dryRun = req.body?.dry_run !== false && req.body?.dry_run !== 'false' && req.body?.dry_run !== 0;
     try {
-      res.json(runConsentRepair(db, slug, { days: req.body?.days ?? 90, dryRun }));
+      res.json(await runConsentRepairFull(db, slug, { days: req.body?.days ?? 90, dryRun, graphql: opts.consentRepairGraphql || null, fetchImpl: opts.fetchImpl || fetch }));
     } catch (err) {
       res.status(500).json({ error: String(err?.message || err).slice(0, 300) });
     }
-  });
+  }));
 
   // ── Webhook status (read-only) + registration ─────────────────────────────
 

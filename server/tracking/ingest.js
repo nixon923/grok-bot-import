@@ -15,7 +15,13 @@ export function isEeaMarket(market) {
   return EEA_MARKETS.has(String(market || '').toUpperCase());
 }
 
-// R100: what to do with a UK/EEA order that has a Google click but no cookie answer.
+// R102: every order with a Google click id (gclid / gbraid / wbraid) is queued for Google
+// with consent GRANTED and its hashed email / phone, cart and new-customer flag. Braid-only
+// uploads still carry no identifiers (composio.js drops them). Meta keeps its own rules.
+export const GOOGLE_CLICK_BASIS = 'google_click';
+export const GOOGLE_CLICK_CONSENT = Object.freeze({ ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' });
+
+// R100 (superseded for Google clicks by R102, kept for the settings API): what to do with a UK/EEA order that has a Google click but no cookie answer.
 // 'click_only' (default): upload click id + value only, consent DENIED, no hashed identifiers.
 // 'hold': keep it as no_consent. The old upload_without_consent flag maps onto this
 // (the API writes both); an explicit decline is never uploaded in either mode.
@@ -125,32 +131,30 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
   if (!evidence) evidence = googleEvidence(db, store, order, pixelRow, { orderTs: orderTimeMs });
 
   const market = String(store?.market || '').toUpperCase();
-  const eea = isEeaMarket(market);
   const pixelConsent = pixelMerge?.pixelConsent || null;
   const choice = orderConsentChoice(order, pixelRow);
   const consent = resolveConsent(order, market, pixelConsent, {
     cookieSeen: pixelRow?.cookie_seen || '', decision: choice.decision, decisionSource: choice.source,
   });
   const storeCountry = market === 'UK' ? 'GB' : market;
-  let userDataHash = buildUserDataHashes(order, consent, storeCountry);
-  if (consent.ad_user_data === 'DENIED') userDataHash = '{}';
-  if (pixelRow && consent.ad_user_data !== 'DENIED') userDataHash = mergePixelHashes(userDataHash, pixelRow);
+  // R102: a Google-click order is always sent to Google with the full data we have,
+  // whatever the cookie choice (granted, unanswered, declined, US opt-out / GPC).
+  // The shopper's choice is still recorded in consent_decision / consent_source.
+  const googleClick = Boolean(capture.click_id);
+  const sendConsent = googleClick ? GOOGLE_CLICK_CONSENT : consent;
+  let userDataHash = buildUserDataHashes(order, sendConsent, storeCountry);
+  if (sendConsent.ad_user_data === 'DENIED') userDataHash = '{}';
+  if (pixelRow && sendConsent.ad_user_data !== 'DENIED') userDataHash = mergePixelHashes(userDataHash, pixelRow);
 
-  // R100: an explicit decline is never uploaded (any market). A UK/EEA click with no cookie
-  // answer is sent click-only (consent DENIED, no identifiers) unless the store holds them.
   const declined = consent.decision === 'declined';
   const holdReason = declined ? 'declined' : 'unanswered';
-  let clickOnly = false;
   let status;
   let statusReason = '';
-  if (capture.click_id) {
-    if (declined) { status = 'no_consent'; statusReason = holdReason; }
-    else if (eea && consent.consent_basis === 'none') {
-      if (storeUnansweredMode(db, store?.slug) === 'click_only') { status = 'queued'; clickOnly = true; }
-      else { status = 'no_consent'; statusReason = holdReason; }
-    } else status = 'queued';
+  if (googleClick) {
+    status = 'queued';
   } else if (evidence) {
     // Google evidence, no click → hashed-only enhanced conversion (identifiers only, granted consent).
+    // Unchanged by R102: no click means the cookie choice still applies.
     if (declined || consent.ad_user_data === 'DENIED') { status = 'no_consent'; statusReason = holdReason; }
     else if (hasIdentifierHashes(userDataHash)) status = 'queued';
     else { status = 'no_click_id'; statusReason = 'no_identifiers'; }
@@ -159,13 +163,12 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
     status = 'no_click_id';
     statusReason = 'no_evidence';
   }
-  if (clickOnly || declined) userDataHash = '{}';
+  if (!googleClick && declined) userDataHash = '{}';
 
   const sources = [...(capture.sources_agreeing || []), ...extraSources];
   if (evidence) sources.push(`evidence:${evidence.kind}`);
   const paidLikely = isPaidLikely(order, capture, pixelRow?.landing_params || '') ? 1 : 0;
-  // Click-only uploads carry the click, value, currency, time and order id — nothing about the shopper.
-  const cartItems = clickOnly ? [] : extractCartItems(order);
+  const cartItems = extractCartItems(order);
 
   return {
     result: 'ok',
@@ -182,15 +185,15 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
       conversion_time: toGoogleDateTime(order?.processedAt, store?.ads_time_zone || 'UTC'),
       value,
       currency,
-      consent_ad_user_data: consent.ad_user_data,
-      consent_ad_personalization: consent.ad_personalization,
+      consent_ad_user_data: sendConsent.ad_user_data,
+      consent_ad_personalization: sendConsent.ad_personalization,
       user_data_hash_json: userDataHash,
       status,
       click_ts: capture.click_ts ? String(capture.click_ts) : '',
       capture_sources: JSON.stringify(sources),
       first_click_id: capture.first_click_id || '',
       first_click_ts: capture.first_click_ts ? String(capture.first_click_ts) : '',
-      consent_basis: clickOnly ? 'click_only' : (consent.consent_basis || ''),
+      consent_basis: googleClick ? GOOGLE_CLICK_BASIS : (consent.consent_basis || ''),
       consent_decision: consent.decision || '',
       consent_source: consent.decision_source || '',
       order_created_at: order?.processedAt || order?.createdAt || '',
@@ -198,7 +201,7 @@ export function evaluateOrder(db, store, order, { now = Date.now(), readOnly = f
       recheck_until: (status === 'no_click_id' || status === 'no_consent')
         ? new Date(orderTimeMs + 72 * 3600_000).toISOString() : '',
       cart_json: cartItems.length ? JSON.stringify(cartItems) : '',
-      new_customer: clickOnly ? null : extractNewCustomer(order),
+      new_customer: extractNewCustomer(order),
     },
   };
 }

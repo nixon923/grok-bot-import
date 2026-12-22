@@ -22,6 +22,13 @@ export async function runTrackingStartupRecovery(db) {
       console.error(`[tracking] recovery ${slug} failed:`, err?.message || err);
     }
   }
+  // R102: once per store, queue past Google-click orders held for cookie consent (full data).
+  try {
+    const { runGoogleFullSendBoot } = await import('./consentRepair.js');
+    await runGoogleFullSendBoot(db);
+  } catch (err) {
+    console.error('[tracking] R102 full send failed:', err?.message || err);
+  }
 }
 
 // Optional 15-minute queue runner for server-side conversion tracking.

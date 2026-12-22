@@ -244,17 +244,6 @@ export function TrackingPage() {
     }
   }
 
-  async function setUnansweredMode(mode) {
-    if (mode === 'click_only' && !confirm(`Send UK orders without a cookie answer to Google as click only for ${storeLabel(store)}? No email or phone is sent, consent is marked denied, declined orders stay held.`)) return;
-    try {
-      const body = await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { unanswered_consent_mode: mode } });
-      setConfig(body.config);
-      showToast(mode === 'click_only' ? 'UK unanswered: send click only' : 'UK unanswered: hold');
-    } catch (err) {
-      setError(err.message || 'Update failed.');
-    }
-  }
-
   async function registerWebhooks() {
     if (!registerUrl.trim()) return;
     try {
@@ -938,26 +927,13 @@ export function TrackingPage() {
             ))}
           </div>
 
-          {/* R100: UK/EEA orders with a Google click but no cookie answer */}
-          {['UK', 'DE', 'EU', ''].includes(String(health?.stores?.find((x) => x.slug === store)?.market || '').toUpperCase()) && (
-            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 14, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
-              <select
-                className="input"
-                value={config.unanswered_consent_mode || 'click_only'}
-                onChange={(e) => setUnansweredMode(e.target.value)}
-                style={{ width: 150, flexShrink: 0 }}
-              >
-                <option value="click_only">Send click only</option>
-                <option value="hold">Hold</option>
-              </select>
-              <div>
-                <div style={{ fontWeight: 500, fontSize: 13 }}>UK orders without a cookie answer</div>
-                <div style={{ fontSize: 12, color: '#8b949e' }}>
-                  Send click only: click, value and order id go to Google with consent denied and no email or phone. Declined orders are never sent.
-                </div>
-              </div>
+          {/* R102: every Google-click order is sent with full data, whatever the cookie choice */}
+          <div style={{ marginTop: 10, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
+            <div style={{ fontWeight: 500, fontSize: 13 }}>Orders with a Google click</div>
+            <div style={{ fontSize: 12, color: '#8b949e' }}>
+              Always sent to Google, whatever the cookie choice: click, value, order id, hashed email and phone, cart. Braid clicks (iOS) send no email or phone.
             </div>
-          )}
+          </div>
 
           {/* Create conversion action panel */}
           <div style={{ marginTop: 24, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '16px' }}>

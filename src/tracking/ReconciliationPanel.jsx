@@ -17,10 +17,11 @@ const td = { padding: '4px 8px', verticalAlign: 'top' };
 const sendable = (p) => (p.action === 'queue' || p.action === 'requeue') && p.new_status === 'queued';
 
 const DECISION = { declined: 'Declined', unanswered: 'Not answered', granted: 'Accepted' };
-const ACTION = { queue_click_only: 'Send click only', queue_granted: 'Send', keep_held: 'Stay held' };
+const ACTION = { queue_full: 'Send', queue_click_only: 'Send click only', queue_granted: 'Send', keep_held: 'Stay held' };
+const IDS = { row: 'email/phone', pixel: 'email/phone (pixel)', shopify: 'email/phone (Shopify)' };
 
-// R100: re-evaluate orders held for cookie consent (last 90 days, with a click id).
-// Dry run first; confirm queues unanswered (click only) and accepted rows. Declines stay held.
+// R102: orders held for cookie consent with a Google click (last 90 days) are all sent with
+// full data, whatever the cookie choice. Dry run first; confirm queues them.
 function HeldOrdersFix({ store, onChanged }) {
   const [preview, setPreview] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -51,7 +52,7 @@ function HeldOrdersFix({ store, onChanged }) {
         <span style={{ color: '#8b949e' }}>Consent-held orders with a Google click · last 90 days</span>
         <button className="btn btn-sm" disabled={busy} onClick={() => run(true)} style={{ marginLeft: 'auto' }}>Dry run</button>
         <button className="btn btn-sm btn-primary" disabled={busy || !preview || !preview.eligible}
-          onClick={() => { if (confirm(`Queue ${preview.eligible} held order${preview.eligible === 1 ? '' : 's'} for Google? Declined orders stay held.`)) run(false); }}>
+          onClick={() => { if (confirm(`Queue ${preview.eligible} held order${preview.eligible === 1 ? '' : 's'} for Google with full data?`)) run(false); }}>
           Confirm{preview ? ` (${preview.eligible})` : ''}
         </button>
       </div>
@@ -62,7 +63,7 @@ function HeldOrdersFix({ store, onChanged }) {
           <div style={{ marginBottom: 6 }}>
             Dry run — nothing written. {c.held} held: {c.unanswered} not answered · {c.granted} accepted · {c.declined} declined
             {c.too_old ? ` · ${c.too_old} click older than 90 days` : ''}.
-            {' '}<b>{preview.eligible}</b> would be sent{preview.mode === 'hold' ? ' (store is set to Hold, so not-answered orders stay held)' : ''}.
+            {' '}<b>{preview.eligible}</b> would be sent · {c.with_identifiers ?? 0} with email/phone{c.need_shopify ? ` · ${c.need_shopify} looked up on Shopify` : ''}.
           </div>
           {preview.orders.length > 0 && (
             <div style={{ overflowX: 'auto' }}>
@@ -75,7 +76,7 @@ function HeldOrdersFix({ store, onChanged }) {
                       <td style={td}>{o.value} {o.currency}</td>
                       <td style={td}>{DECISION[o.decision] || o.decision}</td>
                       <td style={td}>{ACTION[o.action] || o.action}</td>
-                      <td style={{ ...td, color: '#8b949e' }}>{o.reason === 'too_old' ? 'click older than 90 days' : o.reason === 'hold_mode' ? 'store set to Hold' : ''}</td>
+                      <td style={{ ...td, color: '#8b949e' }}>{o.reason === 'too_old' ? 'click older than 90 days' : (IDS[o.identifiers] || (o.action === 'queue_full' ? 'click + value' : ''))}</td>
                     </tr>
                   ))}
                 </tbody>
