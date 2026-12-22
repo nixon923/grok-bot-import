@@ -497,6 +497,22 @@ function registerTools(server, db, opts = {}) {
   // ── R107 PNL desk tools (month read, invoices, change log, manual cells) ──
   registerPnlDeskTools(server, db, opts);
 
+  // ── tracking_summary (R108, read-only) ─────────────────────────────────────
+  server.tool(
+    'tracking_summary',
+    'Tracking: plain-English status per store for Google (server conversions) and Meta CAPI: orders sent / not sent and why, click match %, email/phone %, products %, top Google errors, Composio calls this month vs the free limit, and what to fix. Local DB only, zero external calls.',
+    {
+      store: z.string().optional().describe('Store slug; omit for all stores'),
+      days: z.number().int().min(1).max(90).optional().describe('Look-back window, default 7'),
+    },
+    async ({ store, days }) => {
+      try {
+        const { trackingSummary, trackingSummaryAll } = await import('../tracking/summary.js');
+        return ok(store ? trackingSummary(db, store, { days: days || 7 }) : trackingSummaryAll(db, { days: days || 7 }));
+      } catch (e) { return err(e.message); }
+    },
+  );
+
   // ── command_center_snapshot (R92, read-only) ───────────────────────────────
   server.tool(
     'command_center_snapshot',

@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { getToken, metaFetch, metaApiVersion, redactToken } from '../meta/routes.js';
 import { nextRetryAt } from './queue.js';
-import { orderNetValue, onlineStoreSkipReason, resolveConsent, hashEmail } from './capture.js';
+import { orderNetValue, onlineStoreSkipReason, resolveConsent, hashEmail, orderConsentChoice } from './capture.js';
 
 // ── Normalizers (Meta-specific, separate from Google's) ─────────────────────
 
@@ -253,6 +253,14 @@ export function resolveMetaSettings(db, slug) {
   };
 }
 
+// R108: what Meta gets for a UK/EEA order with no cookie answer. 'send' (default) | 'hold'.
+export function metaUnansweredMode(db, slug) {
+  try {
+    const m = String(db.prepare('SELECT unanswered_mode FROM tracking_meta_config WHERE store_slug = ?').get(slug)?.unanswered_mode || '').toLowerCase();
+    return m === 'hold' ? 'hold' : 'send';
+  } catch { return 'send'; }
+}
+
 // ── Ingest a Meta order ─────────────────────────────────────────────────────
 
 export function ingestMetaOrder(db, store, order, { pixelRow = null, source = 'webhook' } = {}) {
@@ -276,23 +284,26 @@ export function ingestMetaOrder(db, store, order, { pixelRow = null, source = 'w
   ).get(store.slug, orderId);
   if (existing) return existing.status;
 
-  // Consent check
+  // Consent check.
+  // R108: the cookie banner is off, so most UK/EEA orders have no cookie answer. Like Google
+  // (R102), those are sent to Meta (store setting 'send', the default). An explicit decline or
+  // a US opt-out of sale / sharing (GPC) is never sent. Setting 'hold' keeps the old UK rule.
   const market = String(store?.market || '').toUpperCase();
-  const pixelConsent = pixelRow?.consent_ad_user_data
-    ? { ad_user_data: pixelRow.consent_ad_user_data, ad_personalization: pixelRow.consent_ad_personalization || '' }
-    : null;
-  const cookieSeen = pixelRow?.cookie_seen || '';
-  const consent = resolveConsent(order, market, pixelConsent, { cookieSeen });
-
-  if (consent.ad_user_data === 'DENIED') {
+  const choice = orderConsentChoice(order, pixelRow);
+  if (choice.decision === 'declined') {
     insertMetaEvent(db, store.slug, orderId, order, null, 'no_consent');
     return 'no_consent';
   }
-  // UK/EU with no recorded consent
-  const isEea = market === 'UK' || market === 'DE' || market === 'EU';
-  if (isEea && consent.consent_basis === 'none') {
-    insertMetaEvent(db, store.slug, orderId, order, null, 'no_consent');
-    return 'no_consent';
+  if (metaUnansweredMode(db, store.slug) === 'hold') {
+    const pixelConsent = pixelRow?.consent_ad_user_data
+      ? { ad_user_data: pixelRow.consent_ad_user_data, ad_personalization: pixelRow.consent_ad_personalization || '' }
+      : null;
+    const consent = resolveConsent(order, market, pixelConsent, { cookieSeen: pixelRow?.cookie_seen || '', decision: choice.decision, decisionSource: choice.source });
+    const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+    if (consent.ad_user_data === 'DENIED' || (isEea && consent.consent_basis === 'none')) {
+      insertMetaEvent(db, store.slug, orderId, order, null, 'no_consent');
+      return 'no_consent';
+    }
   }
 
   // Check user agent
@@ -407,11 +418,18 @@ export function forwardFunnelToMeta(db, store, { kind, body = {}, clientIp = '' 
     const cm = String(body.consent_marketing ?? '');
     // R97: US opt-out of sale / sharing (Global Privacy Control) → never forward
     if (String(body.consent_sale_of_data ?? '') === '0') return 'no_consent';
-    const pixelConsent = cm === '1'
-      ? { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' }
-      : (cm === '0' ? { ad_user_data: 'DENIED', ad_personalization: 'DENIED' } : null);
-    const consent = resolveConsent(null, market, pixelConsent);
-    if (consent.ad_user_data === 'DENIED') return 'no_consent';
+    // R108: an explicit decline is never forwarded; no answer (banner off) is, unless 'hold'.
+    if (String(body.consent_decision || '').toLowerCase() === 'declined') return 'no_consent';
+    // Outside UK/EEA there is no banner question, so marketing = 0 means the shopper opted out.
+    const eea = market === 'UK' || market === 'DE' || market === 'EU';
+    if (!eea && cm === '0') return 'no_consent';
+    if (metaUnansweredMode(db, slug) === 'hold') {
+      const pixelConsent = cm === '1'
+        ? { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' }
+        : (cm === '0' ? { ad_user_data: 'DENIED', ad_personalization: 'DENIED' } : null);
+      const consent = resolveConsent(null, market, pixelConsent);
+      if (consent.ad_user_data === 'DENIED') return 'no_consent';
+    }
 
     const ua = String(body.user_agent || '');
     if (!ua) return 'skipped_no_ua';

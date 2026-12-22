@@ -7,6 +7,7 @@ import { HealthSection } from './HealthSection.jsx';
 import { SetupCard } from './SetupCard.jsx';
 import { HealthStrip, OnePerClickBanner, SilentStoreBanner } from './HealthStrip.jsx';
 import { ReconciliationPanel } from './ReconciliationPanel.jsx';
+import { TrackingSummary } from './TrackingSummary.jsx';
 
 const STORE_KEY = 'tracking.store';
 function savedStore() {
@@ -98,7 +99,9 @@ export function TrackingPage() {
   const [stats, setStats] = useState(null);
   const [log, setLog] = useState([]);
   const [logTotal, setLogTotal] = useState(0);
-  const [tab, setTab] = useState('discovery');
+  const [tab, setTab] = useState('health');
+  // R108: setup + raw numbers fold away once a store is live; the summary card is enough.
+  const [setupOpen, setSetupOpen] = useState(null);
   const [registerUrl, setRegisterUrl] = useState(() => {
     try { return window.location.origin; } catch { return ''; }
   });
@@ -381,6 +384,7 @@ export function TrackingPage() {
   // Step 7: Test mode (was 6)
   const step7Ok = Boolean(config?.enabled);
   const allStepsOk = step1Ok && step2Ok && step3Ok && step4Ok && step5Ok && step7Ok;
+  const showSetup = setupOpen ?? !liveMode;
 
   return (
     <div className="page tracking-page" style={{ maxWidth: 900, margin: '0 auto', padding: '24px 16px' }}>
@@ -415,6 +419,8 @@ export function TrackingPage() {
         )}
       </div>
 
+      <TrackingSummary store={store} refreshKey={healthKey} />
+
       <HealthStrip store={store} onSelect={setStore} refreshKey={healthKey} onHealth={setHealth} />
       <OnePerClickBanner health={health} store={store} />
       <SilentStoreBanner health={health} store={store} />
@@ -428,10 +434,17 @@ export function TrackingPage() {
       {/* Double-count warning */}
       {otherPrimaryPurchase && (
         <div style={{ background: '#272115', border: '1px solid #9e6a03', borderRadius: 6, padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#e3b341' }}>
-          Your main purchase goal is <b>{otherPrimaryPurchase.name}</b>. Purchase (Server) stays a secondary goal so sales are not counted twice.
+          {serverAction?.primary
+            ? <>Two purchase goals count for bidding: <b>Purchase (Server)</b> and <b>{otherPrimaryPurchase.name}</b>. Google counts each sale twice. In Google Ads set <b>{otherPrimaryPurchase.name}</b> to Secondary.</>
+            : <>Bidding uses <b>{otherPrimaryPurchase.name}</b>. It only sees browser sales. Set <b>Purchase (Server)</b> to Primary and <b>{otherPrimaryPurchase.name}</b> to Secondary so Google learns from every sale.</>}
         </div>
       )}
 
+      <button className="btn btn-sm" onClick={() => setSetupOpen(!showSetup)} style={{ fontSize: 11, marginBottom: 12 }}>
+        {showSetup ? 'Hide setup' : 'Setup and raw numbers'}
+      </button>
+
+      {showSetup && (<>
       <SetupCard
         store={store}
         storeName={storeLabel(store)}
@@ -751,9 +764,11 @@ export function TrackingPage() {
         </div>
       )}
 
+      </>)}
+
       {/* Tabs — neutral pill style consistent with the rest of the app */}
       <div style={{ display: 'flex', gap: 4, marginBottom: 20 }}>
-        {[['health', 'Health'], ['discovery', 'Phase 0 Discovery'], ['config', 'Config'], ['log', 'Upload Log'], ['recon', 'Recon'], ['meta', 'Meta CAPI'], ['attribution', 'Attribution']].map(([id, label]) => (
+        {[['health', 'Health'], ['log', 'Google log'], ['meta', 'Meta'], ['recon', 'Daily check'], ['attribution', 'Attribution'], ['config', 'Settings'], ['discovery', 'Checks']].map(([id, label]) => (
           <button
             key={id}
             className={tab === id ? 'btn btn-sm active' : 'btn btn-sm'}

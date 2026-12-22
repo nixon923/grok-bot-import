@@ -61,7 +61,8 @@ export function startTrackingQueueScheduler(db) {
     }
     for (const slug of trackingSlugs(db)) {
       try {
-        await runQueueFn(db, slug);
+        // R108: wait for a full batch (fewer Composio calls); manual runs send at once.
+        await runQueueFn(db, slug, { batchWait: true });
       } catch (err) {
         console.error(`[tracking-cron] queue run failed for ${slug}:`, err?.message || err);
       }

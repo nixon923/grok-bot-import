@@ -91,16 +91,33 @@ function makeOrder(overrides = {}) {
 // ── 7. No consent (UK) ──────────────────────────────────────────────────────
 
 describe('consent gating', () => {
-  it('UK order without consent gives no_consent', () => {
+  it('R108: UK order with no cookie answer is sent (banner off), store setting send', () => {
     const db = makeDb();
     const store = makeStore({ market: 'UK' });
     db.prepare('UPDATE stores SET market = ? WHERE slug = ?').run('UK', 'test-store');
+    const order = makeOrder({ processedAt: new Date().toISOString() });
+    const result = ingestMetaOrder(db, store, order, { pixelRow: { client_user_agent: 'Mozilla/5.0 Test', consent_ad_user_data: 'DENIED' } });
+    assert.equal(result, 'queued');
+  });
+
+  it('R108: UK order with no cookie answer is held when the store setting is hold', () => {
+    const db = makeDb();
+    const store = makeStore({ market: 'UK' });
+    db.prepare(`INSERT OR IGNORE INTO tracking_meta_config (store_slug, updated_at) VALUES ('test-store', '')`).run();
+    db.prepare(`UPDATE tracking_meta_config SET unanswered_mode = 'hold' WHERE store_slug = 'test-store'`).run();
     const order = makeOrder();
     const result = ingestMetaOrder(db, store, order, { pixelRow: null });
     assert.equal(result, 'no_consent');
-    // Verify no sends
     const rows = db.prepare('SELECT * FROM tracking_meta_events WHERE store_slug = ? AND status = ?').all('test-store', 'queued');
     assert.equal(rows.length, 0);
+  });
+
+  it('R108: an explicit decline is never sent to Meta', () => {
+    const db = makeDb();
+    const store = makeStore({ market: 'UK' });
+    const order = makeOrder({ processedAt: new Date().toISOString() });
+    const result = ingestMetaOrder(db, store, order, { pixelRow: { client_user_agent: 'Mozilla/5.0 Test', consent_decision: 'declined' } });
+    assert.equal(result, 'no_consent');
   });
 
   it('US UNSPECIFIED order is queued', () => {

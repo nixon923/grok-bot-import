@@ -2,6 +2,7 @@
 // ALLOW_LIST is the ONLY gate: any slug outside it throws immediately (tested).
 // Never import the ads read-client here; keep these two clients separate.
 
+import { countComposioCall, sourceForSlug } from '../composioMeter.js';
 import { composioTransport } from '../ads/composio.js';
 import { NOT_CONFIGURED_CONNECTION, strictComposioGoogleAdsAccount, mcpExecuteTool } from '../ads/composioMcp.js';
 import { adsToolArgs } from '../ads/googleAdsArgs.js';
@@ -105,6 +106,7 @@ export async function executeTracking(slug, args, config = {}, fetchImpl = fetch
   const userId = config.composio_user_id || process.env.COMPOSIO_USER_ID || '';
   if (userId) body.user_id = userId;
 
+  countComposioCall(sourceForSlug(slug));
   const res = await fetchImpl(`${base}/tools/execute/${slug}`, {
     method: 'POST',
     headers: { 'x-api-key': key, 'Content-Type': 'application/json' },

@@ -13,6 +13,7 @@ import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './
 import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
 import { runRecon } from './recon.js';
+import { trackingSummary, trackingSummaryAll } from './summary.js';
 import { buildReconciliation, buildHealth, holdReason } from './health.js';
 import { runConsentRepairFull } from './consentRepair.js';
 import { unansweredConsentMode, UNANSWERED_MODES } from './ingest.js';
@@ -851,6 +852,14 @@ export function mountTracking(api, db, opts = {}) {
   });
 
   // R89: all-stores health strip (read-only, DB only).
+  // R108: plain-English summary (person, Claude, Grok). Local DB only, no external calls.
+  api.get('/tracking/summary', (req, res) => {
+    res.json(trackingSummaryAll(db, { days: Math.min(90, Math.max(1, Number(req.query.days) || 7)) }));
+  });
+  api.get('/tracking/summary/:slug', (req, res) => {
+    res.json(trackingSummary(db, req.params.slug, { days: Math.min(90, Math.max(1, Number(req.query.days) || 7)) }));
+  });
+
   api.get('/tracking/health', (req, res) => {
     res.json(buildHealth(db, req.query.days));
   });
@@ -914,6 +923,8 @@ export function mountTracking(api, db, opts = {}) {
     if (body.live != null) patch.live = body.live ? 1 : 0;
     if (body.forward_atc != null) patch.forward_atc = body.forward_atc ? 1 : 0;
     if (body.forward_ic != null) patch.forward_ic = body.forward_ic ? 1 : 0;
+    // R108: UK/EEA orders with no cookie answer: 'send' (default) | 'hold'.
+    if (body.unanswered_mode != null) patch.unanswered_mode = String(body.unanswered_mode) === 'hold' ? 'hold' : 'send';
 
     if (Object.keys(patch).length) {
       const fields = Object.keys(patch).map(k => `${k} = ?`).join(', ');

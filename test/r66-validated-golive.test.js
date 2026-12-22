@@ -139,7 +139,7 @@ describe('R66 validated rows and go-live', () => {
     assert.equal(row.status, 'validated', 'row must remain validated');
   });
 
-  it('Live ON: validated row is processed; validate_only + live call; row ends accepted', async () => {
+  it('Live ON: validated row is processed in one live call (R108: no separate validate); row ends accepted', async () => {
     const db = makeDb();
     insertAds(db, 'adler-house');
     insertConfig(db, 'adler-house', { live: 1 });
@@ -153,9 +153,8 @@ describe('R66 validated rows and go-live', () => {
 
     assert.equal(result.processed, 1, 'one row processed');
     assert.equal(result.accepted, 1, 'row accepted');
-    assert.equal(fakeFetch.calls.length, 2, 'validate_only + live = 2 calls');
-    assert.ok(fakeFetch.calls[0].validate_only, 'first call is validate_only');
-    assert.ok(!fakeFetch.calls[1].validate_only, 'second call is live');
+    assert.equal(fakeFetch.calls.length, 1, 'R108: one live call, partial_failure checks the row');
+    assert.ok(!fakeFetch.calls[0].validate_only, 'the call is live');
     const row = db.prepare('SELECT status FROM tracking_upload_queue WHERE id = ?').get(rowId);
     assert.equal(row.status, 'accepted');
   });

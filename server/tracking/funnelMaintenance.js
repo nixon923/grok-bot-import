@@ -336,7 +336,7 @@ export function rollupFunnelDaily(db, slug, from, to) {
 /** Stores that have any raw funnel data (touchpoints or funnel events). */
 export function listFunnelStores(db) {
   const slugs = new Set();
-  for (const table of ['tracking_touchpoints', 'tracking_funnel_events']) {
+  for (const table of ['tracking_touchpoints', 'tracking_funnel_events', 'tracking_pixel_events']) {
     try {
       for (const r of db.prepare(`SELECT DISTINCT store_slug FROM ${table}`).all()) {
         if (r.store_slug) slugs.add(r.store_slug);
@@ -352,6 +352,14 @@ export function pruneRawFunnel(db, { retentionDays = 120, now = Date.now(), roll
   const cutoff = now - retentionDays * DAY_MS;
   const results = {};
   for (const slug of listFunnelStores(db)) {
+    // R108: raw pixel rows past the window were never pruned (the DB only grew). Orders
+    // already copied what they need onto tracking_upload_queue; click recovery looks back 90 days.
+    let deletedPixel = 0;
+    try {
+      deletedPixel = Number(db.prepare('DELETE FROM tracking_pixel_events WHERE store_slug = ? AND received_at < ?')
+        .run(slug, new Date(cutoff).toISOString()).changes || 0);
+    } catch { /* table missing */ }
+    if (deletedPixel) console.log(`[tracking] pruned ${deletedPixel} pixel rows older than ${retentionDays}d for ${slug}`);
     try {
       const span = db.prepare(
         `SELECT MIN(ts) AS min_ts, MAX(ts) AS max_ts FROM (

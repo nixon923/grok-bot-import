@@ -493,9 +493,11 @@ test('13 Meta ATC/IC forwarding is off by default, consented, deduped and sent w
     db.exec(`DELETE FROM tracking_meta_events`);
     setFlags(db, BAY, { atc: 1, ic: 1 });
     postPixel(db, atcBody({ shop: BAY_SHOP, event_id: 'uk-1', consent_marketing: '' }));
-    assert.equal(metaRows(db, 'atc').length, 0); // UK without consent evidence
+    assert.equal(metaRows(db, 'atc').length, 1); // R108: UK with no cookie answer is forwarded (banner off)
     postPixel(db, atcBody({ shop: BAY_SHOP, event_id: 'uk-2', consent_marketing: '1' }));
-    assert.equal(metaRows(db, 'atc').length, 1); // UK with explicit consent
+    assert.equal(metaRows(db, 'atc').length, 2); // UK with explicit consent
+    postPixel(db, atcBody({ shop: BAY_SHOP, event_id: 'uk-3', consent_decision: 'declined' }));
+    assert.equal(metaRows(db, 'atc').length, 2); // UK explicit decline is never forwarded
     db.exec(`DELETE FROM tracking_meta_events`);
     postPixel(db, atcBody({ event_id: 'no-consent', consent_marketing: '0' }));
     postPixel(db, atcBody({ event_id: 'no-ua', user_agent: '' }));

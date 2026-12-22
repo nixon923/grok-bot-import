@@ -101,3 +101,18 @@ The metrics feed includes a `channels` key with per-channel order counts, revenu
 1. Re-paste the theme snippet (`moar-click-capture`) and the Customer Events pixel from the Tracking page, then click Connect. Old versions keep working; they just miss the new click ids and GPC.
 2. Tracking → Health → Post-purchase survey → **On**, copy the Liquid, then paste it into Shopify → Settings → Notifications → Order confirmation. Place a test order and open the link. Shopify's "Send test notification" uses a fake order, so its link opens as "not valid".
 3. Add the TikTok UTM template (Attribution tab) to TikTok ads if you run them.
+
+## Cost: Composio calls and batching (R108)
+
+Composio's free plan allows about **10,000 calls a month** across every feature (tracking, Google Ads reports, Merchant Center, P&L sync). Every call is now counted in `composio_call_log` (month × source) by `server/composioMeter.js`, hooked into the MCP transport (`mcpCall`) and both REST clients. Budget: `COMPOSIO_MONTHLY_BUDGET` (default 10000). The Tracking summary card, `GET /api/tracking/summary` and the MCP tool `tracking_summary` show used / limit / projected and calls by source.
+
+Google uploads (`server/tracking/queue.js`):
+
+- **One call per batch**, up to 200 conversions (Google allows 2,000). Refund adjustments are batched the same way.
+- **Live mode skips the separate validate call.** `partial_failure: true` already checks each conversion; before R108 every order cost two calls (validate + live).
+- Google's per-row errors are mapped back to each order by index (`partialFailureByIndex`): duplicate → accepted, unmatched email-only → accepted, too recent → retry with backoff, invalid → rejected / one-time braid → hashed-only fallback. A refused cart or address field re-sends only the affected rows without it (one extra call). An error that cannot be placed on a row falls back to one call per row (Google dedupes by order id, so a re-send never double counts).
+- **Batch wait** (scheduler only): a store's queue is sent when the oldest waiting order is 3 hours old (`TRACKING_BATCH_WAIT_MIN`, minutes) or 25 orders are waiting, or a retry is due. Near 90% of the monthly budget the wait becomes 12 hours. "Run queue now" sends at once. Three hours also avoids most `TOO_RECENT_CLICK` answers.
+
+Rough monthly Composio use for tracking: about 8 batches a day per store (≈ 250 / store / month), down from 2 calls per order.
+
+Storage: raw `tracking_pixel_events` rows older than 120 days are pruned with the funnel data (hourly maintenance job); orders already copied what they need onto `tracking_upload_queue`, and click recovery looks back 90 days. New indexes cover the pixel join by cart / phone, the prune by date and the queue by store + status.
