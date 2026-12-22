@@ -44,6 +44,9 @@ query TrackingBackfill($cursor: String, $filter: String!) {
           variant { legacyResourceId }
         }
       }
+      email
+      phone
+      shippingAddress { phone }
       customer {
         id
         email phone firstName lastName

@@ -369,10 +369,16 @@ export function orderSignals(order, pixelRow) {
   const keys = new Set(attrs.map((a) => String(a?.key ?? a?.name ?? '')));
   const marketing = String(pixelRow?.consent_marketing ?? '');
   const sale = String(pixelRow?.consent_sale_of_data ?? '');
+  // R100: the recorded choice wins; old pixels only had marketing yes / no.
+  const dec = String(pixelRow?.consent_decision ?? '');
+  const consent = dec === 'granted' || (!dec && marketing === '1') ? 'granted'
+    : dec === 'declined' ? 'denied'
+      : dec === 'unanswered' ? 'unanswered'
+        : marketing === '0' ? 'denied' : 'unknown';
   return {
     snippet: keys.has('_moar_vid') ? 1 : 0,
     pixel: pixelRow ? 1 : 0,
-    consent: marketing === '1' ? 'granted' : marketing === '0' ? 'denied' : 'unknown',
+    consent,
     sale_of_data: sale === '0' ? 'opted_out' : sale === '1' ? 'allowed' : 'unknown',
   };
 }

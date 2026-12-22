@@ -3,7 +3,7 @@
 // - POST /tracking/pixel                               → receives pixel events
 // - mergePixelClick(db, store, order, capture)         → joins pixel data into order pipeline
 import { getStoreByShopifyDomain } from '../db.js';
-import { hashEmail, hashPhone } from './capture.js';
+import { hashEmail, hashPhone, normalizeConsentDecision } from './capture.js';
 import { classifyTouch, cleanUtmValue, AUX_CLICK_TYPES } from './attribution.js';
 
 const AUX_CLICK_TYPES_SET = new Set(AUX_CLICK_TYPES);
@@ -21,6 +21,7 @@ export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
+// R100: records the real cookie choice (granted / declined / unanswered); marketing alone counts as granted
 // R97: TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn click ids (moar_aux), US opt-out of sale (GPC)
 // R84: moar_vid visitor id + 90-day gclid/gbraid/wbraid persistence (cookie + localStorage)
 // R78: adds product_added_to_cart + checkout value
@@ -74,6 +75,7 @@ function normalizePhone(phone) {
     else if (n.startsWith('00')) n = '+' + n.slice(2);
     else n = '+' + n;
   }
+  if (n.startsWith('+440')) n = '+44' + n.slice(4);
   return n;
 }
 function normalizeEmail(email) {
@@ -254,7 +256,9 @@ async function saveState(consentOk) {
 }
 
 // ── Consent ──
-var _consentState = { marketing: '', analytics: '', sale: '' };
+// R100: choice = 'granted' | 'declined' from the shopper's banner answer (visitorConsentCollected);
+// cookieChoice = Shopify's _tracking_consent cookie (granted | declined | unanswered).
+var _consentState = { marketing: '', analytics: '', sale: '', choice: '', cookieChoice: '' };
 
 function readConsent() {
   try {
@@ -267,15 +271,44 @@ function readConsent() {
     else if (priv.saleOfDataAllowed === false) _consentState.sale = '0';
   } catch (e) {}
 }
+function yesNo(v) {
+  var s = String(v === undefined || v === null ? '' : v).toLowerCase();
+  if (s === 'yes' || s === '1' || s === 'true') return 'yes';
+  if (s === 'no' || s === '0' || s === 'false') return 'no';
+  return '';
+}
+// Shopify _tracking_consent cookie: {"con":{"CMP":{"m":"1"|"0"|"","a":…,"s":…}}, …}
+async function readConsentCookie() {
+  try {
+    var raw = await browser.cookie.get('_tracking_consent');
+    if (!raw) return;
+    var o = JSON.parse(decodeURIComponent(String(raw)));
+    var cmp = (o && o.con && o.con.CMP) || null;
+    if (!cmp) return;
+    if (yesNo(cmp.s) === 'no') _consentState.sale = '0';
+    var m = yesNo(cmp.m);
+    _consentState.cookieChoice = m === 'yes' ? 'granted' : m === 'no' ? 'declined' : 'unanswered';
+  } catch (e) {}
+}
+function consentDecision() {
+  if (_consentState.sale === '0') return { decision: 'declined', source: 'sale_of_data' };
+  if (_consentState.choice) return { decision: _consentState.choice, source: 'consent_event' };
+  if (_consentState.cookieChoice === 'granted' || _consentState.cookieChoice === 'declined') return { decision: _consentState.cookieChoice, source: 'consent_cookie' };
+  if (_consentState.marketing === '1') return { decision: 'granted', source: 'init' };
+  if (_consentState.cookieChoice === 'unanswered') return { decision: 'unanswered', source: 'consent_cookie' };
+  return { decision: '', source: '' };
+}
 function consentAdValues() {
   // R97: opted out of sale / sharing (US state laws; Shopify sets this for Global Privacy Control)
   if (_consentState.sale === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
-  if (_consentState.marketing === '1' && _consentState.analytics === '1') return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' };
-  if (_consentState.marketing === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
+  // R100: marketing allowed is enough (analytics not needed)
+  var d = consentDecision().decision;
+  if (d === 'granted') return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED' };
+  if (d === 'declined' || _consentState.marketing === '0') return { ad_user_data: 'DENIED', ad_personalization: 'DENIED' };
   return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED' };
 }
-function isConsentGranted() { return _consentState.marketing === '1'; }
-// Subscribe to consent updates
+function isConsentGranted() { return consentDecision().decision === 'granted'; }
+// Subscribe to consent updates (fires when the shopper answers the banner)
 try {
   if (typeof customerPrivacy !== 'undefined' && customerPrivacy && customerPrivacy.subscribe) {
     customerPrivacy.subscribe('visitorConsentCollected', function (ev) {
@@ -287,6 +320,9 @@ try {
         else if (p.analyticsProcessingAllowed === false) _consentState.analytics = '0';
         if (p.saleOfDataAllowed === true) _consentState.sale = '1';
         else if (p.saleOfDataAllowed === false) _consentState.sale = '0';
+        var m = p.marketingAllowed === true ? 'yes' : p.marketingAllowed === false ? 'no' : yesNo(p.marketing);
+        if (m) _consentState.choice = m === 'yes' ? 'granted' : 'declined';
+        if (yesNo(p.sale_of_data) === 'no') _consentState.sale = '0';
       } catch (e2) {}
     });
   }
@@ -372,6 +408,7 @@ async function captureClicks(event) {
     _fbclid_at = Date.now();
   }
 
+  await readConsentCookie();
   var consentOk = isConsentGranted();
   await saveState(consentOk);
   if (!_vid) await loadVid();
@@ -433,6 +470,7 @@ async function postEvent(eventName, event, capture) {
       || (checkout && checkout.shippingAddress && checkout.shippingAddress.phone)
       || (order && order.shippingAddress && order.shippingAddress.phone)
       || '';
+    await readConsentCookie();
     var consent = consentAdValues();
     var consentOk = isConsentGranted();
     var hashed_email = '', hashed_phone = '';
@@ -481,6 +519,8 @@ async function postEvent(eventName, event, capture) {
       consent_marketing: _consentState.marketing,
       consent_analytics: _consentState.analytics,
       consent_sale_of_data: _consentState.sale,
+      consent_decision: consentDecision().decision,
+      consent_source: consentDecision().source,
       aux_click_type: (_aux && _aux.type) || '',
       aux_click_id: (_aux && _aux.id) || '',
       aux_click_ts: String((_aux && _aux.ts) || ''),
@@ -819,6 +859,10 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
   const auxFresh = auxClickId && body.aux_fresh ? 1 : 0;
   const saleRaw = String(body.consent_sale_of_data ?? '').trim();
   const consentSaleOfData = saleRaw === '0' || saleRaw === '1' ? saleRaw : '';
+  // R100: the shopper's cookie choice (old pixels send nothing here)
+  const consentDecision = saleRaw === '0' ? 'declined' : normalizeConsentDecision(body.consent_decision);
+  const consentSource = consentDecision
+    ? (String(body.consent_source || '').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 30) || 'pixel') : '';
 
   const now = new Date().toISOString();
   const incoming = {
@@ -831,6 +875,7 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     fbp, fbc, fbclid, fbclidAt, clientIp, clientUserAgent, sourceUrl,
     customerId, landingPath, firstTouchJson, lastTouchJson, visitorId,
     auxClickType, auxClickId, auxClickTs, auxFresh, consentSaleOfData,
+    consentDecision, consentSource,
     now, eventName,
   };
 
@@ -853,6 +898,9 @@ export function handlePixelPost(db, req, res, { pixelRateLimit, getStoreByDomain
     // R97: aux click + sale-of-data consent (separate statement; never blocks the pixel)
     try {
       saveAuxFields(db, store.slug, checkoutToken, orderId, incoming);
+    } catch { /* ignore */ }
+    try {
+      saveConsentChoice(db, store.slug, checkoutToken, orderId, incoming);
     } catch { /* ignore */ }
     // R68: Insert touchpoint + identity (non-blocking, reuse rate limiter)
     try {
@@ -923,8 +971,16 @@ function updatePixelEvent(db, existingRow, incoming) {
   const newEmail = existingRow.hashed_email || incoming.hashedEmail;
   const newPhone = existingRow.hashed_phone || incoming.hashedPhone;
   const newUtm = existingRow.utm_json && existingRow.utm_json !== '{}' ? existingRow.utm_json : incoming.utmJson;
-  const newConsent = incoming.consentAdUserData || existingRow.consent_ad_user_data;
-  const newConsentP = incoming.consentAdPersonalization || existingRow.consent_ad_personalization;
+  // R100: a later event never downgrades GRANTED (an old or unanswered post says DENIED /
+  // UNSPECIFIED); only an explicit decline (or opt-out of sale) does.
+  const explicitDecline = incoming.consentDecision === 'declined' || incoming.consentSaleOfData === '0';
+  const keepGranted = existingRow.consent_ad_user_data === 'GRANTED' && !explicitDecline;
+  const newConsent = keepGranted ? 'GRANTED' : (incoming.consentAdUserData || existingRow.consent_ad_user_data);
+  const newConsentP = keepGranted
+    ? (existingRow.consent_ad_personalization || 'GRANTED')
+    : (incoming.consentAdPersonalization || existingRow.consent_ad_personalization);
+  const newMarketing = existingRow.consent_marketing === '1' && incoming.consentMarketing === '0' && !explicitDecline
+    ? '1' : incoming.consentMarketing;
   const newClientId = existingRow.client_id || incoming.clientId;
 
   db.prepare(
@@ -964,7 +1020,7 @@ function updatePixelEvent(db, existingRow, incoming) {
     newEmail, newPhone,
     newUtm, incoming.userAgent,
     newConsent, newConsentP,
-    incoming.consentMarketing, incoming.consentMarketing,
+    newMarketing, newMarketing,
     incoming.consentAnalytics, incoming.consentAnalytics,
     incoming.landingParams, incoming.referrerHost, incoming.cartId,
     incoming.cookieSeen, incoming.cookieSeen,
@@ -1278,6 +1334,23 @@ function saveAuxFields(db, slug, checkoutToken, orderId, incoming) {
     takeAux ? (incoming.auxClickTs || 0) : row.aux_click_ts,
     incoming.consentSaleOfData, incoming.consentSaleOfData, row.id,
   );
+}
+
+// R100: merge the consent choice. An explicit answer (granted / declined) replaces what was
+// stored; unanswered or empty never overwrites an earlier answer.
+export function mergeConsentDecision(existing, incoming) {
+  const inc = normalizeConsentDecision(incoming);
+  if (inc === 'granted' || inc === 'declined') return inc;
+  return normalizeConsentDecision(existing) || inc;
+}
+function saveConsentChoice(db, slug, checkoutToken, orderId, incoming) {
+  if (!incoming.consentDecision) return;
+  const row = findPixelEvent(db, slug, checkoutToken, orderId);
+  if (!row) return;
+  const next = mergeConsentDecision(row.consent_decision, incoming.consentDecision);
+  if (next === row.consent_decision) return;
+  db.prepare(`UPDATE tracking_pixel_events SET consent_decision = ?, consent_source = ? WHERE id = ?`)
+    .run(next, incoming.consentSource || 'pixel', row.id);
 }
 
 // ── R78: Funnel events (add-to-cart / initiate-checkout) ────────────────────

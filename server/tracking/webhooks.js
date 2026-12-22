@@ -6,7 +6,7 @@ import { shopifyAdminFetch } from '../shopifyAuth.js';
 import { SHOPIFY_API_VERSION } from '../shopifyVersion.js';
 import { getStore } from '../db.js';
 import { resolveConsent, orderRestatementValue } from './capture.js';
-import { evaluateOrder, insertEvaluation, updateEvaluation } from './ingest.js';
+import { evaluateOrder, insertEvaluation, updateEvaluation, storeUnansweredMode } from './ingest.js';
 
 export const WEBHOOK_TOPICS = ['orders/paid', 'refunds/create', 'orders/cancelled'];
 // write_orders dropped — only read_orders required.
@@ -57,6 +57,9 @@ query OrderDetail($id: ID!) {
         variant { legacyResourceId }
       }
     }
+    email
+    phone
+    shippingAddress { phone }
     customer {
       id
       email phone firstName lastName
@@ -217,9 +220,11 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
       // Use the click timestamp for age check
       const clickAge = attrResult.last_paid_ts ? (Date.now() - attrResult.last_paid_ts) : 0;
       if (clickAge < 90 * 86_400_000) {
-        // Consent still applies
+        // Consent still applies (R100: never for a decline; UK/EEA unanswered → click only, if allowed)
         const isEea2 = market === 'UK' || market === 'DE' || market === 'EU';
-        if (!(isEea2 && consent.consent_basis === 'none')) {
+        const unanswered = isEea2 && consent.consent_basis === 'none';
+        const clickOnly = unanswered && storeUnansweredMode(db, store.slug) === 'click_only';
+        if (ev.fields.consent_decision !== 'declined' && (!unanswered || clickOnly)) {
           const recoveryNow = new Date().toISOString();
           const recoveryClickTs = attrResult.last_paid_ts ? String(attrResult.last_paid_ts) : '';
           const newSources = JSON.stringify([...(capture.sources_agreeing || []), 'identity']);
@@ -227,12 +232,17 @@ export async function processOrderPaid(db, store, webhookOrder, webhookRowId, { 
             `UPDATE tracking_upload_queue SET
                click_id_type=?, click_id=?, click_source=?, click_ts=?,
                capture_sources=?, status='queued', error='', retries=0, next_retry_at='',
+               consent_basis = CASE WHEN ? = 1 THEN 'click_only' ELSE consent_basis END,
+               user_data_hash_json = CASE WHEN ? = 1 THEN '{}' ELSE user_data_hash_json END,
+               cart_json = CASE WHEN ? = 1 THEN '' ELSE cart_json END,
+               new_customer = CASE WHEN ? = 1 THEN NULL ELSE new_customer END,
                updated_at=?
              WHERE store_slug=? AND order_id=? AND event_type='conversion'
                AND status IN ('no_click_id')`,
           ).run(
             attrResult.last_paid_click_type, attrResult.last_paid_click_id, 'identity', recoveryClickTs,
-            newSources, recoveryNow, store.slug, orderId,
+            newSources, clickOnly ? 1 : 0, clickOnly ? 1 : 0, clickOnly ? 1 : 0, clickOnly ? 1 : 0,
+            recoveryNow, store.slug, orderId,
           );
         }
       }

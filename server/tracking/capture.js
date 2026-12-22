@@ -314,21 +314,26 @@ export function hashEmail(email) {
 }
 
 // Normalize + hash phone per Google's spec: E.164 format required.
-// Handles UK local format (07xxx -> +447xxx) and international 00xx prefix.
-export function hashPhone(phone, storeCountry = '') {
+// Handles UK local format (07xxx -> +447xxx), "+44 (0)7xxx", international 00xx prefix and
+// (R100) US 10-digit numbers without the country code.
+export function normalizePhoneE164(phone, storeCountry = '') {
   if (!phone) return '';
-  let n = String(phone).replace(/[\s\-().]/g, '');
-  // UK: 07xxx -> +447xxx, 0xxx -> +44xxx
-  if (!n.startsWith('+')) {
-    if ((storeCountry === 'GB' || storeCountry === 'UK') && n.startsWith('0')) {
-      n = '+44' + n.slice(1);
-    } else if (n.startsWith('00')) {
-      n = '+' + n.slice(2);
-    } else {
-      n = '+' + n;
-    }
+  const raw = String(phone).trim();
+  const intl = raw.startsWith('+') || raw.startsWith('00');
+  let d = raw.replace(/\D/g, '');
+  if (!d) return '';
+  if (raw.startsWith('00')) d = d.slice(2);
+  const cc = String(storeCountry || '').toUpperCase();
+  if (!intl) {
+    if ((cc === 'GB' || cc === 'UK') && d.startsWith('0')) d = '44' + d.slice(1);
+    else if (cc === 'US' && d.length === 10) d = '1' + d;
   }
-  return sha256(n);
+  if (d.startsWith('440')) d = '44' + d.slice(3); // "+44 (0)7…"
+  return '+' + d;
+}
+export function hashPhone(phone, storeCountry = '') {
+  const n = normalizePhoneE164(phone, storeCountry);
+  return n ? sha256(n) : '';
 }
 
 // Normalize + hash a name part (first or last): lowercase, trim.
@@ -348,8 +353,12 @@ export function buildUserDataHashes(order, consent, storeCountry = '') {
   const addr = customer.defaultAddress || order.billingAddress || {};
 
   const hashes = {};
-  if (customer.email) hashes.email = hashEmail(customer.email);
-  if (customer.phone) hashes.phone = hashPhone(customer.phone, storeCountry);
+  // R100: guest checkouts have no customer record — fall back to the order's own email / phone.
+  const email = customer.email || order.email || order.webhookEmail || '';
+  const phone = customer.phone || order.phone || order.webhookPhone
+    || order.shippingAddress?.phone || order.billingAddress?.phone || '';
+  if (email) hashes.email = hashEmail(email);
+  if (phone) hashes.phone = hashPhone(phone, storeCountry);
   if (customer.firstName) hashes.firstName = hashName(customer.firstName);
   if (customer.lastName) hashes.lastName = hashName(customer.lastName);
   if (addr.country) hashes.country = String(addr.country).toUpperCase().trim();
@@ -362,13 +371,81 @@ export function buildUserDataHashes(order, consent, storeCountry = '') {
   return JSON.stringify(hashes);
 }
 
+// ── R100: the shopper's real cookie choice ─────────────────────────────────
+// granted (marketing allowed), declined (shopper chose no, or opted out of sale / GPC),
+// unanswered (banner never answered), '' (unknown / not applicable).
+export const CONSENT_DECISIONS = ['granted', 'declined', 'unanswered'];
+export function normalizeConsentDecision(v) {
+  const d = String(v || '').trim().toLowerCase();
+  return CONSENT_DECISIONS.includes(d) ? d : '';
+}
+
+function yesNo(v) {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (s === 'yes' || s === '1' || s === 'true' || s === 'granted') return 'yes';
+  if (s === 'no' || s === '0' || s === 'false' || s === 'denied') return 'no';
+  return '';
+}
+
+// Theme snippet cart attribute `_moar_consent`: "m=yes,a=no,p=,s=" (Shopify's
+// currentVisitorConsent(): yes / no / '' = not answered). Returns { decision, sale } or null.
+export function parseConsentAttr(value) {
+  if (!value) return null;
+  const out = {};
+  for (const part of String(value).split(/[,;|]/)) {
+    const [k, v] = part.split(/[=:]/);
+    if (k) out[k.trim().toLowerCase()] = yesNo(v);
+  }
+  if (!('m' in out) && !('s' in out)) return null;
+  if (out.s === 'no') return { decision: 'declined', sale: 'no' };
+  if (out.m === 'yes') return { decision: 'granted', sale: out.s || '' };
+  if (out.m === 'no') return { decision: 'declined', sale: out.s || '' };
+  return { decision: 'unanswered', sale: out.s || '' };
+}
+
+function orderAttr(order, key) {
+  const attrs = [...(order?.customAttributes || []), ...(order?.noteAttributes || [])];
+  return attrs.find((a) => (a.key || a.name) === key)?.value || '';
+}
+
+/**
+ * R100: the consent choice for an order from the pixel row and the snippet's cart attribute.
+ * An explicit choice (granted / declined) beats unanswered; an opt-out of sale always declines.
+ * Old pixel rows (no consent_decision) cannot tell "declined" from "unanswered": marketing
+ * allowed → granted, otherwise unanswered (no explicit decline recorded).
+ * Returns { decision, source }.
+ */
+export function orderConsentChoice(order, pixelRow = null) {
+  const p = pixelRow || {};
+  const attr = parseConsentAttr(orderAttr(order, '_moar_consent'));
+  if (String(p.consent_sale_of_data || '') === '0') return { decision: 'declined', source: 'sale_of_data' };
+  if (attr?.sale === 'no') return { decision: 'declined', source: 'cart_attr' };
+  const pd = normalizeConsentDecision(p.consent_decision);
+  if (pd === 'granted' || pd === 'declined') return { decision: pd, source: p.consent_source || 'pixel' };
+  if (attr && attr.decision !== 'unanswered') return { decision: attr.decision, source: 'cart_attr' };
+  if (p.consent_ad_user_data === 'GRANTED' || p.consent_marketing === '1') return { decision: 'granted', source: 'legacy_pixel' };
+  if (pd === 'unanswered') return { decision: 'unanswered', source: p.consent_source || 'pixel' };
+  if (attr) return { decision: 'unanswered', source: 'cart_attr' };
+  if (pixelRow) return { decision: 'unanswered', source: 'legacy_pixel' };
+  return { decision: '', source: '' };
+}
+
 // Determine consent signals for a given order + store market.
-// Returns { ad_user_data, ad_personalization, consent_basis }.
-// consent_basis: 'pixel_marketing' | 'gcl_cookie' | 'market_default' | 'none'
+// Returns { ad_user_data, ad_personalization, consent_basis, decision, decision_source }.
+// consent_basis: 'pixel_marketing' | 'cart_consent' | 'gcl_cookie' | 'market_default' | 'none'
 // Fix: only treat pixel consent as authoritative when it is explicitly GRANTED or DENIED
 // (not the truthy string 'UNSPECIFIED' — that is "unknown", not "granted").
-export function resolveConsent(order, market, pixelConsent = null, { cookieSeen = '' } = {}) {
+// R100: opts.decision (from orderConsentChoice) — an explicit decline always denies, a
+// granted choice (marketing allowed, analytics not needed) always grants.
+export function resolveConsent(order, market, pixelConsent = null, { cookieSeen = '', decision = '', decisionSource = '' } = {}) {
   const isEea = market === 'UK' || market === 'DE' || market === 'EU';
+  const dec = normalizeConsentDecision(decision);
+  const out = (ad_user_data, ad_personalization, consent_basis, d) => ({
+    ad_user_data, ad_personalization, consent_basis, decision: d, decision_source: d ? decisionSource : '',
+  });
+
+  if (dec === 'declined') return out('DENIED', 'DENIED', 'none', 'declined');
+  if (dec === 'granted') return out('GRANTED', 'GRANTED', decisionSource === 'cart_attr' ? 'cart_consent' : 'pixel_marketing', 'granted');
 
   // 1. Pixel marketingAllowed = true → GRANTED (consent_basis: pixel_marketing)
   if (pixelConsent) {
@@ -376,10 +453,11 @@ export function resolveConsent(order, market, pixelConsent = null, { cookieSeen 
     const ap = pixelConsent.ad_personalization;
     // Only treat as authoritative when explicitly GRANTED or DENIED — not 'UNSPECIFIED'
     if (aud === 'GRANTED') {
-      return { ad_user_data: 'GRANTED', ad_personalization: ap === 'GRANTED' ? 'GRANTED' : 'DENIED', consent_basis: 'pixel_marketing' };
+      return out('GRANTED', ap === 'GRANTED' ? 'GRANTED' : 'DENIED', 'pixel_marketing', 'granted');
     }
     if (aud === 'DENIED') {
-      return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
+      // Old pixel: DENIED may mean "declined" or "banner not answered" (R100: unanswered).
+      return out('DENIED', 'DENIED', 'none', dec || (isEea ? 'unanswered' : ''));
     }
     // 'UNSPECIFIED' from pixel falls through to cookie/market check
   }
@@ -389,18 +467,18 @@ export function resolveConsent(order, market, pixelConsent = null, { cookieSeen 
   if (cookieSeen) {
     const cookies = String(cookieSeen).toLowerCase();
     if (cookies.includes('_gcl_aw') || cookies.includes('_gcl_gb') || cookies.includes('_gcl_dc')) {
-      return { ad_user_data: 'GRANTED', ad_personalization: 'GRANTED', consent_basis: 'gcl_cookie' };
+      return out('GRANTED', 'GRANTED', 'gcl_cookie', 'granted');
     }
   }
 
   // 3. Market-based default
   if (isEea) {
     // UK/EU: default DENIED when no evidence
-    return { ad_user_data: 'DENIED', ad_personalization: 'DENIED', consent_basis: 'none' };
+    return out('DENIED', 'DENIED', 'none', dec || 'unanswered');
   }
 
   // US: unspecified (Google treats as granted for non-EEA).
-  return { ad_user_data: 'UNSPECIFIED', ad_personalization: 'UNSPECIFIED', consent_basis: 'market_default' };
+  return out('UNSPECIFIED', 'UNSPECIFIED', 'market_default', dec);
 }
 
 // Net merchandise value for a Shopify order: subtotal after discounts, excl. tax.

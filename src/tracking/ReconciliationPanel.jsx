@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 
 const CATS = [
-  ['all', 'All'], ['no_consent', 'Held: no consent'], ['one_per_click', 'One per click'],
+  ['all', 'All'], ['no_consent', 'Held: consent'], ['one_per_click', 'One per click'],
   ['rejected', 'Rejected'], ['retrying', 'Retrying'], ['no_click_id', 'No Google click'], ['skipped', 'Skipped'],
 ];
 const COLOR = {
@@ -15,6 +15,78 @@ const td = { padding: '4px 8px', verticalAlign: 'top' };
 
 // Plans that a real re-send would actually send to Google.
 const sendable = (p) => (p.action === 'queue' || p.action === 'requeue') && p.new_status === 'queued';
+
+const DECISION = { declined: 'Declined', unanswered: 'Not answered', granted: 'Accepted' };
+const ACTION = { queue_click_only: 'Send click only', queue_granted: 'Send', keep_held: 'Stay held' };
+
+// R100: re-evaluate orders held for cookie consent (last 90 days, with a click id).
+// Dry run first; confirm queues unanswered (click only) and accepted rows. Declines stay held.
+function HeldOrdersFix({ store, onChanged }) {
+  const [preview, setPreview] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => { setPreview(null); setMsg(''); setErr(''); }, [store]);
+
+  async function run(dryRun) {
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      const r = await api(`/api/tracking/consent-repair/${store}`, { method: 'POST', body: { days: 90, dry_run: dryRun } });
+      if (dryRun) setPreview(r);
+      else {
+        setPreview(null);
+        setMsg(`Queued ${r.eligible} held order${r.eligible === 1 ? '' : 's'}. They upload on the next queue run; Google dedupes by order id.`);
+        onChanged?.();
+      }
+    } catch (e) {
+      setErr(String(e?.message || 'Could not reach the server. Nothing was changed.'));
+    } finally { setBusy(false); }
+  }
+
+  const c = preview?.counts;
+  return (
+    <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: 12, marginBottom: 12 }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <b style={{ fontSize: 13 }}>Fix held orders</b>
+        <span style={{ color: '#8b949e' }}>Consent-held orders with a Google click · last 90 days</span>
+        <button className="btn btn-sm" disabled={busy} onClick={() => run(true)} style={{ marginLeft: 'auto' }}>Dry run</button>
+        <button className="btn btn-sm btn-primary" disabled={busy || !preview || !preview.eligible}
+          onClick={() => { if (confirm(`Queue ${preview.eligible} held order${preview.eligible === 1 ? '' : 's'} for Google? Declined orders stay held.`)) run(false); }}>
+          Confirm{preview ? ` (${preview.eligible})` : ''}
+        </button>
+      </div>
+      {err && <div style={{ color: '#ff7b72', marginTop: 8 }}>{err}</div>}
+      {msg && <div style={{ color: '#3fb950', marginTop: 8 }}>{msg}</div>}
+      {preview && (
+        <div style={{ marginTop: 8 }}>
+          <div style={{ marginBottom: 6 }}>
+            Dry run — nothing written. {c.held} held: {c.unanswered} not answered · {c.granted} accepted · {c.declined} declined
+            {c.too_old ? ` · ${c.too_old} click older than 90 days` : ''}.
+            {' '}<b>{preview.eligible}</b> would be sent{preview.mode === 'hold' ? ' (store is set to Hold, so not-answered orders stay held)' : ''}.
+          </div>
+          {preview.orders.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <tbody>
+                  {preview.orders.map((o) => (
+                    <tr key={o.order_id} style={{ borderTop: '1px solid #21262d' }}>
+                      <td style={td}>{o.order_name}</td>
+                      <td style={td}>{o.order_date}</td>
+                      <td style={td}>{o.value} {o.currency}</td>
+                      <td style={td}>{DECISION[o.decision] || o.decision}</td>
+                      <td style={td}>{ACTION[o.action] || o.action}</td>
+                      <td style={{ ...td, color: '#8b949e' }}>{o.reason === 'too_old' ? 'click older than 90 days' : o.reason === 'hold_mode' ? 'store set to Hold' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ReconciliationPanel({ store, refreshKey = 0, onChanged }) {
   const [data, setData] = useState(null);
@@ -82,6 +154,8 @@ export function ReconciliationPanel({ store, refreshKey = 0, onChanged }) {
       </div>
       <h3 style={{ fontSize: 14, margin: '0 0 8px' }}>Orders not sent to Google · last {data.days} days</h3>
 
+      <HeldOrdersFix store={store} onChanged={() => { load(); onChanged?.(); }} />
+
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
         {CATS.map(([id, label]) => (
           <button key={id} className={filter === id ? 'btn btn-sm active' : 'btn btn-sm'} onClick={() => setFilter(id)}>
@@ -99,7 +173,7 @@ export function ReconciliationPanel({ store, refreshKey = 0, onChanged }) {
         >
           Re-send all eligible{allDry ? ` (${eligibleAll.length})` : ''}
         </button>
-        <span style={{ color: '#8b949e' }}>Consent-held and accepted orders are never re-sent.</span>
+        <span style={{ color: '#8b949e' }}>Accepted orders are never re-sent. Consent-held orders: use Fix held orders.</span>
       </div>
 
       {err && <div style={{ color: '#ff7b72', marginBottom: 8 }}>{err}</div>}

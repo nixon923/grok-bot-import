@@ -14,6 +14,7 @@ const WARN_TEXT = {
   retrying: 'Some orders are retrying',
   not_live: 'Not live: uploads are validate-only',
   kill_switch: 'Kill switch is on',
+  nothing_sent_48h: 'Nothing sent to Google in 48h although orders had a Google click',
 };
 
 // All-stores health strip. `refreshKey` changes to force a reload (e.g. after a re-send).
@@ -54,7 +55,8 @@ export function HealthStrip({ store, onSelect, refreshKey = 0, onHealth }) {
               <div style={{ color: '#8b949e', fontVariantNumeric: 'tabular-nums' }}>
                 <span style={{ color: '#3fb950' }}>{s.counts.accepted}</span> sent · {s.counts.queued} queued ·{' '}
                 <span style={{ color: s.counts.retrying ? '#d29922' : undefined }}>{s.counts.retrying}</span> retrying ·{' '}
-                <span style={{ color: s.counts.rejected ? '#f85149' : undefined }}>{s.counts.rejected}</span> rejected · {s.counts.no_consent} no consent
+                <span style={{ color: s.counts.rejected ? '#f85149' : undefined }}>{s.counts.rejected}</span> rejected ·{' '}
+                <span title="Held: declined / banner not answered">{s.counts.held_declined ?? s.counts.no_consent} declined · {s.counts.held_unanswered ?? 0} unanswered</span>
               </div>
             </button>
           );
@@ -78,6 +80,17 @@ export function OnePerClickBanner({ health, store }) {
         Fix: 1. Google Ads → Goals → Conversions → Summary → click <b>Purchase (Server)</b>. 2. <b>Edit settings</b> → <b>Count</b> → <b>Every</b>. 3. <b>Save</b>.
         Then press Run check on Phase 0 Discovery so this warning updates.
       </div>
+    </div>
+  );
+}
+
+// R100: a live store with Google-click orders that sent nothing to Google for 48 hours.
+export function SilentStoreBanner({ health, store }) {
+  const s = health?.stores?.find((x) => x.slug === store);
+  if (!s?.silent) return null;
+  return (
+    <div style={{ background: '#160b0b', border: '1px solid #da3633', borderRadius: 6, padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#ff7b72' }}>
+      ● {s.silent.message}{s.silent.held ? ' Check "UK orders without a cookie answer" and run Fix held orders on the Reconciliation tab.' : ' Check the queue log for errors.'}
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { AttributionSection } from './AttributionSection.jsx';
 import { HealthSection } from './HealthSection.jsx';
 
 import { SetupCard } from './SetupCard.jsx';
-import { HealthStrip, OnePerClickBanner } from './HealthStrip.jsx';
+import { HealthStrip, OnePerClickBanner, SilentStoreBanner } from './HealthStrip.jsx';
 import { ReconciliationPanel } from './ReconciliationPanel.jsx';
 
 const STORE_KEY = 'tracking.store';
@@ -244,6 +244,17 @@ export function TrackingPage() {
     }
   }
 
+  async function setUnansweredMode(mode) {
+    if (mode === 'click_only' && !confirm(`Send UK orders without a cookie answer to Google as click only for ${storeLabel(store)}? No email or phone is sent, consent is marked denied, declined orders stay held.`)) return;
+    try {
+      const body = await api(`/api/tracking/config/${store}`, { method: 'PUT', body: { unanswered_consent_mode: mode } });
+      setConfig(body.config);
+      showToast(mode === 'click_only' ? 'UK unanswered: send click only' : 'UK unanswered: hold');
+    } catch (err) {
+      setError(err.message || 'Update failed.');
+    }
+  }
+
   async function registerWebhooks() {
     if (!registerUrl.trim()) return;
     try {
@@ -417,6 +428,7 @@ export function TrackingPage() {
 
       <HealthStrip store={store} onSelect={setStore} refreshKey={healthKey} onHealth={setHealth} />
       <OnePerClickBanner health={health} store={store} />
+      <SilentStoreBanner health={health} store={store} />
 
       {error && (
         <div style={{ background: '#160b0b', border: '1px solid #da3633', borderRadius: 6, padding: '10px 14px', marginBottom: 16, color: '#ff7b72' }}>
@@ -925,6 +937,27 @@ export function TrackingPage() {
               </div>
             ))}
           </div>
+
+          {/* R100: UK/EEA orders with a Google click but no cookie answer */}
+          {['UK', 'DE', 'EU', ''].includes(String(health?.stores?.find((x) => x.slug === store)?.market || '').toUpperCase()) && (
+            <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', gap: 14, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '12px 14px' }}>
+              <select
+                className="input"
+                value={config.unanswered_consent_mode || 'click_only'}
+                onChange={(e) => setUnansweredMode(e.target.value)}
+                style={{ width: 150, flexShrink: 0 }}
+              >
+                <option value="click_only">Send click only</option>
+                <option value="hold">Hold</option>
+              </select>
+              <div>
+                <div style={{ fontWeight: 500, fontSize: 13 }}>UK orders without a cookie answer</div>
+                <div style={{ fontSize: 12, color: '#8b949e' }}>
+                  Send click only: click, value and order id go to Google with consent denied and no email or phone. Declined orders are never sent.
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Create conversion action panel */}
           <div style={{ marginTop: 24, background: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '16px' }}>
