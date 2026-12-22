@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { generateIntakeCopy } from '../copy.js';
+import { checkIntakeJson, generateIntakeCopy, intakeCopyPrompt } from '../copy.js';
+import { holdForClaude, shouldHoldForClaude } from '../copyQueue.js';
 import { pickBestCopy } from '../copyRank.js';
 import { getCandidate, listStores, putCandidate, readBrand, readCopyPrompts, saveCandidateWork } from '../db.js';
 import { prepareListingImages, supplierImageList } from '../imagePipeline.js';
@@ -293,10 +294,16 @@ export function intakeConcurrency() {
   return Math.min(16, Math.round(n));
 }
 
-function schedule(db, id) {
+function schedule(db, id, options = {}) {
   if (running.has(id) || waiting.some((item) => item.id === id)) return;
-  waiting.push({ db, id });
+  waiting.push({ db, id, options });
   pump();
+}
+
+/** Continue an intake job parked for the Claude copy queue (or fall back to Vertex). */
+export function resumeIntakeJob(db, id, options = {}) {
+  mark(db, id, { stage: 'queued', error: '' });
+  schedule(db, id, options);
 }
 
 function pump() {
@@ -304,7 +311,7 @@ function pump() {
     const next = waiting.shift();
     activeJobs += 1;
     setImmediate(() => {
-      runIntakeJob(next.db, next.id)
+      runIntakeJob(next.db, next.id, next.options || {})
         .catch(() => {})
         .finally(() => {
           activeJobs -= 1;
@@ -437,10 +444,17 @@ export async function runIntakeJob(db, id, options = {}) {
     if (read.scraped.size_table) {
       db.prepare('UPDATE candidates SET size_table_json = ? WHERE id = ?').run(JSON.stringify(read.scraped.size_table), candidate.id);
     }
+    // Claude copy queue: park before copy and photos until a Claude session writes the copy.
+    if (!payload.claude_copy && shouldHoldForClaude(db, id, options)) {
+      const brief = buildClaudeIntakeBrief(db, { store, scraped: read.scraped, listing });
+      holdForClaude(db, { jobId: id, pipeline: 'intake', storeSlug: store.slug, title: read.scraped.title || row.title || '', brief });
+      mark(db, id, { stage: 'awaiting_claude', candidate_id: candidate.id, payload_json: JSON.stringify(payload), tokens_used: tokens, stage_ms_json: JSON.stringify(times) });
+      return getIntakeJob(db, id);
+    }
     mark(db, id, { stage: 'images', candidate_id: candidate.id, payload_json: JSON.stringify(payload), tokens_used: tokens, stage_ms_json: JSON.stringify(times) });
     const startedBoth = Date.now();
     const [copySettled, imageSettled] = await Promise.allSettled([
-      writeIntakeCopy(db, { store, scraped: read.scraped, listing, quote, options }),
+      writeIntakeCopy(db, { store, scraped: read.scraped, listing, quote, options: payload.claude_copy ? { ...options, generateCopy: async () => ({ ...payload.claude_copy }) } : options }),
       runIntakeImages(db, id, { ...options, candidateId: candidate.id, store }),
     ]);
     const elapsedBoth = Date.now() - startedBoth;
@@ -577,13 +591,74 @@ export async function regenerateIntakeImage(db, id, { index = 0, variant = '' } 
   return getIntakeJob(db, id);
 }
 
-async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
-  const generate = options.generateCopy || generateIntakeCopy;
-  const usedBrands = rows(db, 'SELECT payload_json FROM intake_jobs WHERE store_slug = ? ORDER BY created_at DESC LIMIT 80', store.slug)
+function usedIntakeBrands(db, storeSlug) {
+  return rows(db, 'SELECT payload_json FROM intake_jobs WHERE store_slug = ? ORDER BY created_at DESC LIMIT 80', storeSlug)
     .map((row) => {
       try { return JSON.parse(row.payload_json || '{}').copy?.brand_name || ''; } catch { return ''; }
     })
     .filter(Boolean);
+}
+
+function intakeCopyCandidate(scraped, listing) {
+  return {
+    keyword_title: scraped.title || '',
+    category: listing.department === 'home' ? 'Home' : 'Apparel',
+    category_path: listing.category_path || '',
+    supplier_url: '',
+    cost_cny: Number(scraped.price) || 0,
+    notes: scraped.category_hint || '',
+  };
+}
+
+/** Brief for the Claude copy queue: the same prompt Vertex gets for this intake job. */
+export function buildClaudeIntakeBrief(db, { store, scraped, listing }) {
+  const usedBrands = usedIntakeBrands(db, store.slug);
+  const candidate = intakeCopyCandidate(scraped, listing);
+  const { prompt, brandNames } = intakeCopyPrompt({ candidate, brand: readBrand(db, store), store, usedBrands });
+  return {
+    pipeline: 'intake',
+    store: { slug: store.slug, name: store.name, market: store.market, language: store.language },
+    candidate,
+    brand_names: brandNames,
+    used_brands: usedBrands.slice(0, 40),
+    image_urls: (scraped.images || []).filter((url) => /^https?:\/\//i.test(url)).slice(0, 3),
+    listing: { system: prompt.system, user: prompt.user },
+    instructions: [
+      'Look at the product photos (copy_get_task returns them) and read listing.user.',
+      'Write the listing JSON exactly as listing.system describes.',
+      'Call copy_submit with { job_id, listing }. Prices are set in code; never write a price.',
+    ],
+  };
+}
+
+/** Validate Claude's copy for a parked intake job and store it so the job reuses it. */
+export function acceptClaudeIntakeCopy(db, id, body = {}, brief = {}) {
+  const row = one(db, 'SELECT * FROM intake_jobs WHERE id = ?', id);
+  if (!row) throw new Error('Import not found.');
+  let json = body.listing;
+  if (typeof json === 'string') {
+    const text = json.replace(/```json|```/gi, '').trim();
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start === -1 || end === -1) throw new Error('listing is not a JSON object.');
+    json = JSON.parse(text.slice(start, end + 1));
+  }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) throw new Error('listing is not a JSON object.');
+  const { parsed, problems } = checkIntakeJson(json, {
+    candidate: brief.candidate || {},
+    brandNames: brief.brand_names || [],
+    usedBrands: brief.used_brands || [],
+  });
+  if (problems.length) throw new Error(problems.join(' '));
+  const payload = JSON.parse(row.payload_json || '{}');
+  payload.claude_copy = { ...parsed, source: 'claude', tokens: 0, calls: [] };
+  mark(db, id, { payload_json: JSON.stringify(payload) });
+  return { title: parsed.chosen_title || parsed.title || '', warnings: [], resumeOptions: {} };
+}
+
+async function writeIntakeCopy(db, { store, scraped, listing, quote, options }) {
+  const generate = options.generateCopy || generateIntakeCopy;
+  const usedBrands = usedIntakeBrands(db, store.slug);
   const brand = readBrand(db, store);
   const pricing = quote ? { retail: quote.price, currency: store.currency, landed: quote.cogs } : publishPricing({ cost_cny: 0 }, store);
   const copies = [];
@@ -743,7 +818,7 @@ export function listIntake(db, { filter = 'all', actorId = '' } = {}) {
   const all = rows(db, 'SELECT * FROM intake_jobs ORDER BY updated_at DESC LIMIT 300').map((row) => present(row, domains)).filter((job) => job.stage !== 'skipped');
   const today = nowIso().slice(0, 10);
   const grouped = {
-    in_progress: all.filter((job) => ['queued', 'reading', 'cleaning', 'pricing', 'images', 'publishing'].includes(job.stage)),
+    in_progress: all.filter((job) => ['queued', 'reading', 'cleaning', 'pricing', 'awaiting_claude', 'images', 'publishing'].includes(job.stage)),
     needs_you: all.filter((job) => job.stage === 'ready_for_review' || job.stage === 'failed'),
     done_today: all.filter((job) => job.stage === 'done' && String(job.finished_at || '').slice(0, 10) === today),
   };

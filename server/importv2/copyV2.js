@@ -73,7 +73,7 @@ export function descriptionPlainText(html) {
 
 const DESC_MIN = 650;
 const DESC_MAX = 950;
-const descDistance = (c) => (c < DESC_MIN ? DESC_MIN - c : c > DESC_MAX ? c - DESC_MAX : 0);
+export const descDistance = (c) => (c < DESC_MIN ? DESC_MIN - c : c > DESC_MAX ? c - DESC_MAX : 0);
 
 /** Correction prompt for a description outside 650-950 (one call, includes the current text). */
 export function lengthCorrectionText(currentText, chars) {
@@ -349,18 +349,9 @@ async function fetchImageBase64(url) {
  * @param {Object|null} params.geminiPool — Gemini key pool (createGeminiPool())
  * @returns {Promise<Object>} — Stage 1 JSON (category, features, keyword_phrase, variants, etc.)
  */
-export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], learnRules = [], vertex, geminiPool }) {
+/** Stage 1 user text (supplier facts). Shared by Vertex and the Claude copy queue. */
+export function buildUnderstandUser({ product = {}, storeRules, examples = [] }) {
   const sizeSystem = storeRules?.size_system || 'US';
-  const imageParts = [];
-
-  // Fetch up to 3 images
-  for (const url of imageUrls.slice(0, 3)) {
-    if (!url) continue;
-    const img = await fetchImageBase64(url);
-    if (img) imageParts.push({ inlineData: img });
-    if (imageParts.length >= 3) break;
-  }
-
   const examplesText = examples.slice(0, 3)
     .map((ex) => `Title: ${ex.title}${ex.keyword_phrase ? `\nKeywords: ${ex.keyword_phrase}` : ''}`)
     .join('\n---\n');
@@ -377,20 +368,11 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     examplesText ? `\nExamples (style reference):\n${examplesText}` : '',
   ].filter(Boolean).join('\n');
 
-  const userParts = [{ text: supplierText }, ...imageParts];
+  return supplierText;
+}
 
-  const data = await callCopyModel({
-    vertex,
-    geminiPool,
-    model: UNDERSTAND_MODEL,
-    systemText: buildUnderstandSystem(learnRules),
-    parts: userParts,
-    temperature: 0.1,
-  });
-
-  const raw = JSON.parse(textFrom(data) || '{}');
-
-  // Normalize
+/** Normalize a Stage 1 JSON reply (Vertex or Claude) into the pipeline's stage1 shape. */
+export function normalizeUnderstand(raw = {}, product = {}) {
   const category = CATEGORY_IDS.includes(raw.category) ? raw.category : 'unisex-other';
   const features = (raw.features || []).map((f) => ({
     name: String(f.name || '').trim(),
@@ -411,6 +393,37 @@ export async function runUnderstand({ imageUrls = [], product, storeRules, examp
     size_chart_missing: Boolean(raw.size_chart_missing),
     confidence: Math.max(0, Math.min(1, Number(raw.confidence) || 0.7)),
     doubts,
+  };
+}
+
+export async function runUnderstand({ imageUrls = [], product, storeRules, examples = [], learnRules = [], vertex, geminiPool }) {
+  const sizeSystem = storeRules?.size_system || 'US';
+  const imageParts = [];
+
+  // Fetch up to 3 images
+  for (const url of imageUrls.slice(0, 3)) {
+    if (!url) continue;
+    const img = await fetchImageBase64(url);
+    if (img) imageParts.push({ inlineData: img });
+    if (imageParts.length >= 3) break;
+  }
+
+  const supplierText = buildUnderstandUser({ product, storeRules, examples });
+
+  const userParts = [{ text: supplierText }, ...imageParts];
+
+  const data = await callCopyModel({
+    vertex,
+    geminiPool,
+    model: UNDERSTAND_MODEL,
+    systemText: buildUnderstandSystem(learnRules),
+    parts: userParts,
+    temperature: 0.1,
+  });
+
+  const raw = JSON.parse(textFrom(data) || '{}');
+  return {
+    ...normalizeUnderstand(raw, product),
     _images_sent: imageParts.length,
     tokens_used: tokensFrom(data),
   };

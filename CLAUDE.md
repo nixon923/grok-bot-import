@@ -109,6 +109,7 @@ Tiers are assigned by `perceived_value` and counted in `compare_batches`. Compar
 
 - **Vertex only for text.** Gemini is a fallback when Vertex is not configured. Do not generate images with Vertex or Gemini.
 - **Claude copy toggle (optional).** Settings → Claude copy. When on (and `ANTHROPIC_API_KEY` or a saved Anthropic key is set), every listing text call for every import (1688, Spy, plugin, bot, v2) goes to Claude first (`server/claude.js`, model `CLAUDE_COPY_MODEL`, default `claude-opus-5-6`), then falls back to Vertex → Gemini. Off by default. Text only — never images, never pricing.
+- **Claude writes copy (session queue, optional).** Settings → Claude writes copy. When on, new imports (Import v2 and intake) park at stage `awaiting_claude` before copy (`server/copyQueue.js`). A Claude session on the owner's plan writes it through the MOAR Desk MCP tools `copy_list_pending` → `copy_get_task` → `copy_submit` (same prompts and checks as Vertex). After the wait (`claude_copy_wait_minutes`, default 24 h, 0 = forever) the import falls back to Vertex. Turning it off sends waiting imports to Vertex. Off by default.
 - **Kie only for images.** Do not use Kie for copy.
 - One listing text call per product. Keep it that way.
 - `MOAR_MODEL_MOCK=1` is local demo only. Label output as mock.

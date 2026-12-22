@@ -148,6 +148,7 @@ import {
 } from './promptLibrary.js';
 import { applySettings, presentSettings, resolveBotKey, resolveClaude, resolveGemini, resolveModel, resolveVertex } from './settings.js';
 import { setClaudeResolver, testClaudeConnection } from './claude.js';
+import { listPendingCopy, releaseCopyQueue, startCopyQueueSweeper } from './copyQueue.js';
 import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
@@ -185,6 +186,8 @@ export function createApp(db, opts = {}) {
   runIntakeMigrations(db);
   // Claude copy toggle (Settings): read live on every copy call.
   setClaudeResolver(() => resolveClaude(db));
+  // Claude copy queue: imports past their wait window fall back to Vertex.
+  if (!opts.noCopyQueueSweeper) startCopyQueueSweeper(db);
   // R98: AI Picks import runs through Import v2 (same as Spy Competitors import).
   async function shelfImportRoute(req, res) {
     try {
@@ -1630,6 +1633,13 @@ export function createApp(db, opts = {}) {
   api.post('/settings/test-vertex', asyncRoute(async (_req, res) => {
     res.json(await testVertexConnection(resolveVertex(db)));
   }));
+  api.get('/copy-queue', (req, res) => {
+    res.json(listPendingCopy(db, { store: req.query.store ? String(req.query.store) : undefined, limit: 50 }));
+  });
+  api.post('/copy-queue/release', (req, res) => {
+    const jobId = req.body?.job_id ? String(req.body.job_id) : undefined;
+    res.json({ released: releaseCopyQueue(db, { jobId, reason: 'Sent to Vertex from the desk.' }) });
+  });
   api.post('/settings/test-claude', asyncRoute(async (_req, res) => {
     res.json(await testClaudeConnection(resolveClaude(db)));
   }));
