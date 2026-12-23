@@ -61,6 +61,7 @@ function stageLabel(job) {
   const stage = job.stage || '';
   if (job.lane === 'pushing') return 'pushing';
   if (stage === 'queued') return 'fetching';
+  if (stage === 'awaiting_claude') return 'waiting for Claude';
   if (stage === 'processed') {
     if (job.lane === 'ready') return 'ready';
     if (job.lane === 'done') return 'done';

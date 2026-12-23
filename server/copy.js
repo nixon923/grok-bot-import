@@ -874,7 +874,8 @@ export function buildIntakePrompt({ categoryPath, market, language, title, price
   };
 }
 
-export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model, usedBrands = [], image }) {
+/** The intake listing prompt and brand pool, shared by Vertex and the Claude copy queue. */
+export function intakeCopyPrompt({ candidate, brand, store, usedBrands = [] }) {
   const brandMode = store?.brand_mode === 'pool' ? 'pool' : 'auto';
   const brandNames = brandMode === 'pool' ? poolForPath(brand, candidate?.category_path).names : [];
   const prompt = buildIntakePrompt({
@@ -888,6 +889,28 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
     usedBrands,
     brandMode,
   });
+  return { prompt, brandNames };
+}
+
+/**
+ * Check one intake listing JSON (from Vertex or Claude). Returns { parsed, problems }.
+ * Runs the same post-processing as generateIntakeCopy when it passes.
+ */
+export function checkIntakeJson(json, { candidate, brandNames = [], usedBrands = [] }) {
+  const parsed = intakeJsonToCopy(json, { category: candidate?.category || 'Apparel' });
+  const problems = intakeCopyProblems(parsed, { brandNames });
+  if (usedBrands.some((name) => name.toLowerCase() === String(parsed.brand_name || '').toLowerCase())) {
+    problems.push(`Brand ${parsed.brand_name} is already used in this shop. Invent another.`);
+  }
+  if (!problems.length) {
+    const gender = detectGenderFromCategory(candidate?.category_path || candidate?.category || '');
+    postProcessCopy(parsed, { gender, category: candidate?.category || 'Apparel' });
+  }
+  return { parsed, problems };
+}
+
+export async function generateIntakeCopy({ candidate, brand, store, gemini, vertex, model, usedBrands = [], image }) {
+  const { prompt, brandNames } = intakeCopyPrompt({ candidate, brand, store, usedBrands });
   const calls = [];
   let problems = [];
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -912,18 +935,13 @@ export async function generateIntakeCopy({ candidate, brand, store, gemini, vert
     }
     calls.push({ tokens: listing.tokens || 0 });
     try {
-      const parsed = intakeJsonToCopy(extractJson(listing.text), { category: candidate?.category || 'Apparel' });
-      problems = intakeCopyProblems(parsed, { brandNames });
-      if (usedBrands.some((name) => name.toLowerCase() === String(parsed.brand_name || '').toLowerCase())) {
-        problems.push(`Brand ${parsed.brand_name} is already used in this shop. Invent another.`);
-      }
+      const checked = checkIntakeJson(extractJson(listing.text), { candidate, brandNames, usedBrands });
+      const { parsed } = checked;
+      problems = checked.problems;
       if (!problems.length) {
         parsed.source = listing.source;
         parsed.tokens = calls.reduce((sum, call) => sum + (Number(call.tokens) || 0), 0);
         parsed.calls = calls;
-        // S15: deterministic post-processing
-        const intakeGender = detectGenderFromCategory(candidate?.category_path || candidate?.category || '');
-        postProcessCopy(parsed, { gender: intakeGender, category: candidate?.category || 'Apparel' });
         return parsed;
       }
     } catch (error) {

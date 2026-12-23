@@ -3,6 +3,7 @@ import { secretHint } from './crypto.js';
 import { getSetting, setSetting } from './db.js';
 import { parseServiceAccount } from './vertexAuth.js';
 import { DEFAULT_CLAUDE_MODEL } from './claude.js';
+import { applyCopyQueueSettings, presentCopyQueueSettings } from './copyQueue.js';
 
 function fromEnvOrStore(db, envNames, settingKey) {
   for (const name of envNames) {
@@ -169,6 +170,7 @@ export function presentSettings(db, req) {
     claude_model: claude.model,
     claude_model_source: (process.env.CLAUDE_COPY_MODEL || '').trim() ? 'env' : 'settings',
     copy_mode: copyMode(db),
+    ...presentCopyQueueSettings(db),
     public_base_url: getSetting(db, 'public_base_url'),
     suggested_base_url: req ? `${req.protocol}://${req.get('host')}` : '',
     copy_order: claude.enabled && claude.apiKey ? ['claude', 'vertex', 'gemini', 'stub'] : ['vertex', 'gemini', 'stub'],
@@ -253,6 +255,7 @@ export function applySettings(db, body) {
     }
     setSetting(db, 'public_base_url', url);
   }
+  warnings.push(...applyCopyQueueSettings(db, body));
   if ((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) && body.gemini_api_key) {
     warnings.push('A Gemini environment key is set, so the saved Gemini key is unused until you unset it.');
   }

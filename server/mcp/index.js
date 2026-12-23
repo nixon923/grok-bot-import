@@ -42,6 +42,7 @@ import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
 import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
 import { registerCsDeskTools } from '../cs/mcpDesk.js';
+import { fetchTaskImages, getCopyTask, listPendingCopy, submitClaudeCopy } from '../copyQueue.js';
 import { registerPnlDeskTools } from '../pnl/desk/mcp.js';
 
 /** SHA-256 digest of a string as a Buffer. */
@@ -487,6 +488,57 @@ function registerTools(server, db, opts = {}) {
         return ok(auto?.sent ? { ...result, auto_sent: true, sent: true } : result);
       }
       catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── Claude copy queue (imports wait for a Claude session to write their copy) ──
+  server.tool(
+    'copy_list_pending',
+    'Imports: list products waiting for Claude to write their listing copy (titles, description, SEO, variants), oldest first. Summaries only: call copy_get_task for one, then copy_submit. Read-only. Imports not written before their deadline fall back to Vertex.',
+    {
+      store: z.string().optional().describe('Store slug, e.g. adler-house'),
+      limit: z.number().int().min(1).max(50).optional().describe('Max items (default 20)'),
+    },
+    async ({ store, limit }) => {
+      try { return ok(listPendingCopy(db, { store, limit })); }
+      catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'copy_get_task',
+    'Imports: the full copy brief for one waiting product: the exact prompts the desk would send to Vertex, the brand name to use, store market and language, and the product photos as images. Follow brief.instructions, then call copy_submit. Never write prices.',
+    {
+      job_id: z.string().min(1).describe('job_id from copy_list_pending'),
+      include_images: z.boolean().optional().describe('Attach product photos (default true)'),
+    },
+    async ({ job_id, include_images }) => {
+      try {
+        const task = getCopyTask(db, job_id);
+        const content = [{ type: 'text', text: JSON.stringify(task) }];
+        if (include_images !== false) {
+          const photos = await fetchTaskImages(task.brief?.image_urls || []);
+          for (const photo of photos) content.push({ type: 'image', data: photo.data, mimeType: photo.mimeType });
+          if (!photos.length && (task.brief?.image_urls || []).length) {
+            content.push({ type: 'text', text: 'Photos could not be fetched. Work from the text and image_urls.' });
+          }
+        }
+        return { content };
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'copy_submit',
+    'Imports: save the listing copy Claude wrote for a waiting product. It runs the same checks as Vertex copy; on a problem it returns the list so you can fix and resubmit. The import then finishes on its own and waits for human review. This tool cannot publish, approve or set prices.',
+    {
+      job_id: z.string().min(1),
+      understand: z.union([z.record(z.string(), z.any()), z.string()]).optional().describe('Import v2 only: the understand JSON from brief.understand.system'),
+      listing: z.union([z.record(z.string(), z.any()), z.string()]).describe('The listing JSON from brief.listing.system'),
+    },
+    async ({ job_id, understand, listing }) => {
+      try { return ok(await submitClaudeCopy(db, job_id, { understand, listing })); }
+      catch (e) { return err(`Not saved: ${e.message}`); }
     },
   );
 

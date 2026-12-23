@@ -313,6 +313,7 @@ export function SettingsPage({ route = [] } = {}) {
   const [secrets, setSecrets] = useState({ gemini: '', vertex: '', openai: '', serviceAccount: '', anthropic: '' });
   const [clear, setClear] = useState({ gemini: false, vertex: false, openai: false, serviceAccount: false, anthropic: false });
   const [claudeModel, setClaudeModel] = useState('claude-opus-5-6');
+  const [waitHours, setWaitHours] = useState('24');
   const [tests, setTests] = useState({});
   const [model, setModel] = useState('gemini-2.5-flash');
   const [imageModel, setImageModel] = useState('gemini-2.5-flash-image');
@@ -344,8 +345,40 @@ export function SettingsPage({ route = [] } = {}) {
     setLocation(settingsData.settings.vertex_location);
     setBaseUrl(settingsData.settings.public_base_url || '');
     setClaudeModel(settingsData.settings.claude_model || 'claude-opus-5-6');
+    setWaitHours(String(settingsData.settings.claude_copy_wait_hours ?? 24));
     setSecrets({ gemini: '', vertex: '', openai: '', serviceAccount: '', anthropic: '' });
     setClear({ gemini: false, vertex: false, openai: false, serviceAccount: false, anthropic: false });
+  }
+
+  async function saveCopyQueue(body, done) {
+    setBusy('copy-queue');
+    setError('');
+    setNotice('');
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body });
+      setSettings(data.settings);
+      setWaitHours(String(data.settings.claude_copy_wait_hours ?? 24));
+      setNotice(data.warnings?.[0] || done);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function releaseWaiting() {
+    setBusy('copy-queue');
+    setError('');
+    try {
+      const data = await api('/api/copy-queue/release', { method: 'POST', body: {} });
+      setNotice(`${data.released} sent to Vertex.`);
+      const fresh = await api('/api/settings');
+      setSettings(fresh.settings);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
   }
 
   async function toggleClaude(next) {
@@ -594,10 +627,35 @@ export function SettingsPage({ route = [] } = {}) {
         <>
           <section className="panel">
             <header className="row">
-              <h2>Claude copy</h2>
+              <h2>Claude writes copy</h2>
+              <span className={settings.claude_copy_queue ? 'good' : 'muted'}>{settings.claude_copy_queue ? `On · ${settings.claude_copy_waiting} waiting` : 'Off'}</span>
+            </header>
+            <p className="muted">Uses your Claude plan. New imports wait for copy. Ask Claude: “write copy for waiting imports.” After the wait, Vertex writes it.</p>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.claude_copy_queue)}
+                disabled={busy === 'copy-queue'}
+                onChange={(event) => saveCopyQueue({ claude_copy_queue: event.target.checked }, event.target.checked ? 'New imports now wait for Claude.' : 'Copy is back on Vertex.')}
+              />
+              Wait for Claude
+            </label>
+            <div className="key-row">
+              <Field label="Wait (hours)" hint="0 = wait forever.">
+                <input type="number" min="0" step="1" value={waitHours} onChange={(event) => setWaitHours(event.target.value)} />
+              </Field>
+              <button className="btn ghost" type="button" disabled={busy === 'copy-queue'} onClick={() => saveCopyQueue({ claude_copy_wait_hours: Number(waitHours) }, 'Wait saved.')}>Save</button>
+              {settings.claude_copy_waiting ? (
+                <button className="btn ghost" type="button" disabled={busy === 'copy-queue'} onClick={releaseWaiting}>Send {settings.claude_copy_waiting} to Vertex</button>
+              ) : null}
+            </div>
+          </section>
+          <section className="panel">
+            <header className="row">
+              <h2>Claude API copy</h2>
               <span className={settings.claude_active ? 'good' : 'muted'}>{settings.claude_active ? 'On' : settings.claude_copy_enabled ? 'On · no key' : 'Off'}</span>
             </header>
-            <p className="muted">Titles, descriptions, SEO and variants for every import (1688, Spy, plugin, bot) use Claude ({settings.claude_model}). Falls back to Vertex if Claude fails. Photos stay on Kie.</p>
+            <p className="muted">Billed to an Anthropic API key. Writes copy right away with {settings.claude_model}, then Vertex if it fails. Photos stay on Kie.</p>
             <label className="check">
               <input
                 type="checkbox"

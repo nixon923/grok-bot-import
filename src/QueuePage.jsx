@@ -5,7 +5,7 @@ import { Sheet } from './Sheet.jsx';
 import { Banner, Button, Chip } from './ui.jsx';
 
 const FILTERS = [['all', 'All'], ['mine', 'Mine'], ['failed', 'Failed']];
-const STEPS = ['reading', 'cleaning', 'pricing', 'images', 'ready_for_review', 'publishing'];
+const STEPS = ['reading', 'cleaning', 'pricing', 'awaiting_claude', 'images', 'ready_for_review', 'publishing'];
 
 export function QueuePage({ suggested = false }) {
   const [data, setData] = useState(null);

@@ -17,7 +17,8 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeConfidence, assignLane, generateDoubts } from './confidence.js';
-import { withStageRetry, stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model, descriptionPlainText } from './copyV2.js';
+import { withStageRetry, stubV2Copy, runUnderstand, runWrite, runSeoTitle, validateSeoTitle, callV2Model, descriptionPlainText, buildUnderstandSystem, buildUnderstandUser, buildV2ListingPrompt, normalizeUnderstand, parseListingResult, descDistance } from './copyV2.js';
+import { holdForClaude, shouldHoldForClaude } from '../copyQueue.js';
 import { lintSeoTitle } from './seoLint.js';
 import { listActiveLearnRulesForPrompt } from './learn.js';
 import { generateV2Images, supplierColourOptions } from './imageGen.js';
@@ -421,6 +422,128 @@ export function createImportGroup(db, params) {
 }
 
 /**
+ * Brief for the Claude copy queue: the same prompts Vertex would get, in one task.
+ * Claude returns { understand, listing } to copy_submit.
+ */
+export function buildClaudeV2Brief(db, { job, payload, store, storeRules, storeSlug }) {
+  const images = payload.images || [];
+  const galleryUrls = images.filter((img) => img.type === 'gallery' || !img.type).map((img) => img.url).filter(Boolean);
+  const refUrls = (payload._competitor_reference_images || []).map((img) => img?.url).filter(Boolean);
+  const sizeChartImg = images.find((img) => img.type === 'description' && (img.url || '').toLowerCase().includes('size'))?.url
+    || payload.size_chart_image_url || '';
+  const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
+  const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
+  const productType = deriveProductType(payload.tags, '');
+  const brandGender = listingAudience({
+    tags: payload.tags,
+    category: [payload.category, payload.category_path].filter(Boolean).join(' '),
+    productType,
+  });
+  const brandName = payload.brand_name || generateBrandName({
+    gender: brandGender,
+    avoid: loadRecentBrands(db, storeSlug),
+    tags: payload.tags,
+    productType,
+  });
+  const provisional = {
+    keyword_phrase: payload.title_en || payload.title || '',
+    variants: (payload.variants || []).map((v) => ({ color: v.color || v.colour || '', size: v.size || '' })),
+    features: [],
+    gender: brandGender,
+  };
+  const listing = buildV2ListingPrompt({
+    product: provisional,
+    payload,
+    store: store || { name: storeSlug, market: 'US' },
+    storeRules,
+    brandName,
+    productType,
+    learnRules,
+    examples,
+    toneStats: {},
+    houseRules: storeRules?.return_note || '',
+    copyPrompts: loadCopyPromptsForV2(db),
+  });
+  return {
+    pipeline: 'v2',
+    source: job.source || payload.source || '',
+    store: { slug: storeSlug, name: store?.name || storeSlug, market: store?.market || 'US', language: storeRules?.language || store?.language || 'en' },
+    brand_name: brandName,
+    product_type: productType,
+    image_urls: [...galleryUrls.slice(0, 3), ...refUrls.slice(0, 2), sizeChartImg].filter(Boolean).slice(0, 5),
+    understand: { system: buildUnderstandSystem(learnRules), user: buildUnderstandUser({ product: payload, storeRules, examples }) },
+    listing,
+    instructions: [
+      'Look at the product photos (copy_get_task returns them) and read the supplier text.',
+      'Step 1: write the "understand" JSON exactly as understand.system describes.',
+      'Step 2: write the "listing" JSON exactly as listing.system describes, using listing.user and your step 1 (your keyword_phrase, features and variants replace the provisional ones).',
+      `The title starts with the brand name "${brandName}". The description is 650-950 characters of plain text.`,
+      'Call copy_submit with { job_id, understand, listing }. Prices are set in code; never write a price.',
+    ],
+  };
+}
+
+function parseJsonObject(value, label) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  const text = String(value || '').replace(/```json|```/gi, '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end === -1) throw new Error(`${label} is not a JSON object.`);
+  return JSON.parse(text.slice(start, end + 1));
+}
+
+/**
+ * Validate Claude's copy for a parked v2 job and store it so the pipeline reuses it.
+ * Throws with the problems so Claude can fix and resubmit.
+ */
+export function acceptClaudeV2Copy(db, jobId, body = {}, brief = {}) {
+  const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(jobId);
+  if (!job) throw new Error('Import not found.');
+  let payload;
+  try { payload = JSON.parse(job.payload_json || '{}'); } catch { payload = {}; }
+  const problems = [];
+  const warnings = [];
+  let understand = {};
+  let listing = {};
+  try { understand = parseJsonObject(body.understand, 'understand'); } catch (error) { problems.push(error.message); }
+  try { listing = parseJsonObject(body.listing, 'listing'); } catch (error) { problems.push(error.message); }
+  if (problems.length) throw new Error(problems.join(' '));
+  if (!String(understand.keyword_phrase || '').trim()) problems.push('understand.keyword_phrase is empty.');
+  const stage1 = normalizeUnderstand(understand, payload);
+  const brandName = brief.brand_name || payload.brand_name || '';
+  let toneStats = {};
+  try {
+    const rows = db.prepare('SELECT tone, SUM(count) as total FROM tone_stats WHERE store_slug = ? AND category = ? GROUP BY tone').all(job.store_slug, stage1.category);
+    toneStats = Object.fromEntries(rows.map((r) => [r.tone, r.total]));
+  } catch { toneStats = {}; }
+  let result = null;
+  try {
+    result = parseListingResult(JSON.stringify(listing), brandName, toneStats);
+  } catch (error) {
+    problems.push(`listing: ${error.message}`);
+  }
+  if (result && !result.title) problems.push('listing.title is empty.');
+  if (result && !result.description_html) problems.push('listing.description is empty.');
+  if (result && brandName && !String(result.title || '').toLowerCase().startsWith(brandName.toLowerCase())) {
+    problems.push(`The title must start with the brand name "${brandName}".`);
+  }
+  if (problems.length) throw new Error(problems.join(' '));
+  const chars = descriptionPlainText(result.description_html).length;
+  if (descDistance(chars) > 0) warnings.push(`Description is ${chars} characters; the target is 650-950.`);
+  result.source = 'claude';
+  result.claude_written = true;
+  result.tokens_used = 0;
+  result.product_type = brief.product_type || result.product_type;
+  result.description_chars = chars;
+  payload.stage1 = { ...stage1, source: 'claude', tokens_used: 0 };
+  payload.copy = result;
+  if (brandName) payload.brand_name = brandName;
+  db.prepare('UPDATE intake_jobs SET payload_json = ?, stage = ?, updated_at = ? WHERE id = ?')
+    .run(JSON.stringify(payload), 'queued', now(), jobId);
+  return { title: result.title, warnings, resumeOptions: { reuseWork: { stage1: true, copy: true } } };
+}
+
+/**
  * Canonical URL key for deduplication.
  */
 function canonicalUrlKey(url, offerId) {
@@ -559,6 +682,15 @@ export async function processV2Job(db, jobId, options = {}) {
   const reusableCopy = reuseWork.copy && reusableStage1 && payload.copy?.title && payload.copy?.description_html
     ? payload.copy : null;
   let stage1 = options.stage1 || reusableStage1 || null;
+
+  // Claude copy queue: park here until a Claude session writes the copy (or the wait runs out).
+  if (!stage1 && !useMock && shouldHoldForClaude(db, jobId, options)) {
+    const brief = buildClaudeV2Brief(db, { job, payload, store, storeRules, storeSlug });
+    holdForClaude(db, { jobId, pipeline: 'v2', storeSlug, title: payload.title_en || payload.title || '', brief });
+    db.prepare("UPDATE intake_jobs SET stage = 'awaiting_claude', lane = '', updated_at = ? WHERE id = ?").run(now(), jobId);
+    return { job_id: jobId, group_id: job.group_id, store_slug: storeSlug, lane: '', stage: 'awaiting_claude', awaiting_claude: true, confidence: 0, flags: [] };
+  }
+
   if (hasRealKeys && !stage1) {
     // Pick the hero + first detail image for understanding
     const images = payload.images || [];
@@ -762,7 +894,7 @@ export async function processV2Job(db, jobId, options = {}) {
   }
 
   // §6 — SEO title (separate call + validation)
-  if (hasRealKeys && copyResult && !copyResult.mock) {
+  if (hasRealKeys && copyResult && !copyResult.mock && !(copyResult.claude_written && copyResult.seo_title)) {
     try {
       const seoResult = await runSeoTitle({
         stage1, payload, productType,
