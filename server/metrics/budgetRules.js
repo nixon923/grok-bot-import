@@ -12,6 +12,10 @@
 // Outside that, a change waits 3 days after the last budget change unless the
 // momentum is an outlier (day ROAS ≥ 4 with 3d ≥ 3.3).
 
+// Campaigns averaging under this per day (USD, 7 days) get too few clicks for the
+// ROAS bands to mean anything (a $3–5/day booster): they are labelled, never moved.
+export const BOOSTER_DAILY_USD = 10;
+
 export const RULES = Object.freeze({
   lowSpendUsd: 150,
   momentumRoas: 3,
@@ -30,6 +34,7 @@ export const MOVES = Object.freeze({
   trim: { label: 'Trim', change: '−25–30%', tone: 'warn', rank: 4 },
   hard_cut: { label: 'Cut', change: '−50% / kill', tone: 'neg', rank: 0 },
   no_data: { label: 'No data', change: '', tone: 'muted', rank: 7 },
+  booster: { label: 'Booster', change: '', tone: 'muted', rank: 8 },
 });
 
 const fx = (v) => (v == null ? '—' : Number(v).toFixed(2));

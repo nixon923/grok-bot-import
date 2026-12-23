@@ -158,3 +158,40 @@ test('bell shows stores with campaign moves to make', () => {
   assert.equal(items[0].title, 'A: 2 campaigns to change');
   assert.equal(items[0].detail, '1 cut · 1 scale');
 });
+
+test('booster: campaigns under $10/day are labelled, never moved; campaigns without 3-day spend drop off', () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  seed(db);
+  dateRange('2026-12-01', '2026-12-13').forEach((date) => {
+    db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
+      VALUES ('adler-house', ?, 'campaign', 'boost', 'Booster', 4, 4, 6, 0, 0)`).run(date);
+  });
+  dateRange('2026-12-01', '2026-12-09').forEach((date) => {
+    db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
+      VALUES ('adler-house', ?, 'campaign', 'paused', 'Paused', 50, 50, 80, 100, 100)`).run(date);
+  });
+  const out = campaignMoves(db, 'adler-house', '2026-12-13');
+  const boost = out.campaigns.find((c) => c.id === 'boost');
+  assert.equal(boost.move.id, 'booster', 'ROAS 0 at $4/day is noise, not a cut');
+  assert.ok(!out.campaigns.find((c) => c.id === 'paused'), 'no spend in 3 days → hidden');
+});
+
+test('POAS = profit before ads ÷ ad spend; webhook orders since sync go into revenue, orders and profit', async () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  seed(db);
+  const base = await buildCommandHome(db, { range: 'today', stores: 'adler-house' }, { nowIso: NOW });
+  const s0 = base.stores[0];
+  // Dec 13: net revenue 251, net profit 251-80-10-112 = 49, spend 112 → POAS (49+112)/112
+  assert.equal(s0.poas.d1, Math.round(((49 + 112) / 112) * 10000) / 10000);
+  db.prepare(`INSERT INTO tracking_order_attribution (store_slug, order_id, order_ts, value, is_returning) VALUES ('adler-house', 'w1', ?, 100, 0)`)
+    .run(Date.parse('2026-12-13T19:30:00Z')); // after the 19:00 sync
+  const h = await buildCommandHome(db, { range: 'today', stores: 'adler-house' }, { nowIso: NOW });
+  const s = h.stores[0];
+  const rate = (49 + 112) / 251; // today's profit before ads per $ of revenue
+  assert.equal(s.revenue_net, 351);
+  assert.equal(s.orders, s0.orders + 1);
+  assert.equal(s.profit, Math.round((49 + 100 * rate) * 100) / 100);
+  assert.equal(s.live_orders, 1);
+  assert.equal(h.all.revenue_net, 351);
+  assert.ok(s.roas.today > s0.roas.today);
+});
