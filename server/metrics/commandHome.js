@@ -163,57 +163,172 @@ function marketOf(db, slug) {
   try { return db.prepare('SELECT market FROM stores WHERE slug = ?').get(slug)?.market || ''; } catch { return ''; }
 }
 
-// ── Google campaign suggestions (read-only; never changes a budget) ─────────
+// ── Google campaign moves (ROAS rule book; read-only, never changes a budget) ──
 
-export const ACTION_ORDER = { lower: 0, raise: 1, hold: 2 };
+export const ACTION_ORDER = { hard_cut: 0, trim: 1, double: 2, scale_hard: 3, scale_steady: 4, wait: 5, hold: 6, no_data: 7 };
+const MOVE_PCT = { double: [1, 1], scale_hard: [0.5, 1], scale_steady: [0.2, 0.3], trim: [-0.3, -0.25], hard_cut: [-1, -0.5] };
 
 /**
- * Raise / Lower / Hold per Google campaign over the last 7 store days.
- * target = store 7-day blended ROAS; aov = store 7-day AOV (both native currency).
+ * One budget move per Google campaign, from Google Ads ROAS (value ÷ cost) for the
+ * day `end`, its trailing 3 days and 7 days. CPC and day spend in USD use the
+ * snapshot's FX rate. The last logged daily budget (P&L change log) gives the
+ * suggested new budget.
  */
-export function campaignActions(db, slug, today, { target, aov }) {
-  const from = dateAdd(today, -6);
+export function campaignMoves(db, slug, end) {
+  const readFrom = dateAdd(end, -13);
   let rows = [];
   try {
     rows = db.prepare(
-      `SELECT entity_id, date, name, COALESCE(spend_store, spend) AS spend, platform_conv AS conv,
+      `SELECT entity_id, date, name, COALESCE(spend_store, spend) AS spend, clicks,
               COALESCE(platform_value_store, platform_value) AS value
        FROM metrics_google_entities_daily
-       WHERE store_slug = ? AND level = 'campaign' AND date BETWEEN ? AND ?
-       ORDER BY date`,
-    ).all(slug, from, today);
+       WHERE store_slug = ? AND level = 'campaign' AND date BETWEEN ? AND ?`,
+    ).all(slug, readFrom, end);
   } catch { rows = []; }
+  const fx = new Map(readSnapshots(db, slug, dateAdd(end, -1), end).map((r) => [r.date, r.usd_fx_rate > 0 ? r.usd_fx_rate : null]));
   const byId = new Map();
   for (const r of rows) {
-    const c = byId.get(r.entity_id) || { id: r.entity_id, name: '', spend: 0, conv: 0, value: 0 };
-    c.spend += r.spend || 0;
-    c.conv += r.conv || 0;
-    c.value += r.value || 0;
+    const c = byId.get(r.entity_id) || { id: r.entity_id, name: '', days: new Map() };
+    c.days.set(r.date, { spend: r.spend || 0, value: r.value || 0, clicks: r.clicks || 0 });
     if (r.name) c.name = r.name;
     byId.set(r.entity_id, c);
   }
-  const firstSpend = db.prepare(
-    `SELECT MIN(date) d FROM metrics_google_entities_daily
-     WHERE store_slug = ? AND level = 'campaign' AND entity_id = ? AND COALESCE(spend_store, spend) > 0`,
-  );
-  const campaigns = [];
+  const lastBudget = (name) => {
+    try {
+      return db.prepare(
+        `SELECT date, to_value FROM pnl_change_log WHERE store_slug = ? AND channel = 'google' AND kind = 'budget'
+         AND (campaign = ? OR campaign = ?) AND date <= ? ORDER BY date DESC, changed_at DESC LIMIT 1`,
+      ).get(slug, name, `#${name}`, end) || null;
+    } catch { return null; }
+  };
+  let adsCurrency = 'CAD';
+  try { adsCurrency = db.prepare(`SELECT ads_currency FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`).get(slug)?.ads_currency || 'CAD'; } catch { /* default */ }
+
+  const out = [];
   for (const c of byId.values()) {
-    if (!(c.spend > 0)) continue;
-    const roas = r4(c.value / c.spend);
-    let action = 'hold';
-    let reason = 'near target';
-    const first = firstSpend.get(slug, c.id)?.d || today;
-    if (target == null) reason = 'not enough data';
-    else if (daysBetween(first, today) <= 3) reason = 'learning';
-    // A campaign that spent a full order's worth with no conversions is never "Raise".
-    else if (aov > 0 && c.spend >= aov && c.conv <= 0) { action = 'lower'; reason = 'spend ≥ AOV, no conversions'; }
-    else if (roas >= 1.2 * target) { action = 'raise'; reason = 'ROAS above target'; }
-    else if (roas < 0.8 * target) { action = 'lower'; reason = 'ROAS below target'; }
-    campaigns.push({ id: c.id, name: c.name || c.id, action, roas_7d: roas, spend_7d: r2(c.spend), reason });
+    const win = (from, k) => {
+      let sp = 0; let v = 0; let cl = 0;
+      for (let i = 0; i < k; i++) { const d = c.days.get(dateAdd(from, -i)); if (d) { sp += d.spend; v += d.value; cl += d.clicks; } }
+      return { spend: sp, value: v, clicks: cl, roas: sp > 0 ? r4(v / sp) : null };
+    };
+    const w1 = win(end, 1); const w3 = win(end, 3); const w7 = win(end, 7);
+    if (!(w7.spend > 0)) continue; // no spend in 7 days: paused or not running
+    const prev = win(dateAdd(end, -1), 1);
+    const rate = fx.get(end) ?? null;
+    const prevRate = fx.get(dateAdd(end, -1)) ?? rate;
+    const cpcUsd = w1.clicks > 0 && rate ? r2((w1.spend / w1.clicks) * rate) : null;
+    const prevCpcUsd = prev.clicks > 0 && prevRate ? r2((prev.spend / prev.clicks) * prevRate) : null;
+    let testing = 0;
+    for (let i = 0; i < 14; i++) if ((c.days.get(dateAdd(end, -i))?.spend || 0) > 0) testing++;
+    const name = c.name || c.id;
+    const lb = lastBudget(name);
+    const m = budgetMove({
+      d1: w1.roas, d3: w3.roas, d7: w7.roas, prevD1: prev.roas,
+      spendD1Usd: rate ? w1.spend * rate : null, cpcUsd, prevCpcUsd,
+      testingDays: testing, daysSinceChange: lb ? daysBetween(lb.date, end) : null,
+    });
+    const budget = lb?.to_value > 0 ? r2(lb.to_value) : null;
+    const pct = MOVE_PCT[m.id];
+    out.push({
+      id: c.id,
+      name,
+      move: m,
+      roas: { d1: w1.roas, d3: w3.roas, d7: w7.roas },
+      spend_d1: r2(w1.spend),
+      spend_7d: r2(w7.spend),
+      cpc_usd: cpcUsd,
+      budget: budget == null ? null : {
+        value: budget, currency: adsCurrency, since: lb.date,
+        to: pct ? [r2(Math.max(0, budget * (1 + pct[0]))), r2(Math.max(0, budget * (1 + pct[1])))] : null,
+      },
+    });
   }
-  campaigns.sort((a, b) => (ACTION_ORDER[a.action] - ACTION_ORDER[b.action]) || (b.spend_7d - a.spend_7d));
-  const count = (k) => campaigns.filter((c) => c.action === k).length;
-  return { raise: count('raise'), lower: count('lower'), hold: count('hold'), target_roas_7d: target, campaigns };
+  out.sort((x, y) => (ACTION_ORDER[x.move.id] - ACTION_ORDER[y.move.id]) || (y.spend_7d - x.spend_7d));
+  const counts = {};
+  for (const c of out) counts[c.move.id] = (counts[c.move.id] || 0) + 1;
+  return { counts, campaigns: out };
+}
+
+// ── ROAS windows (snapshot + Google entities, one source of truth) ────────────
+
+function windowRows(db, slug, from, to) {
+  const snaps = readSnapshots(db, slug, from, to);
+  const plat = new Map();
+  try {
+    for (const r of db.prepare(
+      `SELECT date, SUM(COALESCE(spend_store, spend)) spend, SUM(COALESCE(platform_value_store, platform_value)) value
+       FROM metrics_google_entities_daily WHERE store_slug = ? AND level = 'campaign' AND date BETWEEN ? AND ? GROUP BY date`,
+    ).all(slug, from, to)) plat.set(r.date, r);
+  } catch { /* none */ }
+  return { snaps, plat };
+}
+
+/** Σ for [from, to]: blended (net revenue ÷ ad spend), Google (Ads value ÷ cost), Server (server value ÷ Google spend). */
+export function sumWindow(db, slug, from, to, { usd = false } = {}) {
+  const { snaps, plat } = windowRows(db, slug, from, to);
+  const t = { rev: 0, ad: 0, gSpend: 0, sVal: 0, pSpend: 0, pVal: 0, ok: true, plat: false };
+  for (const r of snaps) {
+    const rate = usd ? r.usd_fx_rate : 1;
+    if (!(rate > 0)) { t.ok = false; continue; }
+    t.rev += (r.net_revenue || 0) * rate;
+    t.ad += ((r.google_spend || 0) + (r.meta_spend || 0)) * rate;
+    t.gSpend += (r.google_spend || 0) * rate;
+    t.sVal += (r.google_server_value || 0) * rate;
+    const p = plat.get(r.date);
+    if (p) { t.plat = true; t.pSpend += (p.spend || 0) * rate; t.pVal += (p.value || 0) * rate; }
+  }
+  return t;
+}
+
+function roasOf(t) {
+  return {
+    blended: t.ad > 0 ? r4(t.rev / t.ad) : null,
+    google: t.plat && t.pSpend > 0 ? r4(t.pVal / t.pSpend) : null,
+    server: t.gSpend > 0 ? r4(t.sVal / t.gSpend) : null,
+  };
+}
+
+function addWin(a, b) {
+  return { rev: a.rev + b.rev, ad: a.ad + b.ad, gSpend: a.gSpend + b.gSpend, sVal: a.sVal + b.sVal, pSpend: a.pSpend + b.pSpend, pVal: a.pVal + b.pVal, ok: a.ok && b.ok, plat: a.plat || b.plat };
+}
+const ZERO_WIN = { rev: 0, ad: 0, gSpend: 0, sVal: 0, pSpend: 0, pVal: 0, ok: true, plat: false };
+
+/**
+ * ROAS for the selected dates. One day → that day, its trailing 3d and 7d.
+ * Several days → the range (Σ value ÷ Σ spend, the spend-weighted average).
+ * Shape: { mode: 'day'|'range', blended, google, server } with {d1,d3,d7} or {range}.
+ */
+export function roasForSelection(wins, single) {
+  if (!single) {
+    const r = roasOf(wins.range);
+    return { mode: 'range', blended: { range: r.blended }, google: { range: r.google }, server: { range: r.server } };
+  }
+  const [a, b, c] = [roasOf(wins.d1), roasOf(wins.d3), roasOf(wins.d7)];
+  const pick = (k) => ({ d1: a[k], d3: b[k], d7: c[k] });
+  return { mode: 'day', blended: pick('blended'), google: pick('google'), server: pick('server') };
+}
+
+function storeWindows(db, slug, from, to, usd) {
+  const single = from === to;
+  if (!single) return { range: sumWindow(db, slug, from, to, { usd }) };
+  return {
+    d1: sumWindow(db, slug, to, to, { usd }),
+    d3: sumWindow(db, slug, dateAdd(to, -2), to, { usd }),
+    d7: sumWindow(db, slug, dateAdd(to, -6), to, { usd }),
+  };
+}
+
+/** Paid orders that reached us by Shopify webhook after the snapshot for `today` was synced. Zero API calls. */
+export function liveSinceSync(db, slug, today, tz, syncedAt) {
+  if (!syncedAt) return null;
+  const since = Date.parse(syncedAt);
+  if (!Number.isFinite(since)) return null;
+  let rows = [];
+  try {
+    rows = db.prepare('SELECT order_ts, value FROM tracking_order_attribution WHERE store_slug = ? AND order_ts > ?').all(slug, since);
+  } catch { return null; }
+  const live = rows.filter((r) => dayInZone(new Date(r.order_ts).toISOString(), tz) === today);
+  return { orders: live.length, revenue: r2(live.reduce((t, r) => t + (r.value || 0), 0)), since: syncedAt };
 }
 
 // ── Quick-access "new stuff" timestamps ─────────────────────────────────────
@@ -282,70 +397,78 @@ function metricBlock(t, roas, cac) {
   };
 }
 
-const DAYS_MIN = 7;
-const DAYS_MAX = 14;
-
 export async function buildCommandHome(db, query = {}, deps = {}) {
   const q = parseCommandQuery(query, db); // validates (400 on bad input)
   const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
   const d = { ...deps, nowIso, buildStoreDays: undefined };
-  const base = query.stores ? { stores: query.stores } : {};
-  const isToday = q.preset === 'today';
   const main = await buildCommandSummary(db, { ...query, nocache: '1' }, d);
-  const p7 = q.preset === '7d' ? main : await buildCommandSummary(db, { ...base, range: '7d', nocache: '1' }, d);
-  const p3 = isToday ? await buildCommandSummary(db, { ...base, range: '3d', nocache: '1' }, d) : null;
-  const by = (sum) => new Map((sum?.stores || []).filter((s) => !s.error).map((s) => [s.slug, s]));
-  const m7 = by(p7);
-  const m3 = by(p3);
 
   const stores = [];
   const newAll = { main: 0, known: false };
   const moves = {};
+  const campaignCounts = {};
+  let allWins = null;
+  let allSingle = true;
   for (const st of main.stores) {
     if (st.error) { stores.push({ slug: st.slug, error: st.error }); continue; }
     const tz = st.timezone || 'UTC';
     const nat = st.totals.native;
-    const s7 = m7.get(st.slug);
-    const roas = isToday
-      ? { today: blendedRoas(nat), p3d: blendedRoas(m3.get(st.slug)?.totals.native), p7d: blendedRoas(s7?.totals.native) }
-      : { range: blendedRoas(nat) };
-    const tracked = trackedCustomers(db, st.slug, st.range.from, st.range.to, tz);
+    const { from, to } = st.range;
+    const today = st.range.today || dayInZone(nowIso, tz);
+    const single = from === to;
+    if (!single) allSingle = false;
+    const wins = storeWindows(db, st.slug, from, to, false);
+    const r = roasForSelection(wins, single);
+    const roas = single ? { today: r.blended.d1, p3d: r.blended.d3, p7d: r.blended.d7 } : { range: r.blended.range };
+    if (main.all.stores_included.includes(st.slug)) {
+      const uw = storeWindows(db, st.slug, from, to, true);
+      allWins = allWins
+        ? Object.fromEntries(Object.keys(uw).map((k) => [k, addWin(allWins[k] || ZERO_WIN, uw[k])]))
+        : uw;
+    }
+    const tracked = trackedCustomers(db, st.slug, from, to, tz);
     const nc = estimateNewCustomers(nat.orders || 0, tracked);
     if (nc != null && main.all.stores_included.includes(st.slug)) { newAll.main += nc; newAll.known = true; }
-    const today = st.range.today || dayInZone(nowIso, tz);
-    const span = Math.min(DAYS_MAX, Math.max(DAYS_MIN, daysBetween(st.range.from, st.range.to) + 1));
-    const days = roasDays(db, st.slug, st.range.to, span);
-    const todays = st.range.to === today ? days : roasDays(db, st.slug, today, 2);
-    const budget = storeBudget(db, st.slug, todays, today);
+
+    // Moves are for the last day selected (today by default).
+    const days = roasDays(db, st.slug, to, 2);
+    const budget = storeBudget(db, st.slug, days, to);
     moves[budget.id] = (moves[budget.id] || 0) + 1;
-    const blended7 = blendedRoas(s7?.totals.native);
-    const target = blended7 > 0 ? blended7 : null; // no 7-day revenue/spend → not enough data
-    const actions = campaignActions(db, st.slug, today, { target, aov: s7?.totals.native?.aov ?? null });
+    const campaigns = campaignMoves(db, st.slug, to);
+    for (const [k, v] of Object.entries(campaigns.counts)) campaignCounts[k] = (campaignCounts[k] || 0) + v;
+    const live = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, readSnapshots(db, st.slug, today, today)[0]?.synced_at) : null;
+
     stores.push({
       slug: st.slug,
       name: st.name,
       currency: st.currency,
       market: marketOf(db, st.slug),
+      timezone: tz,
       range: st.range,
       inactive: !((nat.orders || 0) > 0 || (nat.ad_cost || 0) > 0),
       sync: { status: st.sync?.status || 'never', last_ran_at: st.sync?.last_ran_at || null },
+      synced_at: st.synced_at || null,
       new_customers: nc,
       tracked_customers: tracked,
       ...metricBlock(nat, roas, blendedCac(nat.ad_cost, nc)),
-      google_roas: todays[0]?.google || null,
-      server_roas: todays[0]?.server || null,
-      cpc: todays[0]?.cpc ?? null,
-      cpc_usd: todays[0]?.cpc_usd ?? null,
+      roas_mode: r.mode,
+      google_roas: r.google,
+      server_roas: r.server,
+      cpc_usd: days[0]?.cpc_usd ?? null,
       budget,
-      days,
-      actions,
+      campaigns: campaigns.campaigns,
+      live: live && live.orders > 0 ? live : null,
     });
   }
 
   const at = main.all.totals;
-  const allRoas = isToday
-    ? { today: blendedRoas(at), p3d: blendedRoas(p3?.all.totals), p7d: blendedRoas(p7?.all.totals) }
-    : { range: blendedRoas(at) };
+  let allRoas = { range: blendedRoas(at) };
+  let allGoogle = null; let allServer = null;
+  if (allWins) {
+    const r = roasForSelection(allWins, allSingle);
+    allGoogle = r.google; allServer = r.server;
+    allRoas = allSingle ? { today: r.blended.d1, p3d: r.blended.d3, p7d: r.blended.d7 } : { range: r.blended.range };
+  } else if (allSingle) allRoas = { today: blendedRoas(at), p3d: null, p7d: null };
 
   return {
     generated_at: nowIso,
@@ -355,8 +478,12 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     all: {
       currency: 'USD',
       ...metricBlock(at, allRoas, newAll.known ? blendedCac(at.ad_cost, newAll.main) : null),
+      roas_mode: allSingle ? 'day' : 'range',
+      google_roas: allGoogle,
+      server_roas: allServer,
       new_customers: newAll.known ? r2(newAll.main) : null,
       moves,
+      campaign_moves: campaignCounts,
       stores_included: main.all.stores_included,
       bridge: at,
     },

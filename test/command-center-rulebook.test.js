@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../server/db.js';
 import { bandMove, budgetMove } from '../server/metrics/budgetRules.js';
-import { buildCommandHome, roasDays, estimateNewCustomers, blendedCpa } from '../server/metrics/commandHome.js';
+import { buildCommandHome, roasDays, estimateNewCustomers, blendedCpa, campaignMoves, liveSinceSync } from '../server/metrics/commandHome.js';
 import { upsertSnapshot } from '../server/metrics/snapshots.js';
 import { dateRange } from '../server/metrics/storeDays.js';
 import { buildNotifications } from '../src/notifications.js';
@@ -83,31 +83,78 @@ test('every day carries Google + Server ROAS for the day, 3d and 7d', () => {
   assert.equal(days[0].margin_pct, Math.round(((251 - 90 - 112) / 251) * 10000) / 10000);
 });
 
-test('home payload: budget move, days, CPA, percentages, move counts', async () => {
+test('home payload: ROAS for the selected day (day/3d/7d) or range average; CPA; percentages', async () => {
   const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
   seed(db);
   const h = await buildCommandHome(db, { range: 'today', stores: 'adler-house' }, { nowIso: NOW });
   const s = h.stores[0];
-  assert.equal(s.days.length, 7);
+  assert.equal(s.roas_mode, 'day');
+  assert.deepEqual(Object.keys(s.server_roas), ['d1', 'd3', 'd7']);
   assert.equal(s.server_roas.d3, 2);
+  assert.equal(s.google_roas.d1, Math.round((162 / 112) * 10000) / 10000);
   assert.equal(s.budget.id, 'hold');
-  assert.equal(s.budget.basis, 'server');
   assert.equal(s.cpa, Math.round((s.ad_cost / s.orders) * 100) / 100);
   assert.equal(s.margin_pct, Math.round((s.profit / s.revenue_net) * 10000) / 10000);
   assert.equal(s.refund_pct, Math.round((9 / 260) * 10000) / 10000);
   assert.equal(s.blended_cac, null, 'no tracked orders');
-  assert.deepEqual(h.all.moves, { hold: 1 });
-  const h7 = await buildCommandHome(db, { range: '14d', stores: 'adler-house' }, { nowIso: NOW });
-  assert.equal(h7.stores[0].days.length, 14);
+  assert.equal(h.all.roas_mode, 'day');
+  assert.equal(h.all.server_roas.d7, 2);
+
+  // Yesterday: windows end on the selected day, not today.
+  const y = await buildCommandHome(db, { range: 'yesterday', stores: 'adler-house' }, { nowIso: NOW });
+  assert.equal(y.stores[0].google_roas.d1, Math.round((161 / 111) * 10000) / 10000);
+  assert.equal(y.stores[0].roas.today, Math.round((251 / 111) * 10000) / 10000);
+
+  // Several days → one spend-weighted average per source.
+  const r = await buildCommandHome(db, { range: '7d', stores: 'adler-house' }, { nowIso: NOW });
+  assert.equal(r.stores[0].roas_mode, 'range');
+  const sp = [106, 107, 108, 109, 110, 111, 112];
+  const gv = sp.reduce((t, x) => t + x + 50, 0) / sp.reduce((t, x) => t + x, 0);
+  assert.equal(r.stores[0].google_roas.range, Math.round(gv * 10000) / 10000);
+  assert.ok(!('d1' in r.stores[0].google_roas));
+  assert.equal(r.all.roas_mode, 'range');
 });
 
-test('bell shows actionable budget moves only', () => {
+test('campaign moves: rule book per Google campaign, worst first, budget suggestion from change log', () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  seed(db); // c1: ROAS ~1.45 day, ~1.47 3d → cut
+  dateRange('2026-12-01', '2026-12-13').forEach((date) => {
+    db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
+      VALUES ('adler-house', ?, 'campaign', 'c2', 'Winner', 200, 200, 400, 800, 800)`).run(date);
+  });
+  db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value) VALUES ('adler-house', '2026-12-05', 'google', 'budget', 'Winner', 80, 100)`).run();
+  const out = campaignMoves(db, 'adler-house', '2026-12-13');
+  assert.deepEqual(out.campaigns.map((c) => c.id), ['c1', 'c2']);
+  const [cut, win] = out.campaigns;
+  assert.equal(cut.move.id, 'hard_cut');
+  assert.equal(win.move.id, 'scale_hard');
+  assert.deepEqual(win.budget, { value: 100, currency: 'CAD', since: '2026-12-05', to: [150, 200] });
+  assert.equal(win.cpc_usd, 0.5);
+  assert.deepEqual(out.counts, { hard_cut: 1, scale_hard: 1 });
+  // A budget change 1 day ago → wait (unless outlier momentum).
+  db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value) VALUES ('adler-house', '2026-12-12', 'google', 'budget', 'Winner', 100, 150)`).run();
+  const w = campaignMoves(db, 'adler-house', '2026-12-13').campaigns.find((c) => c.id === 'c2');
+  assert.equal(w.move.id, 'scale_hard', 'day ROAS 4.0 with 3d ≥ 3.3 is outlier momentum');
+});
+
+test('live top-up counts webhook orders after the snapshot sync, store day only', () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  const ins = db.prepare(`INSERT INTO tracking_order_attribution (store_slug, order_id, order_ts, value, is_returning) VALUES ('adler-house', ?, ?, ?, 0)`);
+  ins.run('old', Date.parse('2026-12-13T18:00:00Z'), 50);
+  ins.run('new', Date.parse('2026-12-13T21:00:00Z'), 70);
+  ins.run('tomorrow', Date.parse('2026-12-14T09:00:00Z'), 30); // Dec 14 01:00 in LA
+  const live = liveSinceSync(db, 'adler-house', '2026-12-13', 'America/Los_Angeles', '2026-12-13T19:00:00.000Z');
+  assert.deepEqual(live, { orders: 1, revenue: 70, since: '2026-12-13T19:00:00.000Z' });
+});
+
+test('bell shows stores with campaign moves to make', () => {
   const home = { stores: [
-    { slug: 'a', name: 'A', range: { today: '2026-12-13' }, budget: { id: 'hard_cut', label: 'Cut', change: '−50% / kill', reason: 'x' } },
-    { slug: 'b', name: 'B', range: { today: '2026-12-13' }, budget: { id: 'hold', label: 'Hold', change: '0%', reason: 'y' } },
-    { slug: 'c', name: 'C', range: { today: '2026-12-13' }, budget: { id: 'double', label: 'Double', change: '+100%', reason: 'z' } },
+    { slug: 'a', name: 'A', range: { to: '2026-12-13' }, campaigns: [{ id: '1', move: { id: 'hard_cut' } }, { id: '2', move: { id: 'scale_steady' } }] },
+    { slug: 'b', name: 'B', range: { to: '2026-12-13' }, campaigns: [{ id: '3', move: { id: 'hold' } }] },
   ] };
   const items = buildNotifications({ home }).filter((i) => i.group === 'Budget');
-  assert.deepEqual(items.map((i) => i.id).sort(), ['budget:a', 'budget:c']);
-  assert.equal(items.find((i) => i.id === 'budget:a').sev, 'bad');
+  assert.deepEqual(items.map((i) => i.id), ['budget:a']);
+  assert.equal(items[0].sev, 'bad');
+  assert.equal(items[0].title, 'A: 2 campaigns to change');
+  assert.equal(items[0].detail, '1 cut · 1 scale');
 });

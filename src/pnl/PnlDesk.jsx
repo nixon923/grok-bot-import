@@ -8,10 +8,10 @@
 // Drop supplier invoice PDFs anywhere on the page.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { timeAgo } from '../ads/format.js';
 import { Icon } from '../ui.jsx';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { ChannelMark } from '../brand.jsx';
+import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
 import { CogsPanel, ChangesPanel, FixedPanel, ImportPanel, SettingsPanel } from './PnlPanels.jsx';
 
 const LS = 'pnl.desk.';
@@ -770,6 +770,11 @@ export function PnlDesk() {
     catch (e) { setErr(e.message); }
   }, [store, month]);
   useEffect(() => { load(); }, [load]);
+  // Any shared Refresh (here, Command Center, Attribution, Performance, the bell) reloads this page.
+  useEffect(() => {
+    window.addEventListener(METRICS_REFRESHED, load);
+    return () => window.removeEventListener(METRICS_REFRESHED, load);
+  }, [load]);
   useEffect(() => { ls.set('store', store); if (store === ALL) setEditing(false); }, [store]);
   useEffect(() => { ls.set('month', month); }, [month]);
   useEffect(() => { ls.set('view', view); if (view !== 'days') setEditing(false); }, [view]);
@@ -858,14 +863,13 @@ export function PnlDesk() {
           <Seg value={view} options={[['overview', 'Overview'], ['weeks', 'Weekly'], ['days', 'Monthly']]} onChange={setView} label="View" />
         </div>
         <div className="pnl-bar-r">
-          <span className="pnl-meta" title={data ? `Shop day: ${data.store.shop_tz}` : undefined}>{refreshMsg || (synced ? `Updated ${timeAgo(synced) || 'just now'}` : '')}</span>
+          {refreshMsg || busy ? <span className="pnl-meta" title={data ? `Shop day: ${data.store.shop_tz}` : undefined}>{busy ? 'Rebuilding month…' : refreshMsg}</span> : null}
           {store ? <CopyButtons store={store} month={month} /> : null}
           {view === 'days' && !isAll ? (
             <button type="button" className={`pnl-btn${editing ? ' on' : ''}`} aria-pressed={editing} onClick={() => setEditing(!editing)}>{editing ? 'Done' : 'Edit'}</button>
           ) : null}
-          <button type="button" className="pnl-btn pnl-primary" onClick={() => refresh(false)} disabled={busy || !store} title="Shopify orders, Google spend and budget changes — one call">
-            <span className={busy ? 'ux-spin' : ''}><Icon name="refresh" size={14} /></span>{busy ? 'Updating' : 'Refresh'}
-          </button>
+          {/* The one shared Refresh: every store, every metrics page. "Rebuild whole month" stays in the menu. */}
+          <RefreshButton syncedAt={synced} onDone={() => load()} onError={setErr} />
           <Menu items={menu} onPick={pick} />
         </div>
       </div>

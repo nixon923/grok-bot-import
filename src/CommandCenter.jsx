@@ -1,12 +1,12 @@
-// R95 Command Center home: quick access → All stores → Decisions (table) / Per store (cards).
-// ROAS rule book (server/metrics/budgetRules.js): one budget move per store.
+// R95 Command Center home: quick access → All stores → Per store (square cards) → Google campaigns.
 // One DB-only request (/api/command/home, built on the /api/command/summary snapshots).
-import { useCallback, useEffect, useRef, useState } from 'react';
+// Budget moves follow the ROAS rule book in server/metrics/budgetRules.js.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, timeAgo } from './ads/format.js';
 import { Banner, DatePill, Icon, Skeleton } from './ui.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
-import { flagFor } from './flags.js';
+import { Flag, GoogleMark, ServerMark } from './brand.jsx';
 import { hasNew, sectionSeenAt } from './route.js';
 
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
@@ -18,8 +18,10 @@ const QUICK = [
   ['attribution', 'Attribution', 'chart', '#attribution'],
   ['pnl', 'P&L', 'lines', '#pnl'],
 ];
-const ACTION_TEXT = { raise: 'Raise', lower: 'Lower', hold: 'Hold' };
-const MAX_CAMPAIGNS = 5;
+const MOVE_ORDER = ['hard_cut', 'trim', 'double', 'scale_hard', 'scale_steady', 'wait', 'hold', 'no_data'];
+const MOVE_LABEL = { hard_cut: 'Cut', trim: 'Trim', double: 'Double', scale_hard: 'Scale hard', scale_steady: 'Scale', wait: 'Wait', hold: 'Hold', no_data: 'No data' };
+const MOVE_TONE = { hard_cut: 'neg', trim: 'warn', double: 'pos', scale_hard: 'pos', scale_steady: 'pos', wait: 'neutral', hold: 'neutral', no_data: 'muted' };
+const ACTIONABLE = new Set(['hard_cut', 'trim', 'double', 'scale_hard', 'scale_steady']);
 
 function readLs(key, fallback) {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
@@ -39,11 +41,6 @@ export function roasBand(v) {
   if (v >= 1.5) return 'warn';
   return 'neg';
 }
-const fmtDay = (iso) => {
-  const d = new Date(`${iso}T12:00:00Z`);
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
-};
-const MOVE_ORDER = ['hard_cut', 'trim', 'double', 'scale_hard', 'scale_steady', 'wait', 'hold', 'no_data'];
 // Whole units from 1,000 up keeps cards compact ($1,435 · £12,040); cents below.
 const wholeFormats = new Map();
 function money(v, cur) {
@@ -53,6 +50,22 @@ function money(v, cur) {
     wholeFormats.set(cur, new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'narrowSymbol', maximumFractionDigits: 0, minimumFractionDigits: 0 }));
   }
   return wholeFormats.get(cur).format(Number(v));
+}
+// Daily budgets in the Ads account currency, whole units, explicit symbol (CA$ 200).
+const budFormats = new Map();
+function budget(v, cur) {
+  if (v == null) return '—';
+  if (!budFormats.has(cur)) budFormats.set(cur, new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'symbol', maximumFractionDigits: 0 }));
+  return budFormats.get(cur).format(Number(v));
+}
+const budNum = (v) => Math.round(Number(v)).toLocaleString('en-US');
+
+/** The store's own clock ("9:14 pm"), so "Today" is never ambiguous across time zones. */
+function localTime(tz) {
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(new Date()).toLowerCase(); } catch { return ''; }
+}
+function clock(iso, tz) {
+  try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(new Date(iso)).toLowerCase(); } catch { return ''; }
 }
 
 function QuickTile({ id, label, icon, href, fresh }) {
@@ -65,9 +78,9 @@ function QuickTile({ id, label, icon, href, fresh }) {
   );
 }
 
-function Metric({ label, children, sub, tone }) {
+function Metric({ label, children, sub, tone, title }) {
   return (
-    <div className="ch-m">
+    <div className="ch-m" title={title}>
       <small>{label}</small>
       <b className={tone || ''}>{children}</b>
       {sub ? <span className="ch-sub">{sub}</span> : null}
@@ -75,188 +88,27 @@ function Metric({ label, children, sub, tone }) {
   );
 }
 
-function Roas({ roas }) {
-  if (!roas) return <Metric label="Blended ROAS">—</Metric>;
-  if (!('today' in roas)) return <Metric label="Blended ROAS">{fmtX(roas.range)}</Metric>;
+function MoveChip({ id, change, title }) {
+  if (!id) return null;
   return (
-    <Metric label="Blended ROAS" sub={<><span>3D {fmtX(roas.p3d)}</span><span>7D {fmtX(roas.p7d)}</span></>}>
-      {fmtX(roas.today)}
-    </Metric>
-  );
-}
-
-function Metrics({ m, cur, onProfit, profitOpen }) {
-  const profitTone = m.profit < 0 ? 'neg' : m.profit > 0 ? 'pos' : '';
-  const profit = money(m.profit, cur);
-  const cacTitle = 'CPA = ad spend ÷ Shopify orders. CAC = ad spend ÷ new customers (tracked new-customer share × orders).';
-  return (
-    <div className="ch-metrics">
-      <Metric label="Revenue" sub={`Refunds ${money(m.refunds, cur)} · ${fmtPct(m.refund_pct)}`}>{money(m.revenue_net, cur)}</Metric>
-      <Metric label="Net Profit" tone={profitTone} sub={`Margin ${fmtPct(m.margin_pct)}`}>
-        {onProfit ? <button type="button" className="ch-plain" aria-expanded={profitOpen} title="Profit bridge" onClick={onProfit}>{profit}</button> : profit}
-      </Metric>
-      <Roas roas={m.roas} />
-      <div className="ch-m" title={cacTitle}>
-        <small>CPA</small>
-        <b>{money(m.cpa, cur)}</b>
-        <span className="ch-sub">Blended CAC {money(m.blended_cac, cur)} · {m.orders || 0} orders</span>
-      </div>
-      <Metric label="Ad Spend" sub={`${fmtPct(m.ad_pct)} of revenue`}>{money(m.ad_cost, cur)}</Metric>
-    </div>
-  );
-}
-
-function MoveChip({ b, full }) {
-  if (!b) return null;
-  return (
-    <span className={`ch-move ${b.tone}`} title={`${b.label} ${b.change} · ${b.reason}${b.basis ? ` · basis ${b.basis} ROAS` : ''}`}>
-      {b.label}{full && b.change && b.change !== '0%' ? <em>{b.change}</em> : null}
+    <span className={`ch-move ${MOVE_TONE[id] || 'muted'}`} title={title}>
+      {MOVE_LABEL[id] || id}{change && change !== '0%' ? <em>{change}</em> : null}
     </span>
   );
 }
 
-function RoasTriple({ w }) {
+/** Google + Server ROAS: day / 3D / 7D for one selected day, or the range average for several. */
+function RoasGrid({ google, server, mode, compact }) {
+  const keys = mode === 'range' ? ['range'] : ['d1', 'd3', 'd7'];
+  const heads = mode === 'range' ? ['Avg'] : ['Day', '3D', '7D'];
   return (
-    <>
-      {['d1', 'd3', 'd7'].map((k) => <td key={k} className={`num ${roasBand(w?.[k])}`}>{fmtR(w?.[k])}</td>)}
-    </>
-  );
-}
-
-/** Two rows, Google and Server ROAS × 1D / 3D / 7D (today's windows). */
-function RoasStrip({ g, sv, cpc }) {
-  return (
-    <table className="ch-strip">
-      <thead><tr><th /><th>1D</th><th>3D</th><th>7D</th></tr></thead>
-      <tbody>
-        <tr><th>Google</th><RoasTriple w={g} /></tr>
-        <tr><th>Server</th><RoasTriple w={sv} /></tr>
-      </tbody>
-      {cpc != null ? <caption>CPC ${Number(cpc).toFixed(2)}</caption> : null}
-    </table>
-  );
-}
-
-/** Every day: spend, CPC, Google + Server ROAS for that day, 3d and 7d, profit. */
-function DaysTable({ days, cur }) {
-  if (!days?.length) return <p className="ch-days-empty">No days yet.</p>;
-  return (
-    <div className="ch-days-wrap">
-      <table className="ch-days">
-        <thead>
-          <tr><th rowSpan={2}>Day</th><th rowSpan={2} className="num">Spend</th><th rowSpan={2} className="num">CPC $</th><th colSpan={3} className="grp">Google ROAS</th><th colSpan={3} className="grp">Server ROAS</th><th rowSpan={2} className="num">Profit</th><th rowSpan={2} className="num">Margin</th></tr>
-          <tr><th className="num">1D</th><th className="num">3D</th><th className="num">7D</th><th className="num">1D</th><th className="num">3D</th><th className="num">7D</th></tr>
-        </thead>
-        <tbody>
-          {days.map((d) => (
-            <tr key={d.date} className={d.has_data ? '' : 'mut'}>
-              <td>{fmtDay(d.date)}{d.provisional ? <i className="ch-prov" title="Provisional — today or still settling">·</i> : null}</td>
-              <td className="num">{money(d.google_spend, cur)}</td>
-              <td className="num">{d.cpc_usd == null ? '—' : d.cpc_usd.toFixed(2)}</td>
-              <RoasTriple w={d.google} />
-              <RoasTriple w={d.server} />
-              <td className={`num ${d.profit < 0 ? 'neg' : d.profit > 0 ? 'pos' : ''}`}>{money(d.profit, cur)}</td>
-              <td className="num">{fmtPct(d.margin_pct)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-const RULE_ROWS = [
-  ['pos', 'Scale hard', '+50–100%/day', '3D ≥ 3.3 and 7D ≥ 2.5'],
-  ['pos', 'Scale', '+20–30% every 2–3 days', '3D 2.5–3.2 and 7D ≥ 2.4'],
-  ['neutral', 'Hold', 'collect profit', '3D 1.9–2.4 and 7D ≥ 2.0'],
-  ['warn', 'Trim', '−25–30%', '3D < 1.8 and 7D < 2.0'],
-  ['neg', 'Cut', '−50% or kill', '3D < 1.5, or 7D < 1.2 after 5–7 days'],
-  ['pos', 'Double', '+100%', 'Day spend < $150, 1D > 3.0, CPC ≤ $0.65; twice in a row → double again'],
-  ['neutral', 'Wait', '0%', '3 days between changes unless outlier momentum'],
-];
-
-function RuleBook() {
-  return (
-    <details className="ch-rules">
-      <summary>Rule book · Server ROAS (Google ROAS when server is missing)</summary>
-      <ul>
-        {RULE_ROWS.map(([tone, label, change, when]) => (
-          <li key={label}><span className={`ch-move ${tone}`}>{label}</span><span className="chg">{change}</span><span className="when">{when}</span></li>
-        ))}
-      </ul>
-    </details>
-  );
-}
-
-function MoveCounts({ moves }) {
-  const list = MOVE_ORDER.filter((k) => moves?.[k]);
-  if (!list.length) return null;
-  const LABEL = { hard_cut: 'Cut', trim: 'Trim', double: 'Double', scale_hard: 'Scale hard', scale_steady: 'Scale', wait: 'Wait', hold: 'Hold', no_data: 'No data' };
-  const TONE = { hard_cut: 'neg', trim: 'warn', double: 'pos', scale_hard: 'pos', scale_steady: 'pos', wait: 'neutral', hold: 'neutral', no_data: 'muted' };
-  return (
-    <span className="ch-movecounts" aria-label="Budget moves">
-      {list.map((k) => <span key={k} className={`ch-move ${TONE[k]}`}>{LABEL[k]} {moves[k]}</span>)}
-    </span>
-  );
-}
-
-/** CFO table: one row per store, worst moves first. Click a row for every day. */
-function DecisionTable({ stores }) {
-  const [open, setOpen] = useState(() => new Set());
-  const toggle = (slug) => setOpen((prev) => { const n = new Set(prev); if (n.has(slug)) n.delete(slug); else n.add(slug); return n; });
-  const rank = (s) => (s.error ? -1 : MOVE_ORDER.indexOf(s.budget?.id ?? 'no_data'));
-  const rows = [...stores].sort((a, b) => rank(a) - rank(b) || (b.ad_cost || 0) - (a.ad_cost || 0));
-  return (
-    <div className="ch-table-wrap">
-      <table className="ch-table">
-        <thead>
-          <tr>
-            <th rowSpan={2}>Store</th><th rowSpan={2}>Move</th>
-            <th rowSpan={2} className="num">Revenue</th><th rowSpan={2} className="num">Profit</th><th rowSpan={2} className="num">Margin</th>
-            <th rowSpan={2} className="num">Spend</th><th rowSpan={2} className="num">CPA</th>
-            <th colSpan={3} className="grp">Google ROAS</th><th colSpan={3} className="grp">Server ROAS</th>
-            <th rowSpan={2} className="num">CPC $</th>
-          </tr>
-          <tr><th className="num">1D</th><th className="num">3D</th><th className="num">7D</th><th className="num">1D</th><th className="num">3D</th><th className="num">7D</th></tr>
-        </thead>
-        <tbody>
-          {rows.map((s) => {
-            if (s.error) return <tr key={s.slug} className="err"><td>{s.slug}</td><td colSpan={14}>{s.error}</td></tr>;
-            const isOpen = open.has(s.slug);
-            const flag = flagFor(s.market);
-            const syncBad = s.sync?.status === 'stale' || s.sync?.status === 'error';
-            return [
-              <tr key={s.slug} className={`ch-tr${isOpen ? ' open' : ''}`} onClick={() => toggle(s.slug)} aria-expanded={isOpen}>
-                <td className="store"><span className="cell">
-                  <span className={`sb-chev${isOpen ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span>
-                  {flag ? <span className="ch-flag" aria-label={s.market} title={s.market}>{flag}</span> : null}
-                  <span className="nm">{s.name}</span>
-                  <span className="ch-cur">{s.currency}</span>
-                  {syncBad ? <i className={`ux-dot ch-sync ${s.sync.status}`} title={`Sync ${s.sync.status}`} /> : null}
-                </span></td>
-                <td><MoveChip b={s.budget} full /></td>
-                <td className="num">{money(s.revenue_net, s.currency)}</td>
-                <td className={`num ${s.profit < 0 ? 'neg' : s.profit > 0 ? 'pos' : ''}`}>{money(s.profit, s.currency)}</td>
-                <td className="num">{fmtPct(s.margin_pct)}</td>
-                <td className="num">{money(s.ad_cost, s.currency)}</td>
-                <td className="num">{money(s.cpa, s.currency)}</td>
-                <RoasTriple w={s.google_roas} />
-                <RoasTriple w={s.server_roas} />
-                <td className="num">{s.cpc_usd == null ? '—' : s.cpc_usd.toFixed(2)}</td>
-              </tr>,
-              isOpen ? (
-                <tr key={`${s.slug}:d`} className="detail">
-                  <td colSpan={15}>
-                    {s.budget ? <p className="ch-why"><MoveChip b={s.budget} full /> {s.budget.reason}{s.budget.basis ? ` · ${s.budget.basis} ROAS` : ''}</p> : null}
-                    <DaysTable days={s.days} cur={s.currency} />
-                    <button type="button" className="cc-link" onClick={(e) => { e.stopPropagation(); openAttribution(s.slug); }}>Open attribution →</button>
-                  </td>
-                </tr>
-              ) : null,
-            ];
-          })}
-        </tbody>
-      </table>
+    <div className={`ch-roas${compact ? ' compact' : ''}${mode === 'range' ? ' range' : ''}`} role="table" aria-label="ROAS">
+      <span className="h" role="columnheader">ROAS</span>
+      {heads.map((h) => <span key={h} className="h num" role="columnheader">{h}</span>)}
+      <span className="src" role="rowheader"><GoogleMark size={13} /><span>Google</span></span>
+      {keys.map((k) => <b key={k} className={`num ${roasBand(google?.[k])}`}>{fmtR(google?.[k])}</b>)}
+      <span className="src" role="rowheader"><ServerMark size={13} /><span>Server</span></span>
+      {keys.map((k) => <b key={k} className={`num ${roasBand(server?.[k])}`}>{fmtR(server?.[k])}</b>)}
     </div>
   );
 }
@@ -279,35 +131,47 @@ function Bridge({ t }) {
   );
 }
 
-function Actions({ actions }) {
-  const [open, setOpen] = useState(false);
-  if (!actions?.campaigns?.length) return null;
-  const list = actions.campaigns.slice(0, MAX_CAMPAIGNS);
-  const more = actions.campaigns.length - list.length;
+const CPA_TITLE = 'CPA = ad spend ÷ Shopify orders. Blended CAC = ad spend ÷ new customers (tracked new-customer share × all orders).';
+
+function blendedSub(roas) {
+  if (!roas || !('today' in roas)) return 'Range avg';
+  return <><span>3D {fmtX(roas.p3d)}</span><span>7D {fmtX(roas.p7d)}</span></>;
+}
+const blendedMain = (roas) => fmtX(roas ? ('today' in roas ? roas.today : roas.range) : null);
+
+function AllStores({ all, bridge, onBridge }) {
+  const profitTone = all.profit < 0 ? 'neg' : all.profit > 0 ? 'pos' : '';
   return (
-    <div className="ch-actions">
-      <button type="button" className="ch-act-sum" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <span className="ch-act-label">Suggestions</span>
-        <span className="ch-act-counts">
-          {actions.raise ? <span className="raise">Raise {actions.raise}</span> : null}
-          {actions.lower ? <span className="lower">Lower {actions.lower}</span> : null}
-          {actions.hold ? <span className="hold">Hold {actions.hold}</span> : null}
-        </span>
-        <span className={`sb-chev${open ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span>
-      </button>
-      {open ? (
-        <ul className="ch-act-list">
-          {list.map((c) => (
-            <li key={c.id} title={c.reason}>
-              <span className="ch-act-name">{c.name}</span>
-              <span className={`ch-chip ${c.action}`}>{ACTION_TEXT[c.action]}{c.action === 'hold' ? null : <span className="ch-chip-x"> budget</span>}</span>
-              <span className="ch-act-roas">7d {fmtX(c.roas_7d)}</span>
-            </li>
-          ))}
-          {more > 0 ? <li className="ch-act-more">＋{more} more</li> : null}
-        </ul>
-      ) : null}
-    </div>
+    <section className="ch-all">
+      <header>
+        <b>All stores</b><span className="ch-cur">USD</span>
+        <MoveCounts counts={all.campaign_moves} label="Campaigns" />
+      </header>
+      <div className="ch-all-body">
+        <div className="ch-metrics">
+          <Metric label="Revenue" sub={`Refunds ${money(all.refunds, 'USD')} · ${fmtPct(all.refund_pct)}`}>{money(all.revenue_net, 'USD')}</Metric>
+          <Metric label="Net Profit" tone={profitTone} sub={`Margin ${fmtPct(all.margin_pct)}`}>
+            <button type="button" className="ch-plain" aria-expanded={bridge} title="Profit bridge" onClick={onBridge}>{money(all.profit, 'USD')}</button>
+          </Metric>
+          <Metric label="Ad Spend" sub={`${fmtPct(all.ad_pct)} of revenue`}>{money(all.ad_cost, 'USD')}</Metric>
+          <Metric label="Blended ROAS" sub={blendedSub(all.roas)}>{blendedMain(all.roas)}</Metric>
+          <Metric label="CPA" title={CPA_TITLE} sub={`Blended CAC ${money(all.blended_cac, 'USD')}`}>{money(all.cpa, 'USD')}</Metric>
+        </div>
+        <RoasGrid google={all.google_roas} server={all.server_roas} mode={all.roas_mode} />
+      </div>
+      {bridge && all.bridge ? <Bridge t={all.bridge} /> : null}
+    </section>
+  );
+}
+
+function MoveCounts({ counts, label }) {
+  const list = MOVE_ORDER.filter((k) => counts?.[k] && ACTIONABLE.has(k));
+  if (!list.length) return null;
+  return (
+    <a className="ch-movecounts" href="#command" onClick={(e) => { e.preventDefault(); document.getElementById('ch-campaigns')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>
+      <span className="lbl">{label}</span>
+      {list.map((k) => <span key={k} className={`ch-move ${MOVE_TONE[k]}`}>{MOVE_LABEL[k]} {counts[k]}</span>)}
+    </a>
   );
 }
 
@@ -318,24 +182,131 @@ function openAttribution(slug) {
 
 function StoreCard({ s }) {
   if (s.error) return <section className="ch-card ch-card-err"><header><b>{s.slug}</b></header><p>{s.error}</p></section>;
-  const flag = flagFor(s.market);
   const syncBad = s.sync?.status === 'stale' || s.sync?.status === 'error';
+  const profitTone = s.profit < 0 ? 'neg' : s.profit > 0 ? 'pos' : '';
+  const actions = (s.campaigns || []).filter((c) => ACTIONABLE.has(c.move.id)).length;
+  const b = s.budget;
   return (
     <section className="ch-card">
       <header>
-        {flag ? <span className="ch-flag" aria-label={s.market}>{flag}</span> : null}
-        <button type="button" className="ch-plain ch-store" onClick={() => openAttribution(s.slug)}>{s.name}</button>
+        <Flag code={s.market} size={12} />
+        <button type="button" className="ch-plain ch-store" onClick={() => openAttribution(s.slug)} title="Open attribution">{s.name}</button>
+        <span className="ch-clock" title={`Store day: ${s.timezone}`}>{localTime(s.timezone)}</span>
         {syncBad ? <i className={`ux-dot ch-sync ${s.sync.status}`} title={`Sync ${s.sync.status}${s.sync.last_ran_at ? ` · ${timeAgo(s.sync.last_ran_at)}` : ''}`} /> : null}
-        <span className="ch-card-move"><MoveChip b={s.budget} full /></span>
+        {b ? <span className="ch-card-move"><MoveChip id={b.id} change={b.change} title={`${b.reason}${b.basis ? ` · ${b.basis} ROAS` : ''}`} /></span> : null}
       </header>
-      <Metrics m={s} cur={s.currency} />
-      <RoasStrip g={s.google_roas} sv={s.server_roas} cpc={s.cpc_usd} />
-      <details className="ch-card-days">
-        <summary>Every day</summary>
-        <DaysTable days={s.days} cur={s.currency} />
-      </details>
-      <Actions actions={s.actions} />
+      <div className="ch-hero">
+        <Metric label="Revenue" sub={`Refunds ${fmtPct(s.refund_pct)}`}>{money(s.revenue_net, s.currency)}</Metric>
+        <Metric label="Net Profit" tone={profitTone} sub={`Margin ${fmtPct(s.margin_pct)}`}>{money(s.profit, s.currency)}</Metric>
+      </div>
+      <div className="ch-small">
+        <Metric label="Ad Spend" sub={fmtPct(s.ad_pct)}>{money(s.ad_cost, s.currency)}</Metric>
+        <Metric label="Blended ROAS" sub={'today' in (s.roas || {}) ? 'day' : 'avg'}>{blendedMain(s.roas)}</Metric>
+        <Metric label="CPA" title={CPA_TITLE} sub={`${s.orders || 0} orders`}>{money(s.cpa, s.currency)}</Metric>
+      </div>
+      <RoasGrid google={s.google_roas} server={s.server_roas} mode={s.roas_mode} compact />
+      {s.live ? (
+        <p className="ch-live" title="Paid orders received by Shopify webhook since the last sync. Not yet in the numbers above.">
+          <i className="ux-dot" />+{s.live.orders} {s.live.orders === 1 ? 'order' : 'orders'} · +{money(s.live.revenue, s.currency)} since {clock(s.live.since, s.timezone)}
+        </p>
+      ) : null}
+      {s.campaigns?.length ? (
+        <button type="button" className="ch-card-foot" onClick={() => document.getElementById('ch-campaigns')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+          <GoogleMark size={12} />
+          <span>{s.campaigns.length} {s.campaigns.length === 1 ? 'campaign' : 'campaigns'}</span>
+          <span className={actions ? 'act' : 'calm'}>{actions ? `${actions} to change` : 'all hold'}</span>
+          <Icon name="chevron-right" size={10} />
+        </button>
+      ) : null}
     </section>
+  );
+}
+
+/** Every Google campaign of every store, worst first: one place to apply budget changes. */
+function Campaigns({ stores }) {
+  const [filter, setFilter] = useState(() => (readLs('cc.camp', 'act') === 'all' ? 'all' : 'act'));
+  const rows = useMemo(() => {
+    const out = [];
+    for (const s of stores) {
+      if (s.error) continue;
+      for (const c of s.campaigns || []) out.push({ ...c, store: s });
+    }
+    return out.sort((a, b) => MOVE_ORDER.indexOf(a.move.id) - MOVE_ORDER.indexOf(b.move.id) || (b.spend_7d || 0) - (a.spend_7d || 0));
+  }, [stores]);
+  const act = rows.filter((r) => ACTIONABLE.has(r.move.id));
+  const shown = filter === 'all' ? rows : act;
+  const pick = (v) => { setFilter(v); writeLs('cc.camp', v); };
+  return (
+    <section className="ch-camps" id="ch-campaigns">
+      <header>
+        <GoogleMark size={14} />
+        <b>Google campaigns</b>
+        <span className="ch-camps-n">{act.length ? `${act.length} to change` : 'Nothing to change'}</span>
+        <div className="ch-seg" role="group" aria-label="Campaign filter">
+          <button type="button" className={filter === 'act' ? 'on' : ''} aria-pressed={filter === 'act'} onClick={() => pick('act')}>To change</button>
+          <button type="button" className={filter === 'all' ? 'on' : ''} aria-pressed={filter === 'all'} onClick={() => pick('all')}>All {rows.length}</button>
+        </div>
+      </header>
+      {shown.length ? (
+        <div className="ch-camp-list" role="table">
+          <div className="ch-camp ch-camp-h" role="row">
+            <span>Campaign</span><span>Move</span><span className="num">Budget/day</span>
+            <span className="num">Day</span><span className="num">3D</span><span className="num">7D</span>
+            <span className="num">Spend</span><span className="num">CPC</span>
+          </div>
+          {shown.map((c) => {
+            const bud = c.budget;
+            return (
+              <div key={`${c.store.slug}:${c.id}`} className="ch-camp" role="row" title={c.move.reason}>
+                <span className="who">
+                  <Flag code={c.store.market} size={10} />
+                  <span className="st">{c.store.name}</span>
+                  <span className="nm">{c.name}</span>
+                </span>
+                <span className="mv"><MoveChip id={c.move.id} change={c.move.change} /></span>
+                <span className="num bud">
+                  {bud ? (
+                    <>
+                      {budget(bud.value, bud.currency)}
+                      {bud.to ? <em> → {bud.to[0] === bud.to[1] ? budNum(bud.to[0]) : `${budNum(bud.to[0])}–${budNum(bud.to[1])}`}</em> : null}
+                    </>
+                  ) : <span className="mut" title="No budget change logged yet (P&L change log)">—</span>}
+                </span>
+                <b className={`num r1 ${roasBand(c.roas.d1)}`}><i>Day </i>{fmtR(c.roas.d1)}</b>
+                <b className={`num r3 ${roasBand(c.roas.d3)}`}><i>3D </i>{fmtR(c.roas.d3)}</b>
+                <b className={`num r7 ${roasBand(c.roas.d7)}`}><i>7D </i>{fmtR(c.roas.d7)}</b>
+                <span className="num sp"><i>Spend </i>{money(c.spend_d1, c.store.currency)}</span>
+                <span className="num cpc"><i>CPC </i>{c.cpc_usd == null ? '—' : `$${c.cpc_usd.toFixed(2)}`}</span>
+              </div>
+            );
+          })}
+        </div>
+      ) : <div className="cc-empty">{rows.length ? 'Every campaign is on hold. Nothing to change.' : 'No Google campaigns with spend in the last 7 days.'}</div>}
+      <RuleBook />
+    </section>
+  );
+}
+
+const RULE_ROWS = [
+  ['scale_hard', '+50–100%/day', '3D ≥ 3.3 and 7D ≥ 2.5'],
+  ['scale_steady', '+20–30% every 2–3 days', '3D 2.5–3.2 and 7D ≥ 2.4'],
+  ['hold', 'collect profit', '3D 1.9–2.4 and 7D ≥ 2.0'],
+  ['trim', '−25–30%', '3D < 1.8 and 7D < 2.0'],
+  ['hard_cut', '−50% or kill', '3D < 1.5, or 7D < 1.2 after 5–7 days'],
+  ['double', '+100%', 'Day spend < $150, Day > 3.0, CPC ≤ $0.65 · twice in a row → double again'],
+  ['wait', '0%', '3 days between changes unless outlier momentum'],
+];
+
+function RuleBook() {
+  return (
+    <details className="ch-rules">
+      <summary>Rule book · campaigns use Google ROAS · store chip uses Server ROAS</summary>
+      <ul>
+        {RULE_ROWS.map(([id, change, when]) => (
+          <li key={id}><MoveChip id={id} /><span className="chg">{change}</span><span className="when">{when}</span></li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -345,7 +316,7 @@ function SkeletonHome() {
     <>
       <section className="ch-all"><header><b>All stores</b></header><div className="ch-metrics">{block(5)}</div></section>
       <p className="ch-label">Per store</p>
-      <div className="ch-grid">{[0, 1, 2, 3].map((i) => <section key={i} className="ch-card"><header><Skeleton w="40%" h={12} /></header><div className="ch-metrics">{block(5)}</div></section>)}</div>
+      <div className="ch-grid">{[0, 1, 2, 3].map((i) => <section key={i} className="ch-card"><header><Skeleton w="40%" h={12} /></header><div className="ch-hero">{block(2)}</div></section>)}</div>
     </>
   );
 }
@@ -362,7 +333,6 @@ export function CommandCenter() {
   const [loading, setLoading] = useState(false);
   const [showInactive, setShowInactive] = useState(false);
   const [bridge, setBridge] = useState(false);
-  const [view, setView] = useState(() => (readLs('cc.view', 'table') === 'cards' ? 'cards' : 'table'));
   const [, setTick] = useState(0);
   const seq = useRef(0);
   const lastLoad = useRef(0);
@@ -391,13 +361,12 @@ export function CommandCenter() {
 
   useEffect(() => { load(); }, [load]);
 
-  // No auto-reload loop: the "Synced" label ticks; a stale tab re-reads on focus.
+  // No auto-reload loop: labels tick; a stale tab re-reads on focus; any Refresh reloads.
   useEffect(() => {
     const iv = setInterval(() => setTick((n) => n + 1), 30000);
     const onVis = () => {
       if (!document.hidden && Date.now() - lastLoad.current > 5 * 60000) loadRef.current();
     };
-    // Any Refresh (this page, Attribution, the notifications bell) reloads this page.
     const onRefreshed = () => loadRef.current();
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener(METRICS_REFRESHED, onRefreshed);
@@ -430,12 +399,7 @@ export function CommandCenter() {
           />
         </div>
         <div className="cc-tr">
-          <div className="ch-seg" role="group" aria-label="View">
-            {[['table', 'Table'], ['cards', 'Cards']].map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={view === id} className={view === id ? 'on' : ''} onClick={() => { setView(id); writeLs('cc.view', id); }}>{label}</button>
-            ))}
-          </div>
-          {/* R101: shared with Attribution; POSTs /api/metrics/refresh for all stores. */}
+          {/* R101: the one Refresh, shared by every metrics page; POSTs /api/metrics/refresh for all stores. */}
           <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
         </div>
       </div>
@@ -449,15 +413,10 @@ export function CommandCenter() {
 
       {!data ? <SkeletonHome /> : (
         <>
-          <section className="ch-all">
-            <header><b>All stores</b><span className="ch-cur">USD</span><MoveCounts moves={data.all.moves} /></header>
-            <Metrics m={data.all} cur="USD" onProfit={() => setBridge((v) => !v)} profitOpen={bridge} />
-            {bridge && data.all.bridge ? <Bridge t={data.all.bridge} /> : null}
-            <RuleBook />
-          </section>
+          <AllStores all={data.all} bridge={bridge} onBridge={() => setBridge((v) => !v)} />
 
           <div className="ch-label">
-            <span>{view === 'table' ? 'Decisions' : 'Per store'}</span>
+            <span>Per store</span>
             {inactive.length ? (
               <button type="button" className="cc-link" onClick={() => setShowInactive((v) => !v)}>
                 {showInactive ? 'Hide inactive' : `Show inactive (${inactive.length})`}
@@ -465,10 +424,10 @@ export function CommandCenter() {
             ) : null}
           </div>
           {shown.length ? (
-            view === 'table'
-              ? <DecisionTable stores={shown} />
-              : <div className="ch-grid">{shown.map((s) => <StoreCard key={s.slug} s={s} />)}</div>
+            <div className="ch-grid">{shown.map((s) => <StoreCard key={s.slug} s={s} />)}</div>
           ) : <div className="cc-empty">No store activity in this range.</div>}
+
+          <Campaigns stores={stores} />
         </>
       )}
     </div>

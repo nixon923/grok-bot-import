@@ -5,8 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
 import { AlertStrip, Banner, DatePill, Icon, RoasPill, Skeleton } from './ui.jsx';
-import { RefreshButton } from './RefreshButton.jsx';
-import { ChannelMark, GoogleMark, MetaMark } from './brand.jsx';
+import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
+import { ChannelMark, GoogleMark, MetaMark, ServerMark } from './brand.jsx';
 
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
 const RANGE_IDS = RANGES.map(([id]) => id);
@@ -133,7 +133,7 @@ function chanId(name) {
 }
 
 function SrcBadge({ src, chan }) {
-  if (src === 'px') return <i className="at-src at-src-px" title="Our pixel (server attribution)">P</i>;
+  if (src === 'px') return <i className="at-src at-src-logo" title="Server (our tracking)"><ServerMark size={12} /></i>;
   const g = chan === 'Google Ads'; const m = chan === 'Meta Ads';
   if (g || m) return <i className="at-src at-src-logo" title={`Reported by ${chan}`}>{g ? <GoogleMark size={12} /> : <MetaMark size={12} />}</i>;
   return <i className="at-src at-src-ad" title="Reported by the ad platform">A</i>;
@@ -217,6 +217,12 @@ export function AttributionPage() {
     }
   }, [store, model, currency, range, from, to]);
   loadRef.current = load;
+  // Any shared Refresh (any page or the bell) reloads this page.
+  useEffect(() => {
+    const on = () => loadRef.current?.();
+    window.addEventListener(METRICS_REFRESHED, on);
+    return () => window.removeEventListener(METRICS_REFRESHED, on);
+  }, []);
   useEffect(() => { load(); }, [load]);
 
   const setCols = (next) => { setColKeys(next); writeLs('at.cols', JSON.stringify(next)); };
@@ -322,7 +328,7 @@ export function AttributionPage() {
         <span className="at-grow" />
         {loading && data ? <span className="cc-dot" title="updating" /> : null}
         <label className="at-model">
-          <i className="at-src at-src-px" aria-hidden="true">P</i>
+          <i className="at-src at-src-logo" aria-hidden="true"><ServerMark size={12} /></i>
           <select className="ux-select" aria-label="Attribution model" value={model} onChange={(e) => pick(setModel, 'at.model')(e.target.value)}>
             {MODELS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
           </select>
@@ -371,7 +377,7 @@ export function AttributionPage() {
         </table>
       </div>
       <div className="at-foot">
-        <i className="at-src at-src-px">P</i> pixel (our server attribution) · <i className="at-src at-src-ad">A</i> reported by the ad platform
+        <i className="at-src at-src-logo"><ServerMark size={12} /></i> server (our tracking) · <i className="at-src at-src-ad">A</i> reported by the ad platform
         {chanRow ? null : ' · Totals ROAS = Google + Meta attributed ÷ total spend'}
       </div>
     </div>

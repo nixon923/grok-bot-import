@@ -52,6 +52,22 @@ export function EmailMark({ size = 14, title = 'Email' }) {
   );
 }
 
+/** Our server-side tracking (first-party pixel + Shopify webhooks): a small server stack. */
+export function ServerMark({ size = 14, title = 'Server (our tracking)' }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" role="img" aria-label={title} className="brand-mark">
+      <title>{title}</title>
+      <rect width="48" height="48" rx="11" fill="#e5a95c" />
+      <rect x="11" y="12" width="26" height="10" rx="2.5" fill="#1a1408" />
+      <rect x="11" y="26" width="26" height="10" rx="2.5" fill="#1a1408" />
+      <circle cx="16.5" cy="17" r="2" fill="#e5a95c" />
+      <circle cx="16.5" cy="31" r="2" fill="#e5a95c" />
+      <rect x="22" y="16" width="11" height="2" rx="1" fill="#e5a95c" opacity="0.55" />
+      <rect x="22" y="30" width="11" height="2" rx="1" fill="#e5a95c" opacity="0.55" />
+    </svg>
+  );
+}
+
 const MARKS = { google: GoogleMark, meta: MetaMark, facebook: MetaMark, shop: ShopMark, email: EmailMark };
 
 /** Logo for a channel id (google / meta / shop); null for anything else. */
@@ -65,7 +81,67 @@ function emoji(code) {
   return String.fromCodePoint(...[...code].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65));
 }
 
-/** Country flag image (flagcdn.com), emoji if the image cannot load. */
+// Inline SVG flags (3:2) for the markets we sell in: no network, same on every OS.
+const tri = (a, b, c, vertical = true) => (vertical
+  ? <><rect width="1" height="2" fill={a} /><rect x="1" width="1" height="2" fill={b} /><rect x="2" width="1" height="2" fill={c} /></>
+  : <><rect width="3" height="0.667" fill={a} /><rect y="0.667" width="3" height="0.667" fill={b} /><rect y="1.333" width="3" height="0.667" fill={c} /></>);
+const UNION = (
+  <>
+    <rect width="3" height="2" fill="#012169" />
+    <path d="M0 0L3 2M3 0L0 2" stroke="#fff" strokeWidth="0.4" />
+    <path d="M0 0L3 2M3 0L0 2" stroke="#C8102E" strokeWidth="0.13" />
+    <path d="M1.5 0V2M0 1H3" stroke="#fff" strokeWidth="0.66" />
+    <path d="M1.5 0V2M0 1H3" stroke="#C8102E" strokeWidth="0.4" />
+  </>
+);
+const INLINE_FLAGS = {
+  US: (
+    <>
+      <rect width="3" height="2" fill="#fff" />
+      {[0, 2, 4, 6, 8, 10, 12].map((i) => <rect key={i} y={(i * 2) / 13} width="3" height={2 / 13} fill="#B22234" />)}
+      <rect width="1.3" height={14 / 13} fill="#3C3B6E" />
+    </>
+  ),
+  GB: UNION,
+  CA: (
+    <>
+      <rect width="3" height="2" fill="#fff" />
+      <rect width="0.75" height="2" fill="#D52B1E" /><rect x="2.25" width="0.75" height="2" fill="#D52B1E" />
+      <path d="M1.5 0.45l0.13 0.25 0.2-0.08-0.05 0.33 0.22-0.18 0.04 0.13 0.2-0.03-0.1 0.25 0.12 0.06-0.36 0.27 0.05 0.14-0.38-0.04V1.6h-0.14v-0.07l-0.38 0.04 0.05-0.14-0.36-0.27 0.12-0.06-0.1-0.25 0.2 0.03 0.04-0.13 0.22 0.18-0.05-0.33 0.2 0.08z" fill="#D52B1E" />
+    </>
+  ),
+  AU: (
+    <>
+      <rect width="3" height="2" fill="#012169" />
+      <g transform="scale(0.5)">{UNION}</g>
+      <circle cx="0.75" cy="1.5" r="0.17" fill="#fff" />
+      {[[2.25, 0.45], [1.9, 0.95], [2.6, 0.85], [2.25, 1.6]].map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r="0.08" fill="#fff" />)}
+    </>
+  ),
+  NZ: (
+    <>
+      <rect width="3" height="2" fill="#012169" />
+      <g transform="scale(0.5)">{UNION}</g>
+      {[[2.25, 0.45], [1.95, 0.95], [2.55, 0.85], [2.25, 1.6]].map(([x, y]) => <circle key={`${x}${y}`} cx={x} cy={y} r="0.09" fill="#C8102E" stroke="#fff" strokeWidth="0.03" />)}
+    </>
+  ),
+  DE: tri('#000', '#DD0000', '#FFCE00', false),
+  FR: tri('#0055A4', '#fff', '#EF4135'),
+  IT: tri('#009246', '#fff', '#CE2B37'),
+  IE: tri('#169B62', '#fff', '#FF883E'),
+  BE: tri('#000', '#FDDA24', '#EF3340'),
+  NL: tri('#AE1C28', '#fff', '#21468B', false),
+  AT: tri('#ED2939', '#fff', '#ED2939', false),
+  ES: <><rect width="3" height="2" fill="#AA151B" /><rect y="0.5" width="3" height="1" fill="#F1BF00" /></>,
+  PL: <><rect width="3" height="1" fill="#fff" /><rect y="1" width="3" height="1" fill="#DC143C" /></>,
+  JP: <><rect width="3" height="2" fill="#fff" /><circle cx="1.5" cy="1" r="0.6" fill="#BC002D" /></>,
+  CH: <><rect width="3" height="2" fill="#DA291C" /><rect x="1.35" y="0.5" width="0.3" height="1" fill="#fff" /><rect x="1" y="0.85" width="1" height="0.3" fill="#fff" /></>,
+  SE: <><rect width="3" height="2" fill="#006AA7" /><rect x="0.9" width="0.35" height="2" fill="#FECC00" /><rect y="0.82" width="3" height="0.35" fill="#FECC00" /></>,
+  DK: <><rect width="3" height="2" fill="#C8102E" /><rect x="0.9" width="0.3" height="2" fill="#fff" /><rect y="0.85" width="3" height="0.3" fill="#fff" /></>,
+  NO: <><rect width="3" height="2" fill="#BA0C2F" /><rect x="0.8" width="0.5" height="2" fill="#fff" /><rect y="0.75" width="3" height="0.5" fill="#fff" /><rect x="0.9" width="0.3" height="2" fill="#00205B" /><rect y="0.85" width="3" height="0.3" fill="#00205B" /></>,
+};
+
+/** Country flag: inline SVG when we have it, flagcdn.com image otherwise, emoji last. */
 export function Flag({ code, title, size = 14, className = '' }) {
   let cc = String(code || '').trim().toUpperCase();
   if (cc === 'UK') cc = 'GB';
@@ -73,6 +149,15 @@ export function Flag({ code, title, size = 14, className = '' }) {
   const [broken, setBroken] = useState(false);
   if (!/^[A-Z]{2}$/.test(cc)) return null;
   const w = Math.round(size * 1.4);
+  const inline = INLINE_FLAGS[cc];
+  if (inline) {
+    return (
+      <svg className={`brand-flag ${className}`} width={Math.round(size * 1.5)} height={size} viewBox="0 0 3 2" preserveAspectRatio="none" role="img" aria-label={title || cc}>
+        <title>{title || cc}</title>
+        {inline}
+      </svg>
+    );
+  }
   if (broken) return <span className={`brand-flag ${className}`} title={title || cc} aria-label={title || cc}>{emoji(cc)}</span>;
   return (
     <img
