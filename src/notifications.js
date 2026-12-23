@@ -17,18 +17,25 @@ function ago(iso) {
 
 function add(out, item) { out.push({ fp: item.title + '|' + item.detail, ...item }); }
 
-// Budget moves worth acting on today (ROAS rule book). Hold / Wait / No data stay quiet.
+// Google campaign moves worth acting on (ROAS rule book). Hold / Wait / No data stay quiet.
 const MOVE_SEV = { hard_cut: 'bad', trim: 'warn', double: 'info', scale_hard: 'info', scale_steady: 'info' };
+const MOVE_RANK = ['hard_cut', 'trim', 'double', 'scale_hard', 'scale_steady'];
+const MOVE_WORD = { hard_cut: 'cut', trim: 'trim', double: 'double', scale_hard: 'scale hard', scale_steady: 'scale' };
 
 export function buildNotifications({ cs = null, command = null, tracking = null, home = null } = {}) {
   const out = [];
   try {
     for (const s of Array.isArray(home?.stores) ? home.stores : []) {
-      const b = s?.budget;
-      const sev = b && MOVE_SEV[b.id];
-      if (!sev) continue;
-      const day = s.range?.today || s.range?.to || '';
-      add(out, { id: `budget:${s.slug}`, sev, group: 'Budget', title: `${s.name || s.slug}: ${b.label} ${b.change || ''}`.trim(), detail: String(b.reason || ''), href: '#command', fp: `budget:${b.id}:${day}` });
+      const act = (Array.isArray(s?.campaigns) ? s.campaigns : []).filter((c) => MOVE_SEV[c?.move?.id]);
+      if (!act.length) continue;
+      const worst = MOVE_RANK.find((k) => act.some((c) => c.move.id === k));
+      const counts = MOVE_RANK.filter((k) => act.some((c) => c.move.id === k)).map((k) => `${act.filter((c) => c.move.id === k).length} ${MOVE_WORD[k]}`);
+      const day = s.range?.to || '';
+      add(out, {
+        id: `budget:${s.slug}`, sev: MOVE_SEV[worst], group: 'Budget',
+        title: `${s.name || s.slug}: ${act.length} ${plural(act.length, 'campaign', 'campaigns')} to change`,
+        detail: counts.join(' · '), href: '#command', fp: `budget:${day}:${act.map((c) => `${c.id}=${c.move.id}`).sort().join(',')}`,
+      });
     }
   } catch { /* ignore */ }
   try {

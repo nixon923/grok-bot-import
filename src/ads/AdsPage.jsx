@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStores } from '../useStores.js';
+import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { AdsCards } from './AdsCards.jsx';
@@ -85,6 +86,12 @@ export function AdsPage() {
   }, [store, sort, dir, range.from, range.to, q, filters]);
 
   useEffect(() => { load(0); }, [load]);
+  // Any shared Refresh reloads this page (product data itself syncs hourly / on refresh when behind).
+  useEffect(() => {
+    const on = () => { load(0); loadChips(); api('/api/ads/accounts').then(setInfo).catch(() => {}); };
+    window.addEventListener(METRICS_REFRESHED, on);
+    return () => window.removeEventListener(METRICS_REFRESHED, on);
+  }, [load, loadChips]);
 
   function onSort(key) {
     if (sort === key) setDir((d) => (d === 'desc' ? 'asc' : 'desc'));
@@ -277,6 +284,7 @@ export function AdsPage() {
             <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 5h14M6 10h8M8.5 15h3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" fill="none" /></svg>
           </button>
         ) : null}
+        <RefreshButton syncedAt={info?.accounts?.find?.((a) => a.store_slug === store)?.last_synced_at || null} onError={(m) => setToast(m)} />
         <button type="button" className="spy2-icon" aria-label="More" onClick={() => setMenuOpen(true)}>
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="4.5" cy="10" r="1.4" fill="currentColor" /><circle cx="10" cy="10" r="1.4" fill="currentColor" /><circle cx="15.5" cy="10" r="1.4" fill="currentColor" /></svg>
         </button>

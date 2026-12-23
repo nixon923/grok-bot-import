@@ -9,7 +9,7 @@ import express from 'express';
 import { openDatabase } from '../server/db.js';
 import { mountCommandCenter } from '../server/metrics/commandRoutes.js';
 import { buildCommandSummary } from '../server/metrics/commandSummary.js';
-import { buildCommandHome, campaignActions, blendedRoas, blendedCac, newCustomers, quickAccess } from '../server/metrics/commandHome.js';
+import { buildCommandHome, campaignMoves, blendedRoas, blendedCac, newCustomers, quickAccess } from '../server/metrics/commandHome.js';
 import { upsertSnapshot } from '../server/metrics/snapshots.js';
 import { dateRange, dateAdd } from '../server/metrics/storeDays.js';
 import { flagFor } from '../src/flags.js';
@@ -189,36 +189,23 @@ function seedCampaign(db, id, { days = 7, spend = 10, value, conv = 1, startAgo 
   }
 }
 
-test('7 campaign actions: raise / lower / hold / learning / null target / zero spend', () => {
+test('7 campaign moves follow the ROAS rule book (Google ROAS), worst first, zero spend skipped', () => {
   const db = tempDb();
-  seedCampaign(db, 'raise', { value: 40 });              // ROAS 4 vs target 2 → raise
-  seedCampaign(db, 'lower', { value: 10 });              // ROAS 1 < 1.6 → lower
+  seedCampaign(db, 'raise', { value: 40 });              // ROAS 4 → scale hard
+  seedCampaign(db, 'lower', { value: 10 });              // ROAS 1 → cut
   seedCampaign(db, 'hold', { value: 20 });               // ROAS 2 → hold
-  seedCampaign(db, 'noconv', { value: 0, conv: 0, spend: 12 }); // spend ≥ AOV, 0 conv → lower
-  seedCampaign(db, 'young', { value: 100, startAgo: 1 }); // first spend yesterday → learning
+  seedCampaign(db, 'trim', { value: 17 });               // ROAS 1.7 → trim
   seedCampaign(db, 'idle', { value: 0, spend: 0 });      // zero spend → skipped
-  const out = campaignActions(db, 'adler-house', TODAY, { target: 2, aov: 50 });
+  const out = campaignMoves(db, 'adler-house', TODAY);
   const by = Object.fromEntries(out.campaigns.map((c) => [c.id, c]));
-  assert.equal(by.raise.action, 'raise');
-  assert.equal(by.lower.action, 'lower');
-  assert.equal(by.hold.action, 'hold');
-  assert.equal(by.young.action, 'hold');
-  assert.equal(by.young.reason, 'learning');
-  assert.equal(by.noconv.action, 'lower');
+  assert.equal(by.raise.move.id, 'scale_hard');
+  assert.equal(by.lower.move.id, 'hard_cut');
+  assert.equal(by.hold.move.id, 'hold');
+  assert.equal(by.trim.move.id, 'trim');
   assert.ok(!by.idle);
-  assert.equal(out.raise, 1); assert.equal(out.lower, 2); assert.equal(out.hold, 2);
-  assert.deepEqual(out.campaigns.map((c) => c.action), ['lower', 'lower', 'raise', 'hold', 'hold']);
-  assert.equal(out.campaigns[0].id, 'noconv', 'lower sorted by spend desc');
-  assert.equal(by.raise.roas_7d, 4);
-  // spend ≥ AOV with 0 conversions → lower even when ROAS rule alone would not
-  const cheap = campaignActions(db, 'adler-house', TODAY, { target: 0, aov: 50 });
-  assert.equal(cheap.campaigns.find((c) => c.id === 'noconv').action, 'lower');
-  const none = campaignActions(db, 'adler-house', TODAY, { target: null, aov: 50 });
-  assert.ok(none.campaigns.every((c) => c.action === 'hold' && c.reason === 'not enough data'));
-  // never budget amounts
-  const json = JSON.stringify(out);
-  assert.ok(!/budget/i.test(json));
-  for (const c of out.campaigns) assert.deepEqual(Object.keys(c).sort(), ['action', 'id', 'name', 'reason', 'roas_7d', 'spend_7d']);
+  assert.deepEqual(out.campaigns.map((c) => c.id), ['lower', 'trim', 'raise', 'hold']);
+  assert.deepEqual(by.raise.roas, { d1: 4, d3: 4, d7: 4 });
+  assert.equal(by.raise.budget, null, 'no logged budget → no amount');
   const src = read('server/metrics/commandHome.js');
   assert.ok(!/mutate|searchGaql|fetch\(/.test(src), 'no Google Ads calls');
 });

@@ -99,10 +99,26 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
       searchGaqlImpl: deps.searchGaqlImpl || deps.searchGaql,
       fetchImpl: deps.fetchImpl, fxFetchImpl: deps.fxFetchImpl, adsMock: deps.adsMock,
     });
+    // Performance (product) data: only when a store is not yet synced through yesterday,
+    // so a refresh never repeats the hourly product sync's work. Fire-and-forget.
+    const topUpProducts = () => {
+      if (deps.adsMock || deps.skipProductTopUp || deps.fetchImpl || deps.searchGaql || deps.searchGaqlImpl || process.env.NODE_ENV === 'test') return;
+      import('../ads/sync.js').then(({ syncStore, yesterdayIn }) => {
+        let accounts = [];
+        try { accounts = db.prepare('SELECT store_slug, ads_time_zone, last_synced_through, customer_id FROM ads_accounts WHERE enabled = 1').all(); } catch { accounts = []; }
+        for (const a of accounts) {
+          if (!a.customer_id || (slugs && !slugs.includes(a.store_slug))) continue;
+          if (a.last_synced_through && a.last_synced_through >= yesterdayIn(a.ads_time_zone)) continue;
+          syncStore(db, a.store_slug, { days: 1, kind: 'refresh' }).catch(() => {});
+        }
+      }).catch(() => {});
+    };
     if (req.query?.wait === '1') {
+      topUpProducts();
       const results = await run();
       return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results });
     }
+    topUpProducts();
     run().catch((err) => console.warn(`[metrics-refresh] ${String(err?.message || err).slice(0, 200)}`));
     return res.status(202).json({ ok: true, status: 'started', synced_at: latestSyncedAt(db, slugs) });
   }));
