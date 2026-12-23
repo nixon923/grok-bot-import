@@ -171,26 +171,37 @@ function suggested(c) {
 function CampaignRow({ c, store, onLogged }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(() => suggested(c));
-  const [state, setState] = useState(''); // '', 'saving', 'done', error text
+  const [state, setState] = useState(''); // '', 'confirm', 'saving', 'done', error text
+  const [result, setResult] = useState(null);
+  const live = Boolean(store.budget_writes);
   const act = ACTIONABLE.has(c.move.id);
   const cur = c.budget?.currency || 'CAD';
   const open = editing || (act && state !== 'done');
+  const to = Number(value);
 
-  const log = async () => {
-    const to = Number(value);
-    if (!Number.isFinite(to) || to < 0) { setState('Enter a daily budget'); return; }
+  const apply = async () => {
+    if (!Number.isFinite(to) || to <= 0) { setState('Enter a daily budget'); return; }
+    if (live && state !== 'confirm') { setState('confirm'); return; } // second tap changes Google
     setState('saving');
+    const note = `Command Center · ${MOVE_LABEL[c.move.id] || ''}`.trim();
     try {
-      await api('/api/pnl/desk/changes', {
-        method: 'POST',
-        body: {
-          store: store.slug, date: storeToday(store.timezone), channel: 'google', kind: 'budget', campaign: c.name,
-          from_value: c.budget?.value ?? null, to_value: to, note: `Command Center · ${MOVE_LABEL[c.move.id] || ''}`.trim(), author: 'desk',
-        },
-      });
+      if (live) {
+        setResult(await api('/api/command/budget', { method: 'POST', body: { store: store.slug, campaign_id: c.id, to_value: to, note } }));
+      } else {
+        await api('/api/pnl/desk/changes', {
+          method: 'POST',
+          body: {
+            store: store.slug, date: storeToday(store.timezone), channel: 'google', kind: 'budget', campaign: c.name,
+            from_value: c.budget?.value ?? null, to_value: to, note, author: 'desk',
+          },
+        });
+        setResult(null);
+      }
       setState('done'); setEditing(false); onLogged?.();
     } catch (e) { setState(e.message || 'Could not save'); }
   };
+  const onInput = (e) => { setValue(e.target.value.replace(/[^\d.]/g, '')); if (state && state !== 'saving') setState(''); };
+  const err = state && !['confirm', 'saving', 'done'].includes(state) ? state : '';
 
   return (
     <li className={`ch-camp ${act ? 'act' : ''}`} title={c.move.reason}>
@@ -208,18 +219,31 @@ function CampaignRow({ c, store, onLogged }) {
         </span>
       </div>
       {state === 'done' ? (
-        <div className="l3 done">
-          <Icon name="check" size={12} /> Logged {budget(Number(value), cur)}/day · <a href={GOOGLE_ADS_URL} target="_blank" rel="noreferrer">Set it in Google Ads ↗</a>
-        </div>
+        live && result ? (
+          <div className="l3 done"><Icon name="check" size={12} /> Google Ads: {budget(result.from_value, result.currency)} → {budget(result.to_value, result.currency)}/day</div>
+        ) : (
+          <div className="l3 done">
+            <Icon name="check" size={12} /> Logged {budget(to, cur)}/day · <a href={GOOGLE_ADS_URL} target="_blank" rel="noreferrer">Set it in Google Ads ↗</a>
+          </div>
+        )
       ) : open ? (
         <div className="l3">
           <span className="arrow">{c.budget ? `${budget(c.budget.value, cur)} →` : 'New budget'}</span>
           <label className="bud-in">
             <span>{cur}</span>
-            <input inputMode="decimal" value={value} placeholder="/day" onChange={(e) => { setValue(e.target.value.replace(/[^\d.]/g, '')); if (state && state !== 'saving') setState(''); }} aria-label={`New daily budget for ${c.name}`} />
+            <input inputMode="decimal" value={value} placeholder="/day" onChange={onInput} aria-label={`New daily budget for ${c.name}`} />
           </label>
-          <button type="button" className="ch-apply" disabled={state === 'saving' || !value} onClick={log}>{state === 'saving' ? 'Saving' : 'Apply'}</button>
-          {state && state !== 'saving' ? <span className="err">{state}</span> : null}
+          {state === 'confirm' ? (
+            <>
+              <button type="button" className="ch-apply live" onClick={apply}>Set {budget(to, cur)} in Google</button>
+              <button type="button" className="ch-edit" onClick={() => setState('')}>Cancel</button>
+            </>
+          ) : (
+            <button type="button" className="ch-apply" disabled={state === 'saving' || !value} onClick={apply}>
+              {state === 'saving' ? 'Saving' : live ? 'Apply' : 'Log'}
+            </button>
+          )}
+          {err ? <span className="err">{err}</span> : null}
         </div>
       ) : (
         <button type="button" className="ch-edit" onClick={() => { setEditing(true); setValue(suggested(c) || String(c.budget?.value ?? '')); }}>Edit budget</button>

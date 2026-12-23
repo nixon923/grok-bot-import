@@ -10,6 +10,7 @@ import { computeSla } from '../cs/inbox.js';
 import { readSnapshots } from './snapshots.js';
 import { budgetMove, BOOSTER_DAILY_USD, MOVES } from './budgetRules.js';
 import { getStoreConfig } from '../pnl/config.js';
+import { canWriteBudgets } from '../ads/budgetWrite.js';
 
 const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null ? null : Math.round(n * 10000) / 10000);
@@ -513,6 +514,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       budget,
       campaigns: campaigns.campaigns,
       live_orders: live ? live.orders : 0,
+      budget_writes: canWriteBudgets(db, st.slug, deps.env || process.env),
     });
   }
 

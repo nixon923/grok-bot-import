@@ -4536,6 +4536,7 @@ aside, .topbar { backdrop-filter: none; background: var(--surface); }
 .ch-camp .bud-in input { width: 64px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; outline: none; font-variant-numeric: tabular-nums; }
 .ch-camp .bud-in:focus-within { border-color: var(--ink-2); }
 .ch-apply { height: 28px; padding: 0 12px; border: 0; border-radius: var(--r); background: var(--ink); color: #0b0b0c; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.ch-apply.live { background: var(--pos); }
 .ch-apply:disabled { opacity: 0.5; cursor: default; }
 .ch-edit { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 11px; cursor: pointer; }
 .ch-edit:hover { color: var(--ink); }
