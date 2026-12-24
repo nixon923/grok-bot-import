@@ -269,7 +269,12 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       const result = approveTicket(db, ticket, { editedBody, reviewer, random });
       if (result.error) return res.status(400).json({ error: result.error });
       if (result.status === 'qa_hold') {
-        return res.json({ status: 'qa_hold', sent: false, reason: holdReason(ticket), ticket: getTicket(db, ticket.id) });
+        // v4: a manager who already saw the risk note on the desk confirms in the same click.
+        if (qaConfirm === true && isManagerActor(req.csActor)) {
+          qaDecide(db, getTicket(db, ticket.id), 'approve', { reviewer, editedBody, note: `approve & send (${holdReason(ticket)})` });
+        } else {
+          return res.json({ status: 'qa_hold', sent: false, reason: holdReason(ticket), ticket: getTicket(db, ticket.id) });
+        }
       }
     } else if (ticket.status === 'qa_hold') {
       if (qaConfirm !== true) return res.status(400).json({ error: 'QA confirmation required', status: 'qa_hold', sent: false });

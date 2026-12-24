@@ -39,7 +39,12 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
   if (!row) return null;
   const ticket = { ...row };
   const store = getCsStore(db, ticket.store_slug);
-  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m, attachments: attachmentsOf(m) }));
+  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => {
+    const { body_html: html, ...rest } = m;
+    // has_html: true / false, or null when an older message was stored before HTML was kept (fetched on demand).
+    const hasHtml = html === null || html === undefined ? (m.gmail_message_id ? null : false) : Boolean(String(html).trim());
+    return { ...rest, has_html: hasHtml, attachments: attachmentsOf(m) };
+  });
   const drafts = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 10').all(ticket.id).map((d) => ({ ...d }));
   const draft = drafts[0] || null;
   const facts = safeJson(ticket.order_facts_json);

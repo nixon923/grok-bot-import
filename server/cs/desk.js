@@ -314,6 +314,17 @@ export function otherOpenCount(db, ticket) {
 
 // ---- Safety verdict on the reply -----------------------------------------------
 // green: safe to send as is. amber: read once (money, QA warning). red: manager.
+// Risk codes in words a new teammate understands.
+export const RISK_PLAIN = {
+  dispute: 'Chargeback risk: stay kind, no refund until a manager checks',
+  legal: 'Legal mention: a manager answers this one',
+  abuse: 'Abusive message: keep it short and calm',
+  low_confidence: 'Not sure what they want: read the whole thread first',
+  late_unshipped: 'Order is late and not shipped: check with the supplier',
+  high_value: 'High-value order: double-check the facts',
+  repeat: 'They wrote before about this: read the history',
+};
+
 export function safety({ ticket, draft, flags = [] }) {
   const reasons = [];
   const manager = flags.filter((f) => f.manager);
@@ -321,8 +332,8 @@ export function safety({ ticket, draft, flags = [] }) {
   if (!draft) return { level: 'amber', text: 'No draft yet', reasons };
   if (draft.model === 'template-fallback') reasons.push('Template draft: the writer failed, read it');
   if (!draft.qa_ok) reasons.push(`QA: ${draft.qa_reasons || 'check the facts'}`);
-  if (/offer_partial_refund|issue_refund|cancel_order/.test(String(ticket.action_type || ''))) reasons.push('Offers money: check the amount');
-  if (ticket.risk && !['none', 'vip'].includes(ticket.risk)) reasons.push(`Risk: ${ticket.risk}`);
+  if (/offer_partial_refund|issue_refund|cancel_order/.test(String(ticket.action_type || ''))) reasons.push('Offers money: check the amount and the order');
+  if (ticket.risk && !['none', 'vip'].includes(ticket.risk)) reasons.push(RISK_PLAIN[ticket.risk] || `Risk: ${String(ticket.risk).replace(/_/g, ' ')}`);
   if (reasons.length) return { level: 'amber', text: reasons[0], reasons };
   return { level: 'green', text: 'Safe to send', reasons };
 }

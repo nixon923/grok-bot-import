@@ -26,6 +26,7 @@ export const TEMPLATES = {
   'general.ships_from': '{{ships_from_statement}}',
   'chargeback.open': 'Thanks for letting us know. Because there\'s an open payment dispute on this order, we\'re unable to start a return or refund until it\'s resolved with your payment provider. Once it\'s cleared, we\'re here to help.',
   'unique.customs_hold': 'Your order {{order_number}} is currently held at customs ({{tracking_number}} — {{tracking_url}}). Customs processing is outside our control, so the fastest route is to contact your local customs office. Import duties may be due on delivery.',
+  'general.order_found': 'Thank you so much for getting in touch about your order {{order_number}} — I have it right here. I\'m looking into this for you now and will reply with the next step as soon as I can.',
   'unique.failed_delivery': 'The carrier couldn\'t complete delivery, so your parcel is waiting at the local depot. Please contact the carrier with tracking {{tracking_number}} ({{tracking_url}}) and collect it soon so it isn\'t returned to sender.',
 };
 
@@ -253,7 +254,9 @@ export function renderFallback({ decision, facts, store }) {
     const total = Number(facts?.paid_total);
     vars.offer_amount = total > 0 ? `${currencySymbol(facts?.currency || store?.currency)}${(total * vars.offer_pct / 100).toFixed(2)}` : '';
   }
-  const key = decision.template_key || 'track.no_order';
+  // We already have their order: never ask for the number again (v4).
+  let key = decision.template_key || 'track.no_order';
+  if (key === 'track.no_order' && facts?.found && facts?.order_number) key = 'general.order_found';
   let body = fillTemplate(localize(TEMPLATES[key] || TEMPLATES['track.no_order'], store?.locale), vars)
     .replace(/ \(\)/g, '')
     .replace(/\s*(?:Details|Policy|Full policy):\s*\.(?=\s|$)/g, '')

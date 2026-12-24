@@ -137,6 +137,18 @@ export function mountDeskV4(api, db, { now = () => Date.now(), gmailFactory, loo
     res.json({ results });
   });
 
+  // ---- Reopen a closed / sent / spam ticket (back to the inbox with its draft) ----
+  api.post('/cs/tickets/:id/reopen', (req, res) => {
+    const ticket = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(req.params.id));
+    if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
+    if (!['sent', 'closed', 'spam'].includes(ticket.status)) return res.json({ ticket: { ...ticket } });
+    const hasDraft = db.prepare('SELECT 1 FROM cs_drafts WHERE ticket_id = ? LIMIT 1').get(ticket.id);
+    const status = hasDraft ? 'drafted' : 'new';
+    db.prepare('UPDATE cs_tickets SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date(now()).toISOString(), ticket.id);
+    logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'reopened', detail: ticket.status, now: now() });
+    res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
+  });
+
   // ---- Checklist ----
   api.post('/cs/tickets/:id/steps/:key', (req, res) => {
     const ticket = db.prepare('SELECT id, store_slug FROM cs_tickets WHERE id = ?').get(Number(req.params.id));
