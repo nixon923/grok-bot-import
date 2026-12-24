@@ -17,6 +17,8 @@ import { getCsStore, storeDisplayName } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { clearSchedule, denyVa, logEvent } from './workflow.js';
 import { INTENT_PLAIN, stepsFor } from './steps.js';
+import { returnWindow, returnWindowText } from './returnWindow.js';
+import { ORDER_CHECK_STATUS, orderCheckFor } from './orderCheck.js';
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -59,7 +61,11 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     : (lastFallbackError && (!draft || lastFallbackError.created_at > draft.created_at) ? `Drafting failed: ${lastFallbackError.detail}` : null);
   const refundHistory = refundsFor(db, ticket.id);
   const offers = offersFor(db, ticket.id);
+  const win = facts?.found ? returnWindow(facts, store, now) : null;
+  const check = orderCheckFor(db, ticket.id);
   return {
+    return_window: win ? { ...win, text: returnWindowText(win) } : null,
+    order_check: check ? { status: check.status, status_text: ORDER_CHECK_STATUS[check.status] || check.status, risk_level: check.risk_level, order_number: check.order_number, sent_at: check.sent_at, answered_at: check.answered_at } : null,
     ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },
     steps: stepsFor(db, ticket, { facts, messages, refunds: refundHistory, offers, store, now }),
     store: store ? {

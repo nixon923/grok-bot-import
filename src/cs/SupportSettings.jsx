@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { SupportAccess } from '../SupportAccess.jsx';
+import './support.css';
 
 const FIELDS = [
   ['display_name', 'Store name (shown to customers)', 'text'],
@@ -62,6 +63,8 @@ export function SupportSettings() {
       {data.mock ? <p className="ads-sample cs-mock">Sample mail mode — nothing real connects or sends.</p> : null}
 
       <DeskSettings onError={flash} onSaved={() => flash('Saved')} />
+      <Autopilot onError={flash} onSaved={() => flash('Saved')} />
+      <OrderChecks onError={flash} onSaved={() => flash('Saved')} />
       <InboxCoverage onError={flash} onImported={() => flash('Brought in')} />
 
       <section className="cs-card" aria-label="Support login">
@@ -523,6 +526,154 @@ function DeskSettings({ onError, onSaved }) {
           </select>
         </label>
       </div>
+    </section>
+  );
+}
+
+// v5 Autopilot: the desk sends the safest replies by itself after a short hold, so a person
+// only reads money, risk and anything unusual. Off per store until you switch it on.
+function Autopilot({ onError, onSaved }) {
+  const [data, setData] = useState(null);
+  const load = () => api('/api/cs/autopilot').then(setData).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!data) return null;
+  async function setDesk(patch) {
+    try {
+      await api('/api/cs/desk/settings', { method: 'PUT', body: patch });
+      await load();
+      onSaved();
+    } catch (err) { onError(err.message || 'Save failed'); }
+  }
+  async function setStore(slug, on) {
+    try {
+      await api(`/api/cs/stores/${slug}`, { method: 'PUT', body: { auto_send_low_risk: on } });
+      await load();
+      onSaved();
+    } catch (err) { onError(err.message || 'Save failed'); }
+  }
+  function toggleKind(key) {
+    const next = data.kinds.includes(key) ? data.kinds.filter((k) => k !== key) : [...data.kinds, key];
+    setDesk({ autopilot_kinds: next.join(',') });
+  }
+  const anyOn = data.stores.some((s) => s.on);
+  return (
+    <section className="cs-store" aria-label="Autopilot">
+      <header className="cs-store-head">
+        <div>
+          <h2>Autopilot</h2>
+          <p className="cs-dim">Sends the simple, safe replies for you after a short hold. Never money, refunds, cancels, chargebacks, photos or anything the desk is unsure about. Those always wait for a person.</p>
+        </div>
+      </header>
+      <div className="cs-auto-stores">
+        {data.stores.map((s) => (
+          <label key={s.store_slug} className="cs-switch">
+            <input type="checkbox" checked={s.on} onChange={(event) => setStore(s.store_slug, event.target.checked)} />
+            <span><b>{s.name}</b><small>{s.on ? `On · ${s.sent_today} sent today` : 'Off'}</small></span>
+          </label>
+        ))}
+      </div>
+      <fieldset className="cs-kinds" disabled={!anyOn}>
+        <legend>What it may send</legend>
+        {data.catalog.map((k) => (
+          <label key={k.key} className="cs-check">
+            <input type="checkbox" checked={data.kinds.includes(k.key)} onChange={() => toggleKind(k.key)} />
+            <span>{k.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="cs-grid">
+        <label className="cs-field">
+          <span>Wait before sending</span>
+          <select value={String(data.hold_minutes)} disabled={!anyOn} onChange={(event) => setDesk({ autopilot_hold_minutes: Number(event.target.value) })}>
+            {[...new Set([0, 5, 10, 30, 60, 120, data.hold_minutes])].sort((a, b) => a - b).map((n) => <option key={n} value={String(n)}>{n === 0 ? 'Send right away' : n < 60 ? `${n} minutes` : `${n / 60} hour${n === 60 ? '' : 's'}`}</option>)}
+          </select>
+        </label>
+        <label className="cs-field">
+          <span>Most per store per day</span>
+          <select value={String(data.daily_cap)} disabled={!anyOn} onChange={(event) => setDesk({ autopilot_daily_cap: Number(event.target.value) })}>
+            {[...new Set([25, 50, 100, 150, 300, 500, data.daily_cap])].sort((a, b) => a - b).map((n) => <option key={n} value={String(n)}>{n}</option>)}
+          </select>
+        </label>
+      </div>
+      {data.recent?.length ? (
+        <details className="cs-recent">
+          <summary>Last {data.recent.length} sent by Autopilot</summary>
+          <ul>
+            {data.recent.map((r) => <li key={`${r.ticket_id}${r.created_at}`}><b>{r.customer_name || r.customer_email || `#${r.ticket_id}`}</b> <span>{String(r.subject || '').slice(0, 60)}</span> <em>{new Date(r.created_at).toLocaleString()}</em></li>)}
+          </ul>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
+// v5 Order checks: a new order Shopify marks medium (or high) risk gets a short, warm email
+// asking the customer to confirm they placed it. "Not me" goes to a manager to cancel.
+function OrderChecks({ onError, onSaved }) {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api('/api/cs/order-checks?days=14&limit=30').then(setData).catch(() => {});
+  useEffect(() => { load(); }, []);
+  if (!data) return null;
+  async function setStore(slug, patch) {
+    try {
+      await api(`/api/cs/stores/${slug}`, { method: 'PUT', body: patch });
+      await load();
+      onSaved();
+    } catch (err) { onError(err.message || 'Save failed'); }
+  }
+  async function run(path, done) {
+    setBusy(true);
+    try {
+      await api(path, { method: 'POST', body: {} });
+      await load();
+      onSaved(done);
+    } catch (err) { onError(err.message || 'Failed'); } finally { setBusy(false); }
+  }
+  const c = data.counts || {};
+  return (
+    <section className="cs-store" aria-label="Order checks">
+      <header className="cs-store-head">
+        <div>
+          <h2>Order checks</h2>
+          <p className="cs-dim">New orders Shopify marks medium risk get an email asking the customer to confirm they placed it. "Yes" is answered for you; "not me" goes to a manager to cancel. Up to {data.daily_cap} a day per store.</p>
+        </div>
+        <button type="button" className="spy2-text" disabled={busy} onClick={() => run('/api/cs/order-checks/scan', 'Checked')}>Check now</button>
+      </header>
+      <div className="cs-auto-stores">
+        {data.stores.map((s) => (
+          <div key={s.store_slug} className="cs-oc-store">
+            <label className="cs-switch">
+              <input type="checkbox" checked={s.enabled} onChange={(event) => setStore(s.store_slug, { order_check_enabled: event.target.checked })} />
+              <span><b>{s.name}</b><small>{s.enabled ? 'Medium risk' : 'Off'}</small></span>
+            </label>
+            <label className="cs-check">
+              <input type="checkbox" checked={s.high} disabled={!s.enabled} onChange={(event) => setStore(s.store_slug, { order_check_high: event.target.checked })} />
+              <span>Also high risk</span>
+            </label>
+          </div>
+        ))}
+      </div>
+      <p className="cs-oc-counts">
+        <span><b>{c.sent || 0}</b> waiting</span>
+        <span><b>{c.confirmed || 0}</b> confirmed</span>
+        <span className={c.denied ? 'cs-bad' : ''}><b>{c.denied || 0}</b> not them</span>
+        <span><b>{c.no_reply || 0}</b> no reply</span>
+        {c.failed ? <span className="cs-bad"><b>{c.failed}</b> failed</span> : null}
+        <em>last 14 days</em>
+      </p>
+      {data.checks?.length ? (
+        <ul className="cs-oc-list">
+          {data.checks.slice(0, 12).map((r) => (
+            <li key={r.id}>
+              <b>{r.order_number}</b>
+              <span>{r.first_name || r.email}</span>
+              <em className={`cs-oc-${r.status}`}>{r.status_text}</em>
+              {r.status === 'failed' ? <button type="button" className="spy2-text" disabled={busy} onClick={() => run(`/api/cs/order-checks/${r.id}/retry`, 'Sent')}>Retry</button> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

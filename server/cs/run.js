@@ -1,7 +1,7 @@
 // Pull mail, triage, route to a store, look up the order, decide, draft. One run
 // per MAILBOX at a time (a shared Google Workspace inbox can serve several
 // stores). Idempotent by Gmail thread + message id. Never sends anything.
-import { maybeAutoSend } from './autoSend.js';
+import { autopilotSettings, maybeAutoSend } from './autoSend.js';
 import { enqueueForClaude, shouldQueueForClaude } from './claudeQueue.js';
 import { draftReply } from './draft.js';
 import { realGmailAdapter } from './gmail.js';
@@ -15,6 +15,7 @@ import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
 import { onCustomerReply } from './workflow.js';
 import { noteOfferReply } from './refunds.js';
+import { activeOrderCheck, recordOrderCheckReply } from './orderCheck.js';
 
 const locks = new Map(); // mailbox slug -> owner run id
 const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
@@ -380,6 +381,9 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
     }
     noise = classifyNoise({ ...latest, isKnownCustomer: Boolean(facts?.found) });
   }
+  // v5: a short "yes, it was me" to our order check is the answer we asked for, not noise.
+  const orderCheck = activeOrderCheck(db, ticket.id);
+  if (orderCheck && !headerNoise.noise) noise = { noise: false };
   if (noise.noise) {
     const status = noise.reason === 'thank-you only' ? 'closed' : 'spam';
     db.prepare(`UPDATE cs_tickets SET status = ?, intent = 'NOISE', intent_source = 'rules', spam_reason = ?, updated_at = ? WHERE id = ?`)
@@ -391,11 +395,13 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
 
   const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
   const threadText = threadFromRows(db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY sent_at, id').all(ticket.id), ticket, store);
-  const decision = decide({ text, facts, store, now });
+  if (orderCheck && !orderCheck.answered_at) recordOrderCheckReply(db, orderCheck, latest.bodyText || text, { now });
+  const decision = decide({ text, facts, store, now, orderCheck });
   const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue, db, now }) });
   if (!mock && !draft.queued && draft.model !== 'template-fallback') stats.vertex_calls += 1;
   stats.drafted += 1;
-  if (!draft.queued) await maybeAutoSend(db, ticket.id, { now, adapterFor: () => adapter }).catch(() => {}); // off by default per store
+  // Autopilot (off by default per store): with no hold window it sends now; otherwise the tick does, later.
+  if (!draft.queued && autopilotSettings(db).hold_minutes === 0) await maybeAutoSend(db, ticket.id, { now, adapterFor: () => adapter }).catch(() => {});
   return store.store_slug;
 }
 
@@ -443,6 +449,7 @@ async function writeDraft(db, { ticket, store, decision, facts, threadText, pars
   }
 
   const status = decision.escalate ? 'escalated' : decision.action_type === 'ask_order_number' ? 'needs_info' : 'drafted';
+  db.prepare('UPDATE cs_tickets SET template_key = ? WHERE id = ?').run(decision.template_key || null, ticket.id);
   const inboundAt = isoDate(latest?.date, ticket.last_inbound_at || nowIso);
   db.prepare(`UPDATE cs_tickets SET intent = ?, intent_source = ?, confidence = ?, status = ?, risk = ?, action_type = ?, action_json = ?,
       order_id = ?, order_number = ?, order_facts_json = ?, last_inbound_at = ?, sla_due_at = ?, updated_at = ? WHERE id = ?`)
@@ -496,7 +503,7 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
     facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id }).catch(() => null);
   }
   const text = `${ticket.subject || ''}\n${body}`;
-  const decision = decide({ text, facts, store: targetStore, now });
+  const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id) });
   const threadText = threadFromRows(messages, ticket, targetStore);
   const draft = await writeDraft(db, {
     ticket, store: targetStore, decision, facts, threadText,

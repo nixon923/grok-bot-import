@@ -5,6 +5,7 @@
 // Nothing here sends mail or moves money.
 import { attachmentsOf } from './desk.js';
 
+import { returnWindow } from './returnWindow.js';
 const DAY = 86400000;
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -16,7 +17,7 @@ export const INTENT_PLAIN = {
   NAD: 'Not as described', DEFECT: 'Damaged / faulty', WRONG_ITEM: 'Wrong item sent', MISSING_ITEM: 'Item missing',
   REFUND_STATUS: 'Where is my refund', DISPUTE: 'Chargeback / dispute', BILLING: 'Billing question', ORIGIN: 'Where it ships from',
   PRESALE: 'Question before buying', DISCOUNT: 'Discount question', PRIVACY: 'Delete my data', LEGAL: 'Legal threat',
-  ABUSE: 'Abusive message', NOISE: 'Not a customer', OTHER: 'Needs a read',
+  ABUSE: 'Abusive message', NOISE: 'Not a customer', OTHER: 'Needs a read', ORDER_CHECK: 'Answered our order check',
 };
 
 function shipped(facts) {
@@ -56,9 +57,25 @@ export function buildSteps({ ticket, facts = null, messages = [], refunds = [], 
     }
   }
 
-  if (['RETURN_COM', 'RETURN_LABEL', 'SIZE', 'SIZE_LABEL'].includes(intent)) {
-    if (found && facts.delivered_at) add('window', `Check it is inside ${store?.return_window_days ?? 30} days of delivery`, null);
-    add('offer', `Offer ${store?.ladder_first_pct ?? 30}% to keep it first`, offers.length > 0 || doneRefund);
+  const refundedSum = (facts?.refunds || []).reduce((sum, r) => sum + (Number(r?.amount) || 0), 0);
+  const alreadyRefunded = found && (String(facts.financial_status || '') === 'refunded' || (Number(facts.paid_total) > 0 && refundedSum >= Number(facts.paid_total) - 0.5));
+  if (found && (alreadyRefunded || facts.cancelled_at) && intent !== 'ORDER_CHECK') {
+    add('already', facts.cancelled_at ? 'Order already cancelled: confirm it, no new offer' : 'Already fully refunded: confirm it, no new offer', true);
+  } else if (['RETURN_COM', 'RETURN_LABEL', 'SIZE', 'SIZE_LABEL'].includes(intent)) {
+    const win = found ? returnWindow(facts, store, now) : null;
+    if (win?.status === 'closed') add('window', `Return window closed (${win.window_days} days after delivery): decline kindly`, true);
+    else {
+      if (win?.status === 'open') add('window', `Inside the return window: ${win.days_left} days left${win.estimated ? ' (estimated)' : ''}`, true);
+      add('offer', `Offer ${store?.ladder_first_pct ?? 30}% to keep it first`, offers.length > 0 || doneRefund);
+    }
+  }
+  if (intent === 'ORDER_CHECK') {
+    if (ticket.risk === 'fraud') {
+      add('cancel_fraud', 'Cancel + fully refund the order in Shopify', Boolean(facts?.cancelled_at) || doneRefund);
+      add('supplier_cancel', 'Tell the supplier not to ship it', supplier);
+    } else if (ticket.template_key === 'order_check.confirmed') {
+      add('release', 'Order is safe: mark it reviewed / release it in Shopify', null);
+    } else add('read_answer', 'Read their answer and decide', null);
   }
 
   if (['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD'].includes(intent)) {

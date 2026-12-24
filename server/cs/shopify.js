@@ -9,7 +9,9 @@
 import { getStore } from '../db.js';
 import { makeGraphqlWithErrors } from '../ads/shopify.js';
 
-const LINE_ITEMS = 'lineItems(first: 20) { nodes { title variantTitle sku quantity image { url } product { id handle } originalUnitPriceSet { shopMoney { amount } } } }';
+// v5: LineItem.image is only the variant's own photo, which most dropship products don't
+// have, so the desk showed no thumbnail. Fall back to the product's main photo.
+const LINE_ITEMS = 'lineItems(first: 20) { nodes { title variantTitle sku quantity image { url } product { id handle featuredMedia { preview { image { url } } } } originalUnitPriceSet { shopMoney { amount } } } }';
 const FULFILLMENTS = 'fulfillments(first: 10) { createdAt deliveredAt inTransitAt estimatedDeliveryAt displayStatus status trackingInfo { number url company } events(first: 8, sortKey: HAPPENED_AT, reverse: true) { nodes { status message happenedAt city country } } }';
 const CORE = `id name createdAt cancelledAt cancelReason displayFinancialStatus displayFulfillmentStatus
   currentTotalPriceSet { shopMoney { amount currencyCode } }
@@ -82,7 +84,7 @@ export function toFacts(order, { matchedBy = null, warnings = [] } = {}) {
       sku: item.sku || '',
       qty: item.quantity,
       price: Number(item.originalUnitPriceSet?.shopMoney?.amount) || 0,
-      image: item.image?.url || '',
+      image: item.image?.url || item.product?.featuredMedia?.preview?.image?.url || '',
       product_id: item.product?.id || '',
       handle: item.product?.handle || '',
       refunded: refundedItems.includes(item.title),
@@ -106,6 +108,7 @@ export function explainShopifyErrors(errors = []) {
   const text = errors.map((e) => String(e?.message || '')).join(' | ');
   const out = [];
   if (/customer|shippingAddress|protected/i.test(text)) out.push('Shopify hides customer name/email/address from this app: turn on Protected customer data (name, email, address) in the app settings.');
+  if (/product|featuredMedia/i.test(text)) out.push('No access to products (read_products): product photos cannot show on the order.');
   if (/dispute|shopify_payments/i.test(text)) out.push('No access to chargebacks: add the read_shopify_payments_disputes scope to see open disputes.');
   if (/read_orders|access denied/i.test(text) && !out.length) out.push('Shopify refused the order lookup: the app needs read_orders (and read_all_orders for orders older than 60 days).');
   if (!out.length && text) out.push(`Shopify said: ${text.slice(0, 200)}`);
@@ -135,7 +138,8 @@ export function orderNameQueries(orderNumber, prefix = '') {
   const raw = String(orderNumber || '').trim().replace(/^#\s*/, '');
   const digits = digitsOf(raw);
   if (!digits) return [];
-  const names = new Set([raw, `#${digits}`, digits]);
+  // v5: prefixed names are stored with the hash ("#ABAY2572"); try that form first on a cold cache.
+  const names = new Set([...(/^[A-Za-z]/.test(raw) ? [`#${raw.toUpperCase()}`] : []), raw, `#${digits}`, digits]);
   if (prefix && prefix !== '#') names.add(`${prefix}${digits}`);
   return [...[...names].map((n) => `name:${JSON.stringify(n)}`), digits];
 }
@@ -196,7 +200,7 @@ export async function lookupCustomerOrders(db, storeSlug, email, { fetchImpl = f
       `query ($q: String!) { orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes {
         name createdAt displayFinancialStatus displayFulfillmentStatus
         currentTotalPriceSet { shopMoney { amount currencyCode } }
-        lineItems(first: 3) { nodes { title image { url } } }
+        lineItems(first: 3) { nodes { title image { url } product { featuredMedia { preview { image { url } } } } } }
       } } }`,
       { q: `email:${target}` },
     );
@@ -208,9 +212,51 @@ export async function lookupCustomerOrders(db, storeSlug, email, { fetchImpl = f
       financialStatus: String(order.displayFinancialStatus || '').toLowerCase(),
       fulfillmentStatus: String(order.displayFulfillmentStatus || '').toLowerCase(),
       items: (order.lineItems?.nodes || []).map((i) => i?.title).filter(Boolean),
-      image: order.lineItems?.nodes?.[0]?.image?.url || '',
+      image: order.lineItems?.nodes?.[0]?.image?.url || order.lineItems?.nodes?.[0]?.product?.featuredMedia?.preview?.image?.url || '',
     }));
   } catch {
     return [];
   }
+}
+
+// v5 order checks: recent orders Shopify flags as risky. Read-only.
+// -> [{ order_id, order_number, created_at, email, first_name, total, currency, fulfilled, cancelled, level, facts[], items[] }]
+const RISK_NEW = 'risk { recommendation assessments { riskLevel facts { description sentiment } } }';
+const RISK_OLD = 'riskLevel';
+export function riskLevelOf(order) {
+  const levels = (order?.risk?.assessments || []).map((a) => String(a?.riskLevel || '').toUpperCase());
+  if (levels.includes('HIGH') || String(order?.risk?.recommendation || '').toUpperCase() === 'CANCEL') return 'high';
+  if (levels.includes('MEDIUM') || String(order?.risk?.recommendation || '').toUpperCase() === 'INVESTIGATE') return 'medium';
+  const old = String(order?.riskLevel || '').toUpperCase();
+  if (old === 'HIGH') return 'high';
+  if (old === 'MEDIUM') return 'medium';
+  return 'low';
+}
+
+export async function recentRiskyOrders(db, storeSlug, { sinceIso, first = 50, fetchImpl = fetch, graphqlFactory } = {}) {
+  const store = getStore(db, storeSlug);
+  if (!store) throw new Error('Store not connected to Shopify.');
+  const graphql = graphqlFactory ? graphqlFactory(store) : makeGraphqlWithErrors(db, store, { fetchImpl });
+  const fields = (risk) => `id name createdAt email cancelledAt displayFulfillmentStatus displayFinancialStatus
+    customer { firstName email } currentTotalPriceSet { shopMoney { amount currencyCode } }
+    lineItems(first: 5) { nodes { title variantTitle quantity image { url } product { featuredMedia { preview { image { url } } } } } } ${risk}`;
+  const q = `created_at:>=${String(sinceIso || '').slice(0, 19)}Z`;
+  const run = (risk) => graphql(`query ($q: String!) { orders(first: ${first}, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${fields(risk)} } } }`, { q });
+  let result = await run(RISK_NEW);
+  if (!result.data?.orders && result.errors?.length) result = await run(RISK_OLD); // older API versions
+  if (!result.data?.orders) throw new Error(explainShopifyErrors(result.errors || [])[0] || 'Shopify order risk lookup failed.');
+  return (result.data.orders.nodes || []).filter(Boolean).map((o) => ({
+    order_id: o.id,
+    order_number: o.name,
+    created_at: o.createdAt,
+    email: o.email || o.customer?.email || '',
+    first_name: o.customer?.firstName || '',
+    total: Number(o.currentTotalPriceSet?.shopMoney?.amount) || 0,
+    currency: o.currentTotalPriceSet?.shopMoney?.currencyCode || '',
+    fulfilled: !/^unfulfilled$|^on_hold$|^scheduled$/i.test(String(o.displayFulfillmentStatus || 'UNFULFILLED')),
+    cancelled: Boolean(o.cancelledAt),
+    level: riskLevelOf(o),
+    facts: (o.risk?.assessments || []).flatMap((a) => (a?.facts || []).filter((f) => String(f?.sentiment || '').toUpperCase() === 'NEGATIVE').map((f) => f.description)).filter(Boolean).slice(0, 4),
+    items: (o.lineItems?.nodes || []).map((i) => ({ title: i.title, variant: i.variantTitle || '', qty: i.quantity, image: i.image?.url || i.product?.featuredMedia?.preview?.image?.url || '' })),
+  }));
 }

@@ -1,6 +1,7 @@
 // R99 MCP tools for the CS manager bot, Claude and Grok Bot. Same connector and auth
 // as the other MCP tools. Compact payloads. None of these can send an email, issue a
 // refund or cancel an order: those stay human clicks in the desk.
+import { activeOrderCheck } from './orderCheck.js';
 import { z } from 'zod';
 import { deskTicket } from './deskRoutes.js';
 import { computeDeskMetrics } from './deskMetrics.js';
@@ -91,7 +92,7 @@ export function csGetTicket(db, id) {
     wants: ticket.intent_plain,
     steps: (full.steps || []).map((s) => `${s.done ? '[x]' : '[ ]'} ${s.label}`),
     thread: messages.slice(-14).map((m) => ({ who: m.direction === 'out' ? 'us' : 'customer', at: m.sent_at || m.created_at, body: stripQuoted(String(m.body_text || '')).slice(0, 3000), attachments: (m.attachments || []).map((a) => a.filename), en: m.translation_en ? String(m.translation_en).slice(0, 1500) : undefined })),
-    order_summary: orderSummary(facts),
+    order_summary: orderSummary(facts, store),
     draft: draft ? { version: draft.version, source: draft.draft_source, body: draft.body, en: draft.draft_translation_en || undefined, qa: draft.qa_ok ? 'ok' : draft.qa_reasons } : null,
     order: facts.found ? {
       number: facts.order_number, total: facts.paid_total, currency: facts.currency, payment: facts.financial_status, fulfilment: facts.fulfillment_status,
@@ -111,7 +112,9 @@ export async function csReviseDraft(db, { ticket_id: ticketId, instruction, body
     if (['sent', 'closed', 'spam'].includes(ticket.status)) throw new Error(`Ticket is ${ticket.status}.`);
     const store = getCsStore(db, ticket.store_slug);
     const facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null;
-    const decision = decide({ text: ticket.subject || '', facts, store });
+    // v5: decide from the customer's last message (subject alone misread "AH1409 order number").
+    const lastIn = db.prepare(`SELECT body_text FROM cs_messages WHERE ticket_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`).get(ticket.id);
+    const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, orderCheck: activeOrderCheck(db, ticket.id) });
     const qa = qaDraft(body, { decision, facts, store, otherStores: listCsStores(db).filter((s) => s.store_slug !== store.store_slug) });
     const from = db.prepare('SELECT id FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 1').get(ticket.id);
     const draftId = insertDraft(db, ticket.id, { body: String(body).slice(0, 8000), model: 'mcp', source: 'claude', qa, translation: translation || null });

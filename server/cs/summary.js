@@ -105,5 +105,45 @@ export function deskSummary(db, { days = 30, store = null, now = Date.now() } = 
     watch: productRows.filter((p) => p.watch).slice(0, 8),
     series: span <= 90 ? series : [],
     metrics: computeDeskMetrics(db, { days: Math.min(90, span), store, now }),
+    // v5: one tile per store (My Feeds style) and the few things that need a person.
+    store_tiles: store ? [] : listCsStores(db).filter((s) => s.enabled).map((s) => storeTile(db, s, { span, now })),
+    order_checks: orderCheckCounts(db, { since: new Date(now - span * DAY).toISOString(), store }),
+    autopilot_sent: db.prepare(`SELECT COUNT(*) AS n FROM cs_events WHERE kind = 'auto_sent' AND created_at >= ?${store ? ' AND store_slug = ?' : ''}`)
+      .get(new Date(now - span * DAY).toISOString(), ...(store ? [store] : [])).n,
   };
+}
+
+function storeTile(db, s, { span, now }) {
+  const since = new Date(now - span * DAY).toISOString();
+  const today = new Date(now).toISOString().slice(0, 10);
+  // Same rule as the totals line (new conversations by created_at), so the numbers agree.
+  const rows = db.prepare(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM cs_tickets
+    WHERE store_slug = ? AND COALESCE(intent, '') != 'NOISE' AND status != 'spam' AND created_at >= ? GROUP BY day`).all(s.store_slug, since);
+  const byDay = new Map(rows.map((r) => [r.day, r.n]));
+  const series = [];
+  for (let i = Math.min(span, 30) - 1; i >= 0; i -= 1) {
+    const key = new Date(now - i * DAY).toISOString().slice(0, 10);
+    series.push({ day: key, tickets: byDay.get(key) || 0 });
+  }
+  const m = computeDeskMetrics(db, { days: Math.min(90, span), store: s.store_slug, now });
+  return {
+    store_slug: s.store_slug,
+    name: storeDisplayName(s),
+    open: m.open_now ?? 0,
+    late: m.late_now ?? 0,
+    today: byDay.get(today) || 0,
+    tickets: rows.reduce((sum, r) => sum + r.n, 0),
+    first_reply_minutes: m.first_response_minutes?.avg ?? null,
+    refunds_pct: m.refunds?.pct_of_revenue ?? null,
+    series,
+  };
+}
+
+function orderCheckCounts(db, { since, store }) {
+  try {
+    const rows = db.prepare(`SELECT status, COUNT(*) AS n FROM cs_order_checks WHERE created_at >= ?${store ? ' AND store_slug = ?' : ''} GROUP BY status`).all(since, ...(store ? [store] : []));
+    return Object.fromEntries(rows.map((r) => [r.status, r.n]));
+  } catch {
+    return {};
+  }
 }

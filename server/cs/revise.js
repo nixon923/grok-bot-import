@@ -4,6 +4,7 @@
 // Drafting source: claude (queue, API fallback after the window), api (rewrite now),
 // auto (Claude when a Claude session is active, otherwise the API now).
 // Never sends, approves or refunds anything.
+import { activeOrderCheck } from './orderCheck.js';
 import { enqueueForClaude } from './claudeQueue.js';
 import { apiWriterAvailable, callWriter, parseTranslatedDraft } from './draft.js';
 import { draftingSourceFor, playbookText } from './deskSettings.js';
@@ -54,7 +55,7 @@ function inputs(db, ticket, store, now) {
   const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
   const facts = safeJson(ticket.order_facts_json);
-  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now });
+  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id) });
   const thread = threadFromRows(messages, ticket, store);
   return { facts, decision, thread };
 }

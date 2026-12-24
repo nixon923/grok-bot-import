@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, csAgentId, setCsAgentId } from '../api.js';
 import { SupportSummary } from './SupportSummary.jsx';
 import { TicketView } from './TicketView.jsx';
-import { CategoryTag, Icon, minutesLabel, moneyMap, storeHue, timeAgoShort } from './ui.jsx';
+import { CategoryTag, Icon, minutesLabel, moneyMap, storeHue, Thumb, timeAgoShort } from './ui.jsx';
 import './support.css';
 
-// Support desk v4. Two tabs: Inbox and Summary.
+// Support desk v5. Two tabs: Inbox and Summary. Light by default; the moon button switches to dark.
+// The sidebar button hides the inbox list so the ticket gets the full width.
 // Inbox = a quiet list (who, what they want, category, wait) and the open ticket:
 // what they want, a checklist, the whole conversation, and the reply with Send right under it.
 // Nothing sends or refunds without a click. Money and risk show a plain note above Send.
@@ -20,6 +21,13 @@ const VIEWS = [
   ['closed', 'Done'],
   ['spam', 'Spam'],
 ];
+
+function readPref(key, fallback) {
+  try { return window.localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+}
+function writePref(key, value) {
+  try { window.localStorage.setItem(key, value); } catch { /* private mode */ }
+}
 
 const WRITER_NAME = { claude: 'Claude', grok: 'Grok Bot', claude_api: 'Claude (API)', api: 'Vertex', auto: 'Claude' };
 
@@ -48,6 +56,10 @@ export function SupportPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [doneToday, setDoneToday] = useState(0);
+  const [onlySafe, setOnlySafe] = useState(false);
+  const [confirmBulkSend, setConfirmBulkSend] = useState(false);
+  const [theme, setTheme] = useState(() => readPref('sx-theme', 'light'));
+  const [inboxMin, setInboxMin] = useState(() => readPref('sx-inbox-min', '') === '1');
   const editorRef = useRef(null);
   const reviseRef = useRef(null);
   const rowsRef = useRef([]);
@@ -107,7 +119,9 @@ export function SupportPage() {
     return () => clearInterval(timer);
   }, [loadList, loadHealth]);
 
-  const rows = list?.tickets || [];
+  const allRows = list?.tickets || [];
+  const safeCount = allRows.filter((t) => t.safe).length;
+  const rows = onlySafe ? allRows.filter((t) => t.safe) : allRows;
   rowsRef.current = rows;
   openRef.current = openId;
   const me = agents.find((a) => String(a.id) === String(agentId)) || null;
@@ -258,6 +272,36 @@ export function SupportPage() {
     loadList();
   }
 
+  // Send every reply the desk marked safe (no money, no risk, draft ready). One click + confirm.
+  async function bulkSendSafe() {
+    const ids = rows.filter((t) => t.safe).map((t) => t.id);
+    setConfirmBulkSend(false);
+    if (!ids.length) return;
+    setBusy(true);
+    try {
+      const out = await api('/api/cs/tickets/bulk-approve-send', { method: 'POST', body: { ids, reviewer: me?.name || 'owner' } });
+      const held = (out.results || []).filter((r) => r.held || r.skipped || r.error).length;
+      setDoneToday((n) => n + (out.sent || 0));
+      flash(`${out.sent || 0} sent${held ? ` · ${held} left for a look` : ''}`);
+      if (ids.includes(openRef.current)) closeTicket();
+      await loadList();
+      loadMetrics();
+    } catch (err) {
+      flash(err.message || 'Bulk send failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleTheme() {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    writePref('sx-theme', next);
+  }
+  function toggleInbox() {
+    setInboxMin((v) => { writePref('sx-inbox-min', v ? '' : '1'); return !v; });
+  }
+
   function toggleStep(key, done) {
     const id = openRef.current;
     if (!id) return;
@@ -332,7 +376,7 @@ export function SupportPage() {
   }
 
   return (
-    <div className={`sx ${openId && tab === 'inbox' ? 'sx-has-open' : ''}`}>
+    <div className={`sx ${theme === 'dark' ? 'sx-dark' : ''} ${openId && tab === 'inbox' ? 'sx-has-open' : ''} ${inboxMin && openId ? 'sx-inbox-min' : ''}`}>
       <header className="sx-top">
         <div className="sx-title">
           <h1>Support</h1>
@@ -347,6 +391,8 @@ export function SupportPage() {
         </div>
         <Kpis metrics={metrics} doneToday={doneToday} />
         <div className="sx-top-actions">
+          {tab === 'inbox' && openId ? <button type="button" className={`sx-icbtn sx-only-wide ${inboxMin ? 'sx-on' : ''}`} onClick={toggleInbox} title={inboxMin ? 'Show the inbox list' : 'Hide the inbox list'} aria-pressed={inboxMin}><Icon name="sidebar" /></button> : null}
+          <button type="button" className="sx-icbtn" onClick={toggleTheme} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
           <button type="button" className="sx-icbtn" disabled={busy} onClick={() => checkNow()} title="Check email now"><Icon name="refresh" /></button>
           <details className="sx-menu">
             <summary className="sx-icbtn" title="More"><Icon name="more" /></summary>
@@ -375,7 +421,7 @@ export function SupportPage() {
         </p>
       ) : null}
 
-      {tab === 'summary' ? <SupportSummary stores={csStores} /> : (
+      {tab === 'summary' ? <SupportSummary stores={csStores} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} /> : (
         <div className="sx-grid">
           <section className="sx-inbox" aria-label="Inbox">
             <div className="sx-inbox-head">
@@ -384,7 +430,7 @@ export function SupportPage() {
                 <input type="search" placeholder="Search name, email, order" value={search} onChange={(event) => setSearch(event.target.value)} />
               </label>
               <div className="sx-filters">
-                <select aria-label="View" value={view} onChange={(event) => { setView(event.target.value); closeTicket(); }}>
+                <select aria-label="View" value={view} onChange={(event) => { setView(event.target.value); setOnlySafe(false); closeTicket(); }}>
                   {VIEWS.map(([key, label]) => <option key={key} value={key}>{label}{counts[key] ? ` · ${counts[key]}` : ''}</option>)}
                 </select>
                 {csStores.length > 1 ? (
@@ -396,7 +442,13 @@ export function SupportPage() {
                 <button type="button" className={`sx-btn sx-btn-quiet ${selecting ? 'sx-on' : ''}`} onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }} title="Select several">Select</button>
               </div>
               <div className="sx-cats" role="tablist" aria-label="Category">
-                <button type="button" role="tab" aria-selected={!category} className={`sx-cat ${!category ? 'sx-cat-on' : ''}`} onClick={() => setCategory('')}>All <em>{counts[view] ?? ''}</em></button>
+                <button type="button" role="tab" aria-selected={!category && !onlySafe} className={`sx-cat ${!category && !onlySafe ? 'sx-cat-on' : ''}`} onClick={() => { setCategory(''); setOnlySafe(false); }}>All <em>{counts[view] ?? ''}</em></button>
+                {view === 'open' && (safeCount || onlySafe) ? (
+                  <button type="button" className={`sx-cat sx-cat-safe ${onlySafe ? 'sx-cat-on' : ''}`} aria-pressed={onlySafe} title="Replies with no money and no risk: read fast, send in bulk"
+                    onClick={() => { setOnlySafe((v) => !v); setConfirmBulkSend(false); }}>
+                    <Icon name="check" size={12} />Ready to send <em>{safeCount}</em>
+                  </button>
+                ) : null}
                 {categories.filter((c) => catCounts[c.key] || category === c.key).map((c) => (
                   <button type="button" role="tab" key={c.key} aria-selected={category === c.key} title={c.label}
                     className={`sx-cat sx-cat-${c.key} ${category === c.key ? 'sx-cat-on' : ''}`}
@@ -414,6 +466,22 @@ export function SupportPage() {
                 <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('spam')}><Icon name="spam" size={14} /> Spam</button>
               </div>
             ) : null}
+            {onlySafe && rows.length && !selecting ? (
+              <div className="sx-bulk sx-bulk-safe">
+                {confirmBulkSend ? (
+                  <>
+                    <span>Send all <b>{rows.length}</b> replies now?</span>
+                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={bulkSendSafe}>Send {rows.length}</button>
+                    <button type="button" className="sx-btn sx-btn-quiet" onClick={() => setConfirmBulkSend(false)}>Cancel</button>
+                  </>
+                ) : (
+                  <>
+                    <span>No money, no risk. Skim, then send.</span>
+                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={() => setConfirmBulkSend(true)}><Icon name="send" size={13} />Send all {rows.length}</button>
+                  </>
+                )}
+              </div>
+            ) : null}
             {error ? <p className="sx-empty sx-error" role="alert">{error}</p> : null}
             {list === null && !error ? <p className="sx-empty">Loading…</p> : null}
             {list && !rows.length ? (
@@ -429,6 +497,7 @@ export function SupportPage() {
                   <button type="button" className={`sx-row ${openId === t.id ? 'sx-row-on' : ''} ${t.category === 'urgent' ? 'sx-row-urgent' : ''} ${picked.has(t.id) ? 'sx-row-picked' : ''}`}
                     onClick={() => (selecting ? pick(t.id) : openTicket(t.id))}>
                     {selecting ? <span className={`sx-check ${picked.has(t.id) ? 'sx-check-on' : ''}`} aria-hidden="true">{picked.has(t.id) ? <Icon name="check" size={12} /> : null}</span> : null}
+                    <Thumb src={t.thumb} size={36} />
                     <span className="sx-row-main">
                       <span className="sx-row-top">
                         <span className="sx-row-name">{t.customer || '—'}</span>
@@ -439,7 +508,7 @@ export function SupportPage() {
                         <CategoryTag category={t.category} small />
                         {t.intent_plain ? <span className="sx-row-want">{t.intent_plain}</span> : null}
                         <span className="sx-row-end">
-                          {t.dot === 'manager' || t.dot === 'escalated' ? <i className="sx-pip sx-pip-mgr" title="Needs manager" /> : t.dot === 'drafting' ? <i className="sx-pip sx-pip-wait" title="Reply being written" /> : null}
+                          {t.dot === 'manager' || t.dot === 'escalated' ? <i className="sx-pip sx-pip-mgr" title="Needs manager" /> : t.dot === 'drafting' ? <i className="sx-pip sx-pip-wait" title="Reply being written" /> : t.safe ? <span className="sx-ready" title="Reply ready: no money, no risk"><Icon name="check" size={11} /></span> : null}
                           {csStores.length > 1 ? <i className="sx-store-dot" style={{ background: storeHue(storeIndex(t.store_slug)) }} title={storeName(t.store_slug)} /> : null}
                         </span>
                       </span>
@@ -448,7 +517,7 @@ export function SupportPage() {
                 </li>
               ))}
             </ul>
-            {list && list.total > rows.length ? <p className="sx-more">Showing {rows.length} of {list.total}</p> : null}
+            {list && !onlySafe && list.total > rows.length ? <p className="sx-more">Showing {rows.length} of {list.total}</p> : null}
           </section>
 
           <section className="sx-pane" aria-label="Ticket">

@@ -95,7 +95,7 @@ export function qaDraft(body, { decision, facts, store, otherStores = [] }) {
     const cancelAllowed = decision?.action_type === 'cancel_order' && decision?.allowed;
     if (!refunded && !cancelAllowed) reasons.push('claims a refund or cancellation the facts do not show');
   }
-  if (/prepaid (?:return )?label/i.test(text) && !/(?:don'?t|do not|cannot|can'?t|no) (?:provide|offer|send).{0,30}prepaid/i.test(text)) {
+  if (/prepaid (?:return )?label/i.test(text) && !/(?:don'?t|do not|cannot|can'?t|unable to|not able to|won'?t|no) (?:provide|offer|send|issue|include|give).{0,30}prepaid/i.test(text)) {
     reasons.push('promises a prepaid label');
   }
 

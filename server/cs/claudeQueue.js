@@ -9,6 +9,8 @@ import { isNonEnglishLocale, languageOf, matchNote, orderSummary, PROMPT_VERSION
 import { qaDraft } from './qa.js';
 import { edgeFlags } from './desk.js';
 import { refreshTicketFacts } from './facts.js';
+import { activeOrderCheck } from './orderCheck.js';
+import { STYLE_RULES } from './prompts.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 
 export class ClaudeQueueError extends Error {
@@ -24,12 +26,12 @@ const BODY_CAP = 6000;
 const THREAD_CAP = 20000;
 
 export const WORKER_INSTRUCTIONS = [
-  'Read the WHOLE thread first (direction "in" = the customer, "out" = our earlier replies) and answer the latest customer message. Never ask for something they already gave, never repeat our last reply.',
-  'Be warm first: greet them by first name, thank them, and acknowledge how they feel in one genuine sentence; then be clear and short about what is happening and what happens next.',
-  'Use order_summary (live from Shopify). If match_note says the order was found by email, name the order number and item(s) so they can confirm it; do NOT ask for the order number.',
+  'Read the WHOLE thread first (direction "in" = the customer, "out" = our earlier replies) and answer the latest customer message. Never ask for something they already gave, never repeat our last reply, never re-offer what they refused.',
+  'Follow style_guide exactly: greeting, warm opener that names how they feel, what we found (order number + item + status), the answer (numbered options with amounts when there are 2+), the next step, a warm close, the two-line sign-off. Usually 90-180 words; complete and well structured, never curt.',
+  'Use order_summary (live from Shopify). If match_note says the order was found by email, name the order number and item(s) so they can confirm it; do NOT ask for the order number. If order_summary shows a refund or cancellation, confirm it with the date and amount and offer nothing new. return_window says whether returns are still open (30 days after delivery).',
+  'Never say a chargeback is open unless order_summary.open_chargeback is true; a threat gets a fast, kind fix of their real problem.',
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
-  'Sign off on two lines: the agent first name, then *<Store Name> Customer Support* (German: *<Store Name> Kundenservice*).',
   'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note.',
   'Drafts are for human approval only. Never send, refund or approve anything. Pass agent: "grok" in cs_submit_draft if you are Grok Bot.',
 ].join(' ');
@@ -119,7 +121,7 @@ function draftInputs(db, ticket, store, now) {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
   const facts = safeJson(ticket.order_facts_json);
   const text = `${ticket.subject || ''}\n${lastIn?.body_text || ''}`;
-  const decision = decide({ text, facts, store, now });
+  const decision = decide({ text, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id) });
   const threadText = threadFromRows(messages, ticket, store);
   return { messages, facts, decision, threadText };
 }
@@ -184,7 +186,7 @@ export function listPendingForClaude(db, { store, limit = 20, now = Date.now() }
       reviewer_instruction: ticket.claude_instruction || '',
       thread: threadFor(messages),
       order: facts || { found: false },
-      order_summary: orderSummary(facts),
+      order_summary: orderSummary(facts, storeRow),
       match_note: matchNote(facts),
       flags: edgeFlags({ ticket, facts, messages, store: storeRow, now }).map((f) => f.label),
       customer_other_tickets: ticket.customer_email
@@ -225,7 +227,7 @@ export function listPendingForClaude(db, { store, limit = 20, now = Date.now() }
     });
     claim.run(iso(now), ticket.id);
   }
-  return { tickets, playbook: playbookText(db, store ? String(store) : null), instructions: WORKER_INSTRUCTIONS };
+  return { tickets, playbook: playbookText(db, store ? String(store) : null), instructions: WORKER_INSTRUCTIONS, style_guide: STYLE_RULES };
 }
 
 function clean(value, max) {

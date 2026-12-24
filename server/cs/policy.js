@@ -1,3 +1,4 @@
+import { returnWindow } from './returnWindow.js';
 // Deterministic policy engine. The model never decides money — this file does.
 // Input: inbound text, the order fact bundle, the cs_stores row. Output: intent,
 // action JSON (with computed amounts), risk, template key and a short reason.
@@ -101,7 +102,17 @@ function escalate(intent, actionType, reason, extra = {}) {
 // facts: { found, order_number, created_at, paid_total, currency, fulfillment_status,
 //          tracking: {number,url,shipped_at}|null, delivered_at, has_open_dispute,
 //          photo_provided, new_address }
-export function decide({ text = '', intent = '', labelRequested = false, facts = null, store, now = Date.now() }) {
+// v5: replies to our "did you place this order?" email.
+const DENIED_RX = /\b(?:not me|wasn'?t me|was not me|did(?:n'?t| not) (?:place|make|order|buy|authori[sz]e)|never (?:placed|ordered|made|bought)|fraud|don'?t recogni[sz]e|do not recogni[sz]e|unauthori[sz]ed|stolen|hacked|not my order|no,? i did)/i;
+const CONFIRMED_RX = /\b(?:yes|yeah|yep|yup|correct|confirm(?:ed)?|it was me|that was me|it'?s me|i (?:did )?place[d]?|i made|i ordered|my order|legit|genuine|that'?s right|ja|oui|s[ií])\b/i;
+export function classifyOrderCheckReply(text) {
+  const body = String(text || '');
+  if (DENIED_RX.test(body)) return 'denied';
+  if (CONFIRMED_RX.test(body)) return 'confirmed';
+  return 'unclear';
+}
+
+export function decide({ text = '', intent = '', labelRequested = false, facts = null, store, now = Date.now(), orderCheck = null }) {
   const found = Boolean(facts?.found);
   const classified = intent ? { intent, label_requested: labelRequested, confidence: 1 } : classifyIntent(text);
   let code = classified.intent;
@@ -110,10 +121,34 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
   const wantsRefund = WANTS_REFUND_RX.test(text);
 
   // Open dispute trumps everything money-related.
-  if (facts?.has_open_dispute || code === 'DISPUTE') {
+  if (facts?.has_open_dispute || (code === 'DISPUTE' && /opened a (?:dispute|chargeback)|filed a (?:dispute|chargeback)/i.test(text))) {
     return escalate('DISPUTE', 'escalate_dispute', 'Open payment dispute; stay neutral, no refund or return until cleared.', {
       risk: 'dispute',
       template_key: 'chargeback.open',
+    });
+  }
+  // An answer to our order check: "not me / fraud" is a cancel, not a chargeback threat.
+  if (orderCheck) {
+    const answer = classifyOrderCheckReply(text);
+    const base = { intent: 'ORDER_CHECK', escalate: false, order_check: answer };
+    if (answer === 'confirmed') return { ...base, risk: 'none', action_type: 'none', action: { type: 'none' }, template_key: 'order_check.confirmed', reason: `Customer confirmed they placed ${orderCheck.order_number}. Thank them; release the order in Shopify.` };
+    if (answer === 'denied') return { ...base, risk: 'fraud', escalate: true, action_type: 'cancel_order', action: { type: 'cancel_order', order_number: orderCheck.order_number, fraud: true }, template_key: 'order_check.denied', reason: `Customer says they did NOT place ${orderCheck.order_number}. Cancel and fully refund it in Shopify before sending.` };
+    return { ...base, risk: 'low_confidence', action_type: 'none', action: { type: 'none' }, template_key: 'order_check.unclear', reason: `Reply to the order check for ${orderCheck.order_number} is unclear: read it and decide.` };
+  }
+  // v5: a chargeback THREAT (or a mention) is not an open dispute. Telling a customer "there is an
+  // open chargeback" when there isn't one is wrong and makes it worse. Answer their real problem
+  // fast and kindly; a manager confirms because the risk is high.
+  if (code === 'DISPUTE') {
+    const stripped = String(text).replace(/[^.!?\n]*(?:chargeback|charge back|payment dispute|dispute)[^.!?\n]*[.!?]?/gi, ' ');
+    const under = classifyIntent(stripped).intent;
+    if (under && under !== 'DISPUTE') {
+      const inner = decide({ text: stripped, labelRequested, facts, store, now });
+      return { ...inner, risk: 'dispute', escalate: true, chargeback_threat: true, reason: `Chargeback mentioned (none open on Shopify). ${inner.reason}` };
+    }
+    return escalate('DISPUTE', 'escalate_dispute', 'Chargeback mentioned (none open on Shopify): answer their problem calmly and fast.', {
+      risk: 'dispute',
+      template_key: 'chargeback.threat',
+      chargeback_threat: true,
     });
   }
   if (code === 'ABUSE') return escalate('ABUSE', 'escalate_abuse', 'Threats or abuse.', { risk: 'abuse' });
@@ -126,13 +161,29 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
   const vip = found && Number(facts.paid_total) >= Number(store?.vip_order_value ?? 250);
   const baseRisk = vip ? 'vip' : 'none';
   const currency = facts?.currency || store?.currency || 'USD';
-  const paid = Number(facts?.paid_total) || 0;
+  const refundedSum = (facts?.refunds || []).reduce((sum, r) => sum + (Number(r?.amount) || 0), 0);
+  // v5: offers are worked out on what the customer still has paid (after earlier refunds).
+  const paid = Math.max(0, round2((Number(facts?.paid_total) || 0) - refundedSum));
 
   const decision = { intent: code, risk: baseRisk, escalate: false, template_key: '', reason: '', action_type: 'none', action: { type: 'none' } };
 
   const needOrder = ['WISMO', 'DELAY', 'CUSTOMS', 'FAILDEL', 'CANCEL', 'MODIFY', 'RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'REFUND_STATUS', 'SIZE_LABEL'];
   if (!found && needOrder.includes(code)) {
     return { ...decision, action_type: 'ask_order_number', action: { type: 'ask_order_number' }, template_key: 'track.no_order', reason: 'No order matched; ask for the order number.' };
+  }
+
+  // v5: an order that is already fully refunded or cancelled gets no new offer, return or
+  // cancel: the reply confirms what already happened (an offer here was money given twice).
+  const moneyIntents = ['RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'SIZE_LABEL', 'CANCEL', 'MODIFY', 'REFUND_STATUS', 'WISMO', 'DELAY'];
+  if (found && moneyIntents.includes(code)) {
+    const fullyRefunded = String(facts.financial_status || '') === 'refunded' || (Number(facts.paid_total) > 0 && refundedSum >= Number(facts.paid_total) - 0.5);
+    const lastRefund = (facts.refunds || []).map((r) => String(r?.created_at || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+    if (facts.cancelled_at) {
+      return { ...decision, template_key: 'order.cancelled', reason: `Order was cancelled on ${String(facts.cancelled_at).slice(0, 10)}${fullyRefunded ? ' and refunded' : ''}. Confirm it; no new offer.`, already: 'cancelled' };
+    }
+    if (fullyRefunded) {
+      return { ...decision, template_key: 'order.already_refunded', reason: `Already fully refunded${lastRefund ? ` on ${lastRefund}` : ''} (${refundedSum.toFixed(2)} ${currency}). Confirm it; no new offer.`, already: 'refunded' };
+    }
   }
 
   // Item-in-hand intents (return, size, fault) on an order that never shipped: never
@@ -225,12 +276,12 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
 
     case 'RETURN_COM':
     case 'SIZE': {
-      const daysDelivered = facts.delivered_at ? daysSince(facts.delivered_at, now) : 0;
-      const window = Number(store?.return_window_days ?? 30);
-      const eligible = !facts.delivered_at || daysDelivered <= window;
+      // v5: 30 days (store setting) after delivery, returns are closed. No delivery date
+      // (carrier Shopify can't follow) → estimated from the ship date; only a clear miss counts.
+      const win = returnWindow(facts, store, now);
       const includeFullReturn = ['UK', 'EU'].includes(String(store?.jurisdiction || '').toUpperCase());
-      if (!eligible) {
-        return { ...decision, action_type: 'escalate_other', action: { type: 'escalate_other' }, escalate: true, template_key: 'return.standard', reason: `Outside the ${window}-day window; flag for VA.`, include_full_return: includeFullReturn };
+      if (win.status === 'closed' && (!win.estimated || win.days_over >= 7)) {
+        return { ...decision, template_key: 'return.outside_window', reason: `Delivered ${win.delivered_on}${win.estimated ? ' (estimated)' : ''}; the ${win.window_days}-day return window closed ${win.days_over} days ago. Decline politely, no offer.`, return_window: win };
       }
       if (code === 'SIZE' && !facts.photo_provided) {
         const pct = Number(store?.ladder_first_pct ?? 30);

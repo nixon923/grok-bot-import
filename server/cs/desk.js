@@ -58,6 +58,7 @@ export const CATEGORIES = [
   { key: 'returns', label: 'Return / refund', intents: ['RETURN_COM', 'RETURN_LABEL', 'REFUND_STATUS', 'SIZE', 'SIZE_LABEL'] },
   { key: 'problem', label: 'Damaged / wrong item', intents: ['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD'] },
   { key: 'changes', label: 'Change / cancel', intents: ['CANCEL', 'MODIFY'] },
+  { key: 'order_check', label: 'Order check', intents: ['ORDER_CHECK'] },
   { key: 'question', label: 'Question', intents: [] },
 ];
 const INTENT_TO_CATEGORY = new Map(CATEGORIES.flatMap((c) => c.intents.map((i) => [i, c.key])));
@@ -120,7 +121,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
   const rows = db.prepare(`
     SELECT t.id, t.store_slug, t.customer_name, t.customer_email, t.subject, t.status, t.intent, t.risk, t.action_type,
       t.order_number, t.last_inbound_at, t.created_at, t.draft_status, t.needs_manager, t.manager_escalated, t.claude_is_spam,
-      t.snoozed_until, t.scheduled_send_at, t.assigned_to,
+      t.snoozed_until, t.scheduled_send_at, t.assigned_to, t.order_facts_json,
       (SELECT snippet FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS preview,
       (SELECT model FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_model,
       (SELECT 1 FROM cs_drafts d WHERE d.ticket_id = t.id LIMIT 1) AS has_draft
@@ -128,7 +129,9 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
     WHERE ${clauses.join(' AND ')}
     ORDER BY ${order}
     LIMIT ? OFFSET ?`).all(...args, cap, skip);
-  const sla = new Map(listCsStores(db).map((s) => [s.store_slug, s.sla_hours]));
+  const storeRows = listCsStores(db);
+  const sla = new Map(storeRows.map((s) => [s.store_slug, s.sla_hours]));
+  const storeBySlug = new Map(storeRows.map((s) => [s.store_slug, s]));
   return {
     total,
     offset: skip,
@@ -145,6 +148,11 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
       last_inbound_at: row.last_inbound_at,
       wait: waiting(row, sla.get(row.store_slug), now),
       dot: rowDot(row),
+      // v5: a draft with no money, no risk and no manager flag: one click (or bulk) sends it.
+      safe: rowDot(row) === 'ready' && row.status === 'drafted' && !MONEY_ACTION_RX.test(String(row.action_type || ''))
+        && ['none', 'vip', null, ''].includes(row.risk ?? null) && !row.needs_manager
+        && !hasManagerFlag(row, storeBySlug.get(row.store_slug), now),
+      thumb: firstImage(row.order_facts_json),
     })),
   };
 }
@@ -283,7 +291,8 @@ export function edgeFlags({ ticket, facts = null, messages = [], store = null, n
   if (found && facts.delivered_at && (['WISMO', 'DELAY'].includes(intent) || RX.notReceived.test(text))) add('delivered_not_received', 'Marked delivered but not received', false);
   if (intent === 'CANCEL' || (RX.cancel.test(text) && intent !== 'DISPUTE')) add(found && shipped(facts) ? 'cancel_after_ship' : 'cancel_before_ship', found && shipped(facts) ? 'Cancel asked after shipping: point to returns' : 'Cancel before shipping: act fast', false);
   if (intent === 'MODIFY' || (RX.address.test(text) && /change|wrong|update|fix|correct/i.test(text))) add(found && shipped(facts) ? 'address_after_ship' : 'address_before_ship', found && shipped(facts) ? 'Address change after shipping' : 'Address change before shipping', false);
-  if (found && facts.delivered_at && ['RETURN_COM', 'SIZE'].includes(intent) && now - Date.parse(facts.delivered_at) > Number(store?.return_window_days ?? 30) * DAY) add('outside_window', `Return outside ${store?.return_window_days ?? 30} days`, true);
+  // v5: past the window is a kind, standard "no" (the policy writes it), not a manager case.
+  if (found && facts.delivered_at && ['RETURN_COM', 'SIZE'].includes(intent) && now - Date.parse(facts.delivered_at) > Number(store?.return_window_days ?? 30) * DAY) add('outside_window', `Return outside ${store?.return_window_days ?? 30} days: decline kindly`, false);
   if (RX.label.test(text)) add('label_request', 'Prepaid label asked: we do not send labels', false);
   if (RX.exchange.test(text)) add('exchange', 'Exchange: return + reorder', false);
   if (!found && !['NOISE', 'PRESALE', 'ORIGIN', 'DISCOUNT', 'BILLING'].includes(intent)) add('no_order', 'No order found', false);
@@ -295,6 +304,14 @@ export function edgeFlags({ ticket, facts = null, messages = [], store = null, n
   if (messages.some((m) => attachmentsOf(m).length)) add('attachments', 'Has photos / attachments', false);
   if (RX.autoReply.test(text)) add('auto_reply', 'Looks like an auto-reply', false);
   return flags;
+}
+
+// Manager flags we can see without the thread (order facts + subject): stuck parcel,
+// unshipped too long, open dispute, VIP, threat in the subject. Used for "Ready to send".
+export function hasManagerFlag(ticket, store, now = Date.now()) {
+  let facts = null;
+  try { facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null; } catch { facts = null; }
+  return edgeFlags({ ticket, facts, messages: [], store, now }).some((f) => f.manager);
 }
 
 export function attachmentsOf(message) {
@@ -315,7 +332,13 @@ export function otherOpenCount(db, ticket) {
 // ---- Safety verdict on the reply -----------------------------------------------
 // green: safe to send as is. amber: read once (money, QA warning). red: manager.
 // Risk codes in words a new teammate understands.
+const MONEY_ACTION_RX = /offer_partial_refund|issue_refund|cancel_order/;
+function firstImage(json) {
+  try { return (JSON.parse(json || 'null')?.line_items || []).map((i) => i?.image).find(Boolean) || ''; } catch { return ''; }
+}
+
 export const RISK_PLAIN = {
+  fraud: 'They say they did not place this order: cancel and refund it in Shopify first',
   dispute: 'Chargeback risk: stay kind, no refund until a manager checks',
   legal: 'Legal mention: a manager answers this one',
   abuse: 'Abusive message: keep it short and calm',
@@ -332,8 +355,9 @@ export function safety({ ticket, draft, flags = [] }) {
   if (!draft) return { level: 'amber', text: 'No draft yet', reasons };
   if (draft.model === 'template-fallback') reasons.push('Template draft: the writer failed, read it');
   if (!draft.qa_ok) reasons.push(`QA: ${draft.qa_reasons || 'check the facts'}`);
-  if (/offer_partial_refund|issue_refund|cancel_order/.test(String(ticket.action_type || ''))) reasons.push('Offers money: check the amount and the order');
-  if (ticket.risk && !['none', 'vip'].includes(ticket.risk)) reasons.push(RISK_PLAIN[ticket.risk] || `Risk: ${String(ticket.risk).replace(/_/g, ' ')}`);
+  if (ticket.risk === 'fraud') reasons.push(RISK_PLAIN.fraud);
+  else if (MONEY_ACTION_RX.test(String(ticket.action_type || ''))) reasons.push('Offers money: check the amount and the order');
+  if (ticket.risk && !['none', 'vip', 'fraud'].includes(ticket.risk)) reasons.push(RISK_PLAIN[ticket.risk] || `Risk: ${String(ticket.risk).replace(/_/g, ' ')}`);
   if (reasons.length) return { level: 'amber', text: reasons[0], reasons };
   return { level: 'green', text: 'Safe to send', reasons };
 }

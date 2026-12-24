@@ -54,3 +54,7 @@ Suggested weekly Grok prompt: *"Use the MOAR Desk connector. Run cs_summary for 
 ## Switching writers later
 
 Change one setting (Settings → Who writes replies). Every writer gets the same input: the whole thread (customer / us labelled, quotes stripped, attachments listed), the live Shopify order, the decision and the playbook, and every draft passes the same QA (amounts, codes, percentages must match the facts).
+
+## v5
+
+Order checks for medium-risk orders, Autopilot for safe replies, the light desk and the policy fixes are described in `docs/cs/CS_V5.md`. The scheduled Claude task also receives `style_guide` from `cs_list_pending_drafts`: follow it (7-part shape, 90–180 words).

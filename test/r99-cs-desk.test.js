@@ -427,7 +427,9 @@ test('edge-case classification and manager flags', () => {
   assert.ok(mgr(keys({ intent: 'OTHER' }, null, 'I am reporting you to the BBB.'), 'legal'));
   assert.ok(has(keys({ intent: 'OTHER' }, null, 'THIS IS COMPLETELY UNACCEPTABLE AND I WANT ANSWERS NOW'), 'angry'));
   assert.ok(mgr(keys({ intent: 'WISMO' }, { ...shipped, paid_total: 400 }, 'hi'), 'vip'));
-  assert.ok(mgr(keys({ intent: 'RETURN_COM' }, { ...shipped, delivered_at: new Date(NOW - 45 * DAY).toISOString() }, 'I want to return it'), 'outside_window'));
+  // v5: past the return window is a standard kind "no", not a manager case.
+  const late = keys({ intent: 'RETURN_COM' }, { ...shipped, delivered_at: new Date(NOW - 45 * DAY).toISOString() }, 'I want to return it');
+  assert.ok(has(late, 'outside_window') && !mgr(late, 'outside_window'));
   assert.ok(has(keys({ intent: 'RETURN_COM' }, shipped, 'Please send me a prepaid return label'), 'label_request'));
   assert.ok(has(keys({ intent: 'SIZE' }, shipped, 'Can I exchange for a different size?'), 'exchange'));
   assert.ok(has(keys({ intent: 'DEFECT' }, shipped, 'It arrived broken'), 'fault'));

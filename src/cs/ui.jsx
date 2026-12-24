@@ -8,6 +8,7 @@ export const CAT = {
   returns: { short: 'Return / refund', icon: 'return' },
   problem: { short: 'Damaged / wrong', icon: 'alert' },
   changes: { short: 'Change / cancel', icon: 'edit' },
+  order_check: { short: 'Order check', icon: 'lock' },
   question: { short: 'Question', icon: 'chat' },
 };
 
@@ -105,6 +106,11 @@ const PATHS = {
   eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   lock: 'M6 11h12v10H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
   flag: 'M5 21V4M5 4h11l-2 4 2 4H5',
+  sidebar: 'M3 5h18v14H3zM9 5v14',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
+  calendar: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4',
 };
 
 export function Icon({ name, size = 16 }) {
