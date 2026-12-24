@@ -219,6 +219,45 @@ export function ensurePnlDeskSchema(db) {
       created_at TEXT NOT NULL DEFAULT ''
     );
   `);
+  // R111: variable costs that are not ad spend (chargeback.io alerts, AI credits, top-up
+  // phone lines, samples…). kind: once (dated bill, amount × qty), per_order, per_refund,
+  // pct (share of revenue + Shop). Each lands on its day and comes off profit.
+  // Product catalog cache: status (ACTIVE / DRAFT / ARCHIVED), price now, unit cost now.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pnl_variable_costs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      category TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'once',
+      amount REAL NOT NULL DEFAULT 0,
+      qty REAL NOT NULL DEFAULT 1,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      date TEXT NOT NULL DEFAULT '',
+      start_month TEXT NOT NULL DEFAULT '',
+      end_month TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'desk',
+      ext_id TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_pnl_variable_costs ON pnl_variable_costs(store_slug, date);
+    CREATE TABLE IF NOT EXISTS pnl_products (
+      store_slug TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      handle TEXT NOT NULL DEFAULT '',
+      price_min REAL,
+      price_max REAL,
+      compare_at REAL,
+      unit_cost REAL,
+      variants INTEGER NOT NULL DEFAULT 0,
+      inventory INTEGER,
+      synced_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, product_id)
+    );
+  `);
   // R110 books bridge: Shopify Payments payouts (cash that lands in Airwallex),
   // Bank of Canada daily rates (the books are in CAD), and what is already in QuickBooks.
   db.exec(`

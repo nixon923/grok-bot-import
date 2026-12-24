@@ -1,4 +1,4 @@
-# P&L desk (R107 → R108)
+# P&L desk (R107 → R111)
 
 The per-store P&L (sidebar → Ads → P&L). One row per **shop-timezone day**. Three views of the same month:
 
@@ -88,8 +88,7 @@ The Aug–Dec 2026 history from both sheets is committed in `server/pnl/desk/see
 **All stores (USD).** Store dropdown → *All stores · USD*: the same Overview / Weekly / Monthly views, summed in USD, with a per-store table. Refresh refreshes every store.
 
 **Monthly boxes.**
-- *Break-even ROAS* at target COGS, actual COGS, and actual + fixed + VA, with 10–40% margin targets.
-- *Fixed costs*: each cost per month, its % of revenue, and how much it adds to break-even ROAS.
+(R111 replaced these with the break-even ladder, grouped fixed costs, variable costs and Product prices — see below.)
 - *Product COGS*: per product, invoiced cost (allocated across order lines) vs price. Over `cogs_high_pct` (33%) means raise the price; under `cogs_low_pct` (30%) means there's room. The suggested price is code-only: unit cost ÷ target %, grossed up for fees and refunds, snapped up to x4.99 / x9.99. *Apply* sets that price on every variant (mixed prices scale), keeps each compare-at discount (rounded up to $5, at most 2×, GMC rule) and, if ticked, sets the Shopify unit cost to the invoiced cost. It never changes product status. Every change is logged in `pnl_price_changes` and the change log.
 
 **Claude (MCP).** `pnl_cfo_brief` (all stores, ranked actions), `pnl_all_stores`, `pnl_media_buyer_update`, `pnl_products_cogs` (read-only; price changes stay a human click), `pnl_fixed_costs`, `pnl_variable_costs`.
@@ -141,6 +140,22 @@ API (admin): `GET /api/pnl/desk/books/{true-profit,month,payouts,gst,accounts,po
 - invoice line with no Shopify order
 
 Where the numbers come from: **Shopify needs no statement.** Orders, refunds, real Shopify Payments fees and payouts are all read by API on Refresh. **Supplier cost has no API**, so the WinWin / BuckyDrop settlement PDFs dropped on the P&L page (or pasted lines, or `pnl_add_invoice`) are what make each order's COGS exact. Bank deposits are matched to payouts in QuickBooks by the CFO routine.
+
+## R111 — Profit tracking
+
+**Variable costs** (••• → *Variable costs*, table `pnl_variable_costs`). Money that goes out because orders happen but is not ads, COGS or a payment fee. Each lands on its day and comes off profit (new `Var` column, P&L line *Variable*).
+- *One-off bill*: amount × times on a date (a chargeback.io bill, "chargeback.io auto-refund" 3 × US$15, a Kie top-up).
+- *Per order*: amount × orders (Online + Shop) each day. *Per refund*: amount × refunds each day (the ledger counts them). *% of revenue*: share of revenue + Shop.
+- The Shopify chargeback fee (per-store dispute fee, default 15) is already inside Fees. The Variable box shows it greyed ("in Fees") and never adds it twice. VA and typed *Other* cells show there too.
+- API: `GET|POST /api/pnl/desk/variable`, `DELETE /api/pnl/desk/variable/:id?store=`. MCP: `pnl_variable_items` (the older `pnl_variable_costs` still writes VA / other / email day cells).
+
+**Break-even ladder.** The Google ROAS you need, one layer of cost at a time, at this month's revenue: *Product, fees & refunds* (COGS, Shopify fees, refunds, media buyer fee) → *+ Variable costs* → *+ Shop, Meta & email ads* → *+ Fixed costs* = true break-even (amber), next to ROAS now. A layer that is zero is left out. Net margin targets (10–40%) use every cost. ROAS is Online revenue ÷ Google spend, so when Shop revenue exists the break-even scales by Online's share of revenue. Same numbers on Overview (compact) and in `pnl_cfo_brief` (`true_break_even_roas`).
+
+**Fixed costs by category.** The Monthly box groups costs (Platform, Apps, Software, Wages, Services, Banking, Other, Uncategorised) with per month, % of revenue on pace, and per order on pace. Click a group for its items. In the drawer, change a cost's category inline; costs not running this month are folded away.
+
+**Product prices** (was Product COGS). Shopify status, price and unit cost now are read on every Refresh (at most every 30 min, one Admin call per 50 products, table `pnl_products`). Columns: Sold, Price (Shopify now, before discounts), Cost (landed cost per unit from invoices; amber "Shopify $x" when Shopify's unit cost differs by ≥ 5% / $0.50), COGS % (cost ÷ what a sale really brings in at today's price after its usual discounts and VAT), BE ROAS (this product, after all costs), Profit / sale (at the store's ROAS now, after every cost), verdict. Tabs: *Over 33% COGS* (underpriced), *Under 30%* (room to lower), *Cost off*, *All active*. Only active products appear; drafts, archived and deleted products that still sold are listed under "sold but not active". Two separate buttons replace the old cost checkbox + Apply: **Price → $x** (sets the suggested charm price on every variant, compare-at kept ≤ 50% off) and **Cost → $x** (sets the Shopify unit cost to the invoiced cost, so orders not yet invoiced estimate COGS right). Both ask first and are logged; neither changes product status.
+
+**Orders vs invoices** (••• → *Invoices & COGS* → *Match*). Orders are what customers bought (Shopify). Invoices are what the supplier charged per order. Every invoice line is matched to its order by number; a matched order's COGS is the invoice amount, the rest use the Shopify unit cost until invoiced. The Match tab shows per month: invoiced / shipped with no invoice / not shipped / cancelled, invoice lines with no order, invoiced COGS %, invoice vs Shopify cost, and per order the products, what they sold for (before order discounts), invoice, Shopify cost and COGS %. Products whose Shopify cost is off are listed with *Update* / *Update all*. Lines saved before their order reached the ledger re-attach on the next look. Dropping PDFs shows *Check match*. API `GET /api/pnl/desk/match?store=&month=`; `GET /api/pnl/desk/invoices/:id` now includes each line's order. MCP `pnl_invoice_match`.
 
 ## Not done yet
 

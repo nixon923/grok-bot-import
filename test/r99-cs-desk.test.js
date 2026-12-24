@@ -213,6 +213,11 @@ test('revise via API: new version, keeps sign-off, undo restores, history kept, 
 });
 
 test('revise drafting source: Claude queues with the instruction, submit replaces the draft, fallback applies it; auto uses the API when Claude is idle', async () => {
+  // This case is the session-only setup (no API writer), so hide any writer keys from the environment.
+  const writerEnv = ['VERTEX_SERVICE_ACCOUNT_JSON', 'GOOGLE_APPLICATION_CREDENTIALS_JSON', 'VERTEX_API_KEY', 'VERTEX_PROJECT', 'VERTEX_PROJECT_ID', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_API_KEY'];
+  const savedEnv = Object.fromEntries(writerEnv.map((k) => [k, process.env[k]]));
+  for (const k of writerEnv) delete process.env[k];
+  try {
   const db = await seeded();
   updateSettings(db, { drafting_source: 'claude' });
   const { server, call } = await serve(db);
@@ -255,6 +260,9 @@ test('revise drafting source: Claude queues with the instruction, submit replace
     assert.match(latest(fresh, t.id).body, /Mock revision/);
   } finally {
     app.server.close();
+  }
+  } finally {
+    for (const k of writerEnv) if (savedEnv[k] === undefined) delete process.env[k]; else process.env[k] = savedEnv[k];
   }
 });
 

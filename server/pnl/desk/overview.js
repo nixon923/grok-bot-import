@@ -53,6 +53,7 @@ export function buildOverview({ month, days = [], total = {}, targets = {}, sett
     ['email', 'Email', -(total.email_ads || 0)],
     ['va', 'VA', -(total.va || 0)],
     ['other', 'Other', -(total.other || 0)],
+    ['variable', 'Variable', -(total.var_costs || 0)],
     ['fixed', 'Fixed', -(total.fixed || 0)],
   ].filter(([id, , v]) => id === 'revenue' || Math.abs(v) >= 0.005).map(([id, label, v]) => ({ id, label, value: r2(v), pct: r2(div(Math.abs(v), gross) * 100) }));
 
@@ -86,6 +87,7 @@ export function buildOverview({ month, days = [], total = {}, targets = {}, sett
     margin: total.net_pct,
     beroas,
     beroas_true: beTrue,
+    ladder: targets.ladder || [],
     projected,
     fixed_month: fixedMonth,
     fixed,

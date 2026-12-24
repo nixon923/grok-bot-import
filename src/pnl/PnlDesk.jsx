@@ -12,7 +12,7 @@ import { Icon } from '../ui.jsx';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { ChannelMark } from '../brand.jsx';
 import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
-import { CogsPanel, ChangesPanel, FixedPanel, ImportPanel, SettingsPanel } from './PnlPanels.jsx';
+import { CogsPanel, ChangesPanel, FixedPanel, ImportPanel, SettingsPanel, StatusPill, VariablePanel } from './PnlPanels.jsx';
 
 const LS = 'pnl.desk.';
 const ls = {
@@ -89,7 +89,8 @@ function columns(cur, adsCur, channels = ['google']) {
     { id: 'cogs', label: 'COGS', edit: 'cogs', fmt: (v) => money(v.cogs, s), hint: 'Per order: invoice → Shopify cost → target %' },
     { id: 'cogs_pct', label: 'COGS %', fmt: (v) => pct(v.cogs_pct) },
     { id: 'va', label: 'VA', edit: 'va', fmt: (v) => money(v.va || null, s), off: true },
-    { id: 'other', label: 'Other', edit: 'other', fmt: (v) => money(v.other || null, s), off: true, hint: 'Other variable costs' },
+    { id: 'other', label: 'Other', edit: 'other', fmt: (v) => money(v.other || null, s), off: true, hint: 'Other variable costs (typed)' },
+    { id: 'var_costs', label: 'Var', fmt: (v) => money(v.var_costs || null, s), hint: 'Variable costs: chargeback.io alerts, AI credits, per-order and per-refund costs' },
     { id: 'profit', label: 'Profit', fmt: (v) => money(v.profit, s), profit: 'profit', hint: 'Before fixed costs' },
     { id: 'fixed', label: 'Fixed', fmt: (v) => money(v.fixed || null, s), off: true },
     { id: 'net_profit', label: 'Net', fmt: (v) => money(v.net_profit, s), profit: 'net_profit', hint: 'After fixed costs — true profit' },
@@ -295,12 +296,12 @@ function BeScale({ roas, be, beTrue, s }) {
         {be != null ? <i className="pnl-be-zone" style={{ width: at(be) }} /> : null}
         {roas != null ? <i className={`pnl-be-fill ${ok ? 'pos' : 'neg'}`} style={{ width: at(roas) }} /> : null}
         {be != null ? <span className="pnl-be-mark" style={{ left: at(be) }} title={`Break-even ${x2(be)}`} /> : null}
-        {beTrue != null ? <span className="pnl-be-mark true" style={{ left: at(beTrue) }} title={`Incl. fixed costs ${x2(beTrue)}`} /> : null}
+        {beTrue != null ? <span className="pnl-be-mark true" style={{ left: at(beTrue) }} title={`True break-even, all costs ${x2(beTrue)}`} /> : null}
       </div>
       <div className="pnl-be-legend">
         <span><b><Roas v={roas} s={s} be={be} /></b> now</span>
         {be != null ? <span><i className="pnl-key k-be" />break-even <b>{x2(be)}</b></span> : null}
-        {beTrue != null ? <span><i className="pnl-key k-true" />incl. fixed <b>{x2(beTrue)}</b></span> : null}
+        {beTrue != null ? <span><i className="pnl-key k-true" />true (all costs) <b>{x2(beTrue)}</b></span> : null}
       </div>
     </div>
   );
@@ -448,6 +449,7 @@ function Overview({ data, onPanel, onStore }) {
           <Statement o={o} cur={cur} />
           <footer className="pnl-card-foot">
             {!data.all_stores ? <button type="button" className="pnl-link" onClick={() => onPanel('fixed')}>{o.fixed_month ? `Fixed ${money0(o.fixed_month, cur)}/mo` : 'Add fixed costs'}</button> : <span className="pnl-meta">Fixed {money0(o.fixed_month, cur)}/mo</span>}
+            {!data.all_stores ? <button type="button" className="pnl-link" onClick={() => onPanel('variable')}>{(data.variable_costs || []).some((c) => !c.in_fees) ? `Variable ${money0((data.variable_costs || []).filter((c) => !c.in_fees).reduce((a, c) => a + c.monthly, 0), cur)}` : 'Add variable costs'}</button> : null}
             {!data.all_stores ? <CogsLine o={o} onPanel={onPanel} /> : null}
             {o.fees?.estimated_pct != null && o.fees.estimated_pct > 0.005 ? <span className="pnl-meta" title="PayPal (no fee data from Shopify) or orders not re-read yet">{pct(o.fees.estimated_pct)} of fees estimated</span> : <span className="pnl-meta">Fees exact from Shopify</span>}
           </footer>
@@ -456,6 +458,7 @@ function Overview({ data, onPanel, onStore }) {
         <section className="pnl-card">
           <header><h3>Break-even</h3><span className="pnl-k">Google ROAS needed to not lose money</span></header>
           <BeScale roas={o.roas} be={o.beroas} beTrue={o.beroas_true} s={s} />
+          <BeLadder data={data} compact />
           {f.month ? (
             <div className="pnl-cover">
               <div className="pnl-cover-bar"><i className={f.covered_pct >= 1 ? '' : 'part'} style={{ width: `${Math.min(100, Math.round((f.covered_pct || 0) * 100))}%` }} /></div>
@@ -476,94 +479,191 @@ function CogsLine({ o, onPanel }) {
 }
 
 // ── Monthly: CFO boxes under the sheet ──────────────────────────────────
+// ── Break-even ladder: what ROAS each layer of cost needs ────────────────
+const LADDER_SHORT = { product: 'Product', variable: '+ Variable', ads: '+ Other ads', fixed: '+ Fixed' };
+function BeLadder({ data, compact = false }) {
+  const t = data.targets || {};
+  const o = data.overview;
+  const s = data.settings;
+  const cur = data.store.currency;
+  const steps = t.ladder || o.ladder || [];
+  if (!steps.length) return <p className="pnl-meta">Needs a few days of sales.</p>;
+  const last = steps[steps.length - 1];
+  const gap = o.roas != null && last.roas != null ? o.roas - last.roas : null;
+  return (
+    <div className={`pnl-ladder${compact ? ' compact' : ''}`}>
+      {steps.map((st, i) => (
+        <div key={st.id} className={`pnl-step${i === steps.length - 1 ? ' is-true' : ''}`} title={i ? `${st.label} add ${x2(st.add)} to the ROAS you need` : 'COGS, Shopify fees, refunds and the media buyer fee only'}>
+          <span className="pnl-k">{compact ? (LADDER_SHORT[st.id] || st.label) : i ? `+ ${st.label}` : st.label}</span>
+          <b>{x2(st.roas)}</b>
+          <small>{i ? `+${x2(st.add)}${st.amount ? ` · ${money0(st.amount, cur)}` : ''}` : 'break-even'}</small>
+        </div>
+      ))}
+      <div className={`pnl-step is-now ${gap == null ? '' : gap >= 0 ? 'pos' : 'neg'}`} title="Revenue ÷ Google spend, this month">
+        <span className="pnl-k">ROAS now</span>
+        <b><Roas v={o.roas} s={s} be={o.beroas} /></b>
+        <small>{gap == null ? '' : compact ? `${gap >= 0 ? '+' : '−'}${x2(Math.abs(gap))} vs true` : gap >= 0 ? `${x2(gap)} over true break-even` : `${x2(-gap)} under — losing money`}</small>
+      </div>
+    </div>
+  );
+}
+
 function BreakEvenBox({ data }) {
   const t = data.targets;
-  const s = data.settings;
-  const o = data.overview;
-  const add = t.with_overhead?.beroas != null && t.at_actual?.beroas != null ? t.with_overhead.beroas - t.at_actual.beroas : null;
+  const tro = (t.with_overhead?.troas || []).filter((r) => r.roas != null);
   return (
-    <section className="pnl-box">
-      <header><h3>Break-even ROAS</h3><span className="pnl-k">now <Roas v={o.roas} s={s} be={o.beroas} /></span></header>
-      <table className="pnl-mini">
-        <thead><tr><th /><th>@ {pct(t.cogs_target_pct)} target</th><th>@ {pct(t.cogs_actual_pct, 1)} actual</th><th>+ fixed</th></tr></thead>
-        <tbody>
-          <tr className="is-total"><td>Break-even</td><td>{x2(t.at_target?.beroas)}</td><td>{x2(t.at_actual?.beroas)}</td><td>{x2(t.with_overhead?.beroas)}</td></tr>
-          {(t.at_target?.troas || []).map((r, i) => (
-            <tr key={r.margin}><td>{pct(r.margin)} margin</td><td>{x2(r.roas)}</td><td>{x2(t.at_actual?.troas[i]?.roas)}</td><td>{x2(t.with_overhead?.troas[i]?.roas)}</td></tr>
-          ))}
-        </tbody>
-      </table>
+    <section className="pnl-box pnl-box-wide">
+      <header><h3>Break-even ROAS</h3><span className="pnl-k">Google ROAS needed, layer by layer, at this month&rsquo;s revenue</span></header>
+      <BeLadder data={data} />
       <div className="pnl-shares">
         <span>COGS <b>{pct(t.cogs_actual_pct, 1)}</b></span>
         <span>Fees <b>{pct(t.fee_pct, 1)}</b></span>
         <span>Refunds <b>{pct(t.refund_pct, 1)}</b></span>
         {t.mb_pct ? <span>MB <b>{pct(t.mb_pct)}</b> of spend</span> : null}
-        {t.overhead_pct ? <span>Fixed + VA <b>{pct(t.overhead_pct, 1)}</b>{add != null ? <> · +{x2(add)} ROAS</> : null}</span> : null}
+        {t.variable_pct ? <span>Variable <b>{pct(t.variable_pct, 1)}</b></span> : null}
+        {t.other_ads_pct ? <span>Other ads <b>{pct(t.other_ads_pct, 1)}</b></span> : null}
+        {t.fixed_pct ? <span>Fixed <b>{pct(t.fixed_pct, 1)}</b></span> : null}
+        {tro.length ? <span className="pnl-shares-r">Net margin {tro.map((r) => <span key={r.margin}>{pct(r.margin)} <b>{x2(r.roas)}</b></span>)}</span> : null}
       </div>
     </section>
   );
 }
 
+/** Orders on pace for the month (for "per order" costs). */
+function runOrders(data) {
+  const t = data.total || {};
+  const n = (t.orders || 0) + (t.shop_orders || 0);
+  const days = data.quality?.days || 0;
+  const dim = new Date(Date.UTC(+data.month.slice(0, 4), +data.month.slice(5, 7), 0)).getUTCDate();
+  return days ? (n / days) * dim : 0;
+}
+function runRevenue(data) {
+  const o = data.overview;
+  const days = data.quality?.days || 0;
+  const dim = new Date(Date.UTC(+data.month.slice(0, 4), +data.month.slice(5, 7), 0)).getUTCDate();
+  return o.revenue && days ? (o.revenue / days) * dim : null;
+}
+
 function FixedBox({ data, onPanel }) {
   const cur = data.store.currency;
-  const list = data.fixed_costs || [];
-  const total = list.reduce((a, c) => a + (c.monthly || 0), 0);
-  const o = data.overview;
-  const runRev = o.revenue && data.quality?.days ? (o.revenue / data.quality.days) * new Date(Date.UTC(+data.month.slice(0, 4), +data.month.slice(5, 7), 0)).getUTCDate() : null;
-  const t = data.targets;
-  const add = t.with_overhead?.beroas != null && t.at_actual?.beroas != null ? t.with_overhead.beroas - t.at_actual.beroas : null;
+  const groups = data.fixed_groups || [];
+  const total = groups.reduce((a, g) => a + g.monthly, 0);
+  const [open, setOpen] = useState(() => ls.get('fixed.open', []));
+  const toggle = (k) => { const n = open.includes(k) ? open.filter((x) => x !== k) : [...open, k]; setOpen(n); ls.set('fixed.open', n); };
+  const rev = runRevenue(data);
+  const ord = runOrders(data);
+  const share = (v) => (rev ? pct(v / rev, 1) : '');
+  const per = (v) => (ord ? money(v / ord, cur) : '');
   return (
     <section className="pnl-box">
-      <header><h3>Fixed costs</h3>{!data.all_stores ? <button type="button" className="pnl-link" onClick={() => onPanel('fixed')}>Edit</button> : null}</header>
-      {list.length ? (
-        <div className="pnl-fixed">
-          {list.map((c) => (
-            <div key={`${c.store || ''}${c.id}`} className="pnl-fixed-row">
-              <span className="pnl-fixed-n">{c.name}{c.store ? <small className="pnl-dim"> · {c.store}</small> : null}{c.source === 'grok' ? <small className="pnl-tag">QB</small> : null}</span>
-              <span className="pnl-dim">{runRev ? pct(c.monthly / runRev, 1) : ''}</span>
-              <span>{money0(c.monthly, cur)}</span>
-            </div>
-          ))}
-          <div className="pnl-fixed-row is-total">
-            <span className="pnl-fixed-n">Per month</span>
-            <span className="pnl-dim">{runRev ? pct(total / runRev, 1) : ''}</span>
-            <span>{money0(total, cur)}</span>
-          </div>
-        </div>
-      ) : <p className="pnl-meta">None yet. Add the Shopify plan, apps and tools, or let Grok sync them from QuickBooks.</p>}
-      {add != null && total ? <p className="pnl-meta">Fixed costs add <b>{x2(add)}</b> to break-even ROAS at this month&rsquo;s revenue. More revenue makes that smaller.</p> : null}
+      <header>
+        <h3>Fixed costs</h3>
+        {total ? <span className="pnl-k">{money0(total, cur)}/mo · {share(total)} of revenue</span> : null}
+        {!data.all_stores ? <button type="button" className="pnl-link" onClick={() => onPanel('fixed')}>Edit</button> : null}
+      </header>
+      {groups.length ? (
+        <table className="pnl-t pnl-t-cost">
+          <thead><tr><th /><th title="Per month">Month</th><th title="Share of this month's revenue on pace">% rev</th><th title="Per order on pace">/ order</th></tr></thead>
+          {groups.map((g) => {
+            const isOpen = open.includes(g.category);
+            return (
+              <tbody key={g.category}>
+                <tr className="is-group" onClick={() => toggle(g.category)} aria-expanded={isOpen}>
+                  <td><span className={`pnl-caret${isOpen ? ' open' : ''}`}>›</span>{g.label}<small className="pnl-dim"> {g.items.length}</small></td>
+                  <td>{money0(g.monthly, cur)}</td><td className="pnl-dim">{share(g.monthly)}</td><td className="pnl-dim">{per(g.monthly)}</td>
+                </tr>
+                {isOpen ? g.items.map((c) => (
+                  <tr key={`${c.store || ''}${c.id}`} className="is-item">
+                    <td title={c.note || c.name}>{c.name}{c.store ? <small className="pnl-dim"> · {c.store}</small> : null}{c.currency !== cur ? <small className="pnl-dim"> · {money(c.amount, c.currency)} {c.currency}{c.cadence === 'year' ? '/yr' : ''}</small> : c.cadence === 'year' ? <small className="pnl-dim"> · yearly</small> : null}</td>
+                    <td>{money(c.monthly, cur)}</td><td className="pnl-dim">{share(c.monthly)}</td><td className="pnl-dim">{per(c.monthly)}</td>
+                  </tr>
+                )) : null}
+              </tbody>
+            );
+          })}
+          <tfoot><tr><td>Per month</td><td>{money0(total, cur)}</td><td>{share(total)}</td><td>{per(total)}</td></tr></tfoot>
+        </table>
+      ) : <p className="pnl-meta">None yet. Add the Shopify plan, apps and tools.</p>}
     </section>
   );
 }
 
-function ProductRow({ p, cur, kind, store, onApplied }) {
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState('');
-  const [cost, setCost] = useState(kind === 'high');
-  const apply = async () => {
-    const msg = `${p.title}\n\nPrice ${money(p.price, cur)} → ${money(p.suggested_price, cur)} on Shopify (all variants${cost ? `, unit cost → ${money(p.unit_cost_actual, cur)}` : ''}).`;
-    if (!window.confirm(msg)) return;
-    setBusy(true);
-    try {
-      await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, price: p.suggested_price, unit_cost: cost && p.unit_cost_actual ? p.unit_cost_actual : null } });
-      setDone('Applied'); onApplied?.();
-    } catch (e) { setDone(e.message); } finally { setBusy(false); }
-  };
+function VariableBox({ data, onPanel }) {
+  const cur = data.store.currency;
+  const list = data.variable_costs || [];
+  const counted = list.filter((c) => !c.in_fees);
+  const total = counted.reduce((a, c) => a + (c.monthly || 0), 0);
+  const ord = (data.total?.orders || 0) + (data.total?.shop_orders || 0);
+  const gross = data.overview.revenue || 0;
   return (
-    <div className="pnl-prod">
-      <span className="pnl-prod-t" title={p.title}>{p.title}<small className="pnl-dim">{p.units} sold · cost {money(p.unit_cost_actual, cur)}{p.unit_cost_shopify && p.cost_gap && Math.abs(p.cost_gap) >= 0.5 ? ` (Shopify ${money(p.unit_cost_shopify, cur)})` : ''}</small></span>
-      <span className={`pnl-prod-pct ${kind}`}>{pct(p.cogs_pct_actual, 1)}</span>
-      <span className="pnl-prod-price">{money(p.price, cur)}{p.suggested_price ? <> → <b>{money(p.suggested_price, cur)}</b></> : null}</span>
-      <span className={`pnl-prod-imp ${tone(p.impact)}`}>{p.impact ? money0(p.impact, cur, { sign: true }) : ''}</span>
-      <span className="pnl-prod-act">
-        {done ? <span className="pnl-meta">{done}</span> : p.suggested_price ? (
+    <section className="pnl-box">
+      <header>
+        <h3>Variable costs</h3>
+        {total ? <span className="pnl-k">{money0(total, cur)} so far · {gross ? pct(total / gross, 1) : ''} of revenue</span> : null}
+        {!data.all_stores ? <button type="button" className="pnl-link" onClick={() => onPanel('variable')}>Edit</button> : null}
+      </header>
+      {list.length ? (
+        <table className="pnl-t pnl-t-cost pnl-t-var">
+          <thead><tr><th /><th>How</th><th>Month</th><th title="Per order this month">/ order</th></tr></thead>
+          <tbody>
+            {list.map((c) => (
+              <tr key={`${c.store || ''}${c.id}`} className={c.in_fees ? 'is-dim' : ''} title={c.in_fees ? 'Already counted in Fees — shown here, not added twice' : c.note || undefined}>
+                <td>{c.name}{c.store ? <small className="pnl-dim"> · {c.store}</small> : null}</td>
+                <td className="pnl-dim">{c.basis}</td>
+                <td>{money(c.monthly, cur)}</td>
+                <td className="pnl-dim">{ord ? money(c.monthly / ord, cur) : ''}</td>
+              </tr>
+            ))}
+          </tbody>
+          {counted.length ? <tfoot><tr><td>Off profit</td><td /><td>{money0(total, cur)}</td><td>{ord ? money(total / ord, cur) : ''}</td></tr></tfoot> : null}
+        </table>
+      ) : <p className="pnl-meta">None this month. Add chargeback.io alerts, AI credits, phone top-ups.</p>}
+    </section>
+  );
+}
+
+// ── Products: price check per product (active only) ─────────────────────
+const VERDICT = { under: ['Underpriced', 'neg'], over: ['Room to lower', 'pos'], ok: ['On target', ''] };
+
+function ProductRow({ p, cur, store, onApplied, st }) {
+  const [busy, setBusy] = useState('');
+  const [done, setDone] = useState('');
+  const apply = async (kind) => {
+    const isPrice = kind === 'price';
+    const msg = isPrice
+      ? `${p.title}\n\nPrice ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on Shopify (all variants, compare-at kept ≤ 50% off).`
+      : `${p.title}\n\nShopify unit cost ${money(p.unit_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (the invoiced landed cost), so new orders estimate COGS right.`;
+    if (!window.confirm(msg)) return;
+    setBusy(kind);
+    try {
+      await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, price: isPrice ? p.suggested_price : null, unit_cost: isPrice ? null : p.cost_update } });
+      setDone(isPrice ? `Price ${money(p.suggested_price, cur)}` : `Cost ${money(p.cost_update, cur)}`); onApplied?.();
+    } catch (e) { setDone(e.message); } finally { setBusy(''); }
+  };
+  const v = VERDICT[p.verdict];
+  const tone2 = p.flag === 'high' ? 'neg' : p.flag === 'low' ? 'pos' : '';
+  return (
+    <tr className={p.status && p.status !== 'ACTIVE' ? 'is-dim' : ''}>
+      <td className="pnl-t-name" title={p.title}>{p.title}<StatusPill status={p.status} /></td>
+      <td>{int(p.units)}</td>
+      <td>{money(p.price_now, cur)}</td>
+      <td title={p.units_invoiced ? `${p.units_invoiced} of ${p.units} units invoiced` : 'Not invoiced yet'}>
+        {p.unit_cost_actual != null ? money(p.unit_cost_actual, cur) : <span className="pnl-dim">—</span>}
+        {p.cost_update != null ? <small className="pnl-warn" title="Shopify unit cost differs from invoices"> Shopify {money(p.unit_cost_now, cur) || '—'}</small> : null}
+      </td>
+      <td className={tone2}><b>{pct(p.cogs_pct_now ?? p.cogs_pct_actual, 1)}</b></td>
+      <td title="ROAS this product needs to break even after all costs">{x2(p.be_roas)}</td>
+      <td className={tone(p.profit_unit)} title={`At the store's ROAS now (${x2(st.roas)})`}>{p.profit_unit != null ? money(p.profit_unit, cur, { sign: true }) : ''}</td>
+      <td>{v ? <span className={`pnl-state ${v[1]}`}>{v[0]}</span> : ''}</td>
+      <td className="pnl-t-act">
+        {done ? <span className="pnl-meta">{done}</span> : (
           <>
-            <label className="pnl-check" title="Also set the Shopify unit cost to the invoiced cost, so new orders estimate COGS right"><input type="checkbox" checked={cost} onChange={(e) => setCost(e.target.checked)} />cost</label>
-            <button type="button" className="pnl-btn pnl-sm" disabled={busy} onClick={apply}>{busy ? '…' : 'Apply'}</button>
+            {p.suggested_price ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => apply('price')} title="Set this price on Shopify">{busy === 'price' ? '…' : `Price → ${money(p.suggested_price, cur)}`}</button> : null}
+            {p.cost_update != null ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => apply('cost')} title="Set the Shopify unit cost to the invoiced cost">{busy === 'cost' ? '…' : `Cost → ${money(p.cost_update, cur)}`}</button> : null}
           </>
-        ) : null}
-      </span>
-    </div>
+        )}
+      </td>
+    </tr>
   );
 }
 
@@ -571,6 +671,8 @@ function ProductsBox({ data, store }) {
   const [r, setR] = useState(null);
   const [err, setErr] = useState('');
   const [days, setDays] = useState(0);
+  const [tab, setTab] = useState('');
+  const [showOff, setShowOff] = useState(false);
   const cur = data.store.currency;
   const load = useCallback(() => {
     setErr('');
@@ -578,17 +680,15 @@ function ProductsBox({ data, store }) {
   }, [store, data.month, days]);
   useEffect(() => { load(); }, [load]);
   const st = r?.settings || {};
-  const Section = ({ kind, list, title, hint }) => (
-    <div className="pnl-prods">
-      <div className="pnl-prods-h"><b>{title}</b><span className="pnl-meta">{hint}</span></div>
-      {list.length ? list.slice(0, 12).map((p) => <ProductRow key={p.product_id} p={p} cur={cur} kind={kind} store={store} onApplied={load} />) : <div className="pnl-meta pnl-prods-empty">None.</div>}
-    </div>
-  );
+  const active = (r?.products || []).filter((p) => !['DRAFT', 'ARCHIVED', 'DELETED'].includes(p.status));
+  const lists = { under: r?.high || [], over: r?.low || [], cost: r?.cost_updates || [], all: active };
+  const t = tab || (lists.under.length ? 'under' : lists.cost.length ? 'cost' : 'all');
+  const rows = lists[t] || [];
   return (
     <section className="pnl-box pnl-box-wide">
       <header>
-        <h3>Product COGS</h3>
-        <span className="pnl-k">actual invoiced cost vs price · suggested x4.99 / x9.99 at {pct(st.price_target_pct)}</span>
+        <h3>Product prices</h3>
+        <span className="pnl-k">invoiced cost vs Shopify price now · target {pct(st.price_target_pct)} COGS · x4.99 / x9.99</span>
         <Seg value={String(days)} options={[['0', 'Month'], ['60', '60 days']]} onChange={(v) => setDays(Number(v))} label="Period" />
       </header>
       {err ? <div className="pnl-err">{err}</div> : null}
@@ -596,10 +696,36 @@ function ProductsBox({ data, store }) {
         <p className="pnl-meta">Products appear after the next Refresh (orders are being re-read with their line items).</p>
       ) : (
         <>
-          <Section kind="high" list={r.high} title={`Over ${pct(st.cogs_high_pct)} — raise price`} hint="these cost you money every sale" />
-          <Section kind="low" list={r.low} title={`Under ${pct(st.cogs_low_pct)} — room to lower`} hint="only if you want more volume" />
-          {r.no_invoice ? <p className="pnl-meta">{r.no_invoice} product{r.no_invoice === 1 ? '' : 's'} sold without an invoice yet — not checked.</p> : null}
-          <p className="pnl-meta">Active products only.{r.not_active ? ` ${r.not_active} draft / archived hidden.` : ''}{r.status_unknown ? ` ${r.status_unknown} status unknown until Refresh.` : ''}</p>
+          <Seg value={t} onChange={setTab} label="Products" options={[
+            ['under', `Over ${pct(st.cogs_high_pct)} COGS`, lists.under.length], ['over', `Under ${pct(st.cogs_low_pct)}`, lists.over.length],
+            ['cost', 'Cost off', lists.cost.length], ['all', 'All active', lists.all.length],
+          ]} />
+          {rows.length ? (
+            <div className="pnl-scroll pnl-scroll-flat">
+              <table className="pnl-t pnl-t-prod">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th title="Units sold in the period">Sold</th>
+                    <th title="Price on Shopify now (before discounts)">Price</th>
+                    <th title="Landed cost per unit from supplier invoices (product + shipping + duty)">Cost</th>
+                    <th title="Cost ÷ what a sale really brings in at this price (after the usual discounts and VAT)">COGS %</th>
+                    <th title="Google ROAS this product needs to break even after all costs">BE ROAS</th>
+                    <th title="Profit per sale at the store's ROAS now, after every cost">Profit / sale</th>
+                    <th />
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>{rows.slice(0, 40).map((p) => <ProductRow key={p.product_id} p={p} cur={cur} store={store} onApplied={load} st={r.metrics || {}} />)}</tbody>
+              </table>
+            </div>
+          ) : <div className="pnl-meta pnl-prods-empty">{t === 'under' ? 'No active product is over the COGS ceiling.' : 'None.'}</div>}
+          <div className="pnl-foot-notes">
+            {!r.catalog_ready ? <span className="pnl-meta">Active / draft status loads on the next Refresh.</span> : null}
+            {r.no_invoice ? <span className="pnl-meta">{r.no_invoice} active product{r.no_invoice === 1 ? '' : 's'} not invoiced yet (Shopify cost used).</span> : null}
+            {r.inactive?.length ? <button type="button" className="pnl-link" onClick={() => setShowOff(!showOff)}>{r.inactive.length} sold but not active</button> : null}
+          </div>
+          {showOff ? <div className="pnl-meta">{r.inactive.map((p) => `${p.title} (${(p.status || '').toLowerCase()})`).join(' · ')}</div> : null}
         </>
       )}
     </section>
@@ -678,6 +804,7 @@ function MonthBoxes({ data, store, onPanel }) {
     <div className="pnl-boxes">
       <BreakEvenBox data={data} />
       <FixedBox data={data} onPanel={onPanel} />
+      <VariableBox data={data} onPanel={onPanel} />
       {!data.all_stores ? <ProductsBox data={data} store={store} /> : null}
       {!data.all_stores ? <ReconcileBox data={data} store={store} /> : null}
     </div>
@@ -778,7 +905,7 @@ async function uploadPdf(file, store) {
   return r;
 }
 
-function DropResults({ results, busy, cur, onClose, onReview }) {
+function DropResults({ results, busy, cur, onClose, onReview, onMatch }) {
   if (!results.length && !busy) return null;
   const added = results.filter((r) => r.status === 'added');
   const total = added.reduce((t, r) => t + (Number(r.total) || 0), 0);
@@ -790,7 +917,13 @@ function DropResults({ results, busy, cur, onClose, onReview }) {
         <b>{busy ? `Reading ${busy}…` : `${added.length} invoice${added.length === 1 ? '' : 's'} added`}</b>
         {!busy ? <button type="button" className="pnl-x" aria-label="Close" onClick={onClose}>×</button> : null}
       </div>
-      {added.length ? <div className="pnl-toast-sub">{orders} orders · {money(total, added[0]?.currency || cur)}</div> : null}
+      {added.length ? (
+        <div className="pnl-toast-sub">
+          {orders} orders · {money(total, added[0]?.currency || cur)}
+          {added.some((r) => r.unmatched) ? <em className="pnl-warn"> · {added.reduce((n, r) => n + (r.unmatched || 0), 0)} without an order</em> : null}
+          {onMatch && !busy ? <button type="button" className="pnl-link" onClick={onMatch}>Check match</button> : null}
+        </div>
+      ) : null}
       {other.length ? (
         <ul>
           {other.map((r, i) => (
@@ -820,6 +953,7 @@ export function PnlDesk() {
   const [drag, setDrag] = useState(false);
   const [drop, setDrop] = useState({ busy: '', results: [] });
   const [review, setReview] = useState(null);
+  const [cogsTab, setCogsTab] = useState('match');
   const dragDepth = useRef(0);
   const isAll = store === ALL;
 
@@ -900,6 +1034,7 @@ export function PnlDesk() {
   ] : [
     ['cogs', 'Invoices & COGS'],
     ['fixed', 'Fixed costs'],
+    ['variable', 'Variable costs'],
     ['changes', 'Ad changes'],
     ...(view === 'days' ? [['cols', 'Columns']] : []),
     ['rebuild', 'Rebuild whole month'],
@@ -909,9 +1044,11 @@ export function PnlDesk() {
   const pick = (id) => {
     if (id === 'rebuild') { refresh(true); return; }
     if (id === 'changes') setActionDate('');
+    if (id === 'cogs') setCogsTab('match');
     setPanel(id);
   };
   const openPanel = (id) => {
+    if (id === 'cogs') setCogsTab('match');
     if (id === 'products') { setView('days'); setTimeout(() => document.querySelector('.pnl-box-wide')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); return; }
     setPanel(id);
   };
@@ -958,8 +1095,9 @@ export function PnlDesk() {
         </>
       ) : (!err ? <div className="pnl-loading">Loading…</div> : null)}
 
-      {drag ? <div className="pnl-drop"><div><Icon name="upload" size={22} /><b>Drop invoices</b><span>WinWin PDFs — one or many</span></div></div> : null}
-      <DropResults results={drop.results} busy={drop.busy} cur={cur} onClose={() => setDrop({ busy: '', results: [] })} onReview={(r) => { setReview(r); if (!isAll) setPanel('cogs'); }} />
+      {drag ? <div className="pnl-drop"><div><Icon name="upload" size={22} /><b>Drop invoices</b><span>Supplier PDFs — one or many. Each line is matched to its order.</span></div></div> : null}
+      <DropResults results={drop.results} busy={drop.busy} cur={cur} onClose={() => setDrop({ busy: '', results: [] })} onReview={(r) => { setReview(r); if (!isAll) setPanel('cogs'); }}
+        onMatch={!isAll ? () => { setReview(null); setCogsTab('match'); setPanel('cogs'); setDrop({ busy: '', results: [] }); } : null} />
 
       <Sheet open={panel === 'cols'} onClose={() => setPanel('')} title="Columns">
         <ColumnPicker all={allCols} hidden={hiddenIds} onChange={setHiddenIds} />
@@ -970,10 +1108,13 @@ export function PnlDesk() {
             {data && !data.all_stores ? <SettingsPanel store={store} settings={data.settings} currency={cur} onSaved={load} /> : null}
           </Sheet>
           <Sheet open={panel === 'cogs'} onClose={() => { setPanel(''); setReview(null); }} title="Invoices & COGS" className="quick">
-            {data && !data.all_stores ? <CogsPanel store={store} currency={cur} month={month} overview={data.overview} review={review} onFiles={onFiles} onChanged={load} /> : null}
+            {data && !data.all_stores ? <CogsPanel store={store} currency={cur} month={month} review={review} tab={cogsTab} onFiles={onFiles} onChanged={load} /> : null}
           </Sheet>
           <Sheet open={panel === 'fixed'} onClose={() => setPanel('')} title="Fixed costs" className="quick">
-            {data && !data.all_stores ? <FixedPanel store={store} currency={cur} month={month} onChanged={load} /> : null}
+            {data && !data.all_stores ? <FixedPanel store={store} currency={cur} month={month} onChanged={load} converted={data.fixed_costs || []} /> : null}
+          </Sheet>
+          <Sheet open={panel === 'variable'} onClose={() => setPanel('')} title="Variable costs" className="quick">
+            {data && !data.all_stores ? <VariablePanel store={store} currency={cur} month={month} onChanged={load} /> : null}
           </Sheet>
           <Sheet open={panel === 'changes'} onClose={() => setPanel('')} title="Ad changes" className="quick">
             {data && !data.all_stores ? <ChangesPanel store={store} month={month} date={actionDate} adsCurrency={data.store.ads_currency} onChanged={load} /> : null}

@@ -25,7 +25,7 @@ export function suggestPrice(unitCost, targetPct, grossUp = 1) {
  * Pure. orders: ledger rows; lines: pnl_order_lines rows; invoiceCost: Map(orderKey → cost).
  * Returns products sorted by money at stake.
  */
-export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map(), settings = {} }) {
+export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map(), settings = {}, catalog = new Map(), metrics = {} }) {
   const byOrder = new Map();
   for (const l of lines) {
     if (!byOrder.has(l.order_id)) byOrder.set(l.order_id, []);
@@ -70,21 +70,54 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
       }
     }
   }
+  // Store metrics (R111): Google ROAS now, cost shares of revenue, media buyer fee.
+  const roas = Number(metrics.roas) > 0 ? Number(metrics.roas) : null;
+  const feeP = Number(metrics.fee_pct) || 0;
+  const refP = Number(metrics.refund_pct) || 0;
+  const mbP = Number(metrics.mb_pct) || 0;
+  const ovP = Number(metrics.overhead_pct) || 0;
+  const revShare = Number(metrics.rev_share) > 0 && Number(metrics.rev_share) <= 1 ? Number(metrics.rev_share) : 1;
   const out = [];
   for (const p of products.values()) {
+    const cat = catalog.get(p.product_id) || null;
     const unitActual = p.units_invoiced ? p.cost_invoiced / p.units_invoiced : null;
     const pctActual = p.revenue_invoiced > 0 ? p.cost_invoiced / p.revenue_invoiced : null;
     const pctShopify = p.shopify_unit_cost && p.revenue > 0 ? (p.shopify_unit_cost * p.units) / p.revenue : null;
     const grossUp = p.revenue > 0 ? p.gross / p.revenue : 1; // customer price ÷ net revenue
     const avgPrice = p.units ? p.gross / p.units : null;
-    const flag = pctActual == null ? '' : pctActual > high ? 'high' : pctActual < low ? 'low' : '';
-    const suggested = unitActual ? suggestPrice(unitActual, target, grossUp) : null;
     const price = p.last_unit_price ?? r2(avgPrice);
+    // Price on Shopify now (list price, before discounts); else the last price it sold at.
+    const priceNow = cat?.price_max > 0 ? Number(cat.price_max) : price;
+    const shopifyCostNow = cat?.unit_cost > 0 ? Number(cat.unit_cost) : p.shopify_unit_cost;
+    // COGS % at today's price, after this product's usual discounts and VAT.
+    const pctNow = unitActual && priceNow ? unitActual / (priceNow / grossUp) : null;
+    const pctCheck = pctNow ?? pctActual;
+    const flag = pctCheck == null ? '' : pctCheck > high ? 'high' : pctCheck < low ? 'low' : '';
+    const suggested = unitActual ? suggestPrice(unitActual, target, grossUp) : null;
     // Money at stake this period: COGS above target on the units sold.
     const impact = pctActual != null ? r2((target - pctActual) * p.revenue) : null;
+    // Per sale at today's price and the store's ROAS: after fees, refunds, Google + MB,
+    // and its share of variable, other-ads and fixed costs.
+    const netUnit = priceNow ? priceNow / grossUp : null;
+    const costUnit = unitActual ?? shopifyCostNow ?? null;
+    const base = pctCheck != null ? 1 - pctCheck - feeP - refP - ovP : null;
+    const beRoas = base != null && base > 0 ? r2((revShare * (1 + mbP)) / base) : null;
+    const profitUnit = netUnit && costUnit != null && roas
+      ? r2(netUnit * (1 - feeP - refP - ovP) - costUnit - ((netUnit * revShare) / roas) * (1 + mbP))
+      : null;
+    const gap = unitActual && shopifyCostNow ? unitActual - shopifyCostNow : null;
+    const costUpdate = unitActual && (shopifyCostNow == null || Math.abs(gap) >= Math.max(0.5, shopifyCostNow * 0.05)) ? r2(unitActual) : null;
     out.push({
       product_id: p.product_id,
-      title: p.title,
+      title: cat?.title || p.title,
+      status: cat?.status || '',
+      handle: cat?.handle || '',
+      price_now: r2(priceNow),
+      cogs_pct_now: r4(pctNow),
+      be_roas: beRoas,
+      profit_unit: profitUnit,
+      unit_cost_now: r2(shopifyCostNow),
+      cost_update: costUpdate,
       units: p.units,
       units_invoiced: p.units_invoiced,
       revenue: r2(p.revenue),
@@ -93,9 +126,10 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
       unit_cost_shopify: r2(p.shopify_unit_cost),
       cogs_pct_actual: r4(pctActual),
       cogs_pct_shopify: r4(pctShopify),
-      cost_gap: unitActual && p.shopify_unit_cost ? r2(unitActual - p.shopify_unit_cost) : null,
+      cost_gap: r2(gap),
       flag,
-      suggested_price: suggested && price && Math.abs(suggested - price) >= 0.5 ? suggested : null,
+      verdict: flag === 'high' ? 'under' : flag === 'low' ? 'over' : (pctCheck != null ? 'ok' : ''),
+      suggested_price: suggested && priceNow && Math.abs(suggested - priceNow) >= 0.5 && (flag === 'high' ? suggested > priceNow : flag === 'low' ? suggested < priceNow : false) ? suggested : null,
       suggested_pct: suggested && unitActual ? r4(unitActual / (suggested / grossUp)) : null,
       impact,
       variants: p.variants.size,
@@ -166,29 +200,118 @@ export async function syncProductStatus(db, slug, { graphql, nowIso = new Date()
  * hold ACTIVE products (or products whose status is not known yet): a draft or
  * archived product is not losing money on new sales.
  */
-export function productCogs(db, slug, from, to, settings = getSettings(db, slug)) {
+/** Store metrics the product check uses, from a desk month payload. */
+export function metricsFromMonth(m) {
+  const t = m?.targets || {};
+  const tot = m?.total || {};
+  const gross = (tot.revenue || 0) + (tot.shop_rev || 0);
+  return {
+    roas: tot.roas ?? null, fee_pct: t.fee_pct ?? 0, refund_pct: t.refund_pct ?? 0, mb_pct: t.mb_pct ?? 0,
+    overhead_pct: t.overhead_pct ?? 0, rev_share: gross > 0 ? r4((tot.revenue || 0) / gross) : 1, be_true: m?.overview?.beroas_true ?? null,
+  };
+}
+
+/** Saved Shopify catalog rows: Map(product_id → { status, price_max, unit_cost, … }). */
+export function readCatalog(db, slug) {
+  const out = new Map();
+  try { for (const r of db.prepare('SELECT * FROM pnl_products WHERE store_slug = ?').all(slug)) out.set(r.product_id, r); } catch { /* none */ }
+  return out;
+}
+
+const INACTIVE = ['DRAFT', 'ARCHIVED', 'DELETED', 'UNLISTED'];
+export const isActive = (p) => !INACTIVE.includes(String(p.status || '').toUpperCase());
+
+/** Products for a store over [from, to] (shop days). Suggestions list active products only. */
+export function productCogs(db, slug, from, to, settings = getSettings(db, slug), metrics = {}) {
   let orders = [];
   let lines = [];
   try {
     orders = db.prepare('SELECT * FROM pnl_orders WHERE store_slug = ? AND day BETWEEN ? AND ?').all(slug, from, to);
     lines = db.prepare('SELECT l.* FROM pnl_order_lines l JOIN pnl_orders o ON o.store_slug = l.store_slug AND o.order_id = l.order_id WHERE l.store_slug = ? AND o.day BETWEEN ? AND ?').all(slug, from, to);
-  } catch { return { products: [], high: [], low: [], settings: pick(settings) }; }
+  } catch { return { products: [], high: [], low: [], inactive: [], cost_updates: [], settings: pick(settings) }; }
+  const catalog = readCatalog(db, slug);
   const statuses = productStatusMap(db, slug);
-  const products = analyzeProducts({ orders, lines, invoiceCost: invoiceCostByOrder(db, slug), settings })
-    .map((p) => ({ ...p, status: statuses.get(p.product_id) || '' }));
-  const live = (p) => !p.status || p.status === 'ACTIVE';
+  const products = analyzeProducts({ orders, lines, invoiceCost: invoiceCostByOrder(db, slug), settings, catalog, metrics })
+    .map((p) => (p.status ? p : { ...p, status: statuses.get(p.product_id) || '' }));
+  const active = products.filter(isActive);
   const flagged = products.filter((p) => p.flag);
+  let syncedAt = null;
+  try { syncedAt = JSON.parse(db.prepare('SELECT value FROM pnl_desk_state WHERE key = ?').get('products:' + slug)?.value || '{}').last_run || null; } catch { /* none */ }
   return {
     from, to,
     settings: pick(settings),
+    metrics,
     lines_ready: lines.length > 0,
+    catalog_ready: catalog.size > 0,
+    catalog_synced_at: syncedAt,
     products,
-    high: products.filter((p) => p.flag === 'high' && live(p)),
-    low: products.filter((p) => p.flag === 'low' && live(p)),
-    not_active: flagged.filter((p) => !live(p)).length,
+    high: active.filter((p) => p.flag === 'high'),
+    low: active.filter((p) => p.flag === 'low'),
+    not_active: flagged.filter((p) => !isActive(p)).length,
     status_unknown: flagged.filter((p) => !p.status).length,
-    no_invoice: products.filter((p) => !p.units_invoiced && live(p)).length,
+    inactive: products.filter((p) => !isActive(p)).map((p) => ({ product_id: p.product_id, title: p.title, status: p.status, units: p.units })),
+    cost_updates: active.filter((p) => p.cost_update != null),
+    no_invoice: active.filter((p) => !p.units_invoiced).length,
   };
+}
+
+// ── Shopify catalog (R111): status, price now, unit cost now ─────────────────
+const CATALOG = `query PnlCatalog($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on Product {
+      id title status handle totalInventory
+      priceRangeV2 { minVariantPrice { amount } maxVariantPrice { amount } }
+      compareAtPriceRange { maxVariantCompareAtPrice { amount } }
+      variantsCount { count }
+      variants(first: 1) { nodes { inventoryItem { unitCost { amount } } } }
+    }
+  }
+}`;
+const CATALOG_BATCH = 50;
+const CATALOG_MAX_AGE_MS = 30 * 60_000;
+
+/**
+ * Read every product the ledger has sold from Shopify (batches of 50, one call each).
+ * graphql(query, vars) → data. Skips when read < 30 min ago unless force.
+ */
+export async function syncProductCatalog(db, slug, { graphql, nowIso = new Date().toISOString(), force = false } = {}) {
+  if (!graphql) return { status: 'skipped', reason: 'no_shopify', calls: 0 };
+  const key = `products:${slug}`;
+  let state = {};
+  try { state = JSON.parse(db.prepare('SELECT value FROM pnl_desk_state WHERE key = ?').get(key)?.value || '{}'); } catch { state = {}; }
+  if (!force && state.last_run && Date.parse(nowIso) - Date.parse(state.last_run) < CATALOG_MAX_AGE_MS) return { status: 'fresh', calls: 0 };
+  let ids = [];
+  try { ids = db.prepare("SELECT DISTINCT product_id FROM pnl_order_lines WHERE store_slug = ? AND product_id LIKE 'gid://shopify/Product/%'").all(slug).map((r) => r.product_id); } catch { ids = []; }
+  const up = db.prepare(`INSERT OR REPLACE INTO pnl_products (store_slug, product_id, title, status, handle, price_min, price_max, compare_at, unit_cost, variants, inventory, synced_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const keepTitle = db.prepare('SELECT product_title FROM pnl_order_lines WHERE store_slug = ? AND product_id = ? LIMIT 1');
+  const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  let calls = 0;
+  let read = 0;
+  for (let i = 0; i < ids.length; i += CATALOG_BATCH) {
+    const batch = ids.slice(i, i + CATALOG_BATCH);
+    const data = await graphql(CATALOG, { ids: batch });
+    calls += 1;
+    const nodes = data?.nodes || [];
+    db.exec('BEGIN');
+    try {
+      batch.forEach((id, j) => {
+        const p = nodes[j];
+        if (!p || p.id !== id) {
+          // Deleted on Shopify: keep the title from the orders.
+          up.run(slug, id, keepTitle.get(slug, id)?.product_title || '', 'DELETED', '', null, null, null, null, 0, null, nowIso);
+          return;
+        }
+        up.run(slug, id, p.title || '', String(p.status || '').toUpperCase(), p.handle || '',
+          n(p.priceRangeV2?.minVariantPrice?.amount), n(p.priceRangeV2?.maxVariantPrice?.amount), n(p.compareAtPriceRange?.maxVariantCompareAtPrice?.amount),
+          n(p.variants?.nodes?.[0]?.inventoryItem?.unitCost?.amount), Number(p.variantsCount?.count) || 0, n(p.totalInventory), nowIso);
+        read += 1;
+      });
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+  }
+  db.prepare('INSERT OR REPLACE INTO pnl_desk_state (key, value, updated_at) VALUES (?, ?, ?)').run(key, JSON.stringify({ last_run: nowIso, products: ids.length }), nowIso);
+  return { status: 'ok', calls, products: ids.length, read };
 }
 
 function pick(s) {
@@ -267,6 +390,11 @@ export async function applyProductPrice(db, slug, { product_id, price = null, un
       db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value, note, author, source, changed_at, created_at)
         VALUES (?, ?, 'other', 'note', ?, ?, ?, ?, ?, 'desk', ?, ?)`).run(slug, now.slice(0, 10), '', oldPrice, p, `Price ${prod.title || ''} ${oldPrice ?? ''}→${p}`.slice(0, 120), String(author).slice(0, 40), now, now);
     }
+    // Keep the saved catalog in step, so the product check shows the new price / cost at once.
+    const newMax = p != null ? Math.max(...planned.map((v) => Number(v.price) || 0)) : null;
+    const newMin = p != null ? Math.min(...planned.map((v) => Number(v.price) || 0)) : null;
+    db.prepare('UPDATE pnl_products SET price_max = COALESCE(?, price_max), price_min = COALESCE(?, price_min), unit_cost = COALESCE(?, unit_cost) WHERE store_slug = ? AND product_id = ?')
+      .run(newMax, newMin, c, slug, product_id);
   } catch { /* logging is best effort */ }
   return { ok: true, product_id, title: prod.title, variants: planned.map((v) => ({ id: v.id, from: v.old, to: v.price ?? v.old, compare_at: v.compareAtPrice ?? null })), unit_cost: c };
 }
