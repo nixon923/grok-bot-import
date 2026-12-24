@@ -6,6 +6,7 @@ import { supportMockEnabled, mockCustomerOrders, mockOrderLookup } from './mock.
 import { buildSupplierNote } from './macros.js';
 import { getCsStore, storeDisplayName } from './schema.js';
 import { lookupCustomerOrders, realOrderLookup } from './shopify.js';
+import { draftAsksForOrder, saveFacts } from './facts.js';
 
 const CACHE_MS = 60 * 1000;
 const cache = new Map(); // `${ticketId}:${storeSlug}` -> { at, payload }
@@ -41,15 +42,29 @@ export function mountContext(api, db, { now = () => Date.now(), lookupFor, order
         ? await ordersFor(ticket.store_slug, ticket.customer_email)
         : (mock ? mockCustomerOrders(ticket.store_slug, ticket.customer_email) : await lookupCustomerOrders(db, ticket.store_slug, ticket.customer_email));
       const order = facts?.found ? facts : { found: false };
+      // v4: the live match is saved on the ticket, so drafts and the agent queue use it too.
+      const saved = saveFacts(db, ticket, facts, { now: now() });
+      let redrafted = false;
+      if (saved.newlyFound && draftAsksForOrder(db, { ...ticket, ...db.prepare('SELECT status, action_type, draft_status FROM cs_tickets WHERE id = ?').get(ticket.id) })) {
+        try {
+          const { redraftTicket } = await import('./run.js');
+          await redraftTicket(db, ticket.id, { now: now() });
+          db.prepare(`INSERT INTO cs_events (ticket_id, store_slug, kind, detail, created_at) VALUES (?, ?, 'redrafted', 'order found after the draft', ?)`).run(ticket.id, ticket.store_slug, new Date(now()).toISOString());
+          redrafted = true;
+        } catch { /* the old draft stays; the desk shows the order anyway */ }
+      }
       const payload = {
         order,
+        redrafted,
+        lookup_error: facts?.lookup_error || null,
+        lookup_warnings: facts?.lookup_warnings || order.lookup_warnings || [],
         admin_url: order.found ? adminUrl(db, ticket.store_slug, order.order_id, { mock }) : null,
         history: (history || []).slice(0, 5),
         refunded_total: (order.refunds || []).reduce((sum, refund) => sum + (Number(refund.amount) || 0), 0),
         supplier_note: order.found ? buildSupplierNote(order, ticket.intent) : '',
         store: publicStore,
       };
-      cache.set(key, { at: now(), payload });
+      cache.set(key, { at: now(), payload: { ...payload, redrafted: false } });
       res.json(payload);
     } catch (error) {
       res.json({ order: { found: false }, admin_url: null, history: [], refunded_total: 0, supplier_note: '', store: publicStore, error: error.message });

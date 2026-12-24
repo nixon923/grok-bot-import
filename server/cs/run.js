@@ -9,6 +9,7 @@ import { identify, parseSender } from './identify.js';
 import { isOwnAddress, latestCustomerIndex, routeStore } from './inbox.js';
 import { mockGmailAdapter, mockOrderLookup, supportMockEnabled } from './mock.js';
 import { decide } from './policy.js';
+import { threadFromRows } from './prompts.js';
 import { getCsStore, listCsStores, mailboxSlugFor } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
@@ -17,6 +18,29 @@ import { noteOfferReply } from './refunds.js';
 
 const locks = new Map(); // mailbox slug -> owner run id
 const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
+const threadHistory = new Map(); // gmail thread id -> historyId last processed (skip unchanged threads)
+
+// Plain words for every reason an email does not become a ticket (Settings → Inbox coverage).
+export const SKIP_REASONS = {
+  answered_in_gmail: 'Answered in Gmail before the desk saw it (Grok, a person or another tool)',
+  own_thread: 'Only our own messages',
+  spam_no_order: 'In Gmail Spam and no Shopify order matched',
+  spam_noise: 'In Gmail Spam and looks like junk',
+  own_address: 'Sent from one of our own addresses',
+  error: 'Could not be read',
+};
+
+export function logSkip(db, { mailboxSlug, threadId, message, reason, now = Date.now() }) {
+  try {
+    const from = message ? (parseSender(message.from).email || String(message.from || '')) : '';
+    db.prepare(`INSERT INTO cs_intake_skips (gmail_thread_id, mailbox_slug, gmail_message_id, from_email, subject, snippet, reason, seen_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(gmail_thread_id) DO UPDATE SET gmail_message_id = excluded.gmail_message_id, from_email = excluded.from_email,
+        subject = excluded.subject, snippet = excluded.snippet, reason = excluded.reason, seen_at = excluded.seen_at`)
+      .run(String(threadId), mailboxSlug || null, message?.id || null, String(from).slice(0, 200), String(message?.subject || '').slice(0, 300),
+        String(message?.bodyText || '').replace(/\s+/g, ' ').trim().slice(0, 200), reason, new Date(now).toISOString());
+  } catch { /* the log is best effort */ }
+}
 
 export function runningRun(db, storeSlug) {
   const store = getCsStore(db, storeSlug);
@@ -139,11 +163,18 @@ export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, loo
     for (const ref of threads) {
       const stats = emptyStats();
       let slug = mailboxSlug;
+      // Unchanged since the last look (same Gmail historyId): nothing new to read.
+      if (ref.historyId && threadHistory.get(ref.id) === ref.historyId) continue;
       try {
         slug = (await ingestThread(db, { ...ctx, threadId: ref.id, fromSpam: Boolean(ref.spam), stats })) || mailboxSlug;
+        if (ref.historyId) {
+          if (threadHistory.size > 20000) threadHistory.clear();
+          threadHistory.set(ref.id, ref.historyId);
+        }
       } catch (error) {
         stats.errors += 1;
         event(db, { storeSlug: mailboxSlug, kind: 'ingest_error', detail: `${ref.id}: ${error.message}` });
+        logSkip(db, { mailboxSlug, threadId: ref.id, message: { subject: error.message }, reason: 'error', now });
       }
       const bucket = perStore.get(slug) || perStore.get(mailboxSlug);
       for (const key of Object.keys(stats)) {
@@ -203,7 +234,7 @@ export function resweepOpenNoise(db, slugs, now = Date.now()) {
 
 function markIgnored(messageId) {
   if (ignoredMessages.size > 5000) ignoredMessages.clear();
-  ignoredMessages.add(messageId);
+  if (messageId) ignoredMessages.add(messageId);
   return null;
 }
 
@@ -223,9 +254,14 @@ function senderEmail(message) {
 }
 
 // Returns the store slug the thread was filed under (for per-store stats).
-async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromSpam = false, now, stats, mock, ownEmails, mailboxSlug, claudeQueue }) {
+async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromSpam = false, now, stats, mock, ownEmails, mailboxSlug, claudeQueue, force = false, report = {} }) {
   const thread = await adapter.getThread(threadId);
-  if (!thread?.messages?.length) return null;
+  if (!thread?.messages?.length) { report.outcome = 'not_found'; return null; }
+  const skip = (message, reason) => {
+    report.outcome = reason;
+    logSkip(db, { mailboxSlug, threadId, message, reason, now });
+    return markIgnored(message?.id);
+  };
   // Gmail drafts (ours, Grok's, anyone's) are not replies: a draft sitting last in a
   // thread used to make the desk think the customer was already answered.
   const isDraft = (m) => (m.labelIds || []).includes('DRAFT');
@@ -241,32 +277,39 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   if (existing && draftIds.length) forgetDrafts(db, existing.id, draftIds);
   // Repair: a ticket closed as "replied outside the app" whose only reply was a draft.
   const repair = existing && existing.status === 'closed' && !isOwn(latestOverall) && closedByOutsideReply(db, existing.id);
-  if (!repair && (seenMessage(db, latestOverall.id) || ignoredMessages.has(latestOverall.id))) return null; // idempotent
-  if (fromSpam && !existing) {
+  if (!repair && seenMessage(db, latestOverall.id)) { report.outcome = 'already_in_desk'; report.ticket_id = existing?.id || null; return null; } // idempotent
+  if (!repair && !force && ignoredMessages.has(latestOverall.id)) { report.outcome = 'ignored'; return null; }
+  if (fromSpam && !existing && !force) {
     // Spam folder: only real customers come through (order number or a Shopify match).
     const probe = identify(latestOverall);
-    if (classifyNoise({ ...latestOverall, isKnownCustomer: false }).noise || !probe.email || isOwn(latestOverall)) return markIgnored(latestOverall.id);
+    if (classifyNoise({ ...latestOverall, isKnownCustomer: false }).noise || !probe.email || isOwn(latestOverall)) return skip(latestOverall, 'spam_noise');
     const routeSlug = routeStore(latestOverall, stores, { defaultSlug: mailboxSlug }).store_slug || mailboxSlug;
     const hit = probe.order_number ? { found: true } : await findOrderFor(routeSlug)({ email: probe.email, orderNumber: '', trackingNumber: probe.tracking_number, threadId }).catch(() => null);
-    if (!hit?.found) return markIgnored(latestOverall.id);
+    if (!hit?.found) return skip(latestOverall, 'spam_no_order');
   }
 
   // Own-reply guard: the customer is the latest message that is NOT ours.
   const custIndex = latestCustomerIndex(messages, isOwn);
-  if (custIndex < 0 || custIndex < messages.length - 1) {
+  const answeredOutside = custIndex >= 0 && custIndex < messages.length - 1;
+  if (custIndex < 0 || answeredOutside) {
     // The latest message is ours (replied from Gmail, or an own-only thread): no draft.
-    if (!existing) return markIgnored(latestOverall.id);
+    if (!existing && custIndex < 0) return skip(latestOverall, 'own_thread');
+    if (!existing && !force) return skip(messages[custIndex], 'answered_in_gmail');
+  }
+  if (existing && (custIndex < 0 || answeredOutside)) {
     recordMessages(db, existing, messages, isOwn, nowIso);
     if (!['sent', 'closed', 'spam'].includes(existing.status)) {
       db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(nowIso, existing.id);
       event(db, { ticketId: existing.id, storeSlug: existing.store_slug, kind: 'replied_outside_app' });
     }
+    report.outcome = 'answered_in_gmail';
+    report.ticket_id = existing.id;
     return existing.store_slug;
   }
 
   const latest = messages[custIndex];
   const parsed = identify(latest);
-  if (!parsed.email || isOwnAddress(parsed.email, stores, ownEmails)) return null; // never a ticket for ourselves
+  if (!parsed.email || isOwnAddress(parsed.email, stores, ownEmails)) return skip(latest, 'own_address'); // never a ticket for ourselves
   stats.pulled += 1;
 
   const route = routeStore(latest, stores, { threadTicket: existing, defaultSlug: mailboxSlug });
@@ -294,6 +337,15 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   }
 
   recordMessages(db, ticket, messages, isOwn, nowIso);
+  report.ticket_id = ticket.id;
+  db.prepare('DELETE FROM cs_intake_skips WHERE gmail_thread_id = ?').run(String(threadId));
+  if (answeredOutside) {
+    db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(nowIso, ticket.id);
+    event(db, { ticketId: ticket.id, storeSlug: store.store_slug, kind: 'replied_outside_app', detail: 'imported' });
+    report.outcome = 'imported_done';
+    return store.store_slug;
+  }
+  report.outcome = 'imported';
   if (existing) {
     onCustomerReply(db, existing, { now }); // wakes a snooze, drops a send-later, reopens manager review
     try { noteOfferReply(db, existing.id, latest.bodyText, { now }); } catch { /* offer tracking is best effort */ }
@@ -306,7 +358,8 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   let noise = headerNoise;
   if (!headerNoise.noise) {
     const ask = { orderNumber: parsed.order_number, trackingNumber: parsed.tracking_number, email: parsed.email, threadId };
-    facts = await findOrderFor(store.store_slug)(ask);
+    // A Shopify hiccup never loses the email: the ticket is drafted without the order and the desk says why.
+    facts = await findOrderFor(store.store_slug)(ask).catch((error) => ({ found: false, lookup_error: String(error.message || error).slice(0, 200) }));
     // Default-routed (no explicit address match) and no order here: if exactly one other store in the mailbox has it, re-file there.
     if (!facts?.found && routedBy === 'default' && stores.length > 1 && !existing) {
       const hits = [];
@@ -337,9 +390,9 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   }
 
   const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
-  const threadText = messages.map((m) => `${m.from}: ${m.bodyText}`).join('\n---\n');
+  const threadText = threadFromRows(db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY sent_at, id').all(ticket.id), ticket, store);
   const decision = decide({ text, facts, store, now });
-  const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue }) });
+  const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue, db, now }) });
   if (!mock && !draft.queued && draft.model !== 'template-fallback') stats.vertex_calls += 1;
   stats.drafted += 1;
   if (!draft.queued) await maybeAutoSend(db, ticket.id, { now, adapterFor: () => adapter }).catch(() => {}); // off by default per store
@@ -362,9 +415,10 @@ function recordMessages(db, ticket, messages, isOwn, nowIso) {
     const own = isOwn(message);
     const from = identify(message).email || senderEmail(message);
     const attachments = Array.isArray(message.attachments) && message.attachments.length ? JSON.stringify(message.attachments.slice(0, 20)) : null;
-    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at, attachments_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(ticket.id, own ? 'out' : 'in', message.id, from, String(message.bodyText || '').slice(0, 160), message.bodyText || '', isoDate(message.date, nowIso), nowIso, attachments);
+    const html = message.bodyHtml && String(message.bodyHtml).length <= 400000 ? String(message.bodyHtml) : null;
+    db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at, attachments_json, body_html)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(ticket.id, own ? 'out' : 'in', message.id, from, String(message.bodyText || '').slice(0, 160), message.bodyText || '', isoDate(message.date, nowIso), nowIso, attachments, html);
   }
 }
 
@@ -435,7 +489,7 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
 
   let facts = null;
   try { facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null; } catch { facts = null; }
-  if (refetch || !facts) {
+  if (refetch || !facts?.found) {
     const mock = supportMockEnabled();
     const find = lookup || (mock ? mockOrderLookup(targetStore.store_slug) : realOrderLookup(db, targetStore.store_slug));
     const parsed = identify({ from: lastIn?.from_email || ticket.customer_email, subject: ticket.subject, bodyText: body });
@@ -443,12 +497,56 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
   }
   const text = `${ticket.subject || ''}\n${body}`;
   const decision = decide({ text, facts, store: targetStore, now });
-  const threadText = messages.map((m) => `${m.direction === 'out' ? 'Support' : m.from_email}: ${m.body_text}`).join('\n---\n');
+  const threadText = threadFromRows(messages, ticket, targetStore);
   const draft = await writeDraft(db, {
     ticket, store: targetStore, decision, facts, threadText,
     parsed: { order_number: ticket.order_number }, latest: { date: ticket.last_inbound_at }, nowIso, instruction,
   });
   return { ticket: ticketById(db, ticket.id), draft };
+}
+
+// "Find a missing email": force one or more Gmail threads into the desk, by thread id or
+// a Gmail search (from:jane@x.com, a subject). Bypasses the Spam-folder filter and the
+// "answered in Gmail" skip (those land in Done with the full thread). Never sends.
+export async function importThreads(db, mailboxSlug, { threadIds = [], query = '', gmail, lookup, lookupFor, now = Date.now(), max = 10 } = {}) {
+  const owner = getCsStore(db, mailboxSlug);
+  if (!owner) throw new Error(`Unknown CS store ${mailboxSlug}.`);
+  const stores = mailboxStores(db, mailboxSlug);
+  const mock = supportMockEnabled();
+  const adapter = gmail || (mock ? mockGmailAdapter(stores.map((s) => s.store_slug)) : realGmailAdapter(db, mailboxSlug));
+  const findOrderFor = (slug) => lookup || (lookupFor ? lookupFor(slug) : (mock ? mockOrderLookup(slug) : realOrderLookup(db, slug)));
+  let ids = threadIds.map(String).filter(Boolean);
+  if (!ids.length && String(query || '').trim()) {
+    if (!adapter.searchThreads) throw new Error('This mailbox cannot be searched.');
+    ids = (await adapter.searchThreads(String(query).trim(), { max })).map((t) => t.id);
+  }
+  const results = [];
+  for (const threadId of ids.slice(0, max)) {
+    const report = {};
+    const stats = emptyStats();
+    try {
+      await ingestThread(db, {
+        db, stores, adapter, findOrderFor, now, mock, claudeQueue: false, ownEmails: mailboxEmails(db, mailboxSlug), mailboxSlug,
+        threadId, stats, force: true, report,
+      });
+      threadHistory.delete(threadId);
+    } catch (error) {
+      report.outcome = 'error';
+      report.error = error.message;
+    }
+    const ticket = report.ticket_id ? ticketById(db, report.ticket_id) : null;
+    results.push({ thread_id: threadId, outcome: report.outcome || 'ignored', ticket_id: report.ticket_id || null, subject: ticket?.subject || null, status: ticket?.status || null, ...(report.error ? { error: report.error } : {}) });
+  }
+  return { searched: ids.length, results };
+}
+
+export function listSkips(db, { days = 7, limit = 100, now = Date.now() } = {}) {
+  const since = new Date(now - Math.min(60, Math.max(1, Number(days) || 7)) * 86400000).toISOString();
+  const rows = db.prepare(`SELECT * FROM cs_intake_skips WHERE seen_at >= ? AND imported_ticket_id IS NULL ORDER BY seen_at DESC LIMIT ?`)
+    .all(since, Math.min(500, Math.max(1, Number(limit) || 100))).map((r) => ({ ...r, reason_text: SKIP_REASONS[r.reason] || r.reason }));
+  const counts = {};
+  for (const r of db.prepare('SELECT reason, COUNT(*) AS n FROM cs_intake_skips WHERE seen_at >= ? AND imported_ticket_id IS NULL GROUP BY reason').all(since)) counts[r.reason] = r.n;
+  return { skips: rows, counts, reasons: SKIP_REASONS };
 }
 
 export async function runAllStores(db, options = {}) {

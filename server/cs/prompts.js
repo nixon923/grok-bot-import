@@ -3,7 +3,7 @@
 import { loadPlaybook } from './playbook.js';
 import { storeDisplayName } from './schema.js';
 
-export const PROMPT_VERSION = 'v3';
+export const PROMPT_VERSION = 'v4';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -26,17 +26,20 @@ export const TEMPLATES = {
   'general.ships_from': '{{ships_from_statement}}',
   'chargeback.open': 'Thanks for letting us know. Because there\'s an open payment dispute on this order, we\'re unable to start a return or refund until it\'s resolved with your payment provider. Once it\'s cleared, we\'re here to help.',
   'unique.customs_hold': 'Your order {{order_number}} is currently held at customs ({{tracking_number}} — {{tracking_url}}). Customs processing is outside our control, so the fastest route is to contact your local customs office. Import duties may be due on delivery.',
+  'general.order_found': 'Thank you so much for getting in touch about your order {{order_number}} — I have it right here. I\'m looking into this for you now and will reply with the next step as soon as I can.',
   'unique.failed_delivery': 'The carrier couldn\'t complete delivery, so your parcel is waiting at the local depot. Please contact the carrier with tracking {{tracking_number}} ({{tracking_url}}) and collect it soon so it isn\'t returned to sender.',
 };
 
 const STYLE_RULES = `Style rules:
-- Warm, professional, human. Short sentences. Minimal filler.
+- Warm first. Sound like a kind, capable person who is glad to help: greet them by first name when you know it, thank them, and acknowledge how they feel in one genuine sentence before the facts ("I'm so sorry your parcel is taking this long — I know how frustrating that wait is.").
+- Then be clear and useful: what is happening, what we are doing, what they can expect. Short sentences, short paragraphs, plain words. No corporate filler ("We apologize for any inconvenience", "Please be advised").
+- Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent word for word; move the conversation forward.
 - No bullet lists unless the customer listed options.
 - Never promise dates you do not have. Never invent tracking, amounts, addresses or codes.
 - Never say a refund or cancellation already happened unless the facts say so.
 - Every number, date, code, address and tracking number must come from FACTS or STORE below.
 - Do not change the offer. Do not mention internal policy reasoning.
-- Sign off with two lines and nothing after them: the agent's first name, then the italic store line written with asterisks (*<Store Name> Customer Support*; German: *<Store Name> Kundenservice*).
+- Close warmly ("Warm regards," or "Speak soon,"), then sign off with two lines and nothing after them: the agent's first name, then the italic store line written with asterisks (*<Store Name> Customer Support*; German: *<Store Name> Kundenservice*).
 - Reply in the customer's language if it is not English.
 - Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", bare "THANKS15" (the delay code is THANKS15OFF), Pinecone, Telegram, GPT-4.`;
 
@@ -111,16 +114,83 @@ export function buildUserPrompt({ decision, facts, store, thread, instruction = 
     '',
     'FACTS (the only numbers, dates, codes and addresses you may use):',
     JSON.stringify(vars),
+    facts?.found ? `ORDER (from Shopify, live):\n${JSON.stringify(orderSummary(facts))}` : '',
     '',
     template ? `WORDING GUIDE (adapt it to the facts, do not paste blindly):\n${fillTemplate(template, vars)}` : '',
     '',
-    'CUSTOMER THREAD (latest last):',
-    String(thread || '').slice(-8000),
+    matchNote(facts),
+    'CONVERSATION SO FAR (oldest first; CUSTOMER = them, US = our earlier replies; reply to the LAST customer message):',
+    String(thread || '').slice(-12000),
     '',
     String(instruction || '').trim() ? `EXTRA INSTRUCTION FROM THE REVIEWER (style only, never change the offer or facts): ${String(instruction).trim().slice(0, 300)}` : '',
     'Write the reply now.',
   ];
   return parts.filter((part) => part !== '').join('\n');
+}
+
+// How the order was found decides whether the reply confirms it or asks for it.
+export function matchNote(facts) {
+  if (facts?.found && (facts.matched_by === 'email' || facts.matched_by === 'tracking')) {
+    return `ORDER MATCH: the customer did not give an order number; we found order ${facts.order_number} from their ${facts.matched_by === 'email' ? 'email address' : 'tracking number'}. Do NOT ask for the order number. Name the order number and the item(s) so they can confirm it is the right one ("I found your order ${facts.order_number} for the …"), and invite them to tell us if they meant a different order.`;
+  }
+  if (facts && !facts.found) return 'ORDER MATCH: no Shopify order matched their email or message. Ask warmly for the order number (or the email used at checkout) so we can look it up, and say you will help as soon as you have it.';
+  return '';
+}
+
+// Compact, model-friendly order facts: items, statuses, tracking and refunds.
+export function orderSummary(facts) {
+  if (!facts?.found) return null;
+  const t = facts.tracking || null;
+  return {
+    order_number: facts.order_number,
+    matched_by: facts.matched_by || null,
+    ordered_on: String(facts.created_at || '').slice(0, 10),
+    payment: facts.financial_status || null,
+    fulfilment: facts.fulfillment_status || null,
+    cancelled: facts.cancelled_at ? String(facts.cancelled_at).slice(0, 10) : null,
+    total: facts.paid_total,
+    currency: facts.currency,
+    items: (facts.line_items || []).slice(0, 10).map((i) => `${i.qty || 1}x ${i.title}${i.variant ? ` (${i.variant})` : ''}`),
+    tracking: t ? {
+      number: t.number, carrier: t.carrier || null, status: t.status || null, shipped_on: String(t.shipped_at || '').slice(0, 10) || null,
+      eta: t.eta ? String(t.eta).slice(0, 10) : null,
+      latest_scan: t.events?.[0] ? `${String(t.events[0].at || '').slice(0, 10)} ${t.events[0].message || t.events[0].status}${t.events[0].place ? ` — ${t.events[0].place}` : ''}` : null,
+    } : null,
+    delivered_on: facts.delivered_at ? String(facts.delivered_at).slice(0, 10) : null,
+    refunds: (facts.refunds || []).map((r) => ({ amount: r.amount, on: String(r.created_at || '').slice(0, 10) })),
+    open_chargeback: Boolean(facts.has_open_dispute),
+  };
+}
+
+// Long quoted history makes every message repeat the last one: keep the new part.
+export function stripQuoted(text) {
+  const source = String(text || '');
+  const markers = [/\n\s*On .{6,120}wrote:\s*\n?/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\n(?:Sent|Date): /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
+  let cut = -1;
+  for (const rx of markers) {
+    const m = source.match(rx);
+    if (m && (cut < 0 || m.index < cut)) cut = m.index;
+  }
+  return (cut > 20 ? source.slice(0, cut) : source).trim();
+}
+
+// The conversation as the model should read it: who said what, when, newest last.
+// rows: [{ own: bool, at, text, attachments?: [names] }]
+export function formatThread(rows, { customerName = '', agentName = '' } = {}) {
+  return (rows || []).map((row) => {
+    const who = row.own ? `US${agentName ? ` (${agentName})` : ''}` : `CUSTOMER${customerName ? ` (${customerName})` : ''}`;
+    const when = row.at ? String(row.at).slice(0, 16).replace('T', ' ') : '';
+    const files = (row.attachments || []).length ? `\n[attached: ${row.attachments.join(', ')}]` : '';
+    return `--- ${who}${when ? ` · ${when}` : ''}\n${stripQuoted(row.text) || '(empty)'}${files}`;
+  }).join('\n');
+}
+
+// cs_messages rows -> formatThread rows.
+export function threadFromRows(messages, ticket, store) {
+  const names = (m) => { try { return JSON.parse(m.attachments_json || '[]').map((a) => a.filename).filter(Boolean); } catch { return []; } };
+  return formatThread(messages.map((m) => ({ own: m.direction === 'out', at: m.sent_at || m.created_at, text: m.body_text, attachments: names(m) })), {
+    customerName: ticket?.customer_name || '', agentName: store?.agent_name || '',
+  });
 }
 
 export function templateVars({ decision, facts, store }) {
@@ -184,7 +254,9 @@ export function renderFallback({ decision, facts, store }) {
     const total = Number(facts?.paid_total);
     vars.offer_amount = total > 0 ? `${currencySymbol(facts?.currency || store?.currency)}${(total * vars.offer_pct / 100).toFixed(2)}` : '';
   }
-  const key = decision.template_key || 'track.no_order';
+  // We already have their order: never ask for the number again (v4).
+  let key = decision.template_key || 'track.no_order';
+  if (key === 'track.no_order' && facts?.found && facts?.order_number) key = 'general.order_found';
   let body = fillTemplate(localize(TEMPLATES[key] || TEMPLATES['track.no_order'], store?.locale), vars)
     .replace(/ \(\)/g, '')
     .replace(/\s*(?:Details|Policy|Full policy):\s*\.(?=\s|$)/g, '')

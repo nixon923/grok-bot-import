@@ -644,7 +644,7 @@ test('drafts: locale rules, fallback spelling, QA catches US-isms and the other 
   const db = tempDb();
   const house = getCsStore(db, 'adler-house');
   const bay = getCsStore(db, 'adler-bay');
-  assert.equal(PROMPT_VERSION, 'v3');
+  assert.equal(PROMPT_VERSION, 'v4');
   // The shared playbook names every store; the per-store persona part above it must not.
   const persona = (text) => text.split('PLAYBOOK (follow it')[0];
   const uk = buildSystemPrompt(bay);

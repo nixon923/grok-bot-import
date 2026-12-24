@@ -69,3 +69,18 @@ export async function api(pathname, { method = 'GET', body } = {}) {
   }
   return data;
 }
+
+// Binary download with the same auth headers (attachments, inline images). <img src> cannot
+// carry headers, so the desk fetches the bytes and shows an object URL.
+export async function apiBlob(pathname) {
+  const headers = {};
+  if (password) headers['X-Admin-Password'] = password;
+  if (String(pathname).startsWith('/api/cs/') && csAgentId()) headers['X-CS-Agent'] = csAgentId();
+  const response = await fetch(pathname, { headers });
+  if (!response.ok) {
+    let message = `Download failed (${response.status})`;
+    try { message = (await response.json()).error || message; } catch { /* not JSON */ }
+    throw new ApiError(message, { status: response.status });
+  }
+  return response.blob();
+}

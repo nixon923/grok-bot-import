@@ -30,7 +30,8 @@ const FIELDS = [
 ];
 
 const POLL_LABELS = { 0: 'Off', 15: '15 minutes', 30: '30 minutes', 60: '1 hour', 180: '3 hours', 360: '6 hours', 720: '12 hours' };
-const SOURCE_LABELS = { claude: 'Claude (my Claude usage)', api: 'API (Gemini, instant)', auto: 'Auto (Claude if active, else API)' };
+const SOURCE_LABELS = { claude: 'Claude (my Claude plan)', grok: 'Grok Bot', claude_api: 'Claude API key (instant)', api: 'Vertex / Gemini (instant)', auto: 'Auto (Claude if active, else instant)' };
+const WAIT_LABELS = { 15: '15 minutes', 30: '30 minutes', 60: '1 hour', 120: '2 hours', 240: '4 hours', 480: '8 hours', 720: '12 hours', 1440: '24 hours' };
 
 const SEND_AS_MARK = { verified: '✓ verified', missing: '✗ missing', unknown: '? unknown' };
 
@@ -61,6 +62,7 @@ export function SupportSettings() {
       {data.mock ? <p className="ads-sample cs-mock">Sample mail mode — nothing real connects or sends.</p> : null}
 
       <DeskSettings onError={flash} onSaved={() => flash('Saved')} />
+      <InboxCoverage onError={flash} onImported={() => flash('Brought in')} />
 
       <section className="cs-card" aria-label="Support login">
         <h2>Support login</h2>
@@ -453,7 +455,21 @@ function Team({ onError }) {
   );
 }
 
-// R99: global desk settings. Inbox check interval and who writes revisions.
+// v4: who writes replies, how long to wait for them, how often to check email.
+const WRITERS = [
+  { key: 'claude', title: 'Claude (my Claude plan)', text: 'A scheduled Claude session reads each ticket with the full thread and order, and writes the draft through the MOAR Desk connector. Uses your Claude subscription.' },
+  { key: 'grok', title: 'Grok Bot', text: 'Grok Bot writes drafts through the same MOAR Desk connector (cs_list_pending_drafts → cs_submit_draft). Turn off Grok\'s own Gmail replies so only one writer answers.' },
+  { key: 'claude_api', title: 'Claude API key', text: 'Instant drafts from Claude with an Anthropic API key (Settings → Copy). Billed per use.', needs: 'claude_api' },
+  { key: 'api', title: 'Vertex / Gemini', text: 'Instant drafts from Google. Works when Vertex or a Gemini key is set.', needs: 'vertex' },
+  { key: 'auto', title: 'Auto', text: 'Claude while a Claude session is working; otherwise an instant draft so nothing waits.' },
+];
+
+function agentLine(agent) {
+  if (!agent) return '';
+  if (agent.agent_active) return `Active · last seen ${agent.last_agent_at ? new Date(agent.last_agent_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'just now'}`;
+  return agent.last_agent_at ? `Not working now · last seen ${new Date(agent.last_agent_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Not seen yet: set up the scheduled task (docs/cs/AGENT_HANDOFF.md)';
+}
+
 function DeskSettings({ onError, onSaved }) {
   const [data, setData] = useState(null);
   useEffect(() => { api('/api/cs/desk/settings').then(setData).catch(() => {}); }, []);
@@ -461,7 +477,7 @@ function DeskSettings({ onError, onSaved }) {
   async function change(patch) {
     try {
       const out = await api('/api/cs/desk/settings', { method: 'PUT', body: patch });
-      setData((old) => ({ ...old, settings: out.settings }));
+      setData((old) => ({ ...old, settings: { ...old.settings, ...out.settings } }));
       onSaved();
     } catch (err) {
       onError(err.message || 'Save failed');
@@ -469,23 +485,96 @@ function DeskSettings({ onError, onSaved }) {
   }
   const poll = Number(data.settings.poll_minutes);
   const choices = data.poll_choices.includes(poll) ? data.poll_choices : [...data.poll_choices, poll].sort((a, b) => a - b);
+  const wait = Number(data.settings.agent_wait_minutes);
+  const waitChoices = (data.wait_choices || []).includes(wait) ? data.wait_choices || [] : [...(data.wait_choices || []), wait].filter(Number.isFinite).sort((a, b) => a - b);
+  const source = data.settings.drafting_source || 'auto';
+  const writers = data.writers || {};
+  const ready = (w) => !w.needs || (w.needs === 'vertex' ? writers.vertex || writers.gemini : writers[w.needs]);
+  const agentBased = ['claude', 'grok', 'auto'].includes(source);
   return (
     <section className="cs-store">
-      <header className="cs-store-head"><div><h2>Desk</h2><p className="cs-dim">Checking email only reads and drafts. Nothing is ever sent without a click.</p></div></header>
+      <header className="cs-store-head"><div><h2>Who writes replies</h2><p className="cs-dim">Every draft gets the whole thread, the live Shopify order and your playbook. Nothing is ever sent without a click.</p></div></header>
+      <div className="cs-writers" role="radiogroup" aria-label="Who writes replies">
+        {WRITERS.map((w) => (
+          <label key={w.key} className={`cs-writer ${source === w.key ? 'cs-writer-on' : ''}`}>
+            <input type="radio" name="writer" value={w.key} checked={source === w.key} onChange={() => change({ drafting_source: w.key })} />
+            <span>
+              <b>{w.title}</b>
+              <small>{w.text}</small>
+              {['claude', 'grok'].includes(w.key) && source === w.key ? <em className={data.agent?.agent_active ? 'cs-writer-ok' : ''}>{agentLine(data.agent)}</em> : null}
+              {!ready(w) ? <em className="cs-writer-warn">Not set up yet: drafts fall back to the template.</em> : null}
+            </span>
+          </label>
+        ))}
+      </div>
       <div className="cs-grid">
+        {agentBased ? (
+          <label className="cs-field">
+            <span>If no draft after</span>
+            <select value={String(wait)} onChange={(event) => change({ agent_wait_minutes: Number(event.target.value) })}>
+              {waitChoices.map((n) => <option key={n} value={String(n)}>{WAIT_LABELS[n] || `${n} minutes`}, write it instantly</option>)}
+            </select>
+          </label>
+        ) : null}
         <label className="cs-field">
           <span>Check email every</span>
           <select value={String(poll)} onChange={(event) => change({ poll_minutes: Number(event.target.value) })}>
             {choices.map((n) => <option key={n} value={String(n)}>{POLL_LABELS[n] || `${n} minutes`}</option>)}
           </select>
         </label>
-        <label className="cs-field">
-          <span>Revise uses</span>
-          <select value={data.settings.drafting_source} onChange={(event) => change({ drafting_source: event.target.value })}>
-            {data.drafting_sources.map((key) => <option key={key} value={key}>{SOURCE_LABELS[key] || key}</option>)}
-          </select>
-        </label>
       </div>
+    </section>
+  );
+}
+
+// v4: emails the desk saw but did not turn into tickets, and a search to bring any email in.
+function InboxCoverage({ onError, onImported }) {
+  const [data, setData] = useState(null);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const load = () => api('/api/cs/intake/skips?days=14').then(setData).catch(() => {});
+  useEffect(() => { load(); }, []);
+  async function bring(body) {
+    setBusy(true);
+    setResult('');
+    try {
+      const out = await api('/api/cs/intake/import', { method: 'POST', body });
+      const rows = out.results || [];
+      const made = rows.filter((r) => r.ticket_id);
+      const failed = rows.find((r) => r.outcome === 'error');
+      setResult(made.length ? `Brought in ${made.length} email${made.length === 1 ? '' : 's'}. They are in the Support inbox now.` : failed ? `Could not search Gmail: ${failed.error}` : rows.length ? 'Found it, but it was already in the desk.' : 'Nothing in Gmail matched that.');
+      load();
+      if (made.length) onImported?.();
+    } catch (err) {
+      onError(err.message || 'Import failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+  const skips = data?.skips || [];
+  return (
+    <section className="cs-store" id="coverage">
+      <header className="cs-store-head"><div><h2>Inbox coverage</h2><p className="cs-dim">The desk reads all mail (not only the Inbox tab) every few minutes. These are the emails it chose not to open as tickets in the last 14 days, and why.</p></div></header>
+      <form className="cs-find" onSubmit={(event) => { event.preventDefault(); if (query.trim()) bring({ query: query.trim() }); }}>
+        <input type="text" value={query} placeholder="Find a missing email: their address, a subject, or a Gmail link" aria-label="Find a missing email" onChange={(event) => setQuery(event.target.value)} />
+        <button type="submit" disabled={busy || !query.trim()}>{busy ? 'Searching…' : 'Bring in'}</button>
+      </form>
+      {result ? <p className="cs-dim" role="status">{result}</p> : null}
+      {!data ? <p className="cs-dim">Loading…</p> : !skips.length ? <p className="cs-dim">Nothing skipped. Every customer email became a ticket.</p> : (
+        <ul className="cs-skips">
+          {skips.slice(0, 40).map((s) => (
+            <li key={s.gmail_thread_id}>
+              <span className="cs-skip-main">
+                <b>{s.subject || '(no subject)'}</b>
+                <small>{s.from_email || 'unknown sender'} · {new Date(s.seen_at).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small>
+                <em>{s.reason_text}</em>
+              </span>
+              <button type="button" disabled={busy} onClick={() => bring({ thread_id: s.gmail_thread_id })}>Bring in</button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

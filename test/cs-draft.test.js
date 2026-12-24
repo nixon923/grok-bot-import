@@ -81,8 +81,8 @@ test('prompts carry persona, facts-only rule and banned wording; thread is trimm
   assert.match(system, /You are Clara/);
   assert.match(system, /THANKS15OFF/);
   assert.match(system, /Never use: "Sahara"/);
-  const user = buildUserPrompt({ decision, facts, store: STORE, thread: 'x'.repeat(10000) });
-  assert.ok(user.length < 11000, 'thread trimmed to the last 8000 chars');
+  const user = buildUserPrompt({ decision, facts, store: STORE, thread: 'x'.repeat(20000) });
+  assert.ok(user.length < 15000, 'thread trimmed to the last 12000 chars');
   assert.match(user, /DECISION/);
   assert.match(user, /"amount":27/);
 });
@@ -98,7 +98,7 @@ test('mock mode drafts are labeled mock, pass QA, and never call the network', a
     assert.equal(draft.is_mock, 1);
     assert.equal(draft.model, 'mock');
     assert.equal(draft.qa_ok, 1);
-    assert.equal(draft.prompt_version, 'v3');
+    assert.equal(draft.prompt_version, 'v4');
     assert.equal(called, 0);
   } finally {
     globalThis.fetch = originalFetch;

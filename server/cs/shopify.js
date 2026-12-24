@@ -1,98 +1,186 @@
-// Shopify order lookup for support tickets: order number first, then tracking
-// number, then the sender's email. Builds a compact fact bundle. Never invents
-// a match. Reuses the existing authenticated GraphQL helper.
+// Shopify order lookup for support tickets: order number first, then the sender's
+// email (tracking number confirms which order). Builds a compact fact bundle.
+// Never invents a match. Read-only.
+//
+// Resilience (v4): apps without "protected customer data" access, or without the
+// disputes scope, get HTTP 200 + errors[] with the rest of the order intact. We keep
+// the partial data instead of throwing, and report what Shopify refused so the desk
+// can say exactly what to turn on.
 import { getStore } from '../db.js';
-import { makeGraphql } from '../ads/shopify.js';
+import { makeGraphqlWithErrors } from '../ads/shopify.js';
 
-const ORDER_FIELDS = `
-  id name createdAt displayFinancialStatus displayFulfillmentStatus
+const LINE_ITEMS = 'lineItems(first: 20) { nodes { title variantTitle sku quantity image { url } product { id handle } originalUnitPriceSet { shopMoney { amount } } } }';
+const FULFILLMENTS = 'fulfillments(first: 10) { createdAt deliveredAt inTransitAt estimatedDeliveryAt displayStatus status trackingInfo { number url company } events(first: 8, sortKey: HAPPENED_AT, reverse: true) { nodes { status message happenedAt city country } } }';
+const CORE = `id name createdAt cancelledAt cancelReason displayFinancialStatus displayFulfillmentStatus
   currentTotalPriceSet { shopMoney { amount currencyCode } }
-  customer { firstName email }
-  shippingAddress { name address1 address2 city province zip country }
-  lineItems(first: 20) { nodes { title quantity originalUnitPriceSet { shopMoney { amount } } } }
-  fulfillments(first: 5) { trackingInfo { number url company } createdAt deliveredAt inTransitAt estimatedDeliveryAt displayStatus events(first: 6, sortKey: HAPPENED_AT, reverse: true) { nodes { status message happenedAt city country } } }
-  refunds(first: 5) { totalRefundedSet { shopMoney { amount } } createdAt }
-  disputes { status }
-`;
+  ${LINE_ITEMS}
+  ${FULFILLMENTS}
+  refunds(first: 10) { totalRefundedSet { shopMoney { amount } } createdAt refundLineItems(first: 20) { nodes { quantity lineItem { title } } } }`;
+const PROTECTED = 'customer { firstName email numberOfOrders } shippingAddress { name address1 address2 city province zip country }';
+const DISPUTES = 'disputes { status }';
+const FULL_FIELDS = `${CORE} ${PROTECTED} ${DISPUTES}`;
 
-function toFacts(order) {
+const prefixCache = new Map(); // store slug -> order name prefix seen on a real order ("AH", "#")
+
+const digitsOf = (value) => (String(value || '').match(/(\d{3,10})\s*$/) || [])[1] || '';
+
+// The fulfillment worth showing: newest one with a tracking number, else the newest.
+function bestFulfillment(list) {
+  const rows = (list || []).filter(Boolean).filter((f) => String(f.status || '').toUpperCase() !== 'CANCELLED');
+  const byNewest = [...rows].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return byNewest.find((f) => f.trackingInfo?.some((t) => t?.number)) || byNewest[0] || null;
+}
+
+function trackingOf(fulfillment) {
+  const info = (fulfillment?.trackingInfo || []).find((t) => t?.number);
+  if (!info) return null;
+  return {
+    number: info.number,
+    url: info.url || '',
+    carrier: info.company || '',
+    shipped_at: fulfillment.createdAt || null,
+    // Free tracking: Shopify follows the carrier for supported carriers. No paid API needed for those.
+    status: String(fulfillment.displayStatus || '').toLowerCase(),
+    in_transit_at: fulfillment.inTransitAt || null,
+    eta: fulfillment.estimatedDeliveryAt || null,
+    events: (fulfillment.events?.nodes || []).map((e) => ({
+      status: String(e.status || '').toLowerCase(),
+      message: e.message || '',
+      at: e.happenedAt,
+      place: [e.city, e.country].filter(Boolean).join(', '),
+    })),
+  };
+}
+
+export function toFacts(order, { matchedBy = null, warnings = [] } = {}) {
   if (!order) return { found: false };
-  const fulfillment = (order.fulfillments || [])[0] || null;
-  const trackingInfo = fulfillment?.trackingInfo?.[0] || null;
+  const fulfillment = bestFulfillment(order.fulfillments);
+  const allTracking = (order.fulfillments || []).flatMap((f) => (f?.trackingInfo || []).filter((t) => t?.number).map((t) => ({
+    number: t.number, url: t.url || '', carrier: t.company || '', shipped_at: f.createdAt || null, status: String(f.displayStatus || '').toLowerCase(),
+  })));
   const disputes = order.disputes || [];
+  const refundedItems = (order.refunds || []).flatMap((r) => (r?.refundLineItems?.nodes || []).map((n) => n?.lineItem?.title).filter(Boolean));
   return {
     found: true,
+    matched_by: matchedBy,
     order_id: order.id,
     order_number: order.name,
     created_at: order.createdAt,
+    cancelled_at: order.cancelledAt || null,
+    cancel_reason: order.cancelReason ? String(order.cancelReason).toLowerCase() : null,
     financial_status: String(order.displayFinancialStatus || '').toLowerCase(),
     fulfillment_status: String(order.displayFulfillmentStatus || '').toLowerCase(),
     paid_total: Number(order.currentTotalPriceSet?.shopMoney?.amount) || 0,
     currency: order.currentTotalPriceSet?.shopMoney?.currencyCode || '',
     customer_first_name: order.customer?.firstName || '',
     customer_email: order.customer?.email || '',
+    customer_orders_count: order.customer?.numberOfOrders != null ? Number(order.customer.numberOfOrders) : null,
     shipping_address: order.shippingAddress || null,
     line_items: (order.lineItems?.nodes || []).map((item) => ({
       title: item.title,
+      variant: item.variantTitle || '',
+      sku: item.sku || '',
       qty: item.quantity,
       price: Number(item.originalUnitPriceSet?.shopMoney?.amount) || 0,
+      image: item.image?.url || '',
+      product_id: item.product?.id || '',
+      handle: item.product?.handle || '',
+      refunded: refundedItems.includes(item.title),
     })),
-    tracking: trackingInfo?.number
-      ? {
-        number: trackingInfo.number,
-        url: trackingInfo.url || '',
-        carrier: trackingInfo.company || '',
-        shipped_at: fulfillment?.createdAt || null,
-        // Free tracking: Shopify follows the carrier for us. No paid tracking API needed.
-        status: String(fulfillment?.displayStatus || '').toLowerCase(),
-        in_transit_at: fulfillment?.inTransitAt || null,
-        eta: fulfillment?.estimatedDeliveryAt || null,
-        events: (fulfillment?.events?.nodes || []).map((e) => ({
-          status: String(e.status || '').toLowerCase(),
-          message: e.message || '',
-          at: e.happenedAt,
-          place: [e.city, e.country].filter(Boolean).join(', '),
-        })),
-      }
-      : null,
+    tracking: trackingOf(fulfillment),
+    trackings: allTracking.length > 1 ? allTracking : undefined,
     delivered_at: fulfillment?.deliveredAt || null,
     refunds: (order.refunds || []).map((refund) => ({
       amount: Number(refund.totalRefundedSet?.shopMoney?.amount) || 0,
       created_at: refund.createdAt,
+      items: (refund.refundLineItems?.nodes || []).map((n) => n?.lineItem?.title).filter(Boolean),
     })),
-    has_open_dispute: disputes.some((d) => !['WON', 'LOST'].includes(String(d?.status || '').toUpperCase())),
+    has_open_dispute: disputes.some((d) => !['WON', 'LOST', 'ACCEPTED'].includes(String(d?.status || '').toUpperCase())),
     photo_provided: false,
+    ...(warnings.length ? { lookup_warnings: warnings } : {}),
   };
 }
 
-async function firstOrder(graphql, query) {
-  const data = await graphql(
-    `query ($q: String!) { orders(first: 1, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${ORDER_FIELDS} } } }`,
-    { q: query },
-  );
-  return data.orders?.nodes?.[0] || null;
+// Plain-English reason for what Shopify refused (shown to the owner in the desk).
+export function explainShopifyErrors(errors = []) {
+  const text = errors.map((e) => String(e?.message || '')).join(' | ');
+  const out = [];
+  if (/customer|shippingAddress|protected/i.test(text)) out.push('Shopify hides customer name/email/address from this app: turn on Protected customer data (name, email, address) in the app settings.');
+  if (/dispute|shopify_payments/i.test(text)) out.push('No access to chargebacks: add the read_shopify_payments_disputes scope to see open disputes.');
+  if (/read_orders|access denied/i.test(text) && !out.length) out.push('Shopify refused the order lookup: the app needs read_orders (and read_all_orders for orders older than 60 days).');
+  if (!out.length && text) out.push(`Shopify said: ${text.slice(0, 200)}`);
+  return out;
+}
+
+// One query. Returns { nodes, warnings }. Partial data (redacted fields) is kept.
+async function queryOrders(graphql, query, first) {
+  let result = await graphql(`query ($q: String!) { orders(first: ${first}, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${FULL_FIELDS} } } }`, { q: query });
+  let nodes = (result.data?.orders?.nodes || []).filter(Boolean);
+  const warnings = result.errors?.length ? explainShopifyErrors(result.errors) : [];
+  if (!nodes.length && result.errors?.length) {
+    // Some shops return no data at all when a protected field is asked for: retry without them.
+    result = await graphql(`query ($q: String!) { orders(first: ${first}, query: $q, sortKey: CREATED_AT, reverse: true) { nodes { ${CORE} } } }`, { q: query });
+    nodes = (result.data?.orders?.nodes || []).filter(Boolean);
+    if (result.errors?.length && !nodes.length) {
+      const error = new Error(explainShopifyErrors(result.errors)[0] || 'Shopify order lookup failed.');
+      error.shopify = true;
+      throw error;
+    }
+  }
+  return { nodes, warnings };
+}
+
+// Order-name candidates: "#1042", "1042", the store's own prefix ("AH1042"), then free text.
+export function orderNameQueries(orderNumber, prefix = '') {
+  const raw = String(orderNumber || '').trim().replace(/^#\s*/, '');
+  const digits = digitsOf(raw);
+  if (!digits) return [];
+  const names = new Set([raw, `#${digits}`, digits]);
+  if (prefix && prefix !== '#') names.add(`${prefix}${digits}`);
+  return [...[...names].map((n) => `name:${JSON.stringify(n)}`), digits];
 }
 
 // realOrderLookup(db, storeSlug) -> async ({ orderNumber, trackingNumber, email }) => facts
-export function realOrderLookup(db, storeSlug, { fetchImpl = fetch } = {}) {
+// facts.found=false may carry lookup_error (Shopify refused) for the desk to show.
+export function realOrderLookup(db, storeSlug, { fetchImpl = fetch, graphqlFactory } = {}) {
   return async ({ orderNumber, trackingNumber, email }) => {
     const store = getStore(db, storeSlug);
-    if (!store) return { found: false };
-    const graphql = makeGraphql(db, store, { fetchImpl });
+    if (!store) return { found: false, lookup_error: 'This store is not connected to Shopify in Store Settings.' };
+    const graphql = graphqlFactory ? graphqlFactory(store) : makeGraphqlWithErrors(db, store, { fetchImpl });
+    const warnings = new Set();
+    let lastError = null;
+    const remember = (order) => {
+      const prefix = String(order?.name || '').replace(/\d+\s*$/, '');
+      if (prefix) prefixCache.set(storeSlug, prefix);
+    };
     if (orderNumber) {
-      const name = String(orderNumber).replace('#', '');
-      const order = await firstOrder(graphql, `name:${name}`);
-      if (order) return toFacts(order);
-    }
-    if (email) {
-      const order = await firstOrder(graphql, `email:${email}`);
-      if (order) {
-        const facts = toFacts(order);
-        // With only an email match and a tracking number in the mail, confirm it.
-        if (!trackingNumber || !facts.tracking || facts.tracking.number === trackingNumber) return facts;
+      const digits = digitsOf(orderNumber);
+      for (const q of orderNameQueries(orderNumber, prefixCache.get(storeSlug))) {
+        try {
+          const { nodes, warnings: w } = await queryOrders(graphql, q, 5);
+          w.forEach((x) => warnings.add(x));
+          const hit = nodes.find((o) => digitsOf(o.name) === digits);
+          if (hit) { remember(hit); return toFacts(hit, { matchedBy: 'order_number', warnings: [...warnings] }); }
+        } catch (error) { lastError = error; }
       }
     }
-    return { found: false };
+    const target = String(email || '').trim();
+    if (/^[^\s"'\\]+@[^\s"'\\]+$/.test(target)) {
+      try {
+        const { nodes, warnings: w } = await queryOrders(graphql, `email:${target}`, 5);
+        w.forEach((x) => warnings.add(x));
+        if (nodes.length) {
+          const byTracking = trackingNumber ? nodes.find((o) => (o.fulfillments || []).some((f) => (f?.trackingInfo || []).some((t) => t?.number === trackingNumber))) : null;
+          const pick = byTracking || nodes[0];
+          remember(pick);
+          return toFacts(pick, { matchedBy: byTracking ? 'tracking' : 'email', warnings: [...warnings] });
+        }
+      } catch (error) { lastError = error; }
+    }
+    const out = { found: false };
+    if (lastError) out.lookup_error = lastError.shopify ? lastError.message : `Shopify lookup failed: ${String(lastError.message || lastError).slice(0, 160)}`;
+    else if (warnings.size) out.lookup_warnings = [...warnings];
+    return out;
   };
 }
 
@@ -103,21 +191,24 @@ export async function lookupCustomerOrders(db, storeSlug, email, { fetchImpl = f
     if (!/^[^\s"'\\]+@[^\s"'\\]+$/.test(target)) return [];
     const store = getStore(db, storeSlug);
     if (!store) return [];
-    const graphql = makeGraphql(db, store, { fetchImpl });
-    const data = await graphql(
+    const graphql = makeGraphqlWithErrors(db, store, { fetchImpl });
+    const { data } = await graphql(
       `query ($q: String!) { orders(first: 5, query: $q, sortKey: CREATED_AT, reverse: true) { nodes {
         name createdAt displayFinancialStatus displayFulfillmentStatus
         currentTotalPriceSet { shopMoney { amount currencyCode } }
+        lineItems(first: 3) { nodes { title image { url } } }
       } } }`,
       { q: `email:${target}` },
     );
-    return (data.orders?.nodes || []).slice(0, 5).map((order) => ({
+    return (data?.orders?.nodes || []).filter(Boolean).slice(0, 5).map((order) => ({
       name: order.name,
       createdAt: order.createdAt,
       total: Number(order.currentTotalPriceSet?.shopMoney?.amount) || 0,
       currency: order.currentTotalPriceSet?.shopMoney?.currencyCode || '',
       financialStatus: String(order.displayFinancialStatus || '').toLowerCase(),
       fulfillmentStatus: String(order.displayFulfillmentStatus || '').toLowerCase(),
+      items: (order.lineItems?.nodes || []).map((i) => i?.title).filter(Boolean),
+      image: order.lineItems?.nodes?.[0]?.image?.url || '',
     }));
   } catch {
     return [];

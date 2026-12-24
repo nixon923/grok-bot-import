@@ -5,16 +5,18 @@
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
 import { getStore } from '../db.js';
 import { maybeAutoSend } from './autoSend.js';
-import { ClaudeQueueError, claudeQueueStatus, listPendingForClaude, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
+import { ClaudeQueueError, claudeQueueStatus, listPendingForAgent, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
-import { logStoreDiff } from './deskSettings.js';
+import { DRAFTING_SOURCES, logStoreDiff } from './deskSettings.js';
 import { mountDesk } from './deskRoutes.js';
+import { mountDeskV4 } from './deskV4Routes.js';
 import { computeSla } from './inbox.js';
 import { mountMacros } from './macros.js';
 import { pickAgentName, defaultSignature } from './names.js';
 import { supportMockEnabled } from './mock.js';
 import { redraftTicket, runAllStores, runStore, runningRun } from './run.js';
+import { insertDraft } from './revise.js';
 import { getCsStore, listCsStores, mailboxSlugFor, shipsFrom, storeDisplayName } from './schema.js';
 import { SENDABLE, sendBody, sendTicket } from './send.js';
 import { clearSchedule, denyVa, isManagerActor, logEvent, MANAGER_ERROR, MONEY_ACTIONS, mountWorkflow, needsManagerSql, resolveActor } from './workflow.js';
@@ -82,8 +84,14 @@ function needsQa(ticket, store, random) {
 }
 
 function approveTicket(db, ticket, { editedBody, reviewer, random }) {
-  const draft = latestDraft(db, ticket.id);
+  let draft = latestDraft(db, ticket.id);
+  // v4: a person can write the reply themselves (no draft yet, or the agent is still writing).
+  if (!draft && String(editedBody || '').trim()) {
+    insertDraft(db, ticket.id, { body: String(editedBody).trim().slice(0, 8000), model: 'human', source: 'human' });
+    draft = latestDraft(db, ticket.id);
+  }
   if (!draft) return { error: 'No draft to approve.' };
+  if (ticket.draft_status === 'pending_claude') db.prepare(`UPDATE cs_tickets SET draft_status = 'drafted' WHERE id = ?`).run(ticket.id);
   db.prepare(`INSERT INTO cs_reviews (ticket_id, draft_id, role, decision, edited_body, note, reviewer, created_at)
     VALUES (?, ?, 'va', 'approve', ?, NULL, ?, ?)`)
     .run(ticket.id, draft.id, editedBody || null, reviewer || null, nowIso());
@@ -118,6 +126,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   mountContext(api, db, { now, lookupFor, ordersFor });
   mountWorkflow(api, db, { now });
   mountDesk(api, db, { now, lookupFor, refundClient, reviseModel });
+  mountDeskV4(api, db, { now, gmailFactory, lookupFor });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {
@@ -256,11 +265,16 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     if (!isManagerActor(req.csActor) && (MONEY_ACTIONS.has(ticket.action_type) || ticket.status === 'qa_hold')) {
       return res.status(403).json({ error: MANAGER_ERROR });
     }
-    if (['drafted', 'needs_info', 'escalated'].includes(ticket.status)) {
+    if (['new', 'drafted', 'needs_info', 'escalated'].includes(ticket.status)) {
       const result = approveTicket(db, ticket, { editedBody, reviewer, random });
       if (result.error) return res.status(400).json({ error: result.error });
       if (result.status === 'qa_hold') {
-        return res.json({ status: 'qa_hold', sent: false, reason: holdReason(ticket), ticket: getTicket(db, ticket.id) });
+        // v4: a manager who already saw the risk note on the desk confirms in the same click.
+        if (qaConfirm === true && isManagerActor(req.csActor)) {
+          qaDecide(db, getTicket(db, ticket.id), 'approve', { reviewer, editedBody, note: `approve & send (${holdReason(ticket)})` });
+        } else {
+          return res.json({ status: 'qa_hold', sent: false, reason: holdReason(ticket), ticket: getTicket(db, ticket.id) });
+        }
       }
     } else if (ticket.status === 'qa_hold') {
       if (qaConfirm !== true) return res.status(400).json({ error: 'QA confirmation required', status: 'qa_hold', sent: false });
@@ -340,8 +354,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   // Claude queue over REST (admin-gated). The MCP tools call the same functions.
   api.get('/cs/claude-queue/status', (_req, res) => res.json(claudeQueueStatus(db, { now: now() })));
 
-  api.get('/cs/claude-queue', (req, res) => {
-    res.json(listPendingForClaude(db, { store: req.query.store ? String(req.query.store) : undefined, limit: req.query.limit, now: now() }));
+  api.get('/cs/claude-queue', async (req, res) => {
+    res.json(await listPendingForAgent(db, { store: req.query.store ? String(req.query.store) : undefined, limit: req.query.limit, now: now(), lookupFor }));
   });
 
   api.post('/cs/claude-queue/:ticketId/draft', async (req, res) => {
@@ -568,8 +582,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     if (check.error) return res.status(400).json({ error: check.error });
     if (body.auto_send_low_risk !== undefined && (body.auto_send_low_risk ? 1 : 0) !== (store.auto_send_low_risk ? 1 : 0) && denyVa(req, res)) return;
     if (body.va_refund_max_pct !== undefined && Number(body.va_refund_max_pct) !== Number(store.va_refund_max_pct) && denyVa(req, res)) return;
-    if (body.drafting_source !== undefined && body.drafting_source !== null && body.drafting_source !== '' && !['claude', 'api', 'auto'].includes(body.drafting_source)) {
-      return res.status(400).json({ error: "drafting_source must be 'claude', 'api', 'auto' or empty." });
+    if (body.drafting_source !== undefined && body.drafting_source !== null && body.drafting_source !== '' && !DRAFTING_SOURCES.includes(body.drafting_source)) {
+      return res.status(400).json({ error: `drafting_source must be one of ${DRAFTING_SOURCES.join(', ')} or empty.` });
     }
     const sets = [];
     const args = [];
