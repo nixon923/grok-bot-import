@@ -6,6 +6,7 @@ import { FindsPage } from './FindsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
 import { MyFeeds } from './MyFeeds.jsx';
+import { ProgressPage } from './ProgressPage.jsx';
 import { Shell } from './Shell.jsx';
 import { AdsPage } from './ads/AdsPage.jsx';
 import { TrackingPage } from './tracking/TrackingPage.jsx';
@@ -15,7 +16,6 @@ import { SupportSettings } from './cs/SupportSettings.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 import { ShelfPage } from './ShelfPage.jsx';
-import { OverviewPage } from './OverviewPage.jsx';
 import { LookupPage } from './lookup/LookupPage.jsx';
 import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
 import { PnlDesk } from './pnl/PnlDesk.jsx';
@@ -58,7 +58,7 @@ export function App() {
 
   useEffect(() => {
     const titles = {
-      overview: 'Overview',
+      progress: 'Progress',
       imports: 'Imports',
       picks: 'AI Picks',
       catalog: '1688 Catalog',
@@ -149,7 +149,7 @@ export function App() {
 
   return (
     <Shell section={section} role={role || 'owner'}>
-      {section === 'overview' && <OverviewPage />}
+      {section === 'progress' && <ProgressPage />}
       {section === 'imports' && <ImportsPage />}
       {section === 'picks' && <ShelfPage />}
       {section === 'catalog' && <AiPicksPage />}

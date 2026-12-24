@@ -2905,43 +2905,32 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 }
 .iv2-retry-btn:hover { background: rgba(248,113,113,0.2); }
 
-/* ─── Overview page ─── */
-.ov-page { padding: 20px 24px; display: flex; flex-direction: column; gap: 24px; max-width: 700px; }
-.ov-rings { display: flex; gap: 20px; flex-wrap: wrap; }
-.ov-ring-card {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  background: var(--card); border-radius: 0; padding: 16px 20px;
-  min-width: 140px;
-}
-.ov-ring-svg { position: relative; flex-shrink: 0; }
-.ov-ring-inner {
-  position: absolute; inset: 0;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 1px;
-}
-.ov-ring-pct { font-size: 15px; font-weight: 600; line-height: 1; }
-.ov-ring-count { font-size: 11px; color: var(--soft); line-height: 1; }
-.ov-ring-name { font-size: 13px; font-weight: 600; margin: 0; }
-.ov-ring-stats { display: flex; gap: 10px; font-size: 11px; color: var(--soft); margin: 0; }
-.ov-goal-btn {
-  font-size: 11px; color: var(--soft); background: none; border: none; cursor: pointer; padding: 2px 0;
-  text-decoration: underline; text-underline-offset: 2px;
-}
-.ov-goal-btn:hover { color: var(--ink); }
-.ov-goal-edit { display: flex; gap: 4px; }
-.ov-goal-input {
-  width: 64px; background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.14);
-  border-radius: 0; color: var(--ink); font-size: 12px; padding: 2px 6px; text-align: center;
-}
-.ov-queue-chips { display: flex; gap: 10px; flex-wrap: wrap; }
-.ov-chip {
-  display: flex; flex-direction: column; align-items: center; gap: 2px;
-  background: var(--card); border-radius: 0; padding: 10px 18px;
-  min-width: 80px;
-}
-.ov-chip-count { font-size: 24px; font-weight: 600; line-height: 1; }
-.ov-chip-label { font-size: 11px; color: var(--soft); }
-.ov-chip-fail .ov-chip-count { color: var(--oxblood); }
+/* ─── Progress (live Shopify counts) — same calm, rounded look as Support ─── */
+.pg { --pg-card: #191a1f; --pg-raise: #212329; --pg-ink: #ededf0; --pg-ink-2: #a4a5ad; --pg-ink-3: #6f7079; --pg-blue: #7aa7ff; --pg-green: #6fd69f;
+  display: flex; flex-direction: column; gap: 14px; font-size: 13px; color: var(--pg-ink); max-width: 760px; }
+.pg-top { display: flex; align-items: center; gap: 16px; min-height: 32px; }
+.pg-sub { display: inline-flex; align-items: center; gap: 7px; color: var(--pg-ink-3); font-size: 12px; }
+.pg-live { width: 6px; height: 6px; border-radius: 50%; background: var(--pg-green); box-shadow: 0 0 0 3px rgba(111, 214, 159, 0.15); }
+.pg-sum { color: var(--pg-ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.pg-sum b { color: var(--pg-ink); font-weight: 600; font-size: 13px; }
+.pg-sep { margin: 0 8px; }
+.pg-icbtn { margin-left: auto; width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: transparent; color: var(--pg-ink-2); }
+.pg-icbtn:hover:not(:disabled) { background: var(--pg-raise); color: var(--pg-ink); }
+.pg-icbtn:disabled { opacity: 0.5; cursor: default; }
+.pg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.pg-tile { display: flex; align-items: stretch; gap: 14px; min-height: 116px; padding: 16px 16px 14px 18px; border-radius: 14px; background: var(--pg-card); color: var(--pg-blue); }
+.pg-tile.skel { border-radius: 14px; }
+.pg-left { display: flex; flex-direction: column; min-width: 96px; color: var(--pg-ink); }
+.pg-name { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--pg-ink-2); }
+.pg-num { margin: 0; font-size: 34px; font-weight: 600; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.pg-note { margin: 6px 0 0; font-size: 12px; color: var(--pg-ink-3); font-variant-numeric: tabular-nums; }
+.pg-faint { margin-top: auto; }
+.pg-up { color: var(--pg-green) !important; font-weight: 600; }
+.pg-chart { position: relative; flex: 1; min-width: 0; height: 84px; align-self: center; }
+.pg-chart svg { display: block; width: 100%; height: 100%; overflow: visible; cursor: crosshair; touch-action: pan-y; }
+.pg-cross { stroke: rgba(255, 255, 255, 0.16); stroke-width: 1; }
+.pg-dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px var(--pg-card); pointer-events: none; }
+.pg-off .pg-note { margin-top: 0; }
 
 /* ─── Skeleton loader ─── */
 .skel {
