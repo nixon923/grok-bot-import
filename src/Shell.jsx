@@ -14,7 +14,6 @@ const PULSE = ['pulse', 'Live Pulse', 'bolt'];
 const PINNED = [HOME, PULSE];
 
 const PRODUCTS = [
-  ['progress', 'Progress', 'chart'],
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
   ['mine', 'My Feeds', 'home'],
