@@ -9,6 +9,9 @@ export { Icon };
 
 // R95: Command Center is the home page and the first sidebar link (above the groups).
 const HOME = ['command', 'Command Center', 'home'];
+// Live Pulse sits right under the Command Center, in the same pinned section.
+const PULSE = ['pulse', 'Live Pulse', 'bolt'];
+const PINNED = [HOME, PULSE];
 
 const PRODUCTS = [
   ['progress', 'Progress', 'chart'],
@@ -20,7 +23,7 @@ const PRODUCTS = [
   ['meta', 'Meta Launch', 'bolt'],
 ];
 
-const ADS = [['command', 'Command Center', 'radar'], ['attribution', 'Attribution', 'chart'], ['pulse', 'Live Pulse', 'bolt'], ['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search'], ['pnl', 'P&L', 'chart']];
+const ADS = [['command', 'Command Center', 'radar'], ['attribution', 'Attribution', 'chart'], ['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search'], ['pnl', 'P&L', 'chart']];
 
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
@@ -34,7 +37,7 @@ const SETTINGS = [
 ];
 
 const GROUPS = [['products', 'Products', PRODUCTS], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
-const LINKS = [...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
+const LINKS = [PULSE, ...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
 // Support role (VA login): the queue only. No home, no Products/Ads/Settings.
 const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines']]]];
 const SUPPORT_LINKS = SUPPORT_GROUPS[0][2];
@@ -443,10 +446,12 @@ export function Shell({ section, role = 'owner', children }) {
           )}
         </div>
         <nav aria-label="Sections">
-          {support ? null : <a href={`#${HOME[0]}`} className="sb-item sb-home" title={rail ? HOME[1] : undefined} aria-current={section === HOME[0] ? 'page' : undefined} onClick={() => setDrawer(false)}>
-            <Icon name={HOME[2]} size={14} />
-            <span className="sb-label">{HOME[1]}</span>
-          </a>}
+          {support ? null : PINNED.map(([id, label, icon], i) => (
+            <a key={id} href={`#${id}`} className={`sb-item ${i === PINNED.length - 1 ? 'sb-home' : 'sb-pin'}`} title={rail ? label : undefined} aria-current={section === id ? 'page' : undefined} onClick={() => setDrawer(false)}>
+              <Icon name={icon} size={14} />
+              <span className="sb-label">{label}</span>
+            </a>
+          ))}
           {NAV_GROUPS.map(([gid, name, list]) => {
             const gOpen = rail || groups[gid] !== false;
             return (
