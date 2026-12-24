@@ -122,6 +122,7 @@ import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
+import { mountPulse } from './pulse/pulse.js';
 import { ensureTrackingForStore } from './tracking/schema.js';
 import { ensureStoreFeatures } from './storeFeatures.js';
 import { buildSetupChecklist, listGoogleAdsAccounts } from './storeSetup.js';
@@ -597,6 +598,7 @@ export function createApp(db, opts = {}) {
   const requireAdmin = createRequireAdmin(db);
   api.use(requireAdmin);
   mountDeskSession(api, db);
+  mountPulse(api, db);
   api.get('/feeds', asyncRoute(async (req, res) => {
     const linked = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
     if (linked.length < listStores(db).filter((store) => store.feed_domain || store.shopify_domain).length) setOwnStores(db, true);

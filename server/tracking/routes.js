@@ -5,6 +5,7 @@ import express from 'express';
 import { createHash } from 'node:crypto';
 import { getStore, getStoreByShopifyDomain } from '../db.js';
 import { runDiscovery, getCachedDiscovery } from './discovery.js';
+import { recordPulseOrder, removePulseOrder } from '../pulse/pulse.js';
 import { verifyHmac, recordWebhook, processOrderPaid, processRefund, processOrderCancelled, registerWebhooksForStore, listTrackingWebhooks, WEBHOOK_TOPICS } from './webhooks.js';
 import { ensureTrackingForStore } from './schema.js';
 import { getTrackingConfig, notConfiguredReason, runQueue, queueStats, computeAlerts } from './queue.js';
@@ -214,11 +215,13 @@ function makeWebhookHandler(db, topic) {
 
     try {
       if (topic === 'orders/paid') {
+        recordPulseOrder(db, store.slug, payload); // Live Pulse board (no API calls)
         await processOrderPaid(db, store, payload, webhookRow.id);
       } else if (topic === 'refunds/create') {
         const order = { id: payload.order_id };
         await processRefund(db, store, order, payload, webhookRow.id);
       } else if (topic === 'orders/cancelled') {
+        removePulseOrder(db, store.slug, orderId);
         await processOrderCancelled(db, store, payload, webhookRow.id);
       }
     } catch (err) {

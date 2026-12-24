@@ -20,7 +20,7 @@ const PRODUCTS = [
   ['meta', 'Meta Launch', 'bolt'],
 ];
 
-const ADS = [['command', 'Command Center', 'radar'], ['attribution', 'Attribution', 'chart'], ['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search'], ['pnl', 'P&L', 'chart']];
+const ADS = [['command', 'Command Center', 'radar'], ['attribution', 'Attribution', 'chart'], ['pulse', 'Live Pulse', 'bolt'], ['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search'], ['pnl', 'P&L', 'chart']];
 
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
@@ -508,7 +508,7 @@ export function Shell({ section, role = 'owner', children }) {
             </button>
           )}
         </header>
-        <main className={['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'pnl', 'command', 'attribution'].includes(section) ? 'wide' : ''}>{children}</main>
+        <main className={['imports', 'picks', 'catalog', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'support', 'pnl', 'pulse', 'command', 'attribution'].includes(section) ? 'wide' : ''}>{children}</main>
       </div>
       {palette ? (
         <div className="palette" role="dialog" aria-modal="true" aria-label="Switch section">

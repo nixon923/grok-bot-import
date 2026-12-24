@@ -21,6 +21,7 @@ import { MetaLaunchPage } from './meta/MetaLaunchPage.jsx';
 import { PnlDesk } from './pnl/PnlDesk.jsx';
 import { CommandCenter } from './CommandCenter.jsx';
 import { AttributionPage } from './AttributionPage.jsx';
+import { PulsePage } from './pulse/PulsePage.jsx';
 
 import { hashParts, markSectionSeen, resolveSection } from './route.js';
 
@@ -72,6 +73,7 @@ export function App() {
       lookup: 'Lookup',
       pnl: 'P&L',
       command: 'Command Center',
+      pulse: 'Live Pulse',
       attribution: 'Attribution',
       support: 'Support',
       'support-settings': 'Support Settings',
@@ -162,6 +164,7 @@ export function App() {
       {section === 'lookup' && <LookupPage />}
       {section === 'pnl' && <PnlDesk />}
       {section === 'command' && <CommandCenter />}
+      {section === 'pulse' && <PulsePage />}
       {section === 'attribution' && <AttributionPage />}
       {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
