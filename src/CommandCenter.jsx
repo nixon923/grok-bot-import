@@ -74,13 +74,6 @@ function localTime(tz) {
 function storeToday(tz) {
   try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); }
 }
-/** Day value + "3D · 7D" for one selected day; the range average for several. */
-function triple(w, fmt = fmtR) {
-  if (!w) return { main: '—', sub: null };
-  if ('range' in w) return { main: fmt(w.range), sub: 'avg', v: w.range };
-  return { main: fmt(w.d1), sub: <><span>3D {fmt(w.d3)}</span><span>7D {fmt(w.d7)}</span></>, v: w.d1 };
-}
-
 function QuickTile({ id, label, icon, href, fresh }) {
   return (
     <a className="ch-tile" href={href} aria-label={fresh ? `${label}, new` : label} data-section={id}>
@@ -113,26 +106,45 @@ function MoveChip({ id, change, title }) {
 const CPA_TITLE = 'CPA = ad spend ÷ orders. Blended CAC = ad spend ÷ new customers.';
 const POAS_TITLE = 'POAS = profit before ad spend ÷ ad spend. 1.00 = break-even, above 1 = profit.';
 
-/** The same three rows for All stores and for every store card. */
+/** One ROAS/POAS row: label, then 1D · 3D · 7D (or a single range average). */
+function RoasRow({ label, icon, w, band, title }) {
+  const range = w && 'range' in w;
+  const v = (x) => <b className={band(x)}>{fmtR(x)}</b>;
+  return (
+    <tr title={title}>
+      <th scope="row">{icon}{label}</th>
+      {!w ? <td colSpan={3} className="mut">—</td>
+        : range ? <td colSpan={3}>{v(w.range)}<i className="avg"> avg</i></td>
+          : <><td>{v(w.d1)}</td><td>{v(w.d3)}</td><td>{v(w.d7)}</td></>}
+    </tr>
+  );
+}
+
+/** The same layout for All stores and every store card: money cells, then ROAS rows. */
 function Rows({ m, cur }) {
   const profitTone = m.profit < 0 ? 'neg' : m.profit > 0 ? 'pos' : '';
-  const blended = 'today' in (m.roas || {}) ? { d1: m.roas.today, d3: m.roas.p3d, d7: m.roas.p7d } : { range: m.roas?.range };
-  const b = triple(blended);
-  const sv = triple(m.server_roas);
-  const g = triple(m.google_roas);
-  const p = triple(m.poas);
+  const blended = m.roas && 'today' in m.roas ? { d1: m.roas.today, d3: m.roas.p3d, d7: m.roas.p7d } : { range: m.roas?.range };
+  const range = 'range' in (m.server_roas || m.google_roas || blended);
   return (
-    <div className="ch-rows">
-      <Cell label="Revenue" value={money(m.revenue_net, cur)} sub={`${m.orders || 0} orders`} />
-      <Cell label="Refunds" value={money(m.refunds, cur)} sub={fmtPct(m.refund_pct)} tone={m.refunds > 0 ? 'soft' : ''} />
-      <Cell label="Net Profit" value={money(m.profit, cur)} sub={`Margin ${fmtPct(m.margin_pct)}`} tone={profitTone} />
-      <Cell label="Ad Spend" value={money(m.ad_cost, cur)} sub={`${fmtPct(m.ad_pct)} of rev`} />
-      <Cell label="Blended ROAS" value={b.main} sub={b.sub} tone={roasBand(b.v)} />
-      <Cell label="CPA" value={money(m.cpa, cur)} sub={`CAC ${money(m.blended_cac, cur)}`} title={CPA_TITLE} />
-      <Cell label="Server" icon={<ServerMark size={12} />} value={sv.main} sub={sv.sub} tone={roasBand(sv.v)} title="Server ROAS: our tracking (pixel + Shopify)" />
-      <Cell label="Google" icon={<GoogleMark size={12} />} value={g.main} sub={g.sub} tone={roasBand(g.v)} title="Google ROAS: as reported by Google Ads" />
-      <Cell label="POAS" value={p.main} sub={p.sub} tone={poasBand(p.v)} title={POAS_TITLE} />
-    </div>
+    <>
+      <div className="ch-rows">
+        <Cell label="Revenue" value={money(m.revenue_net, cur)} sub={`${m.orders || 0} orders`} />
+        <Cell label="Refunds" value={money(m.refunds, cur)} sub={fmtPct(m.refund_pct)} tone={m.refunds > 0 ? 'soft' : ''} />
+        <Cell label="Net Profit" value={money(m.profit, cur)} sub={`Margin ${fmtPct(m.margin_pct)}`} tone={profitTone} />
+        <Cell label="Ad Spend" value={money(m.ad_cost, cur)} sub={`${fmtPct(m.ad_pct)} of rev`} />
+        <Cell label="CPA" value={money(m.cpa, cur)} sub="spend ÷ orders" title={CPA_TITLE} />
+        <Cell label="CAC" value={money(m.blended_cac, cur)} sub="new customers" title={CPA_TITLE} />
+      </div>
+      <table className="ch-strip">
+        <thead><tr><th />{range ? <th colSpan={3}>Range</th> : <><th>1D</th><th>3D</th><th>7D</th></>}</tr></thead>
+        <tbody>
+          <RoasRow label="Blended" w={blended} band={roasBand} title="Blended ROAS: net revenue ÷ all ad spend" />
+          <RoasRow label="Google" icon={<GoogleMark size={12} />} w={m.google_roas} band={roasBand} title="Google ROAS: as reported by Google Ads" />
+          <RoasRow label="Server" icon={<ServerMark size={12} />} w={m.server_roas} band={roasBand} title="Server ROAS: our tracking (pixel + Shopify)" />
+          <RoasRow label="POAS" w={m.poas} band={poasBand} title={POAS_TITLE} />
+        </tbody>
+      </table>
+    </>
   );
 }
 
