@@ -6,6 +6,7 @@ import { FindsPage } from './FindsPage.jsx';
 import { SettingsPage } from './SettingsPage.jsx';
 import { SpyPage } from './SpyPage.jsx';
 import { MyFeeds } from './MyFeeds.jsx';
+import { ProgressPage } from './ProgressPage.jsx';
 import { Shell } from './Shell.jsx';
 import { AdsPage } from './ads/AdsPage.jsx';
 import { TrackingPage } from './tracking/TrackingPage.jsx';
@@ -57,7 +58,7 @@ export function App() {
 
   useEffect(() => {
     const titles = {
-      overview: 'Overview',
+      progress: 'Progress',
       imports: 'Imports',
       picks: 'AI Picks',
       catalog: '1688 Catalog',
@@ -148,6 +149,7 @@ export function App() {
 
   return (
     <Shell section={section} role={role || 'owner'}>
+      {section === 'progress' && <ProgressPage />}
       {section === 'imports' && <ImportsPage />}
       {section === 'picks' && <ShelfPage />}
       {section === 'catalog' && <AiPicksPage />}

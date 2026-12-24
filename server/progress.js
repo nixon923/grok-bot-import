@@ -86,15 +86,6 @@ function snapshots(db, slug, from) {
     .all(slug, from).map((row) => [row.day, row.active]));
 }
 
-/** Consecutive days with at least one activation, ending today (or yesterday if today is still 0). */
-export function streakOf(activated) {
-  let i = activated.length - 1;
-  if (i >= 0 && !activated[i]) i -= 1;
-  let n = 0;
-  while (i >= 0 && activated[i] > 0) { n += 1; i -= 1; }
-  return n;
-}
-
 /**
  * Pure: turn raw counts into the card the desk shows.
  * counts = { active, draft, activated: [...per day], created: [...per day] } (oldest first, last = today).
@@ -112,25 +103,14 @@ export function summarize({ days, counts, snaps = {}, goal = PROGRESS_GOAL }) {
     if (i === days.length - 1) active[i] = counts.active;
     later += counts.activated[i] || 0;
   }
-  const last14 = counts.activated.slice(-14);
-  const pace = last14.reduce((a, b) => a + b, 0) / 14;
-  const left = Math.max(0, goal - counts.active);
-  const best = Math.max(0, ...counts.activated.slice(0, -1));
   return {
     active: counts.active,
     draft: counts.draft,
     goal,
-    pct: goal ? Math.min(100, Math.round((counts.active / goal) * 1000) / 10) : 0,
-    left,
     activated_today: counts.activated[days.length - 1] || 0,
     activated_week: sum(counts.activated, idxWeek < 0 ? 0 : idxWeek),
     imported_today: counts.created[days.length - 1] || 0,
     imported_week: sum(counts.created, idxWeek < 0 ? 0 : idxWeek),
-    streak: streakOf(counts.activated),
-    best_day: best,
-    pace_per_day: Math.round(pace * 10) / 10,
-    days_to_goal: left === 0 ? 0 : pace > 0 ? Math.ceil(left / pace) : null,
-    next_milestone: Math.min(goal, (Math.floor(counts.active / 100) + 1) * 100),
     series: days.map((day, i) => ({ day, active: active[i], activated: counts.activated[i] || 0, imported: counts.created[i] || 0 })),
   };
 }
@@ -183,7 +163,6 @@ export async function storeProgress(db, { fresh = false, fetchImpl = fetch, now 
     return { ...base, fetched_at: new Date(fetchedAt).toISOString(), ...summarize({ days, counts, snaps: snapshots(db, store.slug, days[0]) }) };
   }));
   const ok = out.filter((s) => !s.error);
-  const activatedByDay = days.map((_, i) => ok.reduce((a, s) => a + (s.series[i]?.activated || 0), 0));
   return {
     date: today,
     tz: PROGRESS_TZ,
@@ -191,10 +170,9 @@ export async function storeProgress(db, { fresh = false, fetchImpl = fetch, now 
     totals: {
       active: ok.reduce((a, s) => a + s.active, 0),
       draft: ok.reduce((a, s) => a + s.draft, 0),
-      activated_today: activatedByDay[activatedByDay.length - 1],
+      activated_today: ok.reduce((a, s) => a + s.activated_today, 0),
       activated_week: ok.reduce((a, s) => a + s.activated_week, 0),
       imported_today: ok.reduce((a, s) => a + s.imported_today, 0),
-      streak: streakOf(activatedByDay),
     },
     stores: out,
   };
