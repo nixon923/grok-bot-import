@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Tile } from './ProductPanel.jsx';
-import { Banner, Button } from './ui.jsx';
+import { Banner, Button, Icon } from './ui.jsx';
+import { ProgressBoard } from './ProgressBoard.jsx';
 
 function money(val) {
   const n = Number(val);
@@ -58,6 +59,7 @@ export function MyFeeds() {
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [store, setStore] = useState('');
+  const [overview, setOverview] = useState(true);
   const [limit, setLimit] = useState(60);
   const [sort, setSort] = useState('newest'); // 'newest' | 'best'
   const [selectMode, setSelectMode] = useState(false);
@@ -144,7 +146,7 @@ export function MyFeeds() {
 
   return (
     <div className="hub-page">
-      <div className="command">
+      {!overview ? <div className="command">
         <div className="hud">
           <p className="count">{all.length}<span>products</span></p>
           <div className="feedclone-sort-chips">
@@ -178,20 +180,32 @@ export function MyFeeds() {
             )}
           </div>
         )}
-      </div>
+      </div> : null}
       <Banner>{error}</Banner>
       <section>
         <div className="shop-row">
+          <button
+            type="button"
+            className={`shop-tile ${overview ? 'on' : ''}`}
+            onClick={() => { setOverview(true); setStore(''); exitSelect(); }}
+          >
+            <span className="shop-cover"><span className="shop-ic"><Icon name="chart" size={20} /></span></span>
+            <span className="shop-meta">
+              <strong>Overview</strong>
+              <span>All stores</span>
+            </span>
+          </button>
           {shops.map((shop) => {
             const cover = all.find((product) => product.store === shop.slug)?.image_url || '';
             return (
               <button
                 key={shop.slug}
                 type="button"
-                className={`shop-tile ${store === shop.slug ? 'on' : ''}`}
+                className={`shop-tile ${!overview && store === shop.slug ? 'on' : ''}`}
                 onClick={() => {
                   setLimit(60);
-                  setStore((current) => (current === shop.slug ? '' : shop.slug));
+                  setStore((current) => (!overview && current === shop.slug ? '' : shop.slug));
+                  setOverview(false);
                   exitSelect();
                 }}
               >
@@ -214,7 +228,9 @@ export function MyFeeds() {
         </section>
       )}
 
-      <section>
+      {overview ? <section><ProgressBoard /></section> : null}
+
+      {!overview ? <section>
         {!products.length ? <p className="empty subtle">{syncing ? 'Syncing your shops…' : 'No products yet. Tap Sync.'}</p> : null}
         <div className="dense">
           {products.slice(0, limit).map((product) => {
@@ -253,7 +269,7 @@ export function MyFeeds() {
           })}
         </div>
         {products.length > limit ? <div className="more-row"><Button kind="ghost" onClick={() => setLimit((value) => value + 60)}>Show more · {products.length - limit}</Button></div> : null}
-      </section>
+      </section> : null}
 
       {selectMode && (
         <div className="feedclone-bottom-bar">

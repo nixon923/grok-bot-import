@@ -18,6 +18,7 @@ test('one GraphQL query with active, draft and two counts per day', () => {
   const q = buildCountQuery(days);
   assert.match(q, /active: productsCount\(query: "status:active"\)/);
   assert.match(q, /draft: productsCount\(query: "status:draft"\)/);
+  assert.ok(q.includes(`ready: productsCount(query: "status:draft created_at:>='${dayStart('2026-12-22').toISOString()}'")`));
   const from = dayStart('2026-12-24').toISOString();
   const to = dayStart('2026-12-25').toISOString();
   assert.ok(q.includes(`a2: productsCount(query: "status:active published_at:>='${from}' published_at:<'${to}'")`));
@@ -28,7 +29,7 @@ test('summarize: today, week, drafts, history line', () => {
   const days = dayList('2026-12-24', 5); // Sun 20 .. Thu 24; week starts Mon 21
   const s = summarize({
     days,
-    counts: { active: 700, draft: 90, activated: [10, 0, 5, 5, 20], created: [30, 0, 0, 10, 4] },
+    counts: { active: 700, draft: 90, ready: 12, activated: [10, 0, 5, 5, 20], created: [30, 0, 0, 10, 4] },
     snaps: { '2026-12-20': 655 },
   });
   assert.equal(s.activated_today, 20);
@@ -36,5 +37,7 @@ test('summarize: today, week, drafts, history line', () => {
   assert.equal(s.imported_today, 4);
   assert.equal(s.imported_week, 14);
   assert.equal(s.draft, 90);
+  assert.equal(s.ready, 12);
+  assert.equal(s.ready_days, 15);
   assert.deepEqual(s.series.map((p) => p.active), [655, 670, 675, 680, 700]);
 });

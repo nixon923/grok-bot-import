@@ -9,6 +9,8 @@ import { SHOPIFY_API_VERSION } from './shopifyVersion.js';
 export const PROGRESS_TZ = 'America/Vancouver';
 export const PROGRESS_GOAL = 1400;
 export const PROGRESS_DAYS = 30;
+// Drafts created in this many days are 'ready to publish'. Older drafts are mostly pulled-off-GMC products.
+export const DRAFT_DAYS = 15;
 const CACHE_MS = 2 * 60 * 1000;
 const cache = new Map();
 
@@ -54,6 +56,7 @@ export function buildCountQuery(days, tz = PROGRESS_TZ) {
   const fields = [
     'active: productsCount(query: "status:active") { count }',
     'draft: productsCount(query: "status:draft") { count }',
+    `ready: productsCount(query: "status:draft created_at:>='${dayStart(days[Math.max(0, days.length - DRAFT_DAYS)], tz).toISOString()}'") { count }`,
   ];
   days.forEach((day, i) => {
     const from = dayStart(day, tz).toISOString();
@@ -106,6 +109,8 @@ export function summarize({ days, counts, snaps = {}, goal = PROGRESS_GOAL }) {
   return {
     active: counts.active,
     draft: counts.draft,
+    ready: counts.ready ?? 0,
+    ready_days: DRAFT_DAYS,
     goal,
     activated_today: counts.activated[days.length - 1] || 0,
     activated_week: sum(counts.activated, idxWeek < 0 ? 0 : idxWeek),
@@ -132,6 +137,7 @@ async function fetchCounts(db, store, days, fetchImpl) {
   return {
     active: n('active'),
     draft: n('draft'),
+    ready: n('ready'),
     activated: days.map((_, i) => n(`a${i}`)),
     created: days.map((_, i) => n(`c${i}`)),
   };
@@ -170,6 +176,7 @@ export async function storeProgress(db, { fresh = false, fetchImpl = fetch, now 
     totals: {
       active: ok.reduce((a, s) => a + s.active, 0),
       draft: ok.reduce((a, s) => a + s.draft, 0),
+      ready: ok.reduce((a, s) => a + s.ready, 0),
       activated_today: ok.reduce((a, s) => a + s.activated_today, 0),
       activated_week: ok.reduce((a, s) => a + s.activated_week, 0),
       imported_today: ok.reduce((a, s) => a + s.imported_today, 0),

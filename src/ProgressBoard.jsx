@@ -65,17 +65,18 @@ function StoreTile({ s }) {
       <div className="pg-left">
         <p className="pg-name">{s.name}</p>
         <p className="pg-num">{fmt(point ? point.active : s.active)}</p>
+        <p className="pg-label">live products</p>
         <p className="pg-note">
           <span className={today ? 'pg-up' : ''}>+{today}</span> {point ? shortDay(point.day) : 'today'}
         </p>
-        <p className="pg-note pg-faint">{point ? `${point.imported} imported` : `${fmt(s.draft)} drafts`}</p>
+        <p className="pg-note pg-faint" title={point ? '' : `Drafts created in the last ${s.ready_days} days`}>{point ? `${point.imported} drafts imported` : `${fmt(s.ready)} drafts to publish`}</p>
       </div>
       <Chart series={s.series} hover={hover} onHover={setHover} id={`pg-${s.slug}`} />
     </div>
   );
 }
 
-export function ProgressPage() {
+export function ProgressBoard() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -103,12 +104,12 @@ export function ProgressPage() {
   return (
     <div className="pg">
       <div className="pg-top">
-        <span className="pg-sub"><i className="pg-live" />Live from Shopify</span>
+        <span className="pg-sub" title="Live from Shopify"><i className="pg-live" /><span className="pg-sub-t">Live from Shopify</span></span>
         {t ? (
           <span className="pg-sum">
-            <b className={t.activated_today ? 'pg-up' : ''}>+{t.activated_today}</b> today
-            <span className="pg-sep">·</span>
-            <b>+{t.activated_week}</b> this week
+            <span><b className={t.activated_today ? 'pg-up' : ''}>+{t.activated_today}</b> today</span>
+            <span><b>+{t.activated_week}</b> this week</span>
+            <span><b>{fmt(t.ready)}</b> drafts to publish</span>
           </span>
         ) : null}
         <button type="button" className="pg-icbtn" aria-label="Refresh" title="Refresh" disabled={busy} onClick={() => load(true)}>
