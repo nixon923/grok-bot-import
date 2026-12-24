@@ -573,6 +573,7 @@ function registerTools(server, db, opts = {}) {
       store: z.string().optional().describe('Store slug; omit for all stores'),
       range: z.enum(['widget', 'today', 'yesterday', '7d', 'mtd', '30d']).optional().describe("Default 'widget' = today + MTD payload"),
     },
+    { readOnlyHint: true, destructiveHint: false },
     async ({ store, range }) => {
       try {
         const nowIso = typeof opts.nowIso === 'function' ? opts.nowIso() : (opts.nowIso || new Date().toISOString());
