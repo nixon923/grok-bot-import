@@ -134,7 +134,15 @@ function inRange(value, { min, max }, strictMax = false) {
   return true;
 }
 
-function matchesFilters(row, filters, variantIndex) {
+// The spend filter is always in USD (the $19 preset means $19 USD, even for GBP shops).
+// Spend is stored in the ads and store currencies, so read whichever one is USD.
+function spendUsd(block, cur) {
+  if (cur?.ads === 'USD') return block.cost_ads;
+  if (cur?.store === 'USD') return block.cost_store;
+  return block.cost_store ?? block.cost_ads; // no USD side stored; best available
+}
+
+function matchesFilters(row, filters, variantIndex, cur) {
   const f = filters;
   if (f.q) {
     const q = f.q.trim().toLowerCase();
@@ -148,7 +156,7 @@ function matchesFilters(row, filters, variantIndex) {
 
   const block = f.window === 'range' ? row.range : row[f.window];
   const money = f.money === 'ads' ? 'ads' : 'store';
-  const spend = money === 'ads' ? block.cost_ads : block.cost_store;
+  const spend = spendUsd(block, cur);
   const cpc = money === 'ads' ? row.range.cpc_ads : row.range.cpc_store;
   if (!inRange(block.roas ?? 0, f.roas, true)) return false;
   if (!inRange(spend ?? 0, f.spend)) return false;
@@ -280,7 +288,7 @@ export function queryProducts(db, params = {}) {
   const preset = params.preset ? presetById(params.preset) : null;
   const filters = normalizeFilters(preset ? { ...preset.filters, q: params.q || '' } : { ...(parseMaybe(params.filters)), q: params.q || parseMaybe(params.filters).q || '' });
 
-  const matched = rows.filter((row) => matchesFilters(row, filters, variantIndex));
+  const matched = rows.filter((row) => matchesFilters(row, filters, variantIndex, { ads: adsCur, store: storeCur }));
 
   const sortKey = params.sort || (preset ? preset.sort : 'spend');
   const dir = (params.dir || (preset ? preset.dir : 'desc')) === 'asc' ? 1 : -1;
