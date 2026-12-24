@@ -274,8 +274,15 @@ export async function fetchFxRates(db, base, quote, from, to, opts = {}) {
  * gross = online_net + returns (after-discount, before refunds)
  * refunds = onlineReturns (Online Store refund date bucketed)
  */
-export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = null } = {}) {
+export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = null, maxAgeMs = 3600000 } = {}) {
   const warnings = [];
+  // Recent, unsettled days older than maxAgeMs are re-read live (when a Shopify client is given),
+  // so a Refresh shows orders placed since the last read.
+  const nowMs = Date.now();
+  const eightDaysAgo = new Date(nowMs - 8 * 86400000).toISOString().slice(0, 10);
+  const staleLive = (date, fetchedAt, finalized) => Boolean(deps.makeGraphql) && finalized !== 1 && date > eightDaysAgo
+    && (!fetchedAt || nowMs - new Date(fetchedAt).getTime() > maxAgeMs);
+  const forceLive = new Set();
   const shopByDay = new Map();
   let sourceStatus = null;
 
@@ -318,7 +325,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
   const v2Rows = db.prepare(
     `SELECT date, online_net, online_gross, returns, orders, source, fetched_at,
             discounts, shop_gross, shop_refunds, shop_orders, refund_list_json,
-            shop_provisional, gross_sales_pre_discount
+            shop_provisional, gross_sales_pre_discount, finalized
      FROM metrics_shop_daily
      WHERE store_slug = ? AND date >= ? AND date <= ? AND schema_v = 2
      ORDER BY date`,
@@ -326,6 +333,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
 
   const v2Dates = new Set();
   for (const row of v2Rows) {
+    if (staleLive(row.date, row.fetched_at, row.finalized)) { forceLive.add(row.date); continue; }
     shopByDay.set(row.date, buildShopEntry({
       onlineNet: row.online_net,
       returns: row.returns,
@@ -362,7 +370,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
 
   const pnlDates = new Set();
   for (const row of pnlRows) {
-    if (v2Dates.has(row.date)) continue; // R71: schema_v=2 wins
+    if (v2Dates.has(row.date) || forceLive.has(row.date)) continue; // R71: schema_v=2 wins
     try {
       const r = JSON.parse(row.row_json);
       // R70 fix (F4): skip legacy rows without channel-split onlineReturns
@@ -397,12 +405,10 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
   if (missingFromPnl.length === 0) return { shopByDay, warnings, source_status: sourceStatus };
 
   // (c) metrics_shop_daily cache (any schema_v) + live reads
-  const nowMs = Date.now();
-  const eightDaysAgo = new Date(nowMs - 8 * 86400000).toISOString().slice(0, 10);
-  const ONE_HOUR_MS = 3600000;
   const needLiveRead = [];
 
   for (const date of missingFromPnl) {
+    if (forceLive.has(date)) { needLiveRead.push(date); continue; }
     const cached = db.prepare(
       `SELECT online_net, online_gross, returns, orders, source, fetched_at,
               schema_v, discounts, shop_gross, shop_refunds, shop_orders, refund_list_json,
@@ -413,7 +419,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
     if (cached) {
       const isRecent = date > eightDaysAgo;
       const fetchedAge = cached.fetched_at ? nowMs - new Date(cached.fetched_at).getTime() : Infinity;
-      if (isRecent && fetchedAge > ONE_HOUR_MS) {
+      if (isRecent && fetchedAge > maxAgeMs) {
         needLiveRead.push(date);
       } else {
         shopByDay.set(date, buildShopEntry({
@@ -470,11 +476,13 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
         const fetchedAt = new Date().toISOString();
         const refundListJson = refundsRes ? JSON.stringify(refundsRes.online) : null;
 
+        const appGross = rev.shopGross != null ? (rev.shopGross + (rev.shopReturns ?? 0)) : null;
         // R71 fix: ON CONFLICT DO UPDATE preserves schema_v=2 rows and their extra columns
         db.prepare(
           `INSERT INTO metrics_shop_daily
-             (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at, schema_v, refund_list_json)
-           VALUES (?, ?, ?, ?, ?, ?, 'admin_live', ?, 1, ?)
+             (store_slug, date, online_net, online_gross, returns, orders, source, fetched_at, schema_v, refund_list_json,
+              shop_gross, shop_refunds, shop_orders)
+           VALUES (?, ?, ?, ?, ?, ?, 'admin_live', ?, 1, ?, ?, ?, ?)
            ON CONFLICT(store_slug, date) DO UPDATE SET
              online_net    = excluded.online_net,
              online_gross  = excluded.online_gross,
@@ -483,8 +491,12 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
              source        = excluded.source,
              fetched_at    = excluded.fetched_at,
              refund_list_json = COALESCE(excluded.refund_list_json, refund_list_json),
+             shop_gross    = COALESCE(excluded.shop_gross, shop_gross),
+             shop_refunds  = COALESCE(excluded.shop_refunds, shop_refunds),
+             shop_orders   = COALESCE(excluded.shop_orders, shop_orders),
              schema_v      = CASE WHEN schema_v = 2 THEN 2 ELSE excluded.schema_v END`,
-        ).run(slug, date, onlineNet, refundsRes ? grossAfterDiscount : rev.onlineGross, onlineReturns, orders, fetchedAt, refundListJson);
+        ).run(slug, date, onlineNet, refundsRes ? grossAfterDiscount : rev.onlineGross, onlineReturns, orders, fetchedAt, refundListJson,
+          appGross, rev.shopReturns ?? null, rev.shopOrders ?? null);
 
         shopByDay.set(date, buildShopEntry({
           onlineNet,
@@ -494,7 +506,7 @@ export async function loadShopData(db, slug, from, to, { deps = {}, storeCfg = n
           fetchedAt,
           shopProvisional: false,
           discounts: null,
-          shopGross: rev.shopGross != null ? (rev.shopGross + (rev.shopReturns ?? 0)) : null,
+          shopGross: appGross,
           shopRefunds: rev.shopReturns ?? null,
           shopOrders: rev.shopOrders ?? null,
           refundListJson,

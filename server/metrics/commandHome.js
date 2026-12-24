@@ -11,6 +11,8 @@ import { readSnapshots } from './snapshots.js';
 import { budgetMove, BOOSTER_DAILY_USD, MOVES } from './budgetRules.js';
 import { getStoreConfig } from '../pnl/config.js';
 import { canWriteBudgets } from '../ads/budgetWrite.js';
+import { shopCac } from '../pnl/desk/ledger.js';
+import { getSettings } from '../pnl/desk/settings.js';
 
 const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null ? null : Math.round(n * 10000) / 10000);
@@ -269,16 +271,39 @@ function windowRows(db, slug, from, to) {
   return { snaps, plat };
 }
 
+/**
+ * Shop campaign cost per day (store currency): every paid, not-cancelled Shop app order in
+ * the P&L ledger costs the store's Shop CAC (P&L settings: e.g. $30, or $16.50 for small orders).
+ * Shopify reports no Shop ad spend, so this is the estimate the P&L desk uses too.
+ */
+export function shopAdsByDay(db, slug, from, to) {
+  const out = new Map();
+  let settings;
+  try { settings = getSettings(db, slug); } catch { return out; }
+  if (!(Number(settings?.shop_cac) > 0)) return out;
+  let rows = [];
+  try {
+    rows = db.prepare(
+      `SELECT day, net FROM pnl_orders WHERE store_slug = ? AND channel = 'shop' AND test = 0 AND cancelled_at = '' AND day BETWEEN ? AND ?`,
+    ).all(slug, from, to);
+  } catch { return out; }
+  for (const r of rows) out.set(r.day, (out.get(r.day) || 0) + shopCac(r.net, settings));
+  return out;
+}
+
 /** Σ for [from, to]: blended (net revenue ÷ ad spend), Google (Ads value ÷ cost), Server (server value ÷ Google spend). */
 export function sumWindow(db, slug, from, to, { usd = false } = {}) {
   const { snaps, plat } = windowRows(db, slug, from, to);
+  const shop = shopAdsByDay(db, slug, from, to);
   const t = { rev: 0, ad: 0, profit: 0, gSpend: 0, sVal: 0, pSpend: 0, pVal: 0, ok: true, plat: false };
   for (const r of snaps) {
     const rate = usd ? r.usd_fx_rate : 1;
     if (!(rate > 0)) { t.ok = false; continue; }
     t.rev += (r.net_revenue || 0) * rate;
     t.profit += (r.net_profit || 0) * rate;
-    t.ad += ((r.google_spend || 0) + (r.meta_spend || 0)) * rate;
+    const shopAds = shop.get(r.date) || 0;
+    t.ad += ((r.google_spend || 0) + (r.meta_spend || 0) + shopAds) * rate;
+    t.profit -= shopAds * rate;
     t.gSpend += (r.google_spend || 0) * rate;
     t.sVal += (r.google_server_value || 0) * rate;
     const p = plat.get(r.date);
@@ -350,6 +375,17 @@ function contributionRate(db, slug, today) {
   } catch { return 0.6; }
 }
 
+/**
+ * When today's Shopify numbers were last read. The snapshot can be rebuilt from an older
+ * Shopify read, so orders between that read and the snapshot must still count as live.
+ */
+export function shopReadAt(db, slug, today, syncedAt) {
+  let fetched = null;
+  try { fetched = db.prepare('SELECT fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?').get(slug, today)?.fetched_at || null; } catch { /* none */ }
+  if (fetched && syncedAt) return Date.parse(fetched) < Date.parse(syncedAt) ? fetched : syncedAt;
+  return syncedAt || null;
+}
+
 /** Paid orders that reached us by Shopify webhook after the snapshot for `today` was synced. Zero API calls. */
 export function liveSinceSync(db, slug, today, tz, syncedAt) {
   if (!syncedAt) return null;
@@ -419,13 +455,28 @@ function metricBlock(t, roas, cac) {
     refunds: t?.refunds ?? 0,
     profit: t?.profit ?? 0,
     ad_cost: t?.ad_cost ?? 0,
+    shop_ads: t?.shop_ads ?? 0,
+    google_spend: t?.google_spend ?? 0,
+    meta_spend: t?.meta_spend ?? 0,
     orders: t?.orders ?? 0,
+    shop_app_orders: t?.shop_app_orders ?? 0,
     blended_cac: cac,
     cpa: blendedCpa(t?.ad_cost ?? 0, t?.orders ?? 0),
     margin_pct: pct(t?.profit ?? 0, revenue),
     refund_pct: pct(t?.refunds ?? 0, sales),
     ad_pct: pct(t?.ad_cost ?? 0, revenue),
     roas,
+  };
+}
+
+/** Shop campaign cost folded into a totals block: more ad spend, less profit. */
+function withShopAds(t, cost) {
+  if (!t || !(cost > 0)) return t;
+  return {
+    ...t,
+    shop_ads: r2((t.shop_ads || 0) + cost),
+    ad_cost: r2((t.ad_cost || 0) + cost),
+    profit: r2((t.profit || 0) - cost),
   };
 }
 
@@ -454,6 +505,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
   let allWins = null;
   let allSingle = true;
   const liveUsd = { revenue: 0, profit: 0, orders: 0 };
+  let shopUsd = 0;
   for (const st of main.stores) {
     if (st.error) { stores.push({ slug: st.slug, error: st.error }); continue; }
     const tz = st.timezone || 'UTC';
@@ -464,11 +516,22 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
 
     // Today: paid orders that arrived by webhook since the last sync go straight into the numbers.
     const todaySnap = readSnapshots(db, st.slug, today, today)[0];
-    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, todaySnap?.synced_at) : null;
+    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, shopReadAt(db, st.slug, today, todaySnap?.synced_at)) : null;
     const live = raw && raw.orders > 0 ? { ...raw, profit: r2(raw.revenue * contributionRate(db, st.slug, today)) } : null;
-    const nat = withLive(st.totals.native, live);
     const included = main.all.stores_included.includes(st.slug);
     const fxToday = st.currency === 'USD' ? 1 : (todaySnap?.usd_fx_rate > 0 ? todaySnap.usd_fx_rate : null);
+    // Shop app orders cost a Shop CAC each (no Shop ad spend from Shopify).
+    let shopCost = 0;
+    const shopDays = shopAdsByDay(db, st.slug, from, to);
+    if (shopDays.size) {
+      const rates = new Map(readSnapshots(db, st.slug, from, to).map((x) => [x.date, x.usd_fx_rate]));
+      for (const [day, c] of shopDays) {
+        shopCost += c;
+        const rate = st.currency === 'USD' ? 1 : (rates.get(day) > 0 ? rates.get(day) : fxToday);
+        if (included && rate) shopUsd += c * rate;
+      }
+    }
+    const nat = withShopAds(withLive(st.totals.native, live), shopCost);
     if (live && included && fxToday) {
       liveUsd.revenue += live.revenue * fxToday; liveUsd.profit += live.profit * fxToday; liveUsd.orders += live.orders;
     }
@@ -518,7 +581,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     });
   }
 
-  const at = liveUsd.orders ? withLive(main.all.totals, liveUsd) : main.all.totals;
+  const at = withShopAds(liveUsd.orders ? withLive(main.all.totals, liveUsd) : main.all.totals, r2(shopUsd));
   let allRoas = { range: blendedRoas(at) };
   let allGoogle = null; let allServer = null; let allPoas = null;
   if (allWins) {
@@ -544,7 +607,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       campaign_moves: campaignCounts,
       stores_included: main.all.stores_included,
       live_orders: liveUsd.orders,
-      bridge: { ...main.all.totals, live_revenue: r2(liveUsd.revenue), live_profit: r2(liveUsd.profit) },
+      bridge: { ...main.all.totals, shop_ads: r2(shopUsd), profit: r2((main.all.totals.profit || 0) - shopUsd), live_revenue: r2(liveUsd.revenue), live_profit: r2(liveUsd.profit) },
     },
     stores,
     quick_access: quickAccess(db, { stores: main.stores.filter((s) => !s.error), nowMs: new Date(nowIso).getTime() }),

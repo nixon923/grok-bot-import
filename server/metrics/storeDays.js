@@ -183,6 +183,7 @@ export async function buildStoreDays(db, cfg, opts = {}) {
   const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, computeFrom, toDate, {
     deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl },
     storeCfg: { ...cfg, shopTz },
+    ...(deps.shopMaxAgeMs ? { maxAgeMs: deps.shopMaxAgeMs } : {}),
   });
   if (shopWarnings.length) warnings.push(...shopWarnings);
 

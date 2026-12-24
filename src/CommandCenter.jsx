@@ -74,13 +74,6 @@ function localTime(tz) {
 function storeToday(tz) {
   try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); }
 }
-/** Day value + "3D · 7D" for one selected day; the range average for several. */
-function triple(w, fmt = fmtR) {
-  if (!w) return { main: '—', sub: null };
-  if ('range' in w) return { main: fmt(w.range), sub: 'avg', v: w.range };
-  return { main: fmt(w.d1), sub: <><span>3D {fmt(w.d3)}</span><span>7D {fmt(w.d7)}</span></>, v: w.d1 };
-}
-
 function QuickTile({ id, label, icon, href, fresh }) {
   return (
     <a className="ch-tile" href={href} aria-label={fresh ? `${label}, new` : label} data-section={id}>
@@ -91,47 +84,74 @@ function QuickTile({ id, label, icon, href, fresh }) {
   );
 }
 
-function Cell({ label, icon, value, sub, tone, title }) {
+const CPA_TITLE = 'CPA = ad spend ÷ orders. Blended CAC = ad spend ÷ new customers.';
+const POAS_TITLE = 'POAS = profit before ad spend ÷ ad spend. 1.00 = break-even, above 1 = profit.';
+const SHOP_TITLE = 'Shop app orders cost a Shop CAC each (P&L settings), counted as ad spend.';
+
+/** One label · value row, like a Settings list. */
+function Line({ label, value, sub, tone, title }) {
   return (
-    <div className="ch-c" title={title}>
-      <small>{icon}{label}</small>
+    <div className="ch-line" title={title}>
+      <span className="k">{label}</span>
+      {sub ? <span className="s">{sub}</span> : null}
       <b className={tone || ''}>{value}</b>
-      <span className="ch-csub">{sub || '\u00a0'}</span>
     </div>
   );
 }
 
-function MoveChip({ id, change, title }) {
-  if (!id) return null;
+/** One ROAS/POAS row: label, then 1D · 3D · 7D (or the range). */
+function RoasRow({ label, icon, w, band, title }) {
+  const v = (x) => <b className={band(x)}>{fmtR(x)}</b>;
   return (
-    <span className={`ch-move ${MOVE_TONE[id] || 'muted'}`} title={title}>
-      {MOVE_LABEL[id] || id}{change && change !== '0%' ? <em>{change}</em> : null}
-    </span>
+    <tr title={title}>
+      <th scope="row">{icon}{label}</th>
+      {!w ? <td colSpan={3}><b className="mut">—</b></td>
+        : 'range' in w ? <td colSpan={3}>{v(w.range)}</td>
+          : <><td>{v(w.d1)}</td><td>{v(w.d3)}</td><td>{v(w.d7)}</td></>}
+    </tr>
   );
 }
 
-const CPA_TITLE = 'CPA = ad spend ÷ orders. Blended CAC = ad spend ÷ new customers.';
-const POAS_TITLE = 'POAS = profit before ad spend ÷ ad spend. 1.00 = break-even, above 1 = profit.';
-
-/** The same three rows for All stores and for every store card. */
+/**
+ * The same layout for All stores and every store card:
+ * the two numbers that matter (profit, revenue), a short list, then ROAS in rows.
+ */
 function Rows({ m, cur }) {
   const profitTone = m.profit < 0 ? 'neg' : m.profit > 0 ? 'pos' : '';
-  const blended = 'today' in (m.roas || {}) ? { d1: m.roas.today, d3: m.roas.p3d, d7: m.roas.p7d } : { range: m.roas?.range };
-  const b = triple(blended);
-  const sv = triple(m.server_roas);
-  const g = triple(m.google_roas);
-  const p = triple(m.poas);
+  const blended = m.roas && 'today' in m.roas ? { d1: m.roas.today, d3: m.roas.p3d, d7: m.roas.p7d } : { range: m.roas?.range };
+  const range = 'range' in blended;
+  const shop = m.shop_app_orders > 0 ? ` · ${m.shop_app_orders} Shop` : '';
+  const spendSub = m.shop_ads > 0
+    ? `incl. Shop ${money(m.shop_ads, cur)}`
+    : (m.ad_cost > 0 ? `${fmtPct(m.ad_pct)} of revenue` : null);
   return (
-    <div className="ch-rows">
-      <Cell label="Revenue" value={money(m.revenue_net, cur)} sub={`${m.orders || 0} orders`} />
-      <Cell label="Refunds" value={money(m.refunds, cur)} sub={fmtPct(m.refund_pct)} tone={m.refunds > 0 ? 'soft' : ''} />
-      <Cell label="Net Profit" value={money(m.profit, cur)} sub={`Margin ${fmtPct(m.margin_pct)}`} tone={profitTone} />
-      <Cell label="Ad Spend" value={money(m.ad_cost, cur)} sub={`${fmtPct(m.ad_pct)} of rev`} />
-      <Cell label="Blended ROAS" value={b.main} sub={b.sub} tone={roasBand(b.v)} />
-      <Cell label="CPA" value={money(m.cpa, cur)} sub={`CAC ${money(m.blended_cac, cur)}`} title={CPA_TITLE} />
-      <Cell label="Server" icon={<ServerMark size={12} />} value={sv.main} sub={sv.sub} tone={roasBand(sv.v)} title="Server ROAS: our tracking (pixel + Shopify)" />
-      <Cell label="Google" icon={<GoogleMark size={12} />} value={g.main} sub={g.sub} tone={roasBand(g.v)} title="Google ROAS: as reported by Google Ads" />
-      <Cell label="POAS" value={p.main} sub={p.sub} tone={poasBand(p.v)} title={POAS_TITLE} />
+    <div className="ch-body">
+      <div className="ch-hero">
+        <div>
+          <small>Net Profit</small>
+          <b className={profitTone}>{money(m.profit, cur)}</b>
+          <span>{m.revenue_net > 0 ? `${fmtPct(m.margin_pct)} margin` : '\u00a0'}</span>
+        </div>
+        <div>
+          <small>Revenue</small>
+          <b>{money(m.revenue_net, cur)}</b>
+          <span>{`${m.orders || 0} ${m.orders === 1 ? 'order' : 'orders'}${shop}`}</span>
+        </div>
+      </div>
+      <div className="ch-list">
+        <Line label="Ad Spend" value={money(m.ad_cost, cur)} sub={spendSub} title={m.shop_ads > 0 ? SHOP_TITLE : undefined} />
+        <Line label="Refunds" value={money(m.refunds, cur)} sub={m.refunds > 0 ? fmtPct(m.refund_pct) : null} tone={m.refunds > 0 ? 'soft' : 'mut'} />
+        <Line label="CPA" value={money(m.cpa, cur)} sub={m.blended_cac != null ? `CAC ${money(m.blended_cac, cur)}` : null} title={CPA_TITLE} />
+      </div>
+      <table className="ch-strip" aria-label="ROAS">
+        <thead><tr><th scope="col"><span className="sr">Metric</span></th>{range ? <th colSpan={3}>Range</th> : <><th>1D</th><th>3D</th><th>7D</th></>}</tr></thead>
+        <tbody>
+          <RoasRow label="Blended" w={blended} band={roasBand} title="Blended ROAS: net revenue ÷ all ad spend (Google, Meta, Shop)" />
+          <RoasRow label="Google" icon={<GoogleMark size={11} />} w={m.google_roas} band={roasBand} title="Google ROAS: as reported by Google Ads" />
+          <RoasRow label="Server" icon={<ServerMark size={11} />} w={m.server_roas} band={roasBand} title="Server ROAS: our tracking (pixel + Shopify)" />
+          <RoasRow label="POAS" w={m.poas} band={poasBand} title={POAS_TITLE} />
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -142,7 +162,8 @@ function Bridge({ t }) {
     ['Gross sales', t.gross], ['− Discounts', t.discounts], ['− Refunds', t.refunds], ['− Chargebacks', t.chargebacks],
     ['= Net revenue', t.revenue_net, true],
     [`− COGS${t.cogs_is_estimate ? ' (est.)' : ''}`, t.cogs], [`− Payment fees${t.fees_is_estimate ? ' (est.)' : ''}`, t.fees],
-    ['− Google spend', t.google_spend], ['− Meta spend', t.meta_spend], ['− Media buyer fee', t.mb_fee], ['− Chargeback fees', t.chargeback_fees],
+    ['− Google spend', t.google_spend], ['− Meta spend', t.meta_spend], ...(t.shop_ads ? [['− Shop ads (est.)', t.shop_ads]] : []),
+    ['− Media buyer fee', t.mb_fee], ['− Chargeback fees', t.chargeback_fees],
     ['= Net profit (last sync)', t.profit, true],
     ...(t.live_revenue ? [['+ Orders since sync (revenue)', t.live_revenue], ['+ Their profit (est.)', t.live_profit]] : []),
   ];
@@ -160,24 +181,49 @@ function openAttribution(slug) {
   window.location.hash = '#attribution';
 }
 
-/** Suggested new budget: middle of the rule-book range, whole units. */
-function suggested(c) {
-  const to = c.budget?.to;
-  if (!to) return '';
-  return String(Math.round((to[0] + to[1]) / 2));
+function MoveChip({ id, change, title }) {
+  if (!id) return null;
+  return (
+    <span className={`ch-move ${MOVE_TONE[id] || 'muted'}`} title={title}>
+      {MOVE_LABEL[id] || id}{change && change !== '0%' ? <em>{change}</em> : null}
+    </span>
+  );
 }
 
-/** One Google campaign: ROAS, the move, and a budget change you can log. */
+/** Budget choices from the rule-book range: low · middle · high, whole units, no repeats. */
+function presets(c) {
+  const to = c.budget?.to;
+  if (!to) return [];
+  const [lo, hi] = to[0] <= to[1] ? to : [to[1], to[0]];
+  return [...new Set([lo, (lo + hi) / 2, hi].map((v) => Math.round(v)))].filter((v) => v > 0);
+}
+function suggested(c) {
+  const p = presets(c);
+  return p.length ? String(p[Math.floor(p.length / 2)]) : '';
+}
+function deltaPct(from, to) {
+  if (!(from > 0) || !Number.isFinite(to) || to <= 0) return null;
+  return Math.round(((to - from) / from) * 100);
+}
+
+/**
+ * One Google campaign. Read line: spend, budget, ROAS 1D · 3D · 7D and the move.
+ * Act line (only when the rule book says change, or on Edit): the new budget with the
+ * rule-book choices one tap away, the % change, then Log (or Apply → Confirm when live).
+ */
 function CampaignRow({ c, store, onLogged }) {
+  const act = ACTIONABLE.has(c.move.id);
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(() => suggested(c));
+  const [value, setValue] = useState(() => suggested(c) || String(c.budget?.value ?? ''));
   const [state, setState] = useState(''); // '', 'confirm', 'saving', 'done', error text
   const [result, setResult] = useState(null);
   const live = Boolean(store.budget_writes);
-  const act = ACTIONABLE.has(c.move.id);
   const cur = c.budget?.currency || 'CAD';
-  const open = editing || (act && state !== 'done');
+  const open = (editing || act) && state !== 'done';
   const to = Number(value);
+  const from = c.budget?.value ?? null;
+  const delta = deltaPct(from, to);
+  const choices = presets(c);
 
   const apply = async () => {
     if (!Number.isFinite(to) || to <= 0) { setState('Enter a daily budget'); return; }
@@ -192,7 +238,7 @@ function CampaignRow({ c, store, onLogged }) {
           method: 'POST',
           body: {
             store: store.slug, date: storeToday(store.timezone), channel: 'google', kind: 'budget', campaign: c.name,
-            from_value: c.budget?.value ?? null, to_value: to, note, author: 'desk',
+            from_value: from, to_value: to, note, author: 'desk',
           },
         });
         setResult(null);
@@ -200,53 +246,71 @@ function CampaignRow({ c, store, onLogged }) {
       setState('done'); setEditing(false); onLogged?.();
     } catch (e) { setState(e.message || 'Could not save'); }
   };
-  const onInput = (e) => { setValue(e.target.value.replace(/[^\d.]/g, '')); if (state && state !== 'saving') setState(''); };
+  const pick = (v) => { setValue(String(v)); if (state !== 'saving') setState(''); };
+  const onInput = (e) => pick(e.target.value.replace(/[^\d.]/g, ''));
   const err = state && !['confirm', 'saving', 'done'].includes(state) ? state : '';
 
   return (
-    <li className={`ch-camp ${act ? 'act' : ''}`} title={c.move.reason}>
-      <div className="l1">
-        <span className="nm">{c.name}</span>
+    <li className={`ch-camp${act ? ` act t-${MOVE_TONE[c.move.id]}` : ''}`}>
+      <div className="top">
+        <span className="nm" title={c.name}>{c.name}</span>
         <MoveChip id={c.move.id} change={c.move.change} title={c.move.reason} />
       </div>
-      <div className="l2">
-        <span className="kv"><i>Spend</i>{budget(c.spend_d1, store.currency)}</span>
-        <span className="kv"><i>Budget</i>{budget(c.budget?.value, cur)}</span>
-        <span className="kv roas"><GoogleMark size={10} />
+      <div className="facts">
+        <span><i>Spend</i>{budget(c.spend_d1, store.currency)}</span>
+        <span><i>Budget</i>{c.budget ? `${budget(from, cur)}/day` : '—'}</span>
+        <span className="roas" title="Google ROAS 1D · 3D · 7D">
           <b className={roasBand(c.roas.d1)}>{fmtR(c.roas.d1)}</b>
           <b className={roasBand(c.roas.d3)}>{fmtR(c.roas.d3)}</b>
           <b className={roasBand(c.roas.d7)}>{fmtR(c.roas.d7)}</b>
         </span>
       </div>
+      {c.move.reason && (act || editing) && state !== 'done' ? <p className="why">{c.move.reason}</p> : null}
+
       {state === 'done' ? (
-        live && result ? (
-          <div className="l3 done"><Icon name="check" size={12} /> Google Ads: {budget(result.from_value, result.currency)} → {budget(result.to_value, result.currency)}/day</div>
-        ) : (
-          <div className="l3 done">
-            <Icon name="check" size={12} /> Logged {budget(to, cur)}/day · <a href={GOOGLE_ADS_URL} target="_blank" rel="noreferrer">Set it in Google Ads ↗</a>
-          </div>
-        )
+        <div className="done">
+          <Icon name="check" size={12} />
+          {live && result
+            ? <span>Set in Google Ads · {budget(result.from_value, result.currency)} → <b>{budget(result.to_value, result.currency)}</b>/day</span>
+            : <span>Logged <b>{budget(to, cur)}</b>/day · <a href={GOOGLE_ADS_URL} target="_blank" rel="noreferrer">Set it in Google Ads ↗</a></span>}
+        </div>
       ) : open ? (
-        <div className="l3">
-          <span className="arrow">{c.budget ? `${budget(c.budget.value, cur)} →` : 'New budget'}</span>
-          <label className="bud-in">
-            <span>{cur}</span>
-            <input inputMode="decimal" value={value} placeholder="/day" onChange={onInput} aria-label={`New daily budget for ${c.name}`} />
-          </label>
-          {state === 'confirm' ? (
-            <>
-              <button type="button" className="ch-apply live" onClick={apply}>Set {budget(to, cur)} in Google</button>
-              <button type="button" className="ch-edit" onClick={() => setState('')}>Cancel</button>
-            </>
-          ) : (
-            <button type="button" className="ch-apply" disabled={state === 'saving' || !value} onClick={apply}>
-              {state === 'saving' ? 'Saving' : live ? 'Apply' : 'Log'}
+        <div className="act">
+          <div className="set">
+            <span className="from">{from != null ? budget(from, cur) : 'New'}</span>
+            <span className="arr" aria-hidden="true">→</span>
+            <label className="bud-in">
+              <span>{cur}</span>
+              <input inputMode="decimal" value={value} placeholder="0" onChange={onInput} aria-label={`New daily budget for ${c.name}`} />
+              <span>/day</span>
+            </label>
+            {delta != null && delta !== 0 ? <span className={`dl ${delta > 0 ? 'up' : 'down'}`}>{delta > 0 ? '+' : ''}{delta}%</span> : null}
+          </div>
+          {choices.length > 1 ? (
+            <div className="seg" role="group" aria-label="Rule-book budgets">
+              {choices.map((v) => (
+                <button key={v} type="button" className={Number(value) === v ? 'on' : ''} onClick={() => pick(v)}>{budget(v, cur)}</button>
+              ))}
+            </div>
+          ) : null}
+          <div className="go">
+            {err ? <span className="err">{err}</span> : state === 'confirm'
+              ? <span className="ask">Change it in Google Ads now?</span>
+              : <span className="hint">{live ? 'Changes Google Ads' : 'Logs only'}</span>}
+            {editing && !act && state !== 'confirm' ? <button type="button" className="ch-ghost" onClick={() => { setEditing(false); setState(''); }}>Cancel</button> : null}
+            {state === 'confirm' ? <button type="button" className="ch-ghost" onClick={() => setState('')}>Cancel</button> : null}
+            <button
+              type="button"
+              className={`ch-apply${state === 'confirm' ? ' live' : ''}`}
+              disabled={state === 'saving' || !value}
+              onClick={apply}
+            >
+              {state === 'saving' ? 'Saving…' : state === 'confirm' ? `Set ${budget(to, cur)}` : live ? 'Apply' : 'Log change'}
             </button>
-          )}
-          {err ? <span className="err">{err}</span> : null}
+          </div>
         </div>
       ) : (
-        <button type="button" className="ch-edit" onClick={() => { setEditing(true); setValue(suggested(c) || String(c.budget?.value ?? '')); }}>Edit budget</button>
+        <button type="button" className="ch-ghost ch-editbtn" onClick={() => { setEditing(true); setValue(suggested(c) || String(from ?? '')); }}>Edit budget</button>
       )}
     </li>
   );
@@ -264,8 +328,8 @@ function StoreCard({ s, onLogged }) {
       <header>
         <Flag code={s.market} size={12} />
         <button type="button" className="ch-plain ch-store" onClick={() => openAttribution(s.slug)} title="Open attribution">{s.name}</button>
-        <span className="ch-clock" title={`Store time · ${s.timezone}`}>{localTime(s.timezone)}</span>
         {syncBad ? <i className={`ux-dot ch-sync ${s.sync.status}`} title={`Sync ${s.sync.status}${s.sync.last_ran_at ? ` · ${timeAgo(s.sync.last_ran_at)}` : ''}`} /> : null}
+        <span className="ch-clock" title={`Store time · ${s.timezone}`}>{localTime(s.timezone)}</span>
       </header>
       <Rows m={s} cur={s.currency} />
       <button type="button" className={`ch-foot ${worst ? MOVE_TONE[worst] : 'calm'}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!camps.length}>
@@ -304,11 +368,16 @@ function RuleBook() {
 }
 
 function SkeletonHome() {
-  const cells = [...Array(9)].map((_, i) => <div key={i} className="ch-c"><Skeleton w="50%" h={9} /><Skeleton w="70%" h={16} style={{ marginTop: 6 }} /></div>);
+  const body = (
+    <div className="ch-body">
+      <div className="ch-hero">{[0, 1].map((i) => <div key={i}><Skeleton w="45%" h={9} /><Skeleton w="70%" h={20} style={{ marginTop: 6 }} /></div>)}</div>
+      <div className="ch-list">{[0, 1, 2].map((i) => <div key={i} className="ch-line"><Skeleton w="30%" h={10} /></div>)}</div>
+    </div>
+  );
   return (
     <>
-      <section className="ch-all"><header><b>All stores</b></header><div className="ch-rows">{cells}</div></section>
-      <div className="ch-grid">{[0, 1, 2, 3].map((i) => <section key={i} className="ch-card"><header><Skeleton w="40%" h={12} /></header><div className="ch-rows">{cells}</div></section>)}</div>
+      <section className="ch-all"><header><b>All stores</b></header>{body}</section>
+      <div className="ch-grid">{[0, 1, 2, 3].map((i) => <section key={i} className="ch-card"><header><Skeleton w="40%" h={12} /></header>{body}</section>)}</div>
     </>
   );
 }
