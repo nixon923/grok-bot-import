@@ -131,6 +131,7 @@ export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, loo
   };
 
   try {
+    resweepOpenNoise(db, stores.map((s) => s.store_slug), now);
     const listOptions = {};
     if (newerThanDays) listOptions.newerThanDays = newerThanDays;
     if (poll) listOptions.maxThreads = 200;
@@ -139,7 +140,7 @@ export async function runMailbox(db, mailboxSlug, { now = Date.now(), gmail, loo
       const stats = emptyStats();
       let slug = mailboxSlug;
       try {
-        slug = (await ingestThread(db, { ...ctx, threadId: ref.id, stats })) || mailboxSlug;
+        slug = (await ingestThread(db, { ...ctx, threadId: ref.id, fromSpam: Boolean(ref.spam), stats })) || mailboxSlug;
       } catch (error) {
         stats.errors += 1;
         event(db, { storeSlug: mailboxSlug, kind: 'ingest_error', detail: `${ref.id}: ${error.message}` });
@@ -179,32 +180,82 @@ function finishRun(db, { runId, aliasRuns, perStore, total, status, error }) {
   return result;
 }
 
+// Open tickets created before a noise rule existed (DMARC, digests, cold outreach):
+// re-check them with today's rules. Code only, open tickets only, cheap.
+export function resweepOpenNoise(db, slugs, now = Date.now()) {
+  if (!slugs.length) return 0;
+  const marks = slugs.map(() => '?').join(',');
+  const rows = db.prepare(`SELECT t.id, t.store_slug, t.subject, t.order_number,
+      (SELECT m.from_email FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS from_email,
+      (SELECT m.body_text FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS body_text
+    FROM cs_tickets t WHERE t.store_slug IN (${marks}) AND t.status NOT IN ('sent', 'closed', 'spam')`).all(...slugs);
+  const nowIso = new Date(now).toISOString();
+  let moved = 0;
+  for (const row of rows) {
+    const verdict = classifyNoise({ from: row.from_email || '', subject: row.subject || '', bodyText: row.body_text || '', headers: {}, isKnownCustomer: Boolean(row.order_number) });
+    if (!verdict.noise || verdict.reason === 'thank-you only') continue;
+    db.prepare(`UPDATE cs_tickets SET status = 'spam', intent = 'NOISE', intent_source = 'rules', spam_reason = ?, needs_manager = 0, manager_escalated = 0, updated_at = ? WHERE id = ?`).run(verdict.reason, nowIso, row.id);
+    event(db, { ticketId: row.id, storeSlug: row.store_slug, kind: 'noise', detail: `resweep: ${verdict.reason}` });
+    moved += 1;
+  }
+  return moved;
+}
+
+function markIgnored(messageId) {
+  if (ignoredMessages.size > 5000) ignoredMessages.clear();
+  ignoredMessages.add(messageId);
+  return null;
+}
+
+// Drafts recorded as outbound messages by older builds: drop them from the thread.
+function forgetDrafts(db, ticketId, draftIds) {
+  const marks = draftIds.map(() => '?').join(',');
+  db.prepare(`DELETE FROM cs_messages WHERE ticket_id = ? AND direction = 'out' AND gmail_message_id IN (${marks})`).run(ticketId, ...draftIds);
+}
+
+function closedByOutsideReply(db, ticketId) {
+  const last = db.prepare(`SELECT kind FROM cs_events WHERE ticket_id = ? AND kind IN ('replied_outside_app', 'sent', 'sent_mock', 'auto_sent', 'scheduled_sent', 'closed_by_desk', 'reopened') ORDER BY id DESC LIMIT 1`).get(ticketId);
+  return last?.kind === 'replied_outside_app';
+}
+
 function senderEmail(message) {
   return parseSender(message.from).email || String(message.headers?.['Reply-To'] || '').toLowerCase();
 }
 
 // Returns the store slug the thread was filed under (for per-store stats).
-async function ingestThread(db, { stores, adapter, findOrderFor, threadId, now, stats, mock, ownEmails, mailboxSlug, claudeQueue }) {
+async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromSpam = false, now, stats, mock, ownEmails, mailboxSlug, claudeQueue }) {
   const thread = await adapter.getThread(threadId);
   if (!thread?.messages?.length) return null;
-  const messages = thread.messages;
+  // Gmail drafts (ours, Grok's, anyone's) are not replies: a draft sitting last in a
+  // thread used to make the desk think the customer was already answered.
+  const isDraft = (m) => (m.labelIds || []).includes('DRAFT');
+  const draftIds = thread.messages.filter(isDraft).map((m) => m.id);
+  const messages = thread.messages.filter((m) => !isDraft(m));
+  if (!messages.length) return null;
   const latestOverall = messages[messages.length - 1];
-  if (seenMessage(db, latestOverall.id) || ignoredMessages.has(latestOverall.id)) return null; // idempotent
 
   const slugs = stores.map((s) => s.store_slug);
   const isOwn = (message) => (message.labelIds || []).includes('SENT') || isOwnAddress(senderEmail(message), stores, ownEmails);
   const nowIso = new Date(now).toISOString();
-  const existing = ticketInMailbox(db, slugs, threadId);
+  let existing = ticketInMailbox(db, slugs, threadId);
+  if (existing && draftIds.length) forgetDrafts(db, existing.id, draftIds);
+  // Repair: a ticket closed as "replied outside the app" whose only reply was a draft.
+  const repair = existing && existing.status === 'closed' && !isOwn(latestOverall) && closedByOutsideReply(db, existing.id);
+  if (!repair && (seenMessage(db, latestOverall.id) || ignoredMessages.has(latestOverall.id))) return null; // idempotent
+  if (fromSpam && !existing) {
+    // Spam folder: only real customers come through (order number or a Shopify match).
+    const probe = identify(latestOverall);
+    if (classifyNoise({ ...latestOverall, isKnownCustomer: false }).noise || !probe.email || isOwn(latestOverall)) return markIgnored(latestOverall.id);
+    const routeSlug = routeStore(latestOverall, stores, { defaultSlug: mailboxSlug }).store_slug || mailboxSlug;
+    const hit = probe.order_number ? { found: true } : await findOrderFor(routeSlug)({ email: probe.email, orderNumber: '', trackingNumber: probe.tracking_number, threadId }).catch(() => null);
+    if (!hit?.found) return markIgnored(latestOverall.id);
+  }
 
   // Own-reply guard: the customer is the latest message that is NOT ours.
   const custIndex = latestCustomerIndex(messages, isOwn);
   if (custIndex < 0 || custIndex < messages.length - 1) {
     // The latest message is ours (replied from Gmail, or an own-only thread): no draft.
-    if (!existing) {
-      if (ignoredMessages.size > 5000) ignoredMessages.clear();
-      ignoredMessages.add(latestOverall.id);
-      return null;
-    }
+    if (!existing) return markIgnored(latestOverall.id);
     recordMessages(db, existing, messages, isOwn, nowIso);
     if (!['sent', 'closed', 'spam'].includes(existing.status)) {
       db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(nowIso, existing.id);

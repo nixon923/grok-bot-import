@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { SupportAccess } from '../SupportAccess.jsx';
 
 const FIELDS = [
   ['display_name', 'Store name (shown to customers)', 'text'],
@@ -60,6 +61,12 @@ export function SupportSettings() {
       {data.mock ? <p className="ads-sample cs-mock">Sample mail mode — nothing real connects or sends.</p> : null}
 
       <DeskSettings onError={flash} onSaved={() => flash('Saved')} />
+
+      <section className="cs-card" aria-label="Support login">
+        <h2>Support login</h2>
+        <p className="cs-dim">One password for your support hire. It opens only the Support queue, nothing else.</p>
+        <SupportAccess />
+      </section>
 
       {data.mailboxes.map((mailbox) => (
         <MailboxCard

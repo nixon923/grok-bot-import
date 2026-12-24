@@ -96,6 +96,21 @@ export function computeDeskMetrics(db, { days = 7, store = null, now = Date.now(
   const count = (status) => offers.find((o) => o.status === status)?.n || 0;
   const offered = offers.reduce((sum, o) => sum + o.n, 0);
 
+  // Money kept by the partial-refund ladder: order total minus the partial we paid,
+  // on offers the customer accepted (in order currency; summed only when one currency).
+  const kept = db.prepare(`SELECT o.amount, o.currency, t.order_facts_json FROM cs_offers o JOIN cs_tickets t ON t.id = o.ticket_id
+    WHERE o.status = 'accepted' AND o.offered_at >= ? AND o.offered_at <= ? ${store ? 'AND o.store_slug = ?' : ''}`).all(since, until, ...sa);
+  const keptByCurrency = {};
+  for (const row of kept) {
+    let total = 0;
+    try { total = Number(JSON.parse(row.order_facts_json || '{}').paid_total) || 0; } catch { total = 0; }
+    const cur = row.currency || 'USD';
+    keptByCurrency[cur] = r2((keptByCurrency[cur] || 0) + Math.max(0, total - (Number(row.amount) || 0)));
+  }
+  // Chargeback threats we answered without a dispute being filed.
+  const threats = db.prepare(`SELECT status, order_facts_json FROM cs_tickets WHERE created_at >= ? AND created_at <= ? ${sc} AND (intent = 'DISPUTE' OR risk = 'dispute')`).all(since, until, ...sa);
+  const prevented = threats.filter((t) => ['sent', 'closed'].includes(t.status) && !/"has_open_dispute":true/.test(t.order_facts_json || '')).length;
+
   const ticketsIn = (where, ...args) => db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets WHERE created_at >= ? AND created_at <= ? ${sc} AND ${where}`).get(since, until, ...sa, ...args).n;
   const qa = computeQaMetrics(db, { since, until, store });
   const editRate = qa.draft_edit_rate?.overall;
@@ -122,6 +137,9 @@ export function computeDeskMetrics(db, { days = 7, store = null, now = Date.now(
     returns_started: ticketsIn(`intent IN ('RETURN_COM', 'SIZE')`),
     disputes_opened: ticketsIn(`(intent = 'DISPUTE' OR order_facts_json LIKE '%"has_open_dispute":true%')`),
     escalations: qa.tickets_escalated,
+    money_kept: keptByCurrency,
+    chargeback_threats: threats.length,
+    chargebacks_prevented: prevented,
     sent_without_edits: editRate === null || editRate === undefined ? null : Math.round((1 - editRate) * 1000) / 1000,
     tickets_received: qa.tickets_received,
     per_agent: perAgent,

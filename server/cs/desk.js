@@ -1,3 +1,4 @@
+import { stripUrls } from './identify.js';
 // R99 desk core: the Open view, waiting time, the "why is the desk empty" banner,
 // edge-case flags, the supplier message and the one-line safety verdict on a reply.
 // Pure reads and pure functions. Nothing here sends mail or moves money.
@@ -50,6 +51,44 @@ export function waitLabel(minutes) {
   return `${Math.floor(hours / 24)}d`;
 }
 
+// Six plain categories a new hire learns in a minute. Intent codes stay internal.
+export const CATEGORIES = [
+  { key: 'urgent', label: 'Chargeback risk', intents: ['DISPUTE', 'LEGAL', 'ABUSE'] },
+  { key: 'shipping', label: 'Where is my order', intents: ['WISMO', 'DELAY', 'CUSTOMS', 'FAILDEL'] },
+  { key: 'returns', label: 'Return / refund', intents: ['RETURN_COM', 'RETURN_LABEL', 'REFUND_STATUS', 'SIZE', 'SIZE_LABEL'] },
+  { key: 'problem', label: 'Damaged / wrong item', intents: ['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD'] },
+  { key: 'changes', label: 'Change / cancel', intents: ['CANCEL', 'MODIFY'] },
+  { key: 'question', label: 'Question', intents: [] },
+];
+const INTENT_TO_CATEGORY = new Map(CATEGORIES.flatMap((c) => c.intents.map((i) => [i, c.key])));
+
+export function categoryOf(ticket) {
+  if (ticket?.risk === 'dispute') return 'urgent';
+  return INTENT_TO_CATEGORY.get(String(ticket?.intent || '').toUpperCase()) || 'question';
+}
+
+function categorySql(key) {
+  const cat = CATEGORIES.find((c) => c.key === key);
+  if (!cat) return null;
+  if (key === 'question') {
+    const all = CATEGORIES.flatMap((c) => c.intents);
+    return { sql: `(COALESCE(t.risk, '') != 'dispute' AND COALESCE(t.intent, '') NOT IN (${all.map(() => '?').join(',')}))`, args: all };
+  }
+  if (key === 'urgent') return { sql: `(t.risk = 'dispute' OR t.intent IN (${cat.intents.map(() => '?').join(',')}))`, args: cat.intents };
+  return { sql: `(COALESCE(t.risk, '') != 'dispute' AND t.intent IN (${cat.intents.map(() => '?').join(',')}))`, args: cat.intents };
+}
+
+export function categoryCounts(db, { view = 'open', store, now = Date.now() } = {}) {
+  const where = viewWhere(DESK_VIEWS.includes(view) ? view : 'open', new Date(now).toISOString());
+  const out = {};
+  for (const cat of CATEGORIES) {
+    const c = categorySql(cat.key);
+    out[cat.key] = db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${where.sql} AND ${c.sql}${store ? ' AND t.store_slug = ?' : ''}`)
+      .get(...where.args, ...c.args, ...(store ? [store] : [])).n;
+  }
+  return out;
+}
+
 // One dot per row: what the ticket needs next.
 export function rowDot(ticket) {
   if (ticket.status === 'escalated' || ticket.manager_escalated) return 'escalated';
@@ -61,11 +100,13 @@ export function rowDot(ticket) {
 }
 
 // Compact list rows for the desk, oldest first for Open. Paginated.
-export function listDeskTickets(db, { view = 'open', store, q, limit = 100, offset = 0, now = Date.now() } = {}) {
+export function listDeskTickets(db, { view = 'open', store, q, category, limit = 100, offset = 0, now = Date.now() } = {}) {
   const stamp = new Date(now).toISOString();
   const where = viewWhere(DESK_VIEWS.includes(view) ? view : 'open', stamp);
   const clauses = [where.sql];
   const args = [...where.args];
+  const cat = category ? categorySql(String(category)) : null;
+  if (cat) { clauses.push(cat.sql); args.push(...cat.args); }
   if (store) { clauses.push('t.store_slug = ?'); args.push(String(store)); }
   if (q) {
     const like = `%${String(q).slice(0, 80)}%`;
@@ -99,6 +140,7 @@ export function listDeskTickets(db, { view = 'open', store, q, limit = 100, offs
       preview: String(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
       status: row.status,
       intent: row.intent || null,
+      category: categoryOf(row),
       order_number: row.order_number || null,
       last_inbound_at: row.last_inbound_at,
       wait: waiting(row, sla.get(row.store_slug), now),
@@ -188,7 +230,7 @@ function shipped(facts) {
 // edgeFlags(...) -> [{ key, label, manager }]. Order: most serious first.
 export function edgeFlags({ ticket, facts = null, messages = [], store = null, now = Date.now(), otherOpen = 0 }) {
   const inbound = messages.filter((m) => m.direction === 'in');
-  const text = `${ticket.subject || ''}\n${inbound.map((m) => m.body_text || '').join('\n')}`;
+  const text = stripUrls(`${ticket.subject || ''}\n${inbound.map((m) => m.body_text || '').join('\n')}`);
   const latestIn = inbound[inbound.length - 1];
   const flags = [];
   const add = (key, label, manager = false) => { if (!flags.some((f) => f.key === key)) flags.push({ key, label, manager }); };

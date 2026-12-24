@@ -3,7 +3,7 @@
 // The only send paths stay in routes.js (approve-send, bulk-send, send-later).
 import { mockOrderLookup, supportMockEnabled } from './mock.js';
 import {
-  attachmentsOf, buildSupplierMessage, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, safety, viewCounts, waiting, whatsappLink,
+  attachmentsOf, buildSupplierMessage, CATEGORIES, categoryCounts, categoryOf, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, safety, viewCounts, waiting, whatsappLink,
 } from './desk.js';
 import { computeDeskMetrics } from './deskMetrics.js';
 import {
@@ -50,7 +50,7 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     ? 'The writer failed, so this is the plain template. Retry for a proper draft.'
     : (lastFallbackError && (!draft || lastFallbackError.created_at > draft.created_at) ? `Drafting failed: ${lastFallbackError.detail}` : null);
   return {
-    ticket: { ...ticket, action: safeJson(ticket.action_json), facts },
+    ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket) },
     store: store ? {
       store_slug: store.store_slug, display_name: storeDisplayName(store), locale: store.locale, currency: store.currency, agent_name: store.agent_name,
       support_email: store.support_email, sla_hours: store.sla_hours, timezone: store.timezone, mailbox_slug: store.mailbox_slug || null,
@@ -89,9 +89,15 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
   api.get('/cs/desk/health', (_req, res) => res.json(deskHealth(db, { now: now(), mock: supportMockEnabled() })));
 
   api.get('/cs/desk/tickets', (req, res) => {
-    const { view = 'open', store, q, limit, offset } = req.query;
-    const list = listDeskTickets(db, { view: String(view), store: store ? String(store) : undefined, q: q ? String(q) : undefined, limit, offset, now: now() });
-    res.json({ ...list, counts: viewCounts(db, { store: store ? String(store) : undefined, now: now() }) });
+    const { view = 'open', store, q, category, limit, offset } = req.query;
+    const storeArg = store ? String(store) : undefined;
+    const list = listDeskTickets(db, { view: String(view), store: storeArg, q: q ? String(q) : undefined, category: category ? String(category) : undefined, limit, offset, now: now() });
+    res.json({
+      ...list,
+      counts: viewCounts(db, { store: storeArg, now: now() }),
+      categories: CATEGORIES.map(({ key, label }) => ({ key, label })),
+      category_counts: categoryCounts(db, { view: String(view), store: storeArg, now: now() }),
+    });
   });
 
   api.get('/cs/desk/tickets/:id', (req, res) => {

@@ -24,9 +24,12 @@ import { AttributionPage } from './AttributionPage.jsx';
 
 import { hashParts, markSectionSeen, resolveSection } from './route.js';
 
+// support.<domain> opens the support-only desk (VA login). See docs/SUPPORT_LOGIN.md.
+const SUPPORT_HOST = typeof window !== 'undefined' && /^support\./i.test(window.location.hostname);
+
 function readRoute() {
   const parts = hashParts(window.location.hash);
-  const section = resolveSection(window.location.hash);
+  const section = SUPPORT_HOST && !parts.length ? 'support' : resolveSection(window.location.hash);
   if (parts[0] === 'queue') window.location.hash = '#imports';
   return { section, parts };
 }
@@ -38,6 +41,14 @@ export function App() {
   const [password, setPassword] = useState('');
   const [gateError, setGateError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  // 'owner' | 'support' | null (unknown). Support role sees only the Support queue.
+  const [role, setRole] = useState(null);
+  const restricted = role ? role === 'support' : SUPPORT_HOST;
+  const shown = restricted && section !== 'support' ? 'support' : section;
+
+  useEffect(() => {
+    if (restricted && section !== 'support') window.location.hash = '#support';
+  }, [restricted, section]);
 
   useEffect(() => {
     const onHash = () => setRoute(readRoute());
@@ -68,15 +79,17 @@ export function App() {
       copy: 'Copy',
       settings: 'Store Settings',
     };
-    document.title = `${titles[section]} · MOAR Import`;
-    markSectionSeen(section);
-  }, [section]);
+    document.title = `${titles[shown]} · MOAR Import`;
+    markSectionSeen(shown);
+  }, [shown]);
 
   useEffect(() => {
     let cancel = false;
-    api('/api/stores')
-      .then(() => {
-        if (!cancel) setGate('open');
+    api('/api/desk-session')
+      .then((session) => {
+        if (cancel) return;
+        setRole(session.role === 'support' ? 'support' : 'owner');
+        setGate('open');
       })
       .catch((error) => {
         if (cancel) return;
@@ -109,8 +122,8 @@ export function App() {
         }}
       >
         <p className="kicker">MOAR Brands</p>
-        <h1>The desk is locked</h1>
-        <p>Enter the admin password set as ADMIN_PASSWORD on the server.</p>
+        <h1>Sign in</h1>
+        <p>Enter your password.</p>
         {gateError ? <p className="banner bad">{gateError}</p> : null}
         <label className="field">
           <span>Password</span>
@@ -121,13 +134,21 @@ export function App() {
             onChange={(event) => setPassword(event.target.value)}
           />
         </label>
-        <button className="btn" type="submit">Unlock</button>
+        <button className="btn" type="submit">Sign in</button>
       </form>
     );
   }
 
+  if (restricted) {
+    return (
+      <Shell section="support" role="support">
+        <SupportPage />
+      </Shell>
+    );
+  }
+
   return (
-    <Shell section={section}>
+    <Shell section={section} role={role || 'owner'}>
       {section === 'overview' && <OverviewPage />}
       {section === 'imports' && <ImportsPage />}
       {section === 'picks' && <ShelfPage />}

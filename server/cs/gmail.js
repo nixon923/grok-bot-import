@@ -265,15 +265,25 @@ export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
     mock: false,
     async listThreads({ newerThanDays = 7, maxThreads = 500 } = {}) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
-      const q = encodeURIComponent(`in:inbox -in:spam newer_than:${newerThanDays}d`);
-      const threads = [];
-      let pageToken = '';
-      do {
-        const data = await gmailFetch(token, `/threads?q=${q}&maxResults=100${pageToken ? `&pageToken=${pageToken}` : ''}`, {}, fetchImpl);
-        threads.push(...(data.threads || []));
-        pageToken = data.nextPageToken || '';
-      } while (pageToken && threads.length < maxThreads);
-      return threads.slice(0, maxThreads);
+      const list = async (query, cap) => {
+        const q = encodeURIComponent(query);
+        const out = [];
+        let pageToken = '';
+        do {
+          const data = await gmailFetch(token, `/threads?q=${q}&maxResults=100${pageToken ? `&pageToken=${pageToken}` : ''}`, {}, fetchImpl);
+          out.push(...(data.threads || []));
+          pageToken = data.nextPageToken || '';
+        } while (pageToken && out.length < cap);
+        return out.slice(0, cap);
+      };
+      const threads = await list(`in:inbox -in:spam newer_than:${newerThanDays}d`, maxThreads);
+      // Real customers sometimes land in Spam: scan it too; ingest keeps only order matches.
+      let spam = [];
+      try {
+        spam = await list(`in:spam newer_than:${Math.min(newerThanDays, 30)}d`, 100);
+      } catch { /* spam scan is best effort */ }
+      const seen = new Set(threads.map((t) => t.id));
+      return [...threads, ...spam.filter((t) => !seen.has(t.id)).map((t) => ({ ...t, spam: true }))];
     },
     async getThread(threadId) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);

@@ -2,6 +2,11 @@ import { unwrapContactForm } from './inbox.js';
 
 // Parse order numbers, tracking numbers and the sender address out of raw email. Code only.
 
+// Links (Shopify tracking redirects, base64 tokens) are full of fake "numbers": drop them first.
+export function stripUrls(text) {
+  return String(text || '').replace(/<?https?:\/\/[^\s>]+>?/gi, ' ');
+}
+
 // Order number: "#1042", "order 1042", "AH1042"-style prefixes.
 export function findOrderNumber(text) {
   const source = String(text || '');
@@ -17,7 +22,7 @@ export function findOrderNumber(text) {
 // Tracking: UPU (two letters + 9 digits + two letters, e.g. LP123456789CN / RR…),
 // YT/UB-style e-commerce codes, or bare 10–22 digit carrier numbers.
 const UPU = /\b([A-Z]{2}\d{9}[A-Z]{2})\b/;
-const ECOM = /\b((?:YT|UB|LP|SF|GV|CN)[A-Z0-9]{10,20})\b/i;
+const ECOM = /\b((?:YT|UB|LP|SF|GV|CN)[A-Z0-9]{10,20})\b/;
 const DIGITS = /\b(\d{10,22})\b/;
 
 function looksLikeTracking(value) {
@@ -48,7 +53,7 @@ export function parseSender(from) {
 }
 
 export function identify(message) {
-  const text = `${message.subject || ''}\n${message.bodyText || ''}`;
+  const text = stripUrls(`${message.subject || ''}\n${message.bodyText || ''}`);
   // Shopify contact form: the customer is the Reply-To address, not mailer@shopify.com.
   const form = unwrapContactForm(message);
   const sender = form ? { email: form.email, name: form.name } : parseSender(message.from);

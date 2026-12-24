@@ -10,7 +10,7 @@ const ORDER_FIELDS = `
   customer { firstName email }
   shippingAddress { name address1 address2 city province zip country }
   lineItems(first: 20) { nodes { title quantity originalUnitPriceSet { shopMoney { amount } } } }
-  fulfillments(first: 5) { trackingInfo { number url } createdAt deliveredAt }
+  fulfillments(first: 5) { trackingInfo { number url company } createdAt deliveredAt inTransitAt estimatedDeliveryAt displayStatus events(first: 6, sortKey: HAPPENED_AT, reverse: true) { nodes { status message happenedAt city country } } }
   refunds(first: 5) { totalRefundedSet { shopMoney { amount } } createdAt }
   disputes { status }
 `;
@@ -38,7 +38,22 @@ function toFacts(order) {
       price: Number(item.originalUnitPriceSet?.shopMoney?.amount) || 0,
     })),
     tracking: trackingInfo?.number
-      ? { number: trackingInfo.number, url: trackingInfo.url || '', shipped_at: fulfillment?.createdAt || null }
+      ? {
+        number: trackingInfo.number,
+        url: trackingInfo.url || '',
+        carrier: trackingInfo.company || '',
+        shipped_at: fulfillment?.createdAt || null,
+        // Free tracking: Shopify follows the carrier for us. No paid tracking API needed.
+        status: String(fulfillment?.displayStatus || '').toLowerCase(),
+        in_transit_at: fulfillment?.inTransitAt || null,
+        eta: fulfillment?.estimatedDeliveryAt || null,
+        events: (fulfillment?.events?.nodes || []).map((e) => ({
+          status: String(e.status || '').toLowerCase(),
+          message: e.message || '',
+          at: e.happenedAt,
+          place: [e.city, e.country].filter(Boolean).join(', '),
+        })),
+      }
       : null,
     delivered_at: fulfillment?.deliveredAt || null,
     refunds: (order.refunds || []).map((refund) => ({
