@@ -81,6 +81,22 @@ function header(message, name) {
   return key ? String(headers[key]) : '';
 }
 
+// Platform escalations: a complaint filed against the store (BBB, Shopify's
+// customer complaint notice, a payment dispute notice). They come from
+// notification senders and carry unsubscribe footers, but they are the most
+// urgent mail in the box: never noise.
+const ESCALATION_SENDERS = /@(?:[\w-]+\.)*bbb\.org$/i;
+const ESCALATION_SUBJECTS = /customer complaint|consumer complaint|complaint #|chargeback|payment dispute|dispute (?:opened|notice)|inquiry (?:opened|notice)/i;
+const PLATFORM_SENDERS = /@(?:[\w-]+\.)*(?:shopify|paypal|stripe)\.com$/i;
+
+export function isPlatformEscalation(message) {
+  const from = String(message?.from || '').toLowerCase();
+  const address = (from.match(/<([^>]+)>/)?.[1] || from).trim();
+  const subject = String(message?.subject || '');
+  if (ESCALATION_SENDERS.test(address)) return true;
+  return PLATFORM_SENDERS.test(address) && ESCALATION_SUBJECTS.test(subject);
+}
+
 const ORDER_HINT = /#\d{3,}|order|tracking|parcel|package|refund|return|deliver/i;
 
 // Returns { noise: boolean, reason: string, close: boolean }
@@ -92,6 +108,7 @@ export function classifyNoise(message) {
   const subject = String(message.subject || '');
   const body = String(message.bodyText || '');
 
+  if (isPlatformEscalation(message)) return { noise: false, reason: '', close: false };
   const contactForm = unwrapContactForm(message);
   const auto = header(message, 'Auto-Submitted');
   if (auto && auto.toLowerCase() !== 'no') return { noise: true, reason: 'auto-submitted', close: true };

@@ -90,3 +90,14 @@ test('links in forwarded Shopify mail do not create fake order or tracking numbe
   assert.equal(findTrackingNumber(identify({ subject: '', bodyText: body, from: 'a@b.com' }).tracking_number), '');
   assert.equal(findOrderNumber('Fw: Order #ABAY9001 confirmed'), 'ABAY9001');
 });
+
+test('platform complaints (BBB, Shopify complaint notice) are never noise and escalate as legal', async () => {
+  const { decide } = await import('../server/cs/policy.js');
+  const n = (from, subject, bodyText = '') => classifyNoise({ from, subject, bodyText, headers: {}, isKnownCustomer: false }).noise;
+  assert.equal(n('Better Business Bureau <complaints@mbc.bbb.org>', 'You have a New Message from BBB Serving Mainland B.C. Consumer Complaint #25612799', 'Click to unsubscribe'), false);
+  assert.equal(n('Shopify <no-reply@shopify.com>', 'Shopify customer complaint notice', 'identified an issue related to order number 123'), false);
+  assert.equal(n('Shopify <no-reply@shopify.com>', 'Your payout is on the way'), true);
+  const d = decide({ text: 'Shopify customer complaint notice\nThe customer identified an issue', store: { currency: 'USD' } });
+  assert.equal(d.intent, 'LEGAL');
+  assert.equal(d.escalate, true);
+});
