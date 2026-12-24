@@ -72,9 +72,9 @@ a { color: var(--accent); }
 }
 
 .app.nav-closed { grid-template-columns: minmax(0, 1fr); }
-.app.nav-closed aside { display: none; }
+.app.nav-closed > aside { display: none; }
 
-aside {
+:where(.app) > aside {
   position: sticky;
   top: 0;
   height: 100dvh;
@@ -110,7 +110,7 @@ nav a {
   border-radius: 0;
   font-size: 0.92rem;
 }
-aside nav a svg { flex: none; opacity: 0.8; }
+:where(.app) > aside nav a svg { flex: none; opacity: 0.8; }
 nav a span { font: 600 11px/1 Outfit, sans-serif; letter-spacing: 0.08em; color: var(--soft); }
 nav a[aria-current="page"] {
   background: rgba(255, 255, 255, 0.08);
@@ -407,7 +407,7 @@ textarea { resize: vertical; }
 
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
-  aside {
+  :where(.app) > aside {
     position: sticky;
     height: auto;
     z-index: 6;
@@ -1180,7 +1180,7 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
 /* Mobile: the desktop sidebar becomes a slide-in drawer. No bottom tab bar. */
 @media (max-width: 860px) {
   .app, .app.nav-closed { grid-template-columns: minmax(0, 1fr); }
-  .app aside, .app.nav-closed aside {
+  .app > aside, .app.nav-closed > aside {
     display: flex;
     position: fixed;
     top: 0;
@@ -1200,10 +1200,10 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
     z-index: 30;
     overflow-y: auto;
   }
-  .app.drawer-open aside { transform: none; box-shadow: 24px 0 60px rgba(0, 0, 0, 0.5); }
-  .app aside nav { flex-direction: column; margin-top: 18px; overflow: visible; }
-  .app aside nav a { padding: 10px 10px; font-size: 0.95rem; }
-  .app aside .aside-foot, .app aside .brand-lockup, .app aside .word { display: block; }
+  .app.drawer-open > aside { transform: none; box-shadow: 24px 0 60px rgba(0, 0, 0, 0.5); }
+  .app > aside nav { flex-direction: column; margin-top: 18px; overflow: visible; }
+  .app > aside nav a { padding: 10px 10px; font-size: 0.95rem; }
+  .app > aside .aside-foot, .app > aside .brand-lockup, .app > aside .word { display: block; }
   .app.drawer-open > .scrim { display: block; position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, 0.5); border: 0; padding: 0; }
   .top-badge {
     display: inline-flex;
@@ -1222,7 +1222,7 @@ main.wide:has(.hub-page) { max-width: none; padding: 0 12px 80px; }
   .toast { bottom: 24px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .app aside { transition: none; }
+  .app > aside { transition: none; }
 }
 
 /* Neutral macOS selection: no blue rings or borders. */
@@ -3206,8 +3206,8 @@ nav.labels-tabs { flex-direction: row; flex-wrap: nowrap; margin-top: 0; overflo
 .iv2-gallery-tile.focused .iv2-gallery-crop-tr { opacity: 1; }
 
 /* Sidebar still scrolls; the bar stays hidden. */
-aside { overflow-y: auto; scrollbar-width: none; }
-aside::-webkit-scrollbar, aside nav::-webkit-scrollbar { display: none; width: 0; height: 0; }
+:where(.app) > aside { overflow-y: auto; scrollbar-width: none; }
+:where(.app) > aside::-webkit-scrollbar, :where(.app) > aside nav::-webkit-scrollbar { display: none; width: 0; height: 0; }
 nav { flex: 1; min-height: 0; scrollbar-width: none; }
 
 /* ── R5: Review panel polish ── */
@@ -3790,7 +3790,7 @@ html, body { overflow-x: clip; }
 html.ux-lock, html.ux-lock body { overflow: hidden; }
 body { background: var(--bg); }
 .stage::before, .stage::after { display: none; }
-aside, .topbar { backdrop-filter: none; background: var(--surface); }
+:where(.app) > aside, .topbar { backdrop-filter: none; background: var(--surface); }
 
 /* --- primitives --- */
 .ux-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--line-strong); background: transparent; color: var(--ink-2); border-radius: var(--r); font-size: 12px; line-height: 1; cursor: pointer; white-space: nowrap; position: relative; }

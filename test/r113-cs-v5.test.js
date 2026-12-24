@@ -318,3 +318,10 @@ test('Shopify: product photo falls back to the product image; risk level; #PREFI
   assert.equal(riskLevelOf({ risk: { recommendation: 'CANCEL', assessments: [] } }), 'high');
   assert.equal(orderNameQueries('ABAY2572')[0], 'name:"#ABAY2572"');
 });
+
+test('CSS: sidebar rules target only the Shell sidebar (.app > aside), never page asides', () => {
+  const css = fs.readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const selectors = [...css.matchAll(/([^{}]+)\{/g)].flatMap((m) => m[1].split(',').map((s) => s.trim())).filter((s) => /(^|[\s>+~])aside\b(?!-)/.test(s));
+  assert.ok(selectors.length > 0);
+  for (const sel of selectors) assert.match(sel, /(\.app(?:\.[\w-]+)*|:where\(\.app\)) > aside\b/, `unscoped aside selector: ${sel}`);
+});
