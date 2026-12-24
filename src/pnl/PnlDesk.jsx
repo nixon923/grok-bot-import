@@ -599,6 +599,74 @@ function ProductsBox({ data, store }) {
           <Section kind="high" list={r.high} title={`Over ${pct(st.cogs_high_pct)} — raise price`} hint="these cost you money every sale" />
           <Section kind="low" list={r.low} title={`Under ${pct(st.cogs_low_pct)} — room to lower`} hint="only if you want more volume" />
           {r.no_invoice ? <p className="pnl-meta">{r.no_invoice} product{r.no_invoice === 1 ? '' : 's'} sold without an invoice yet — not checked.</p> : null}
+          <p className="pnl-meta">Active products only.{r.not_active ? ` ${r.not_active} draft / archived hidden.` : ''}{r.status_unknown ? ` ${r.status_unknown} status unknown until Refresh.` : ''}</p>
+        </>
+      )}
+    </section>
+  );
+}
+
+const CHECK_SHORT = {
+  shipped_no_invoice: 'no invoice', invoice_on_cancelled: 'billed, cancelled', double_invoice: '2 invoices',
+  cost_gap: 'cost gap', loss: 'loss',
+};
+const SRC_SHORT = { invoice: 'invoice', shopify: 'Shopify cost', est: 'estimate', none: '—' };
+
+// Orders vs supplier invoices: Shopify numbers come by API, supplier cost from the dropped PDFs.
+function ReconcileBox({ data, store }) {
+  const [r, setR] = useState(null);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+  const cur = data.store.currency;
+  useEffect(() => {
+    setErr(''); setR(null);
+    api(`/api/pnl/desk/reconcile?store=${encodeURIComponent(store)}&month=${data.month}&csv=1`).then(setR).catch((e) => setErr(e.message));
+  }, [store, data.month]);
+  const csv = () => {
+    const url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `reconcile-${store}-${data.month}.csv`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const t = r?.totals || {};
+  const list = r ? (open ? r.exceptions : r.exceptions.slice(0, 8)) : [];
+  return (
+    <section className="pnl-box pnl-box-wide">
+      <header>
+        <h3>Orders vs invoices</h3>
+        <span className="pnl-k">Shopify by API · supplier cost from dropped PDFs</span>
+        {r?.rows?.length ? <button type="button" className="pnl-btn pnl-sm" onClick={csv}>CSV</button> : null}
+      </header>
+      {err ? <div className="pnl-err">{err}</div> : null}
+      {!r ? <div className="pnl-meta">Loading…</div> : !t.orders ? <p className="pnl-meta">No orders in the ledger for this month yet.</p> : (
+        <>
+          <div className="pnl-shares">
+            <span>Orders <b>{t.orders}</b></span>
+            <span>Invoiced <b>{t.invoiced}</b> ({pct(t.invoiced_share)})</span>
+            <span>Fees exact <b>{pct(t.fees_exact_share)}</b></span>
+            <span>COGS <b>{money0(t.cogs, cur)}</b>{t.cogs_est || t.cogs_shopify ? <small className="pnl-dim"> ({money0(t.cogs_est + t.cogs_shopify, cur)} not invoiced)</small> : null}</span>
+            <span>Profit before ads <b>{money0(t.profit, cur)}</b></span>
+          </div>
+          {r.checks.length ? (
+            <ul className="pnl-recon-checks">
+              {r.checks.map((c) => <li key={c.code}><b>{c.n}</b> {c.text}</li>)}
+            </ul>
+          ) : <p className="pnl-meta">Every order matches. Nothing to check.</p>}
+          {list.length ? (
+            <div className="pnl-prods">
+              {list.map((o) => (
+                <div key={o.order} className="pnl-recon-row">
+                  <span>{o.order}<small className="pnl-dim"> {o.day.slice(5)}{o.status !== 'paid' ? ` · ${o.status.replace('_', ' ')}` : ''}</small></span>
+                  <span>{money(o.revenue, cur)}</span>
+                  <span className="pnl-dim">{SRC_SHORT[o.cogs_source] || ''} {money(o.cogs, cur)}{o.shopify_cost != null && o.cogs_source === 'invoice' ? ` (Shopify ${money(o.shopify_cost, cur)})` : ''}</span>
+                  <span className={tone(o.profit)}>{money(o.profit, cur, { sign: true })}</span>
+                  <span className="pnl-dim">{o.checks.map((c) => CHECK_SHORT[c] || c).join(' · ')}</span>
+                </div>
+              ))}
+              {r.exceptions.length > 8 ? <button type="button" className="pnl-link" onClick={() => setOpen(!open)}>{open ? 'Less' : `All ${r.exceptions.length}`}</button> : null}
+            </div>
+          ) : null}
+          {r.unmatched.length ? <p className="pnl-meta">Invoice lines with no Shopify order: {r.unmatched.slice(0, 10).map((u) => `${u.order} ${money(u.amount, cur)}`).join(', ')}{r.unmatched.length > 10 ? '…' : ''}</p> : null}
         </>
       )}
     </section>
@@ -611,6 +679,7 @@ function MonthBoxes({ data, store, onPanel }) {
       <BreakEvenBox data={data} />
       <FixedBox data={data} onPanel={onPanel} />
       {!data.all_stores ? <ProductsBox data={data} store={store} /> : null}
+      {!data.all_stores ? <ReconcileBox data={data} store={store} /> : null}
     </div>
   );
 }

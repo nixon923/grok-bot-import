@@ -13,7 +13,7 @@ const RULES = [
   ['PRIVACY', /delete my (?:data|account|information)|\bgdpr\b|right to be forgotten|stop emailing me|unsubscribe me/i],
   ['CANCEL', /\bcancel(?:l(?:ing|ed))?\b.{0,40}\border\b|\border\b.{0,40}\bcancel/i],
   ['MODIFY', /(?:wrong|change|update|fix|correct).{0,30}\b(?:address|apartment|zip|postcode)\b|\baddress\b.{0,30}\b(?:wrong|change|update|incorrect)|change.{0,30}\b(?:size|colou?r|variant)\b.{0,40}before/i],
-  ['REFUND_STATUS', /where(?:'s| is) my refund|refund status|still (?:haven't|not) (?:received|gotten|got).{0,20}refund|refund (?:hasn'?t|not) (?:arrived|shown)/i],
+  ['REFUND_STATUS', /where(?:'s| is) my refund|refund status|still (?:haven't|not) (?:received|gotten|got).{0,20}refund|(?:haven'?t|have not|not|never) (?:yet )?(?:received|gotten|got|seen) (?:my|the|a|any|that) refund|refund (?:hasn'?t|not) (?:arrived|shown)/i],
   ['MISSING_ITEM', /\bmissing\b.{0,30}\b(?:item|product|piece)|only received \d|item (?:was |is )?missing/i],
   ['WRONG_ITEM', /wrong (?:item|product|colou?r)|not what i ordered|received (?:a |the )?different/i],
   ['DEFECT', /\b(?:damaged|broken|defective|ripped|torn|stained|hole|faulty|arrived (?:damaged|broken))\b/i],
@@ -21,6 +21,8 @@ const RULES = [
   ['SIZE_LABEL', /\b(?:label|tag)\b.{0,40}\b(?:says|shows|reads|different|wrong)|says? [xsml]{1,3} but/i],
   ['SIZE', /(?:too (?:small|big|large|tight|loose))|(?:doesn'?t|does not|didn'?t) fit|wrong size|size (?:up|down|exchange)/i],
   ['RETURN_LABEL', /(?:prepaid|pre-paid|return|shipping) label|label (?:to|for) (?:return|send)/i],
+  // "Have not received … please refund" is a lost / unshipped order, not a return.
+  ['NOT_RECEIVED', /(?:have not|haven'?t|has not|hasn'?t|never|still not|did not|didn'?t|not yet)\s+(?:yet\s+)?(?:been\s+)?(?:received|arrived|got(?:ten)?|come|shown up|been delivered)(?!\s+(?:a |an |any |your |the |my )?(?:reply|response|answer|e-?mail|message|label|return label|refund|back|code|call))|(?:to date|still|yet to)\s+(?:have\s+)?not\s+(?:been\s+)?(?:received|arrived|delivered)|never (?:came|showed up)|(?:yet to|still to) (?:receive|arrive)/i],
   ['RETURN_COM', /\breturn\b|money back|\brefund\b|changed my mind|no longer (?:want|need)/i],
   ['CUSTOMS', /\bcustoms\b|import (?:tax|dut(?:y|ies))|held (?:at|by) (?:the )?border/i],
   ['FAILDEL', /failed delivery|delivery (?:attempt|failed)|pick[- ]?up point|held at (?:the )?(?:depot|post office)|couldn'?t deliver/i],
@@ -37,6 +39,10 @@ export function classifyIntent(text) {
   for (const [intent, rx] of RULES) {
     if (rx.test(source)) {
       if (intent === 'RETURN_LABEL') return { intent: 'RETURN_COM', label_requested: true, confidence: 0.9 };
+      if (intent === 'NOT_RECEIVED') {
+        const delay = RULES.find(([k]) => k === 'DELAY')[1].test(source);
+        return { intent: delay ? 'DELAY' : 'WISMO', label_requested: false, not_received: true, confidence: 0.85 };
+      }
       return { intent, label_requested: false, confidence: intent === 'PRESALE' ? 0.5 : 0.85 };
     }
   }
@@ -64,6 +70,19 @@ function isFulfilled(facts) {
   return status === 'fulfilled' || status === 'partial' || Boolean(facts?.tracking?.number);
 }
 
+const NOT_RECEIVED_RX = RULES.find(([k]) => k === 'NOT_RECEIVED')[1];
+const WANTS_REFUND_RX = /\brefund|money back|reimburse|charge ?back|dispute/i;
+
+/** The customer cannot have the item: Shopify shows no fulfilment, no tracking and no delivery. */
+function unshipped(facts) {
+  return Boolean(facts?.found) && !isFulfilled(facts) && !facts?.delivered_at;
+}
+
+/** Days past which an unshipped order is late: processing (default 5 business days) + weekends and grace. */
+function lateAfterDays(store) {
+  return Number(store?.processing_days_max ?? 5) + 4;
+}
+
 function escalate(intent, actionType, reason, extra = {}) {
   return {
     intent,
@@ -87,6 +106,8 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
   const classified = intent ? { intent, label_requested: labelRequested, confidence: 1 } : classifyIntent(text);
   let code = classified.intent;
   const wantsLabel = classified.label_requested || labelRequested;
+  const notReceived = Boolean(classified.not_received) || NOT_RECEIVED_RX.test(text);
+  const wantsRefund = WANTS_REFUND_RX.test(text);
 
   // Open dispute trumps everything money-related.
   if (facts?.has_open_dispute || code === 'DISPUTE') {
@@ -114,6 +135,28 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
     return { ...decision, action_type: 'ask_order_number', action: { type: 'ask_order_number' }, template_key: 'track.no_order', reason: 'No order matched; ask for the order number.' };
   }
 
+  // Item-in-hand intents (return, size, fault) on an order that never shipped: never
+  // offer a keep-it refund or a return address. Not received → tracking path; a fresh
+  // order → cancel rules; anything else → a person checks fulfilment first.
+  const inHand = ['RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'SIZE_LABEL'];
+  if (inHand.includes(code) && unshipped(facts)) {
+    if (notReceived) code = 'WISMO';
+    else if (code === 'RETURN_COM' && hoursSince(facts.created_at, now) <= Number(store?.cancel_window_hours ?? 3)) code = 'CANCEL';
+    else {
+      return {
+        ...decision,
+        intent: code,
+        action_type: 'escalate_other',
+        action: { type: 'escalate_other' },
+        escalate: true,
+        risk: baseRisk === 'none' ? 'low_confidence' : baseRisk,
+        template_key: 'track.processing',
+        reason: 'Shopify shows this order as not shipped, but the customer writes about the item. Check fulfilment before any offer.',
+      };
+    }
+    decision.intent = code;
+  }
+
   switch (code) {
     case 'WISMO':
     case 'DELAY': {
@@ -122,6 +165,21 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
         return { ...decision, template_key: 'track.delivered', reason: `Delivered ${facts.delivered_at}.` };
       }
       if (!tracking?.number) {
+        const age = daysSince(facts.created_at, now);
+        if (Number.isFinite(age) && age > lateAfterDays(store)) {
+          // Not shipped weeks after payment: an "item not received" chargeback the
+          // store would lose. No partial refund, no return. A person decides.
+          return {
+            ...decision,
+            action_type: 'escalate_other',
+            action: { type: 'escalate_other', refund_requested: wantsRefund },
+            escalate: true,
+            risk: 'late_unshipped',
+            template_key: 'track.overdue',
+            refund_requested: wantsRefund,
+            reason: `Not shipped ${Math.floor(age)} days after the order${wantsRefund ? '; customer asks for a refund' : ''}. No partial refund or return. Manager: ship now and send tracking, or cancel with a full refund.`,
+          };
+        }
         return { ...decision, template_key: 'track.processing', reason: 'No tracking yet; still processing.' };
       }
       const transitDays = daysSince(tracking.shipped_at || facts.created_at, now);

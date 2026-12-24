@@ -268,5 +268,15 @@ export function ensurePnlDeskSchema(db) {
       created_at TEXT NOT NULL DEFAULT ''
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_pnl_books_doc ON pnl_books_posts(doc_number, kind, ref);
+    -- Shopify product status (ACTIVE / DRAFT / ARCHIVED) for products sold, so the
+    -- COGS check only flags what is live. Refreshed with the desk Refresh.
+    CREATE TABLE IF NOT EXISTS pnl_product_status (
+      store_slug TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      checked_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, product_id)
+    );
   `);
 }

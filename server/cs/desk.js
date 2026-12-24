@@ -213,8 +213,35 @@ const RX = {
   address: /\baddress\b/i,
   cancel: /\bcancel/i,
   autoReply: /out of (?:the )?office|auto(?:matic)?[- ]?reply|i am away|currently away/i,
-  orderNumbers: /#?\b(?:[A-Z]{1,4}-?)?\d{4,7}\b/g,
 };
+
+// Phone numbers, dates and money look like order numbers ("Tel 631-428-2156" → 2156).
+const NOT_ORDER = [
+  /(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b/g, // US / CA phone
+  /\+?\b\d{2,4}[\s.-]?\d{3,4}[\s.-]?\d{3,4}[\s.-]?\d{0,4}\b/g,       // other phones (+44 7700 900123)
+  /\b\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}\b/g,                              // dates
+  /[$£€]\s?\d[\d,.]*/g,                                                 // amounts
+];
+
+/**
+ * Distinct order numbers a customer mentions: "#1387", "AH1387", "ABAY 2588" or
+ * "order 1387". Bare numbers (ZIP codes, years, phone tails) are not orders.
+ * knownPrefix: the store's order prefix (AH) — a state + ZIP ("NY 11746") is not an order.
+ */
+export function mentionedOrderNumbers(text, knownPrefix = '') {
+  let t = String(text || '');
+  for (const rx of NOT_ORDER) t = t.replace(rx, ' ');
+  const prefix = String(knownPrefix || '').toUpperCase();
+  const out = new Set();
+  for (const m of t.matchAll(/#\s?(\d{3,8})\b/g)) out.add(m[1]);
+  for (const m of t.matchAll(/\b([A-Z]{2,4})[- ]?(\d{3,8})\b/g)) {
+    if (m[1].length === 2 && m[2].length === 5 && m[1] !== prefix) continue; // US state + ZIP
+    if (prefix && m[1] !== prefix && m[2].length < 4) continue;
+    out.add(m[2]);
+  }
+  for (const m of t.matchAll(/\border(?:\s+(?:number|no\.?|id))?(?:\s+(?:is|was))?\s*[:#]?\s*(\d{4,8})\b/gi)) out.add(m[1]);
+  return [...out];
+}
 
 function capsShare(text) {
   const letters = String(text || '').replace(/[^A-Za-z]/g, '');
@@ -248,6 +275,9 @@ export function edgeFlags({ ticket, facts = null, messages = [], store = null, n
   }
   const shippedAt = Date.parse(facts?.tracking?.shipped_at || '');
   if (found && Number.isFinite(shippedAt) && !facts.delivered_at && now - shippedAt > 21 * DAY) add('stuck', `In transit ${Math.floor((now - shippedAt) / DAY)} days: ask supplier`, true);
+  const orderedAt = Date.parse(facts?.created_at || '');
+  const lateDays = Number(store?.processing_days_max ?? 5) + 4;
+  if (found && !shipped(facts) && !facts.delivered_at && Number.isFinite(orderedAt) && now - orderedAt > lateDays * DAY) add('late_unshipped', `Not shipped ${Math.floor((now - orderedAt) / DAY)} days: ship with tracking or cancel + full refund`, true);
   if (intent === 'CUSTOMS') add('customs', 'Customs hold', false);
   if (intent === 'FAILDEL') add('failed_delivery', 'Failed delivery: pick up at depot', false);
   if (found && facts.delivered_at && (['WISMO', 'DELAY'].includes(intent) || RX.notReceived.test(text))) add('delivered_not_received', 'Marked delivered but not received', false);
@@ -257,8 +287,8 @@ export function edgeFlags({ ticket, facts = null, messages = [], store = null, n
   if (RX.label.test(text)) add('label_request', 'Prepaid label asked: we do not send labels', false);
   if (RX.exchange.test(text)) add('exchange', 'Exchange: return + reorder', false);
   if (!found && !['NOISE', 'PRESALE', 'ORIGIN', 'DISCOUNT', 'BILLING'].includes(intent)) add('no_order', 'No order found', false);
-  const numbers = new Set((text.match(RX.orderNumbers) || []).map((n) => n.replace(/\D/g, '')).filter((n) => n.length >= 4));
-  if (numbers.size > 1) add('multiple_orders', `${numbers.size} order numbers mentioned`, false);
+  const numbers = mentionedOrderNumbers(text, (String(facts?.order_number || ticket.order_number || '').match(/[A-Z]{2,4}/i)?.[0] || '').toUpperCase());
+  if (numbers.length > 1) add('multiple_orders', `${numbers.length} order numbers mentioned`, false);
   if (otherOpen > 0) add('other_open', `${otherOpen} other open ticket${otherOpen === 1 ? '' : 's'} from this customer`, false);
   const lastOut = [...messages].reverse().find((m) => m.direction === 'out');
   if (lastOut && latestIn && String(latestIn.sent_at || latestIn.created_at) > String(lastOut.sent_at || lastOut.created_at)) add('replied_after_us', 'Customer replied after our answer', false);

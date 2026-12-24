@@ -19,4 +19,6 @@ Drain the support drafting queue once. Drafting only: never send, approve, refun
 
 Gemini drafts any ticket still waiting after `SUPPORT_CLAUDE_FALLBACK_MINUTES` (default 30). A late Claude draft replaces an untouched Gemini draft, never a human edit.
 
-Scheduled draining (a routine) is set up separately by Tony.
+Scheduled draining (a routine) is set up separately by Tony. **The routine must have the MOAR Desk connector turned on** (routine settings → Connectors). Without it the run finds no `cs_*` tools, drafts nothing, and every ticket falls back to Gemini after the wait.
+
+Policy (R111): a customer who says the order never arrived is routed to tracking, not returns. An order with no fulfilment and no tracking more than `processing_days_max` + 4 days after purchase is escalated (`track.overdue`, risk `late_unshipped`): no keep-it partial refund, no return address; the manager ships it with tracking or cancels with a full refund. Return or size words on an order that never shipped are escalated too.

@@ -104,7 +104,68 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
   return out.sort((a, b) => Math.abs(b.impact || 0) - Math.abs(a.impact || 0));
 }
 
-/** Products for a store over [from, to] (shop days). */
+/**
+ * Product id (gid) → Shopify status (ACTIVE / DRAFT / ARCHIVED). Desk sync first,
+ * then the product lookup index (numeric ids). Unknown products are left out.
+ */
+export function productStatusMap(db, slug) {
+  const out = new Map();
+  try {
+    for (const r of db.prepare("SELECT shopify_product_id id, status FROM product_link_index WHERE store_slug = ? AND status != ''").all(slug)) {
+      out.set(`gid://shopify/Product/${String(r.id).replace(/\D/g, '')}`, String(r.status).toUpperCase());
+    }
+  } catch { /* lookup index not set up */ }
+  try {
+    for (const r of db.prepare("SELECT product_id, status FROM pnl_product_status WHERE store_slug = ? AND status != ''").all(slug)) out.set(r.product_id, String(r.status).toUpperCase());
+  } catch { /* table not created yet */ }
+  return out;
+}
+
+const PRODUCT_STATUS = `query PnlProductStatus($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Product { id status title } }
+}`;
+
+/**
+ * Read the current status of every product sold in the last `days` days (250 ids per call).
+ * graphql(query, vars) → { data, errors } (makeGraphqlWithErrors) or data (makeGraphql).
+ * A product deleted from Shopify comes back null → stored as DELETED.
+ */
+export async function syncProductStatus(db, slug, { graphql, nowIso = new Date().toISOString(), days = 120 } = {}) {
+  if (!graphql) return { status: 'skipped', reason: 'no_shopify', calls: 0 };
+  const since = new Date(Date.parse(nowIso) - days * 86400000).toISOString().slice(0, 10);
+  let ids = [];
+  try {
+    ids = db.prepare(`SELECT DISTINCT l.product_id id FROM pnl_order_lines l JOIN pnl_orders o ON o.store_slug = l.store_slug AND o.order_id = l.order_id
+      WHERE l.store_slug = ? AND o.day >= ? AND l.product_id LIKE 'gid://shopify/Product/%'`).all(slug, since).map((r) => r.id);
+  } catch { return { status: 'skipped', reason: 'no_lines', calls: 0 }; }
+  if (!ids.length) return { status: 'ok', products: 0, calls: 0 };
+  const up = db.prepare(`INSERT INTO pnl_product_status (store_slug, product_id, status, title, checked_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(store_slug, product_id) DO UPDATE SET status = excluded.status, title = CASE WHEN excluded.title != '' THEN excluded.title ELSE pnl_product_status.title END, checked_at = excluded.checked_at`);
+  let calls = 0;
+  let active = 0;
+  for (let i = 0; i < ids.length; i += 250) {
+    const chunk = ids.slice(i, i + 250);
+    const res = await graphql(PRODUCT_STATUS, { ids: chunk });
+    calls += 1;
+    const data = res && 'data' in res && 'errors' in res ? res.data : res;
+    if (!Array.isArray(data?.nodes)) return { status: 'error', reason: String(res?.errors?.[0]?.message || 'No product data from Shopify').slice(0, 200), calls };
+    const nodes = data.nodes;
+    chunk.forEach((id, k) => {
+      const n = nodes[k];
+      const st = n ? String(n.status || '').toUpperCase() : 'DELETED';
+      if (!st) return;
+      if (st === 'ACTIVE') active += 1;
+      up.run(slug, id, st, String(n?.title || '').slice(0, 160), nowIso);
+    });
+  }
+  return { status: 'ok', products: ids.length, active, calls };
+}
+
+/**
+ * Products for a store over [from, to] (shop days). The high / low lists only
+ * hold ACTIVE products (or products whose status is not known yet): a draft or
+ * archived product is not losing money on new sales.
+ */
 export function productCogs(db, slug, from, to, settings = getSettings(db, slug)) {
   let orders = [];
   let lines = [];
@@ -112,15 +173,21 @@ export function productCogs(db, slug, from, to, settings = getSettings(db, slug)
     orders = db.prepare('SELECT * FROM pnl_orders WHERE store_slug = ? AND day BETWEEN ? AND ?').all(slug, from, to);
     lines = db.prepare('SELECT l.* FROM pnl_order_lines l JOIN pnl_orders o ON o.store_slug = l.store_slug AND o.order_id = l.order_id WHERE l.store_slug = ? AND o.day BETWEEN ? AND ?').all(slug, from, to);
   } catch { return { products: [], high: [], low: [], settings: pick(settings) }; }
-  const products = analyzeProducts({ orders, lines, invoiceCost: invoiceCostByOrder(db, slug), settings });
+  const statuses = productStatusMap(db, slug);
+  const products = analyzeProducts({ orders, lines, invoiceCost: invoiceCostByOrder(db, slug), settings })
+    .map((p) => ({ ...p, status: statuses.get(p.product_id) || '' }));
+  const live = (p) => !p.status || p.status === 'ACTIVE';
+  const flagged = products.filter((p) => p.flag);
   return {
     from, to,
     settings: pick(settings),
     lines_ready: lines.length > 0,
     products,
-    high: products.filter((p) => p.flag === 'high'),
-    low: products.filter((p) => p.flag === 'low'),
-    no_invoice: products.filter((p) => !p.units_invoiced).length,
+    high: products.filter((p) => p.flag === 'high' && live(p)),
+    low: products.filter((p) => p.flag === 'low' && live(p)),
+    not_active: flagged.filter((p) => !live(p)).length,
+    status_unknown: flagged.filter((p) => !p.status).length,
+    no_invoice: products.filter((p) => !p.units_invoiced && live(p)).length,
   };
 }
 

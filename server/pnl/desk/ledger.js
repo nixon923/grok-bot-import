@@ -283,7 +283,7 @@ export function invoiceCostByOrder(db, slug) {
 }
 
 /** Order key → last paid channel (google / meta / …) from the attribution table. */
-function paidChannelByOrder(db, slug) {
+export function paidChannelByOrder(db, slug) {
   const out = new Map();
   try {
     // Paid click wins; otherwise an email / SMS last click counts for Email.
@@ -308,6 +308,31 @@ export function shopCac(net, settings = {}) {
  * orders: ledger rows; refunds: refund rows (with day); helpers: { invoiceCost: Map, paid: Map, topupPct(day) }
  * Returns Map(day → ledger day object).
  */
+/**
+ * Processing fee for one order (store currency), or null when no payment was taken.
+ * Shopify keeps processing fees on refunds and cancellations. Real Shopify Payments
+ * fees already include the payout and local-currency conversion rows.
+ */
+export function orderFee(o, settings = {}, cfg = {}) {
+  if (!(o.total > 0) || !(o.gateway || o.fees_real != null)) return null;
+  if (o.fees_real != null) return { fee: Number(o.fees_real), est: false };
+  if (/paypal/i.test(o.gateway || '')) return { fee: o.total * (settings.paypal_fee_pct ?? 0.0349) + (settings.paypal_fee_fixed ?? 0.49), est: true };
+  let fee = o.total * (cfg.feePct ?? 0.029) + (cfg.feeFixed ?? 0.3) + o.total * (cfg.payoutFxFeePct ?? 0);
+  // Customer paid in a local currency (Markets): Shopify adds a conversion fee.
+  if (o.presentment && cfg.currency && o.presentment !== cfg.currency) fee += o.total * (settings.local_fx_fee_pct ?? 0.015);
+  return { fee, est: true };
+}
+
+/** COGS for one order: invoice (exact) > Shopify unit cost > target %. Cancelled / fully refunded before shipping = 0. */
+export function orderCogs(o, inv, paidAll = 0, target = 0) {
+  const shipped = Boolean(o.fulfilled_at) || inv != null;
+  const refundedAll = paidAll >= (o.net || 0) * 0.99 && paidAll > 0;
+  if ((o.cancelled_at || refundedAll) && !shipped) return { cogs: 0, kind: 'none', shipped };
+  if (inv != null) return { cogs: inv, kind: 'invoice', shipped };
+  if (o.unit_cost != null) return { cogs: Number(o.unit_cost) + Number(o.cost_missing_value || 0) * target, kind: 'shopify', shipped };
+  return { cogs: (o.net || 0) * target, kind: 'est', shipped };
+}
+
 export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg = {}, invoiceCost = new Map(), paid = new Map(), from = '', to = '' }) {
   const days = new Map();
   const get = (d) => {
@@ -323,13 +348,6 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
   };
   const inRange = (d) => d && (!from || d >= from) && (!to || d <= to);
   const target = Number(settings.cogs_target_pct) || 0;
-  const feePct = cfg.feePct ?? 0.029;
-  const feeFixed = cfg.feeFixed ?? 0.3;
-  const fxPct = cfg.payoutFxFeePct ?? 0;
-  const localFxPct = settings.local_fx_fee_pct ?? 0.015;
-  const storeCur = cfg.currency || '';
-  const ppPct = settings.paypal_fee_pct ?? 0.0349;
-  const ppFixed = settings.paypal_fee_fixed ?? 0.49;
   const byId = new Map();
   const paidBack = new Map();
   for (const r of refunds) paidBack.set(r.order_id, (paidBack.get(r.order_id) || 0) + Number(r.amount || 0));
@@ -342,34 +360,10 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
     const inv = invoiceCost.get(key);
     const paidAll = paidBack.get(o.order_id) || 0;
 
-    // Fees: Shopify keeps processing fees on refunds and cancellations.
-    // No successful payment (no gateway) = no fee.
-    if (o.total > 0 && (o.gateway || o.fees_real != null)) {
-      let fee;
-      let est = false;
-      // Real Shopify Payments fees already include the payout and local-currency
-      // conversion rows, so nothing is added on top of them.
-      if (o.fees_real != null) fee = Number(o.fees_real);
-      else if (/paypal/i.test(o.gateway || '')) { fee = o.total * ppPct + ppFixed; est = true; }
-      else {
-        fee = o.total * feePct + feeFixed + o.total * fxPct;
-        // Customer paid in a local currency (Markets): Shopify adds a conversion fee.
-        if (o.presentment && storeCur && o.presentment !== storeCur) fee += o.total * localFxPct;
-        est = true;
-      }
-      d.fees += fee;
-      if (est) d.fees_est += fee;
-    }
+    const f = orderFee(o, settings, cfg);
+    if (f) { d.fees += f.fee; if (f.est) d.fees_est += f.fee; }
 
-    // COGS: invoice (exact) > Shopify unit cost > target %.
-    const shipped = Boolean(o.fulfilled_at) || inv != null;
-    const refundedAll = paidAll >= (o.net || 0) * 0.99 && paidAll > 0;
-    let cogs = 0;
-    let kind = '';
-    if ((o.cancelled_at || refundedAll) && !shipped) { cogs = 0; kind = 'none'; }
-    else if (inv != null) { cogs = inv; kind = 'invoice'; }
-    else if (o.unit_cost != null) { cogs = Number(o.unit_cost) + Number(o.cost_missing_value || 0) * target; kind = 'shopify'; }
-    else { cogs = (o.net || 0) * target; kind = 'est'; }
+    const { cogs, kind, shipped } = orderCogs(o, inv, paidAll, target);
     d.cogs += cogs;
     if (kind === 'invoice') { d.cogs_invoice += cogs; d.orders_invoiced += 1; }
     else if (kind === 'shopify') d.cogs_shopify += cogs;

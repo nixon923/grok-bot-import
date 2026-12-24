@@ -8,7 +8,8 @@ import { dayInZone } from '../../ads/shopify.js';
 import { refreshDailySnapshots } from '../../metrics/snapshots.js';
 import { buildAllStoresMonth, buildDeskMonth, deskMonths, listDeskStores } from './build.js';
 import { mediaBuyerReport } from './report.js';
-import { applyProductPrice, productCogs } from './products.js';
+import { applyProductPrice, productCogs, syncProductStatus } from './products.js';
+import { reconcileOrders } from './reconcile.js';
 import { makeGraphqlWithErrors } from '../../ads/shopify.js';
 import { getStore } from '../../db.js';
 import { getSettings, saveSettings } from './settings.js';
@@ -107,6 +108,21 @@ export function mountPnlDesk(api, db, deps = {}) {
     const to = days0[days0.length - 1];
     const from = days ? addDays(to, -days + 1) : days0[0];
     res.json(productCogs(db, slug, from, to));
+  }));
+  // Order-by-order reconciliation: Shopify (revenue, refunds, real fees) vs supplier invoices (true COGS).
+  api.get('/pnl/desk/reconcile', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    const month = String(req.query.month || '');
+    if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    const days = monthDays(month);
+    const out = reconcileOrders(db, slug, days[0], days[days.length - 1], { nowIso: nowIso() });
+    if (req.query.format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="reconcile-${slug}-${month}.csv"`);
+      return res.send(out.csv);
+    }
+    if (req.query.csv !== '1') delete out.csv;
+    res.json(out);
   }));
   // One click: set a product's price (all variants, compare-at kept ≤ 50% off) and/or its unit cost.
   api.post('/pnl/desk/products/apply', wrap(async (req, res) => {
@@ -350,6 +366,13 @@ export function mountPnlDesk(api, db, deps = {}) {
       out.orders = await (deps.syncLedger || syncLedger)(db, slug, { graphql: deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });
       out.calls += out.orders.pages || 0;
     } catch (e) { out.orders = err(e); }
+    // Product status (active / draft / archived) for the COGS check: 1 call per 250 products sold.
+    try {
+      const store = getStore(db, slug);
+      const graphql = deps.productGraphql || (store?.shopify_domain ? makeGraphqlWithErrors(db, store, { fetchImpl: deps.fetchImpl }) : null);
+      out.product_status = await syncProductStatus(db, slug, { graphql, nowIso: nowIso() });
+      out.calls += out.product_status.calls || 0;
+    } catch (e) { out.product_status = err(e); }
     // R110: payouts (cash to the bank) + Bank of Canada rates for the books.
     try {
       out.payouts = await (deps.syncPayouts || syncPayouts)(db, slug, { graphql: deps.payoutsGraphql || deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });

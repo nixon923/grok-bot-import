@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { buildAllStoresMonth, buildDeskMonth, fixedBreakdown } from './build.js';
 import { cfoBrief, upsertFixedCosts, setVariableCosts, FIXED_CATEGORIES, VARIABLE_FIELDS } from './cfo.js';
 import { productCogs } from './products.js';
+import { reconcileOrders } from './reconcile.js';
 import { monthDays, addDays } from './grid.js';
 import { reportFor } from './routes.js';
 import { getStoreConfig } from '../config.js';
@@ -154,7 +155,7 @@ export function registerPnlDeskTools(server, db, opts = {}) {
 
   server.tool(
     'pnl_products_cogs',
-    'P&L product COGS check: per product sold, actual landed unit cost from supplier invoices vs price → actual COGS %, flagged high (over the ceiling, default 33% — raise the price) or low (under 30% — room to lower for volume), with a suggested x4.99/x9.99 price and the money at stake. Applying a price is done by a person in the desk (one click), not here.',
+    'P&L product COGS check: per product sold, actual landed unit cost from supplier invoices vs price → actual COGS %, flagged high (over the ceiling, default 33% — raise the price) or low (under 30% — room to lower for volume), with a suggested x4.99/x9.99 price and the money at stake. high / low only list ACTIVE products (status from Shopify, refreshed with the desk Refresh); not_active counts flagged products that are draft / archived. Applying a price is done by a person in the desk (one click), not here.',
     { store: z.string(), month: z.string().regex(/^\d{4}-\d{2}$/).optional(), days: z.number().int().min(7).max(180).optional().describe('Look back N days instead of the month') },
     async ({ store, month, days }) => {
       try {
@@ -162,6 +163,24 @@ export function registerPnlDeskTools(server, db, opts = {}) {
         const to = md[md.length - 1];
         const r = productCogs(db, store, days ? addDays(to, -days + 1) : md[0], to);
         return ok({ ...r, products: r.products.slice(0, 60) });
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_reconcile_orders',
+    'P&L order reconciliation for a month: every Shopify order (revenue, refunds, real Shopify Payments fees, all from the Admin API) against the supplier invoices on file (true COGS). Returns totals (invoiced share, exact-fee share, profit before ads), checks (shipped with no invoice after 3 days, supplier billed a cancelled order, order on two invoices, invoice cost far from the Shopify cost, loss before ads, invoice lines with no Shopify order), the exception orders and unmatched invoice lines. Read-only. Add missing invoices with pnl_add_invoice.',
+    { store: z.string(), month: z.string().regex(/^\d{4}-\d{2}$/).optional(), all_rows: z.boolean().optional().describe('Include every order, not only the exceptions') },
+    async ({ store, month, all_rows }) => {
+      try {
+        getStoreConfig(store, db);
+        const md = monthDays(month || nowIso().slice(0, 7));
+        const r = reconcileOrders(db, store, md[0], md[md.length - 1], { nowIso: nowIso() });
+        delete r.csv;
+        if (!all_rows) delete r.rows;
+        r.exceptions = r.exceptions.slice(0, 100);
+        r.unmatched = r.unmatched.slice(0, 100);
+        return ok(r);
       } catch (e) { return err(e.message); }
     },
   );

@@ -127,6 +127,21 @@ Each entry shows `proposed` or `posted` (+ QuickBooks id). Desk COGS is shown fo
 
 API (admin): `GET /api/pnl/desk/books/{true-profit,month,payouts,gst,accounts,posted}`. Bot (Bearer): `GET /bot/v1/pnl/true-profit`, `GET /bot/v1/pnl/books?month=`.
 
+## R111 — Active-only COGS check, order reconciliation
+
+**Product COGS (active only).** The high / low lists only show products that are **ACTIVE** on Shopify. Draft, archived and deleted products are counted (`not_active`) but not listed. Status is read on every Refresh: one Admin call (`nodes`) per 250 products sold in the last 120 days, stored in `pnl_product_status`; the product lookup index is a fallback. Products with no status yet are still listed (`status_unknown`) until the next Refresh. `pnl_products_cogs`, the CFO brief and the weekly CFO routine use the same lists.
+
+**Orders vs invoices** (Monthly → box under Product COGS; `GET /api/pnl/desk/reconcile?store=&month=` (`&format=csv`), MCP `pnl_reconcile_orders`). Every Shopify order of the month, with revenue, refunds and fees from the Admin API, against the supplier invoice lines on file. Same per-order maths as the P&L (`orderFee` / `orderCogs` in `ledger.js`). Checks:
+
+- shipped 3+ days ago with no invoice line
+- supplier billed a cancelled order (ask for credit)
+- order on two invoices
+- invoice cost more than 25% (and $3) off the Shopify unit cost (`reconcile_cost_gap_pct`)
+- order loses money before ads
+- invoice line with no Shopify order
+
+Where the numbers come from: **Shopify needs no statement.** Orders, refunds, real Shopify Payments fees and payouts are all read by API on Refresh. **Supplier cost has no API**, so the WinWin / BuckyDrop settlement PDFs dropped on the P&L page (or pasted lines, or `pnl_add_invoice`) are what make each order's COGS exact. Bank deposits are matched to payouts in QuickBooks by the CFO routine.
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
