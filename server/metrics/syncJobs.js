@@ -266,11 +266,15 @@ export async function syncStoreRecent(db, slug, opts = {}) {
   }
 
   if (storeCfg) {
+    // Shopify is read live for today/yesterday on every sync (Admin API, no Composio), so
+    // Refresh shows orders placed since the last read. Tests and mocks inject their own.
+    const injected = adsMock ?? adsMockEnabled() ? true : Boolean(fetchImpl || searchGaqlImpl || process.env.NODE_TEST_CONTEXT);
+    const shopifyDeps = !injected && !snapshotDeps.makeGraphql ? await liveShopifyDeps() : {};
     try {
       results.daily_snapshot = await refreshDailySnapshots(db, slug, {
         from: addDays(storeToday, -lookbackDays), to: storeToday, nowIso,
         deps: {
-          searchGaql: searchGaqlImpl, fetchImpl, fxFetchImpl, ...snapshotDeps,
+          searchGaql: searchGaqlImpl, fetchImpl, fxFetchImpl, ...shopifyDeps, ...snapshotDeps, shopMaxAgeMs: 60_000,
           ...(googleDaily ? { googleDaily } : {}),
         },
       });
@@ -282,6 +286,13 @@ export async function syncStoreRecent(db, slug, opts = {}) {
     }
   }
   return { slug, results };
+}
+
+async function liveShopifyDeps() {
+  try {
+    const { makeGraphql, makeGraphqlWithErrors } = await import('../ads/shopify.js');
+    return { makeGraphql, makeGraphqlWithErrors };
+  } catch { return {}; }
 }
 
 /** Every store, one after another; one failing store never stops the rest. */

@@ -35,7 +35,7 @@ export const CHANNELS = ['google', 'shop', 'meta', 'email'];
 
 const STORE_DEFAULTS = {
   // Daily ECB CAD → store rate; the fixed rate is only the fallback when a day has none.
-  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'daily', ads_fx_fixed: 0.71, topup_pool: 'buckydrop', shop_cac: 30, shop_cac_small: 16.5, shop_cac_small_under: 60, channels: ['google', 'shop'] },
+  'adler-house': { cogs_target_pct: 0.33, mb_fee_pct: 0.1, mb_fee_from: '2026-10-14', ads_fx_mode: 'daily', ads_fx_fixed: 0.71, topup_pool: 'buckydrop', shop_cac: 30, shop_cac_small: 16.5, shop_cac_small_under: 40, channels: ['google', 'shop'] },
   'adler-bay': { cogs_target_pct: 0.36, mb_fee_pct: 0, ads_fx_mode: 'daily', ads_fx_fixed: 0.5371, topup_pool: 'buckydrop', channels: ['google', 'meta'] },
 };
 
