@@ -52,18 +52,21 @@ export function EmailMark({ size = 14, title = 'Email' }) {
   );
 }
 
-/** Our server-side tracking (first-party pixel + Shopify webhooks): a small server stack. */
+/** Our server-side tracking (first-party pixel + Shopify webhooks): a pixel tile. */
 export function ServerMark({ size = 14, title = 'Server (our tracking)' }) {
   return (
     <svg width={size} height={size} viewBox="0 0 48 48" role="img" aria-label={title} className="brand-mark">
       <title>{title}</title>
-      <rect width="48" height="48" rx="11" fill="#e5a95c" />
-      <rect x="11" y="12" width="26" height="10" rx="2.5" fill="#1a1408" />
-      <rect x="11" y="26" width="26" height="10" rx="2.5" fill="#1a1408" />
-      <circle cx="16.5" cy="17" r="2" fill="#e5a95c" />
-      <circle cx="16.5" cy="31" r="2" fill="#e5a95c" />
-      <rect x="22" y="16" width="11" height="2" rx="1" fill="#e5a95c" opacity="0.55" />
-      <rect x="22" y="30" width="11" height="2" rx="1" fill="#e5a95c" opacity="0.55" />
+      <defs>
+        <linearGradient id="brand-px-g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#5b7cff" /><stop offset="1" stopColor="#1fc8e6" />
+        </linearGradient>
+      </defs>
+      <rect width="48" height="48" rx="12" fill="url(#brand-px-g)" />
+      <rect x="12" y="12" width="11" height="11" rx="3" fill="#fff" />
+      <rect x="25" y="12" width="11" height="11" rx="3" fill="#fff" opacity="0.5" />
+      <rect x="12" y="25" width="11" height="11" rx="3" fill="#fff" opacity="0.5" />
+      <rect x="25" y="25" width="11" height="11" rx="3" fill="#fff" opacity="0.85" />
     </svg>
   );
 }
