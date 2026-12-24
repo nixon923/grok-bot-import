@@ -1,15 +1,15 @@
 /* Support desk v3 — calm, rounded, compact. Scoped to .sx so nothing leaks. */
 .sx {
-  --sx-bg: #0d0e10;
-  --sx-panel: #131418;
-  --sx-card: #191a1f;
-  --sx-raise: #212329;
-  --sx-hover: #1d1f24;
-  --sx-line: rgba(255, 255, 255, 0.06);
-  --sx-line-2: rgba(255, 255, 255, 0.11);
-  --sx-ink: #ededf0;
-  --sx-ink-2: #a4a5ad;
-  --sx-ink-3: #6f7079;
+  --sx-bg: #17191e;
+  --sx-panel: #1d1f25;
+  --sx-card: #24272e;
+  --sx-raise: #2c2f37;
+  --sx-hover: #262930;
+  --sx-line: rgba(255, 255, 255, 0.09);
+  --sx-line-2: rgba(255, 255, 255, 0.16);
+  --sx-ink: #f3f4f6;
+  --sx-ink-2: #b8bbc4;
+  --sx-ink-3: #8b8e99;
   --sx-blue: #7aa7ff;
   --sx-green: #6fd69f;
   --sx-amber: #f0b45e;

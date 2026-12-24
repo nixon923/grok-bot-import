@@ -8,7 +8,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const RULES = [
   ['DISPUTE', /chargeback|charge back|payment dispute|dispute (?:with|through) (?:my bank|paypal)|opened a dispute/i],
-  ['LEGAL', /\b(?:lawyer|attorney|solicitor|legal action|sue you|lawsuit|trading standards|consumer protection agency|injur(?:y|ed))\b/i],
+  ['LEGAL', /\b(?:lawyer|attorney|solicitor|legal action|sue you|lawsuit|trading standards|consumer protection agency|injur(?:y|ed)|better business bureau|bbb complaint|customer complaint notice|consumer complaint)\b/i],
   ['ABUSE', /\b(?:you (?:scammers|thieves|criminals)|f\*+k|fuck you|piece of shit)\b/i],
   ['PRIVACY', /delete my (?:data|account|information)|\bgdpr\b|right to be forgotten|stop emailing me|unsubscribe me/i],
   ['CANCEL', /\bcancel(?:l(?:ing|ed))?\b.{0,40}\border\b|\border\b.{0,40}\bcancel/i],
