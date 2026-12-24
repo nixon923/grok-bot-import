@@ -9,6 +9,11 @@ import { reportFor } from './routes.js';
 import { getStoreConfig } from '../config.js';
 import { createInvoice, orderPrefix, parseInvoiceText } from './invoices.js';
 import { INPUT_FIELDS } from './grid.js';
+import { trueProfitReport, booksMonth, gstReport, cfoCalendar, listAccounts, saveAccounts, markPosted, listPosted, payoutSummary, BOOKS_ROLES, BOOKS_TZ, fiscalYear } from './books.js';
+import { listPayouts } from './payouts.js';
+import { cadRateMonth, cadRateOn } from './bocfx.js';
+import { listDeskStores } from './build.js';
+import { dayInZone } from '../../ads/shopify.js';
 
 const ok = (result) => ({ content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] });
 const err = (message) => ({ isError: true, content: [{ type: 'text', text: String(message) }] });
@@ -195,6 +200,132 @@ export function registerPnlDeskTools(server, db, opts = {}) {
     },
     async ({ store, entries }) => {
       try { return ok(setVariableCosts(db, store, entries, { author: 'mcp' })); } catch (e) { return err(e.message); }
+    },
+  );
+
+  // ── R110: CFO books bridge ──────────────────────────────────────────────
+  server.tool(
+    'pnl_true_profit',
+    'CFO: true profit for the last N days (default 14, ending yesterday Vancouver) per store and all stores (USD + CAD): revenue, refunds, real fees, COGS (invoiced share), every ad channel, media buyer fee, VA/other, fixed costs, net profit, margin, ROAS vs break-even (and incl. fixed), plus the period before, month to date and trailing 4 weeks, Shopify payouts in the period, data gaps to fix, and tax/close deadlines in the next 60 days. Use this for the weekly / bi-weekly CFO report. Zero external calls.',
+    {
+      days: z.number().int().min(1).max(92).optional().describe('Period length, default 14'),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Last day (inclusive), default yesterday'),
+      store: z.string().optional(),
+    },
+    async ({ days, to, store }) => {
+      try { return ok(trueProfitReport(db, { days, to, store: store || null, nowIso: nowIso() })); } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_payouts',
+    'Shopify Payments payouts (the cash that lands in Airwallex): per payout the issue day, status, currency, net, gross charges, fees, refunds, chargebacks/adjustments, reserves, and whether it was already matched in QuickBooks. Use it to match bank deposits. Zero external calls (the desk Refresh syncs them).',
+    {
+      store: z.string().optional().describe('Omit for all stores'),
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    },
+    async ({ store, from, to }) => {
+      try {
+        const slugs = store ? [store] : listDeskStores(db).map((s) => s.slug);
+        const matched = new Set(listPosted(db).filter((p) => p.kind === 'deposit').map((p) => p.ref));
+        return ok({ from, to, stores: slugs.map((slug) => ({ store: slug, summary: payoutSummary(db, slug, from, to), payouts: listPayouts(db, slug, from, to).map((p) => ({ ...p, matched_in_qbo: matched.has(p.payout_id) })) })) });
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_books_month',
+    'CFO books: proposed QuickBooks summary journal entries for one month per store (DocNumber Y<fy>-SHOP|SALES|PAYOUT-<store>-<yymm>), balanced to the cent, with account names + saved QuickBooks ids, exchange rate (Bank of Canada monthly average), posted/proposed status, desk vs payout cash, GST collected, and checks to clear before posting. method payouts (default, cash: matches Airwallex deposits) or clearing (accrual from the order ledger + payout clearing). This never posts: post with the QuickBooks tools only after the owner says yes, then call pnl_books_mark_posted.',
+    {
+      month: z.string().regex(/^\d{4}-\d{2}$/),
+      store: z.string().optional(),
+      method: z.enum(['payouts', 'clearing']).optional(),
+    },
+    async ({ month, store, method }) => {
+      try { return ok(booksMonth(db, { month, store: store || null, method: method || 'payouts', nowIso: nowIso() })); } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_books_accounts',
+    `CFO books: the QuickBooks accounts each journal line uses. Roles: ${Object.keys(BOOKS_ROLES).join(', ')}. Without set: lists every store's mapping (name + QuickBooks Account.Id, null = not mapped yet). With set: save names and/or ids (store optional = that store only). Look ids up with QUICKBOOKS_QUERY_ACCOUNT first.`,
+    {
+      set: z.array(z.object({ role: z.enum(Object.keys(BOOKS_ROLES)), store: z.string().optional(), name: z.string().optional(), id: z.string().optional() })).optional(),
+    },
+    async ({ set }) => {
+      try {
+        if (set?.length) { const r = saveAccounts(db, set); if (!r.ok) return err(JSON.stringify(r.errors)); }
+        return ok(listAccounts(db));
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_books_mark_posted',
+    'CFO books: record what is now in QuickBooks so it is never posted twice and the desk can show what is unbooked. kind journal (a posted JE: doc_number + qbo_id), deposit (a bank deposit matched to a Shopify payout: ref = payout_id), reconcile (an account reconciled for a period), note. Without entries: lists the log (filter by period YYYY-MM or store).',
+    {
+      entries: z.array(z.object({
+        doc_number: z.string(), kind: z.enum(['journal', 'deposit', 'reconcile', 'note']).optional(), store: z.string().optional(), period: z.string().optional(),
+        qbo_id: z.string().optional(), amount_cad: z.number().optional(), ref: z.string().optional(), note: z.string().optional(),
+      })).optional(),
+      period: z.string().optional(),
+      store: z.string().optional(),
+    },
+    async ({ entries, period, store }) => {
+      try {
+        const out = {};
+        if (entries?.length) out.result = markPosted(db, entries, { author: 'mcp' });
+        out.posted = listPosted(db, { period: period || '', store: store || '' });
+        return ok(out);
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_gst',
+    'CFO: GST/HST return (GST34) figures from the order ledger — line 101 sales and other revenue in CAD (zero-rated US/UK exports included), line 103 GST/HST collected net of refunds, Canadian order count, and coverage (the ledger starts Aug 2026; earlier days need QuickBooks). ITCs (line 106) come from QuickBooks. Default: the calendar year to date.',
+    {
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      store: z.string().optional(),
+    },
+    async ({ from, to, store }) => {
+      try {
+        const today = dayInZone(nowIso(), BOOKS_TZ);
+        return ok(gstReport(db, { from: from || `${today.slice(0, 4)}-01-01`, to: to || today, store: store || null }));
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_fx_cad',
+    'Bank of Canada CAD rate: the monthly average (for summary journal entries) and the rate on a day (month-end revaluation of USD balances). Falls back to ECB and says so.',
+    {
+      currency: z.string().describe('USD, GBP, EUR, CNY, AUD'),
+      month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    },
+    async ({ currency, month, date }) => {
+      try {
+        const out = { currency: currency.toUpperCase() };
+        if (month) out.month_average = { month, ...cadRateMonth(db, currency, month) };
+        if (date) out.on_date = cadRateOn(db, currency, date);
+        if (!month && !date) out.month_average = cadRateMonth(db, currency, dayInZone(nowIso(), BOOKS_TZ).slice(0, 7));
+        return ok(out);
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_cfo_calendar',
+    'CFO: MOAR BRANDS CORP. deadlines from today — fiscal year end (Jul 31), corporate tax balance due, T2 return, GST34 (Mar 31), BC annual report, T4/T5 slips, monthly close — with days left (negative = overdue), plus the fiscal year of this month.',
+    {},
+    async () => {
+      try {
+        const today = dayInZone(nowIso(), BOOKS_TZ);
+        return ok({ today, fiscal_year: fiscalYear(today.slice(0, 7)), deadlines: cfoCalendar(today) });
+      } catch (e) { return err(e.message); }
     },
   );
 }

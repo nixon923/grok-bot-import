@@ -100,8 +100,36 @@ The Aug–Dec 2026 history from both sheets is committed in `server/pnl/desk/see
 - `DELETE /bot/v1/pnl/fixed-costs/:id`
 - `POST /bot/v1/pnl/variable-costs` — `{store, entries:[{date: YYYY-MM-DD | YYYY-MM, field: va|other|email_ads|shop_ads|meta_ads, amount, mode: set|add}]}`. A month spreads evenly over its days.
 
+## R110 — Books bridge (CFO routine)
+
+Everything a Claude CFO needs to keep QuickBooks and the desk in step. Reads are SQLite only; nothing here posts to QuickBooks. Claude posts with the QuickBooks tools (Composio) only after the owner says yes, then records it.
+
+**Payouts** (`pnl_payouts`, `server/pnl/desk/payouts.js`). Shopify Payments payouts with Shopify's own summary per payout: gross charges, fees, refunds, chargebacks/adjustments, reserves, net, status, currency. Synced on every desk Refresh and the scheduled sync (one Admin call, re-reads the last 10 days so scheduled → paid updates). Needs `read_shopify_payments_payouts`; without it the status is `no_scope` and the CFO report says so.
+
+**Bank of Canada rates** (`bocfx.js`, `pnl_fx_boc`). The books are in CAD at the BoC monthly average, so the books bridge uses the Valet API (USD, GBP, EUR, CNY, AUD), once a day. Missing months fall back to ECB and are flagged `ecb_fallback`. `pnl_fx_cad` gives the month average and the rate on a day (month-end revaluation).
+
+**GST.** Ledger v3 reads `taxLines`, so each order stores GST/HST and PST/QST collected (Canadian orders only; US/UK tax lines are ignored). Bumping to v3 re-reads every order once. `pnl_gst` gives GST34 line 101 (all sales incl. zero-rated exports, CAD) and line 103 (GST/HST collected − given back on refunds). ITCs come from QuickBooks. The ledger starts Aug 2026: earlier days say `coverage` and need QuickBooks.
+
+**True profit for any period** (`pnl_true_profit`). Default the last 14 days ending yesterday (Vancouver): per store the period, the period before, month to date and trailing 4 weeks, in store currency plus CAD (BoC) and USD; ROAS vs break-even (and incl. fixed costs), COGS invoiced share, fee estimate share, payouts in the period, checks (ledger, payouts scope, uninvoiced shipped orders, estimated COGS/fees, ROAS under break-even, loss, refunds, chargebacks, failed payouts) and deadlines in the next 60 days.
+
+**Month-end journal entries** (`pnl_books_month`). Per store, balanced to the cent, with DocNumbers `Y<fy>-<kind>-<store>-<yymm>` (fiscal year Aug–Jul, Y1 from 2025-08-13):
+
+- `payouts` method (default, cash, matches Airwallex deposits): `Y2-SHOP-AH-2612` in the payout currency at the BoC monthly rate. Dr Airwallex USD (net), merchant fees, refunds, chargebacks, reserve / Cr sales ex GST, GST/HST payable, PST/QST payable. Anything Shopify's summary does not explain goes to Shopify clearing and is flagged.
+- `clearing` method (accrual, from the order ledger): `Y2-SALES-AH-2612` in CAD (Dr clearing, refunds ex tax, fees / Cr sales, shipping, GST, other tax) + `Y2-PAYOUT-AH-2612` (Dr bank, chargebacks / Cr clearing). What is left in clearing is timing + FX.
+
+Each entry shows `proposed` or `posted` (+ QuickBooks id). Desk COGS is shown for comparison only: the books book COGS from BuckyDrop/WinWin wallet usage. PayPal orders are not in Shopify payouts and are flagged. `before_posting` lists the checks (DocNumber not in QuickBooks yet, bank-feed deposits not already booked as sales, account ids mapped, owner said yes).
+
+**Accounts** (`pnl_books_accounts`). Roles → QuickBooks account name + id, per store or for all: `sales`, `shipping_income`, `refunds`, `chargebacks`, `merchant_fees`, `gst_payable`, `pst_payable`, `other_tax`, `clearing_shopify`, `clearing_paypal`, `bank_payout`, `reserve`. Defaults are names (`Sales - Adler House`, `Airwallex USD`…); Claude looks the ids up once and saves them.
+
+**Posted log** (`pnl_books_mark_posted`, `pnl_books_posts`). Journal entries (DocNumber + QuickBooks id), matched deposits (ref = payout id), reconciliations. Unique on DocNumber + kind + ref, so a doc is recorded once.
+
+**Deadlines** (`pnl_cfo_calendar`). Fiscal year end Jul 31, corporate tax balance (Oct 31), T2 (Jan 31), GST34 (Mar 31), BC annual report (by Oct 13), T4/T5 (Feb 28, only if salary/dividends), monthly close (the 10th). Overdue items show for 60 days.
+
+API (admin): `GET /api/pnl/desk/books/{true-profit,month,payouts,gst,accounts,posted}`. Bot (Bearer): `GET /bot/v1/pnl/true-profit`, `GET /bot/v1/pnl/books?month=`.
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
 - Shop campaign spend has no API: CAC estimate or typed cells.
 - Team roles (VA access) — the desk is admin-only today; the VA column is ready for wages.
+- R110: no desk screen for the books bridge yet (MCP + API only). Airwallex, PayPal, RBC and AMEX are not read by the desk; the CFO routine reads them through QuickBooks bank feeds and Composio.
