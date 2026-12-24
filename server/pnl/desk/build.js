@@ -9,6 +9,7 @@ import { addDays, assembleMonth, buildMonth, monthDays, resolveDay, weekRange, M
 import { fxRate, usdRatesByDay } from './fx.js';
 import { ledgerDays, ledgerState } from './ledger.js';
 import { buildOverview } from './overview.js';
+import { variableBreakdown, variableInputs } from './variable.js';
 
 const GBP_USD_FALLBACK = 1.27;
 
@@ -85,6 +86,21 @@ export function fixedBreakdown(db, slug, month, currency) {
     .sort((a, b) => b.monthly - a.monthly);
 }
 
+export const FIXED_LABELS = { platform: 'Platform', apps: 'Apps', software: 'Software', wages: 'Wages', services: 'Services', banking: 'Banking', other: 'Other', '': 'Uncategorised' };
+
+/** Fixed costs grouped by category, biggest group first: [{ category, label, monthly, items }]. */
+export function fixedGroups(list = []) {
+  const by = new Map();
+  for (const c of list) {
+    const k = c.category || '';
+    if (!by.has(k)) by.set(k, { category: k, label: FIXED_LABELS[k] || k, monthly: 0, items: [] });
+    const g = by.get(k);
+    g.monthly += c.monthly || 0;
+    g.items.push(c);
+  }
+  return [...by.values()].map((g) => ({ ...g, monthly: Math.round(g.monthly * 100) / 100 })).sort((a, b) => b.monthly - a.monthly);
+}
+
 /** Fixed costs per day in store currency for [from, to] (any cost currency, ECB rate). */
 export function fixedByDay(db, slug, from, to, currency) {
   const out = new Map();
@@ -159,6 +175,7 @@ function loadInputs(db, slug, from, to, settings) {
   for (const [d, l] of led) get(d).ledger = l;
   const fixed = fixedByDay(db, slug, from, to, meta.currency);
   for (const [d, f] of fixed) get(d).fixed = f;
+  for (const [d, vc] of variableInputs(db, slug, from, to, meta.currency)) get(d).varCosts = vc;
 
   // Invoices: coverage by period (or by line dates when no period) + exact COGS per order day.
   const invoices = tableOk(db, 'pnl_cogs_invoices') ? db.prepare('SELECT * FROM pnl_cogs_invoices WHERE store_slug = ?').all(slug) : [];
@@ -254,6 +271,9 @@ export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOStrin
   const ledger = ledgerState(db, slug);
   const fixedList = fixedBreakdown(db, slug, month, meta.currency);
   const fixedTotal = fixedList.reduce((a, c) => a + c.monthly, 0);
+  let disputeFee = 15;
+  try { disputeFee = getStoreConfig(slug, db).disputeFee ?? 15; } catch { /* default */ }
+  const variableList = variableBreakdown(db, slug, month, meta.currency, out.total, { disputeFee });
   return {
     store: meta,
     settings,
@@ -263,12 +283,14 @@ export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOStrin
     ledger: { ready: ledger.ready, covered_from: ledger.covered_from || null, last_run: ledger.last_run || null, backfill_done: Boolean(ledger.backfill_done) },
     ...out,
     fixed_costs: fixedList,
+    fixed_groups: fixedGroups(fixedList),
+    variable_costs: variableList,
     overview: buildOverview({ ...out, settings, today, fixedMonth: Math.round(fixedTotal * 100) / 100 }),
   };
 }
 
 // ── All stores, in USD (R109) ───────────────────────────────────────────────
-const ALL_KEEP = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped'];
+const ALL_KEEP = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped', 'refund_count'];
 
 /**
  * Every store's month converted to USD (each day at that day's store → USD rate,
@@ -285,6 +307,7 @@ export function buildAllStoresMonth(db, month, { nowIso = new Date().toISOString
   let today = '';
   let fixedMonth = 0;
   const fixedList = [];
+  const variableList = [];
   const channels = new Set();
   let gross = 0; let cogsTarget = 0;
   for (const m of per) {
@@ -294,6 +317,7 @@ export function buildAllStoresMonth(db, month, { nowIso = new Date().toISOString
     const rateFor = (d) => (cur === 'USD' ? 1 : rates.get(d) || fxRate(db, cur, 'USD', d.slice(0, 7)) || monthRate);
     if (m.today > today) today = m.today;
     for (const c of m.fixed_costs || []) fixedList.push({ ...c, store: m.store.name, monthly: Math.round(c.monthly * monthRate * 100) / 100 });
+    for (const c of m.variable_costs || []) variableList.push({ ...c, store: m.store.name, monthly: Math.round(c.monthly * monthRate * 100) / 100 });
     fixedMonth += (m.overview?.fixed_month || 0) * monthRate;
     for (const c of m.settings.channels || []) channels.add(c);
     const g = ((m.total.revenue || 0) + (m.total.shop_rev || 0)) * monthRate;
@@ -356,6 +380,8 @@ export function buildAllStoresMonth(db, month, { nowIso = new Date().toISOString
     ledger: { ready: per.every((m) => m.ledger?.ready), last_run: per.map((m) => m.ledger?.last_run).filter(Boolean).sort().pop() || null },
     ...out,
     fixed_costs: fixedList.sort((a, b) => b.monthly - a.monthly),
+    fixed_groups: fixedGroups(fixedList),
+    variable_costs: variableList.sort((a, b) => b.monthly - a.monthly),
     overview: buildOverview({ ...out, settings, today, fixedMonth: fixedTotal }),
   };
 }

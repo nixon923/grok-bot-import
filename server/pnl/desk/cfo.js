@@ -5,7 +5,7 @@
 // Also the cost writers Grok uses with QuickBooks: fixed costs (upsert by
 // QuickBooks id or name) and variable cost cells (VA, other, email tools).
 import { buildAllStoresMonth, buildDeskMonth, listDeskStores } from './build.js';
-import { productCogs } from './products.js';
+import { metricsFromMonth, productCogs } from './products.js';
 import { monthDays } from './grid.js';
 import { getStoreConfig } from '../config.js';
 
@@ -80,7 +80,7 @@ export function cfoBrief(db, month, { nowIso = new Date().toISOString(), store =
   for (const slug of slugs) {
     const m = buildDeskMonth(db, slug, month, { nowIso });
     let products = null;
-    try { products = productCogs(db, slug, days[0], days[days.length - 1], m.settings); } catch { products = null; }
+    try { products = productCogs(db, slug, days[0], days[days.length - 1], m.settings, metricsFromMonth(m)); } catch { products = null; }
     stores.push(storeSummary(m, products));
   }
   let all = null;

@@ -316,7 +316,7 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
         revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0,
         fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0, cogs_shopify: 0, cogs_est: 0,
         orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0,
-        google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0,
+        google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0, refund_count: 0,
       });
     }
     return days.get(d);
@@ -402,6 +402,7 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
     const d = get(r.day);
     if (o.channel === 'shop') d.shop_refunds += Number(r.amount || 0);
     else d.refunds += Number(r.amount || 0);
+    if (Number(r.amount || 0) > 0) d.refund_count += 1; // R111: per-refund variable costs
   }
   for (const v of days.values()) for (const k of Object.keys(v)) if (typeof v[k] === 'number' && !Number.isInteger(v[k])) v[k] = r2(v[k]);
   return days;
@@ -440,7 +441,7 @@ export function ledgerDays(db, slug, from, toIn, settings = {}) {
 function emptyDay() {
   return {
     revenue: 0, shop_rev: 0, orders: 0, shop_orders: 0, refunds: 0, shop_refunds: 0, fees: 0, fees_est: 0, cogs: 0, cogs_invoice: 0,
-    cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0,
+    cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0, refund_count: 0,
   };
 }
 function nextDay(d) { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }

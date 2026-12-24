@@ -8,7 +8,8 @@ import { dayInZone } from '../../ads/shopify.js';
 import { refreshDailySnapshots } from '../../metrics/snapshots.js';
 import { buildAllStoresMonth, buildDeskMonth, deskMonths, listDeskStores } from './build.js';
 import { mediaBuyerReport } from './report.js';
-import { applyProductPrice, productCogs } from './products.js';
+import { applyProductPrice, metricsFromMonth, productCogs, syncProductCatalog } from './products.js';
+import { makeGraphql } from '../../ads/shopify.js';
 import { makeGraphqlWithErrors } from '../../ads/shopify.js';
 import { getStore } from '../../db.js';
 import { getSettings, saveSettings } from './settings.js';
@@ -23,6 +24,8 @@ import { trueProfitReport, booksMonth, gstReport, listAccounts, listPosted, payo
 import { listPayouts } from './payouts.js';
 import { readInvoicePdf } from './pdfInvoice.js';
 import { readSnapshots } from '../../metrics/snapshots.js';
+import { enrichInvoice, invoiceMatch } from './match.js';
+import { deleteVariableCost, listVariableCosts, upsertVariableCosts } from './variable.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH = /^\d{4}-\d{2}$/;
@@ -106,7 +109,8 @@ export function mountPnlDesk(api, db, deps = {}) {
     const days0 = monthDays(month);
     const to = days0[days0.length - 1];
     const from = days ? addDays(to, -days + 1) : days0[0];
-    res.json(productCogs(db, slug, from, to));
+    const m = buildDeskMonth(db, slug, month, { nowIso: nowIso() });
+    res.json(productCogs(db, slug, from, to, m.settings, metricsFromMonth(m)));
   }));
   // One click: set a product's price (all variants, compare-at kept ≤ 50% off) and/or its unit cost.
   api.post('/pnl/desk/products/apply', wrap(async (req, res) => {
@@ -181,7 +185,14 @@ export function mountPnlDesk(api, db, deps = {}) {
   api.get('/pnl/desk/invoices/:id', wrap(async (req, res) => {
     const inv = getInvoice(db, Number(req.params.id));
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
-    res.json({ invoice: inv });
+    res.json({ invoice: enrichInvoice(db, inv.store_slug, inv) });
+  }));
+  // R111: the month's orders matched against supplier invoices (invoiced / missing / waiting / unmatched lines).
+  api.get('/pnl/desk/match', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    const month = String(req.query.month || '');
+    if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    res.json(invoiceMatch(db, slug, month));
   }));
   api.post('/pnl/desk/invoices/parse', wrap(async (req, res) => {
     const slug = storeOr400(db, res, req.body?.store); if (!slug) return;
@@ -281,6 +292,23 @@ export function mountPnlDesk(api, db, deps = {}) {
     res.json({ ok: info.changes > 0 });
   }));
 
+  // ── Variable costs (R111): one-off bills and per order / per refund / % rules ──
+  api.get('/pnl/desk/variable', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    res.json({ costs: listVariableCosts(db, slug) });
+  }));
+  api.post('/pnl/desk/variable', wrap(async (req, res) => {
+    const b = req.body || {};
+    const slug = storeOr400(db, res, b.store); if (!slug) return;
+    const r = upsertVariableCosts(db, slug, [b], { source: 'desk' });
+    if (r.errors.length) return res.status(400).json({ error: r.errors[0].error });
+    res.json({ ok: true, id: r.ids[0] });
+  }));
+  api.delete('/pnl/desk/variable/:id', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    res.json({ ok: deleteVariableCost(db, slug, req.params.id) });
+  }));
+
   // ── Import the old sheet ─────────────────────────────────────────────────
   // Paste: copy the whole month tab in Google Sheets (Ctrl+A, Ctrl+C) and send the text.
   api.post('/pnl/desk/import/paste', wrap(async (req, res) => {
@@ -350,6 +378,12 @@ export function mountPnlDesk(api, db, deps = {}) {
       out.orders = await (deps.syncLedger || syncLedger)(db, slug, { graphql: deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });
       out.calls += out.orders.pages || 0;
     } catch (e) { out.orders = err(e); }
+    try {
+      const store = deps.catalogGraphql ? null : getStore(db, slug);
+      const graphql = deps.catalogGraphql || (store?.shopify_domain && !deps.ledgerGraphql ? makeGraphql(db, store, { fetchImpl: deps.fetchImpl }) : null);
+      out.catalog = await syncProductCatalog(db, slug, { graphql, nowIso: nowIso(), force: Boolean(b.full) });
+      out.calls += out.catalog.calls || 0;
+    } catch (e) { out.catalog = err(e); }
     // R110: payouts (cash to the bank) + Bank of Canada rates for the books.
     try {
       out.payouts = await (deps.syncPayouts || syncPayouts)(db, slug, { graphql: deps.payoutsGraphql || deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });

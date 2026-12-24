@@ -15,8 +15,8 @@
 // other = any other variable cost (contractors, samples…).
 export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', 'shop_rev', 'shop_ads', 'meta_ads', 'email_ads', 'fees', 'cogs', 'va', 'other', 'clicks', 'orders'];
 export const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'email_ads', 'cogs', 'va', 'other', 'profit', 'ads_total',
-  'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'fees_est'];
-export const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped'];
+  'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'fees_est', 'var_costs', 'cb_fees'];
+export const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped', 'refund_count'];
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
@@ -45,6 +45,17 @@ export function weekRange(month) {
   return { from, to };
 }
 
+/** One day's variable cost (R111) from its inputs and resolved counts. */
+export function dayVariable({ once = 0, rules = [] } = {}, { orders = 0, refunds = 0, gross = 0 } = {}) {
+  let s = Number(once) || 0;
+  for (const r of rules) {
+    if (r.kind === 'per_order') s += r.amount * (Number(orders) || 0);
+    else if (r.kind === 'per_refund') s += r.amount * (Number(refunds) || 0);
+    else if (r.kind === 'pct') s += r.amount * (Number(gross) || 0);
+  }
+  return r2(s) || 0;
+}
+
 /** Pick the first defined value in priority order; returns [value, source]. */
 function pick(cands) {
   for (const [v, src] of cands) if (has(v)) return [Number(v), src];
@@ -56,7 +67,7 @@ function pick(cands) {
  * input: { live, sheet, manual, adsShop, invoice: {covered, cogs, lines}, topupPct, actions, sheetFx }
  */
 export function resolveDay(date, input = {}, settings = {}) {
-  const { live = null, sheet = null, manual = {}, adsShop = null, invoice = null, topupPct = null, actions = [], sheetFx = null, ledger = null, fixed = 0, actionDetail = [] } = input;
+  const { live = null, sheet = null, manual = {}, adsShop = null, invoice = null, topupPct = null, actions = [], sheetFx = null, ledger = null, fixed = 0, actionDetail = [], varCosts = null } = input;
   const v = {};
   const src = {};
   const diff = {};
@@ -149,14 +160,19 @@ export function resolveDay(date, input = {}, settings = {}) {
   v.meta_value = live && Number(live.meta_server_value) > 0 ? Number(live.meta_server_value) : null;
   v.fees_est = L ? L.fees_est : (src.fees === 'est' ? v.fees : 0);
   for (const k of ['google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped']) v[k] = L ? L[k] : null;
+  v.refund_count = L ? (L.refund_count ?? null) : null;
+  v.cb_fees = cbFees ? r2(cbFees) : null; // Shopify chargeback fee — already inside fees
+  // R111 variable costs (chargeback.io alerts, AI credits, per order / per refund / % rules).
+  v.var_costs = varCosts ? (dayVariable(varCosts, { orders: (Number(v.orders) || 0) + (Number(v.shop_orders) || 0), refunds: v.refund_count, gross: grossBase }) || null) : null;
 
   const hasAny = has(v.revenue) || has(v.gads_ads) || has(v.shop_rev) || has(v.refunds);
   v.ads_total = r2((Number(v.gads_store) || 0) + (Number(v.shop_ads) || 0) + (Number(v.meta_ads) || 0) + (Number(v.email_ads) || 0));
   const refundCut = settings.profit_minus_refunds === false ? 0 : (Number(v.refunds) || 0) + (Number(v.shop_refunds) || 0);
   v.profit = hasAny
     ? r2(grossBase - refundCut - (Number(v.fees) || 0) - (Number(v.gads_store) || 0) - (Number(v.mb_fee) || 0)
-      - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.email_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0) - (Number(v.other) || 0))
-    : null;
+      - (Number(v.shop_ads) || 0) - (Number(v.meta_ads) || 0) - (Number(v.email_ads) || 0) - (Number(v.cogs) || 0) - (Number(v.va) || 0) - (Number(v.other) || 0)
+      - (Number(v.var_costs) || 0))
+    : (v.var_costs ? r2(-v.var_costs) : null); // a bill on a day with no sales still costs money
   v.fixed = r2(Number(fixed) || 0);
   v.net_profit = v.profit == null && !v.fixed ? null : r2((Number(v.profit) || 0) - v.fixed);
   deriveRatios(v);
@@ -207,9 +223,11 @@ export function totalRows(rows) {
 }
 
 /** Break-even and target ROAS (revenue ÷ Google spend) from cost shares of revenue. */
-export function targetRoas({ cogsPct, feePct = 0, refundPct = 0, mbPct = 0, targets = [] }) {
+export function targetRoas({ cogsPct, feePct = 0, refundPct = 0, mbPct = 0, targets = [], revShare = 1 }) {
+  // Shares are of revenue + Shop; ROAS is Online revenue ÷ Google spend, so scale by Online's share.
   const base = 1 - (cogsPct || 0) - (feePct || 0) - (refundPct || 0);
-  const one = (t) => (base - t > 0 ? r2((1 + (mbPct || 0)) / (base - t)) : null);
+  const k = revShare > 0 && revShare <= 1 ? revShare : 1;
+  const one = (t) => (base - t > 0 ? r2((k * (1 + (mbPct || 0))) / (base - t)) : null);
   return { beroas: one(0), troas: targets.map((t) => ({ margin: t, roas: one(t) })) };
 }
 
@@ -278,21 +296,46 @@ export function assembleMonth({ month, settings = {}, all = [], mbPct: mbOverrid
     refund_pct: settings.profit_minus_refunds === false ? 0 : div((total.refunds || 0) + (total.shop_refunds || 0), grossBase),
   };
   const mbPct = mbOverride != null ? mbOverride : (Number(settings.mb_fee_pct) || 0);
+  const revShare = grossBase > 0 ? (total.revenue || 0) / grossBase : 1;
+  const T = settings.targets || [];
   const targets = {
     cogs_target_pct: settings.cogs_target_pct,
     cogs_actual_pct: r4(shares.cogs_pct),
     fee_pct: r4(shares.fee_pct),
     refund_pct: r4(shares.refund_pct),
-    at_target: targetRoas({ cogsPct: settings.cogs_target_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
-    at_actual: shares.cogs_pct == null ? null : targetRoas({ cogsPct: shares.cogs_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [] }),
+    at_target: targetRoas({ cogsPct: settings.cogs_target_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare }),
+    at_actual: shares.cogs_pct == null ? null : targetRoas({ cogsPct: shares.cogs_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare }),
   };
-  // True break-even: also carry fixed costs, VA and other variable costs at this month's revenue.
-  // (Fixed costs are a smaller share as revenue grows — scaling lowers this line.)
-  const overhead = (total.fixed || 0) + (total.va || 0) + (total.other || 0);
+  // True break-even (R111 ladder): the Google ROAS where net profit is zero at this month's
+  // mix — product, fees and refunds, then variable costs, other ad channels, fixed costs.
+  // (Fixed costs are a smaller share as revenue grows — scaling lowers the last step.)
+  const variable = (total.va || 0) + (total.other || 0) + (total.var_costs || 0);
+  const otherAds = (total.shop_ads || 0) + (total.meta_ads || 0) + (total.email_ads || 0);
+  const fixed = total.fixed || 0;
+  const overhead = variable + otherAds + fixed;
+  targets.variable = r2(variable);
+  targets.variable_pct = r4(div(variable, grossBase));
+  targets.other_ads = r2(otherAds);
+  targets.other_ads_pct = r4(div(otherAds, grossBase));
+  targets.fixed = r2(fixed);
+  targets.fixed_pct = r4(div(fixed, grossBase));
   targets.overhead = r2(overhead);
   targets.overhead_pct = r4(div(overhead, grossBase));
-  targets.with_overhead = shares.cogs_pct == null ? null : targetRoas({
-    cogsPct: (shares.cogs_pct || 0) + (targets.overhead_pct || 0), feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: settings.targets || [],
+  const at = (extra) => (shares.cogs_pct == null ? null : targetRoas({
+    cogsPct: (shares.cogs_pct || 0) + extra, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare,
+  }));
+  targets.with_overhead = at(targets.overhead_pct || 0);
+  const steps = [['product', 'Product, fees & refunds', 0]];
+  let acc = 0;
+  if (variable > 0.005) steps.push(['variable', 'Variable costs', (acc += targets.variable_pct || 0)]);
+  if (otherAds > 0.005) steps.push(['ads', 'Shop, Meta & email ads', (acc += targets.other_ads_pct || 0)]);
+  if (fixed > 0.005) steps.push(['fixed', 'Fixed costs', (acc += targets.fixed_pct || 0)]);
+  let prev = null;
+  targets.ladder = shares.cogs_pct == null ? [] : steps.map(([id, label, extra]) => {
+    const roas = at(extra)?.beroas ?? null;
+    const step = { id, label, roas, add: prev != null && roas != null ? r2(roas - prev) : null, amount: id === 'variable' ? r2(variable) : id === 'ads' ? r2(otherAds) : id === 'fixed' ? r2(fixed) : null };
+    prev = roas;
+    return step;
   });
   targets.mb_pct = r4(mbPct);
 

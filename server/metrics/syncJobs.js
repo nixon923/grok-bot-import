@@ -4,7 +4,9 @@
 
 import { getToken, redactToken } from '../meta/routes.js';
 import { getStores, getStoreConfig } from '../pnl/config.js';
-import { dayInZone } from '../ads/shopify.js';
+import { dayInZone, makeGraphql } from '../ads/shopify.js';
+import { getStore } from '../db.js';
+import { syncProductCatalog } from '../pnl/desk/products.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
 import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
@@ -255,6 +257,14 @@ export async function syncStoreRecent(db, slug, opts = {}) {
       const r = await (opts.syncLedgerImpl || syncLedger)(db, slug, { fetchImpl, nowIso });
       if (r.status !== 'skipped') results.pnl_ledger = r;
     } catch (err) { results.pnl_ledger = { ok: false, status: 'error', reason: shortErr(err) }; }
+    // R111: product status / price / unit cost for the P&L product check (≤ every 30 min).
+    try {
+      const store = opts.syncCatalogImpl ? null : getStore(db, slug);
+      const r = opts.syncCatalogImpl
+        ? await opts.syncCatalogImpl(db, slug, { nowIso })
+        : (store?.shopify_domain && !opts.syncLedgerImpl ? await syncProductCatalog(db, slug, { graphql: makeGraphql(db, store, { fetchImpl }), nowIso }) : { status: 'skipped' });
+      if (r.status === 'ok') results.pnl_catalog = r;
+    } catch (err) { results.pnl_catalog = { ok: false, status: 'error', reason: shortErr(err) }; }
     // R110 books bridge: payouts (one call) and, once a day, Bank of Canada rates.
     try {
       const r = await (opts.syncPayoutsImpl || syncPayouts)(db, slug, { fetchImpl, nowIso });

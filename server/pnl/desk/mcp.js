@@ -3,7 +3,9 @@
 import { z } from 'zod';
 import { buildAllStoresMonth, buildDeskMonth, fixedBreakdown } from './build.js';
 import { cfoBrief, upsertFixedCosts, setVariableCosts, FIXED_CATEGORIES, VARIABLE_FIELDS } from './cfo.js';
-import { productCogs } from './products.js';
+import { metricsFromMonth, productCogs } from './products.js';
+import { deleteVariableCost, listVariableCosts, upsertVariableCosts, VAR_CATEGORIES, VAR_KINDS } from './variable.js';
+import { invoiceMatch } from './match.js';
 import { monthDays, addDays } from './grid.js';
 import { reportFor } from './routes.js';
 import { getStoreConfig } from '../config.js';
@@ -160,7 +162,8 @@ export function registerPnlDeskTools(server, db, opts = {}) {
       try {
         const md = monthDays(month || nowIso().slice(0, 7));
         const to = md[md.length - 1];
-        const r = productCogs(db, store, days ? addDays(to, -days + 1) : md[0], to);
+        const m = buildDeskMonth(db, store, (month || nowIso().slice(0, 7)), { nowIso: nowIso() });
+        const r = productCogs(db, store, days ? addDays(to, -days + 1) : md[0], to, m.settings, metricsFromMonth(m));
         return ok({ ...r, products: r.products.slice(0, 60) });
       } catch (e) { return err(e.message); }
     },
@@ -200,6 +203,38 @@ export function registerPnlDeskTools(server, db, opts = {}) {
     },
     async ({ store, entries }) => {
       try { return ok(setVariableCosts(db, store, entries, { author: 'mcp' })); } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_variable_items',
+    `P&L variable cost items (R111) that come off profit on their day: kind once (a dated bill, amount × qty — e.g. a chargeback.io bill or "chargeback.io auto-refund" qty 3 × 15), per_order (amount × orders), per_refund (amount × refunds), pct (share of revenue, 0.01 = 1%). Categories: ${VAR_CATEGORIES.join(', ')}. Upsert matches id, ext_id, then name + date. The Shopify chargeback fee is already in Fees — do not add it here.`,
+    {
+      store: z.string(),
+      upsert: z.array(z.object({
+        id: z.number().int().optional(), name: z.string(), kind: z.enum(VAR_KINDS), amount: z.number(), qty: z.number().optional(), currency: z.string().optional(),
+        category: z.enum(VAR_CATEGORIES).optional(), date: z.string().optional(), start_month: z.string().optional(), end_month: z.string().optional(), ext_id: z.string().optional(), note: z.string().optional(),
+      })).optional(),
+      delete_id: z.number().int().optional(),
+    },
+    async ({ store, upsert, delete_id: del }) => {
+      try {
+        getStoreConfig(store, db);
+        const out = {};
+        if (upsert?.length) out.upsert = upsertVariableCosts(db, store, upsert, { source: 'mcp' });
+        if (del) out.deleted = deleteVariableCost(db, store, del);
+        out.items = listVariableCosts(db, store);
+        return ok(out);
+      } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_invoice_match',
+    'P&L: one month of orders matched against supplier invoices — per order the products sold, sold price, invoice cost, Shopify cost, gap and state (invoiced / missing = shipped without invoice / waiting / cancelled), plus invoice lines with no order. SQLite only.',
+    { store: z.string(), month: z.string().regex(/^\d{4}-\d{2}$/) },
+    async ({ store, month }) => {
+      try { getStoreConfig(store, db); const r = invoiceMatch(db, store, month); return ok({ ...r, orders: r.orders.filter((o) => o.state !== 'invoiced' || o.gap_flag).slice(0, 80) }); } catch (e) { return err(e.message); }
     },
   );
 
