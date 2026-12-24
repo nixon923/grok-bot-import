@@ -298,6 +298,19 @@ test('7 widget endpoint (auth, size, shape) and the MCP tool read the same DB nu
     const one = JSON.parse((await rpc('command_center_snapshot', { store: 'adler-bay', range: 'mtd' })).content[0].text);
     assert.equal(one.range, 'mtd');
     assert.deepEqual(one.stores.map((s) => s.slug), ['adler-bay']);
+    // tools/list advertises it as read-only, non-destructive.
+    const lr = await fetch(`http://127.0.0.1:${mcpServer.address().port}/mcp/${process.env.MCP_TOKEN}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+    });
+    const lt = await lr.text();
+    const ll = lt.split('\n').find((l) => l.startsWith('data:'));
+    const tools = JSON.parse(ll ? ll.slice(5) : lt).result.tools;
+    const cc = tools.find((t) => t.name === 'command_center_snapshot');
+    assert.equal(cc.annotations.readOnlyHint, true);
+    assert.equal(cc.annotations.destructiveHint, false);
+    assert.ok(cc.inputSchema.properties.range, 'input schema kept');
   } finally { mcpServer.close(); }
   assert.equal(calls.gaql, before.gaql); assert.equal(calls.graphql, before.graphql);
 });
