@@ -5,11 +5,11 @@
 // auto (Claude when a Claude session is active, otherwise the API now).
 // Never sends, approves or refunds anything.
 import { enqueueForClaude } from './claudeQueue.js';
-import { callVertexOrGemini, parseTranslatedDraft } from './draft.js';
+import { apiWriterAvailable, callWriter, parseTranslatedDraft } from './draft.js';
 import { draftingSourceFor, playbookText } from './deskSettings.js';
 import { supportMockEnabled } from './mock.js';
 import { decide } from './policy.js';
-import { PROMPT_VERSION, buildSystemPrompt, isNonEnglishLocale, templateVars } from './prompts.js';
+import { PROMPT_VERSION, buildSystemPrompt, isNonEnglishLocale, templateVars, threadFromRows } from './prompts.js';
 import { qaDraft } from './qa.js';
 import { getCsStore, listCsStores } from './schema.js';
 import { clearSchedule, logEvent } from './workflow.js';
@@ -55,7 +55,7 @@ function inputs(db, ticket, store, now) {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
   const facts = safeJson(ticket.order_facts_json);
   const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now });
-  const thread = messages.map((m) => `${m.direction === 'out' ? 'Support' : m.from_email}: ${m.body_text}`).join('\n---\n');
+  const thread = threadFromRows(messages, ticket, store);
   return { facts, decision, thread };
 }
 
@@ -147,10 +147,10 @@ export async function applyApiRevision(db, ticket, { instruction, now = Date.now
   } else {
     const system = buildSystemPrompt(store, { playbook: playbookText(db, store.store_slug) });
     const user = buildRevisePrompt({ decision, facts, store, thread, currentBody: current.body, instruction, history });
-    const result = await callVertexOrGemini(db, { system, user });
+    const result = await callWriter(db, { system, user, store });
     text = result.text;
     modelName = result.model;
-    source = 'gemini';
+    source = result.source || 'gemini';
   }
   const parsed = translate ? parseTranslatedDraft(text) : { body: String(text || '').trim(), draft_translation_en: null };
   if (!parsed.body) throw new ReviseError(502, 'The writer returned nothing.');
@@ -197,7 +197,12 @@ export async function reviseDraft(db, ticketId, { instruction, currentBody, acto
   }
 
   let mode = source || draftingSourceFor(db, store);
+  if (mode === 'grok') mode = 'claude'; // same agent queue, a different agent drains it
+  if (mode === 'claude_api') mode = 'api';
   if (mode === 'auto') mode = claudeActive(db, now) ? 'claude' : 'api';
+  // A one-line change should not wait for the next scheduled agent run: when no agent
+  // session is working right now and an API writer exists, rewrite it now.
+  if (mode === 'claude' && !source && !claudeActive(db, now) && (model || apiWriterAvailable(db))) mode = 'api';
   const revisionId = Number(db.prepare(`INSERT INTO cs_revisions (ticket_id, instruction, source, status, from_draft_id, actor, created_at)
     VALUES (?, ?, ?, 'pending', ?, ?, ?)`).run(ticket.id, text, mode === 'claude' ? 'claude' : 'api', latest.id, actor, iso(now)).lastInsertRowid);
   logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'revise_requested', detail: `${mode}: ${text}`, now });

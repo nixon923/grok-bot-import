@@ -12,12 +12,16 @@ const iso = (ms = Date.now()) => new Date(ms).toISOString();
 
 // ---- Global settings ---------------------------------------------------------
 
-export const DRAFTING_SOURCES = ['claude', 'api', 'auto'];
+// claude / grok: an agent session (your Claude plan, or Grok Bot) drains the queue over the
+// MOAR Desk connector. claude_api: Anthropic key. api: Vertex/Gemini. auto: agent if one is working.
+export const DRAFTING_SOURCES = ['claude', 'grok', 'claude_api', 'api', 'auto'];
+export const WAIT_CHOICES = [15, 30, 60, 120, 240, 480, 720];
 export const POLL_CHOICES = [0, 15, 30, 60, 180, 360, 720];
 
 const DEFAULTS = {
   drafting_source: 'claude',
-  poll_minutes: null, // null = SUPPORT_POLL_MINUTES env, else 180 (every 3 hours)
+  poll_minutes: null, // null = SUPPORT_POLL_MINUTES env, else 15 minutes
+  agent_wait_minutes: null, // null = SUPPORT_CLAUDE_FALLBACK_MINUTES env, else 30
 };
 
 const SETTING_RULES = {
@@ -27,6 +31,11 @@ const SETTING_RULES = {
     if (!Number.isFinite(n) || n < 0) return null;
     if (n === 0) return '0';
     return String(Math.min(1440, Math.max(5, Math.floor(n))));
+  },
+  agent_wait_minutes: (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 5 || n > 1440) return null;
+    return String(Math.floor(n));
   },
 };
 
@@ -52,7 +61,7 @@ export function pollMinutes(db) {
   const stored = db.prepare(`SELECT value FROM cs_settings WHERE key = 'poll_minutes'`).get();
   if (stored && stored.value !== null && stored.value !== '') return Number(stored.value) || 0;
   const raw = String(process.env.SUPPORT_POLL_MINUTES ?? '').trim();
-  if (raw === '') return 180;
+  if (raw === '') return 15; // v4: every 15 minutes (was 3 hours: new mail sat unseen)
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.max(5, Math.floor(n));

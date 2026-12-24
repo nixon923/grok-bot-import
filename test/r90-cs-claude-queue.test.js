@@ -157,7 +157,7 @@ test('submitClaudeDraft saves a Claude draft, translations and flags, and sends 
   assert.equal(drafts.length, 1);
   assert.equal(drafts[0].draft_source, 'claude');
   assert.equal(drafts[0].model, 'claude');
-  assert.equal(drafts[0].prompt_version, 'v3');
+  assert.equal(drafts[0].prompt_version, 'v4');
   assert.equal(drafts[0].draft_translation_en, 'same');
   const after = byThread(db, t.id === 0 ? '' : 'thr-return-1');
   assert.equal(after.draft_status, 'drafted');
@@ -289,7 +289,7 @@ test('fallback calls Gemini with the playbook in the system prompt (fetch is fak
     assert.match(system, /App overrides \(read first\)/);
     const row = db.prepare(`SELECT * FROM cs_drafts WHERE draft_source = 'gemini' LIMIT 1`).get();
     assert.ok(row);
-    assert.equal(row.prompt_version, 'v3');
+    assert.equal(row.prompt_version, 'v4');
   } finally {
     process.env.SUPPORT_MOCK = saved.mock;
     if (saved.node === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved.node;
@@ -337,7 +337,7 @@ test('THANKS15OFF passes QA, bare THANKS15 is flagged, prompt no longer bans the
   assert.match(system, /bare "THANKS15" \(the delay code is THANKS15OFF\)/);
   assert.ok(!/"recent personnel changes", "THANKS15",/.test(system));
   assert.match(system, /\*<Store Name> Customer Support\*/);
-  assert.equal(PROMPT_VERSION, 'v3');
+  assert.equal(PROMPT_VERSION, 'v4');
   assert.match(loadPlaybook(), /^## App overrides \(read first\)/);
 });
 
@@ -405,7 +405,7 @@ test('MCP: tools registered, wrong token 404, tools cannot send; REST needs admi
     const list = await rpc('tools/list', {});
     const names = list.body.result.tools.map((x) => x.name);
     assert.ok(names.includes('cs_list_pending_drafts') && names.includes('cs_submit_draft'));
-    assert.equal(names.length, 59); // + pnl_reconcile_orders + 3 Claude copy queue tools (copy_list_pending, copy_get_task, copy_submit) + R108 tracking_summary · 21 existing + 5 Claude-fill shelf tools + R98 list_stores_shelf_status + 9 R99 CS desk tools + 4 R107 PNL desk tools + 6 R109 P&L CFO tools + 8 R110 CFO books tools
+    assert.equal(names.length, 61); // + 2 desk v4 tools (cs_summary, cs_inbox_coverage) + pnl_reconcile_orders + 3 Claude copy queue tools (copy_list_pending, copy_get_task, copy_submit) + R108 tracking_summary · 21 existing + 5 Claude-fill shelf tools + R98 list_stores_shelf_status + 9 R99 CS desk tools + 4 R107 PNL desk tools + 6 R109 P&L CFO tools + 8 R110 CFO books tools
     assert.ok(!names.some((n) => /send|approve|spam/i.test(n) && n.startsWith('cs_')));
 
     const pending = await rpc('tools/call', { name: 'cs_list_pending_drafts', arguments: { limit: 3 } });
@@ -426,7 +426,7 @@ test('MCP: tools registered, wrong token 404, tools cannot send; REST needs admi
     const admin = { 'x-admin-password': 'secret-admin' };
     const status = await call('GET', '/api/cs/claude-queue/status', undefined, admin);
     assert.equal(status.status, 200);
-    assert.deepEqual(Object.keys(status.body).sort(), ['drafted_by_claude_24h', 'enabled', 'fallback_24h', 'fallback_minutes', 'pending']);
+    assert.deepEqual(Object.keys(status.body).sort(), ['agent_active', 'drafted_by_claude_24h', 'enabled', 'fallback_24h', 'fallback_minutes', 'last_agent_at', 'pending']);
     assert.equal(status.body.drafted_by_claude_24h, 1);
     const queue = await call('GET', '/api/cs/claude-queue?limit=2', undefined, admin);
     assert.equal(queue.status, 200);

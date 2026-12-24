@@ -7,13 +7,16 @@ import {
 } from './desk.js';
 import { computeDeskMetrics } from './deskMetrics.js';
 import {
-  getSettings, listChanges, listPlaybookRules, POLL_CHOICES, undoChange, updateSettings, upsertPlaybookRule, DRAFTING_SOURCES,
+  getSettings, listChanges, listPlaybookRules, POLL_CHOICES, undoChange, updateSettings, upsertPlaybookRule, DRAFTING_SOURCES, WAIT_CHOICES,
 } from './deskSettings.js';
+import { claudeQueueStatus, fallbackMinutes } from './claudeQueue.js';
+import { resolveClaudeKey, resolveGemini, resolveVertex } from '../settings.js';
 import { RefundError, issueRefund, offersFor, refundOptions, refundsFor, settleOffer } from './refunds.js';
 import { ReviseError, listRevisions, reviseDraft, undoRevision } from './revise.js';
 import { getCsStore, storeDisplayName } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { clearSchedule, denyVa, logEvent } from './workflow.js';
+import { INTENT_PLAIN, stepsFor } from './steps.js';
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -49,8 +52,11 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
   const draftFailed = draft?.model === 'template-fallback'
     ? 'The writer failed, so this is the plain template. Retry for a proper draft.'
     : (lastFallbackError && (!draft || lastFallbackError.created_at > draft.created_at) ? `Drafting failed: ${lastFallbackError.detail}` : null);
+  const refundHistory = refundsFor(db, ticket.id);
+  const offers = offersFor(db, ticket.id);
   return {
-    ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket) },
+    ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },
+    steps: stepsFor(db, ticket, { facts, messages, refunds: refundHistory, offers, store, now }),
     store: store ? {
       store_slug: store.store_slug, display_name: storeDisplayName(store), locale: store.locale, currency: store.currency, agent_name: store.agent_name,
       support_email: store.support_email, sla_hours: store.sla_hours, timezone: store.timezone, mailbox_slug: store.mailbox_slug || null,
@@ -64,8 +70,8 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     wait: waiting(ticket, store?.sla_hours, now),
     flags,
     safety: safety({ ticket, draft, flags }),
-    refund: { ...refundOptions(db, ticket, { facts, store }), history: refundsFor(db, ticket.id) },
-    offers: offersFor(db, ticket.id),
+    refund: { ...refundOptions(db, ticket, { facts, store }), history: refundHistory },
+    offers,
     supplier: supplier ? {
       ...supplier,
       contact: store?.supplier_contact || null,
@@ -94,6 +100,7 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
     const list = listDeskTickets(db, { view: String(view), store: storeArg, q: q ? String(q) : undefined, category: category ? String(category) : undefined, limit, offset, now: now() });
     res.json({
       ...list,
+      tickets: list.tickets.map((t) => ({ ...t, intent_plain: INTENT_PLAIN[String(t.intent || '').toUpperCase()] || null })),
       counts: viewCounts(db, { store: storeArg, now: now() }),
       categories: CATEGORIES.map(({ key, label }) => ({ key, label })),
       category_counts: categoryCounts(db, { view: String(view), store: storeArg, now: now() }),
@@ -207,7 +214,19 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
   });
 
   // ---- Settings, playbook and the change log ----
-  api.get('/cs/desk/settings', (_req, res) => res.json({ settings: getSettings(db), poll_choices: POLL_CHOICES, drafting_sources: DRAFTING_SOURCES, grok_available: false }));
+  api.get('/cs/desk/settings', (_req, res) => res.json({
+    settings: { ...getSettings(db), agent_wait_minutes: fallbackMinutes(db) },
+    poll_choices: POLL_CHOICES,
+    wait_choices: WAIT_CHOICES,
+    drafting_sources: DRAFTING_SOURCES,
+    grok_available: true, // Grok Bot drafts through the same MOAR Desk connector tools as Claude
+    writers: {
+      claude_api: Boolean(resolveClaudeKey(db).value),
+      vertex: Boolean(resolveVertex(db)?.project),
+      gemini: Boolean(resolveGemini(db)?.apiKey || resolveGemini(db)?.value),
+    },
+    agent: claudeQueueStatus(db, { now: now() }),
+  }));
 
   api.put('/cs/desk/settings', (req, res) => {
     if (denyVa(req, res)) return;

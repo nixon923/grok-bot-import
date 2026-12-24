@@ -50,7 +50,7 @@ export function ensureCsSchema(db) {
       duty_mode TEXT NOT NULL DEFAULT 'DDU',
       ai_disclosure_mode TEXT NOT NULL DEFAULT 'on_ask',
       qa_sample_rate REAL NOT NULL DEFAULT 0.1,
-      tone_profile TEXT NOT NULL DEFAULT 'warm, short, professional, no filler',
+      tone_profile TEXT NOT NULL DEFAULT 'warm, kind and genuinely caring; friendly first, then helpful; short and clear; no corporate filler',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -255,6 +255,42 @@ function migrateR99(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_tickets_email ON cs_tickets(customer_email)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_kind ON cs_events(kind, created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_ticket ON cs_events(ticket_id)');
+  migrateV4(db);
+}
+
+export const WARM_TONE = 'warm, kind and genuinely caring; friendly first, then helpful; short and clear; no corporate filler';
+const OLD_TONE = 'warm, short, professional, no filler';
+
+// Desk v4 (additive): rich mail (HTML, attachment ids), skipped-email log, checklist steps,
+// a warmer default tone. Never overwrites a tone someone changed.
+function migrateV4(db) {
+  addColumnIfMissing(db, 'cs_messages', 'body_html', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'facts_refreshed_at', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_intake_skips (
+      gmail_thread_id TEXT PRIMARY KEY,
+      mailbox_slug TEXT,
+      gmail_message_id TEXT,
+      from_email TEXT,
+      subject TEXT,
+      snippet TEXT,
+      reason TEXT NOT NULL,
+      seen_at TEXT NOT NULL,
+      imported_ticket_id INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_intake_skips_seen ON cs_intake_skips(seen_at);
+    CREATE TABLE IF NOT EXISTS cs_ticket_steps (
+      ticket_id INTEGER NOT NULL,
+      step_key TEXT NOT NULL,
+      done_at TEXT,
+      done_by TEXT,
+      PRIMARY KEY (ticket_id, step_key)
+    );
+  `);
+  if (!db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'v4_tone'`).get()) {
+    db.prepare('UPDATE cs_stores SET tone_profile = ? WHERE tone_profile = ?').run(WARM_TONE, OLD_TONE);
+    db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('v4_tone', 'warm default', ?)`).run(new Date().toISOString());
+  }
 }
 
 // CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.

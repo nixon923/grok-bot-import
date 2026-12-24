@@ -40,7 +40,7 @@ import {
 } from './tools.js';
 import { buildWidgetPayload, buildRangeSummary } from '../metrics/snapshots.js';
 import { maybeAutoSend } from '../cs/autoSend.js';
-import { listPendingForClaude, submitClaudeDraft } from '../cs/claudeQueue.js';
+import { listPendingForAgent, submitClaudeDraft } from '../cs/claudeQueue.js';
 import { registerCsDeskTools } from '../cs/mcpDesk.js';
 import { fetchTaskImages, getCopyTask, listPendingCopy, submitClaudeCopy } from '../copyQueue.js';
 import { registerPnlDeskTools } from '../pnl/desk/mcp.js';
@@ -453,13 +453,13 @@ function registerTools(server, db, opts = {}) {
   // ── cs_list_pending_drafts ─────────────────────────────────────────────────
   server.tool(
     'cs_list_pending_drafts',
-    'Customer support: list tickets waiting for a Claude draft (oldest first) with thread, order facts, the policy decision, store persona and the playbook. Revise requests carry revise.instruction and current_draft: rewrite it and submit with cs_submit_draft. Read-only apart from marking them claimed. Never sends anything.',
+    'Customer support: list tickets waiting for a draft (oldest first), for Claude or Grok Bot. Each has the full labelled thread (customer vs us), LIVE Shopify order facts (looked up again now: items, tracking, refunds, how the order was matched), edge-case flags, the customer\'s other tickets, the policy decision, store persona and the playbook. Revise requests carry revise.instruction and current_draft: rewrite it and submit with cs_submit_draft. Read-only apart from marking them claimed. Never sends anything.',
     {
       store: z.string().optional().describe('Store slug, e.g. adler-house'),
       limit: z.number().int().min(1).max(50).optional().describe('Max tickets (default 20)'),
     },
     async ({ store, limit }) => {
-      try { return ok(listPendingForClaude(db, { store, limit })); }
+      try { return ok(await listPendingForAgent(db, { store, limit })); }
       catch (e) { return err(e.message); }
     },
   );
@@ -480,6 +480,7 @@ function registerTools(server, db, opts = {}) {
       needs_manager: z.boolean().optional(),
       manager_reason: z.string().max(500).optional(),
       supplier_note: z.string().max(2000).optional(),
+      agent: z.enum(['claude', 'grok']).optional().describe('Who wrote it (shown on the draft). Default claude.'),
     },
     async ({ ticket_id, ...payload }) => {
       try {

@@ -161,7 +161,7 @@ test('banner says why the desk is empty: no OAuth keys, not connected, last chec
   const ok = deskHealth(db, { now: NOW, clientConfigured: true });
   assert.equal(ok.banner, null);
   assert.ok(ok.last_ok_at);
-  assert.equal(ok.poll_minutes, 180);
+  assert.equal(ok.poll_minutes, 15);
 });
 
 // ------------------------------------------------------------ 4 + 5. Revise
@@ -492,9 +492,9 @@ test('playbook rules: seeded from the file, read by drafting, store overrides, c
   updateSettings(db, { poll_minutes: 60 }, { actor: 'Tony' });
   assert.equal(pollMinutes(db), 60);
   const pollChange = listChanges(db, { entity: 'setting' })[0];
-  assert.equal(pollChange.old_value, '180');
+  assert.equal(pollChange.old_value, '15');
   undoChange(db, pollChange.id);
-  assert.equal(pollMinutes(db), 180);
+  assert.equal(pollMinutes(db), 15);
   assert.equal(shouldPoll(180, NOW - 179 * MIN, NOW), false);
   assert.equal(shouldPoll(180, NOW - 180 * MIN, NOW), true);
   assert.equal(shouldPoll(0, 0, NOW), false);
@@ -606,14 +606,14 @@ test('desk settings route: poll interval and drafting source, manager only', asy
   const { server, call } = await serve(db);
   try {
     const got = (await call('GET', '/api/cs/desk/settings')).body;
-    assert.equal(got.settings.poll_minutes, 180);
+    assert.equal(got.settings.poll_minutes, 15);
     assert.equal(got.settings.drafting_source, 'claude');
-    assert.equal(got.grok_available, false);
+    assert.equal(got.grok_available, true);
     const va = (await call('POST', '/api/cs/agents', { name: 'Vee', role: 'va' })).body.agent;
     assert.equal((await call('PUT', '/api/cs/desk/settings', { poll_minutes: 30 }, { 'X-CS-Agent': String(va.id) })).status, 403);
     const put = await call('PUT', '/api/cs/desk/settings', { poll_minutes: 30, drafting_source: 'auto' });
     assert.equal(put.body.settings.poll_minutes, 30);
-    assert.equal((await call('PUT', '/api/cs/desk/settings', { drafting_source: 'grok' })).status, 400);
+    assert.equal((await call('PUT', '/api/cs/desk/settings', { drafting_source: 'nonsense' })).status, 400);
     const changes = (await call('GET', '/api/cs/changes')).body.changes;
     assert.equal(changes.length, 2);
     assert.equal((await call('POST', `/api/cs/changes/${changes[0].id}/undo`, {})).status, 200);

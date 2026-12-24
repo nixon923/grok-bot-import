@@ -3,10 +3,12 @@
 // SUPPORT_CLAUDE_FALLBACK_MINUTES the Gemini path drafts instead, so nothing sits.
 // Drafting only: nothing here sends, approves, marks spam or changes the offer.
 import { draftReply } from './draft.js';
-import { playbookText } from './deskSettings.js';
+import { draftingSourceFor, playbookText } from './deskSettings.js';
 import { decide } from './policy.js';
-import { isNonEnglishLocale, languageOf, PROMPT_VERSION } from './prompts.js';
+import { isNonEnglishLocale, languageOf, matchNote, orderSummary, PROMPT_VERSION, stripQuoted, threadFromRows } from './prompts.js';
 import { qaDraft } from './qa.js';
+import { edgeFlags } from './desk.js';
+import { refreshTicketFacts } from './facts.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 
 export class ClaudeQueueError extends Error {
@@ -22,11 +24,14 @@ const BODY_CAP = 6000;
 const THREAD_CAP = 20000;
 
 export const WORKER_INSTRUCTIONS = [
+  'Read the WHOLE thread first (direction "in" = the customer, "out" = our earlier replies) and answer the latest customer message. Never ask for something they already gave, never repeat our last reply.',
+  'Be warm first: greet them by first name, thank them, and acknowledge how they feel in one genuine sentence; then be clear and short about what is happening and what happens next.',
+  'Use order_summary (live from Shopify). If match_note says the order was found by email, name the order number and item(s) so they can confirm it; do NOT ask for the order number.',
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
   'Sign off on two lines: the agent first name, then *<Store Name> Customer Support* (German: *<Store Name> Kundenservice*).',
   'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note.',
-  'Drafts are for human approval only. Never send, refund or approve anything.',
+  'Drafts are for human approval only. Never send, refund or approve anything. Pass agent: "grok" in cs_submit_draft if you are Grok Bot.',
 ].join(' ');
 
 const iso = (ms) => new Date(ms).toISOString();
@@ -54,18 +59,35 @@ export function claudeDraftsEnabled() {
   return String(process.env.SUPPORT_CLAUDE_DRAFTS ?? '1').trim() !== '0';
 }
 
-export function fallbackMinutes() {
+export function fallbackMinutes(db = null) {
+  if (db) {
+    const stored = Number(db.prepare(`SELECT value FROM cs_settings WHERE key = 'agent_wait_minutes'`).get()?.value);
+    if (Number.isFinite(stored) && stored >= 5) return Math.floor(stored);
+  }
   const n = Number(String(process.env.SUPPORT_CLAUDE_FALLBACK_MINUTES ?? '').trim());
   if (!Number.isFinite(n) || n <= 0) return 30;
   return Math.max(5, Math.floor(n));
 }
 
 // Whether a fresh ticket for this store waits for Claude instead of drafting now.
-export function shouldQueueForClaude(store, { mock = false, claudeQueue = false } = {}) {
+export function shouldQueueForClaude(store, { mock = false, claudeQueue = false, db = null, now = Date.now() } = {}) {
   if (!claudeDraftsEnabled()) return false;
   if (!store || Number(store.claude_drafting ?? 1) === 0) return false;
+  if (db) {
+    // "Who writes replies": API choices write at once; auto queues only while an agent is working.
+    const source = draftingSourceFor(db, store);
+    if (source === 'api' || source === 'claude_api') return false;
+    if (source === 'auto' && !agentActive(db, now)) return false;
+  }
   if (mock) return claudeQueue === true || String(process.env.SUPPORT_CLAUDE_QUEUE_IN_MOCK || '').trim() === '1';
   return true;
+}
+
+// An agent (Claude or Grok over MCP) pulled or wrote a draft in the last hour.
+export function agentActive(db, now = Date.now()) {
+  const cutoff = iso(now - 60 * 60 * 1000);
+  return Boolean(db.prepare('SELECT 1 FROM cs_tickets WHERE claude_claimed_at >= ? LIMIT 1').get(cutoff)
+    || db.prepare(`SELECT 1 FROM cs_drafts WHERE draft_source = 'claude' AND created_at >= ? LIMIT 1`).get(cutoff));
 }
 
 export function draftSourceOf(draft) {
@@ -98,16 +120,19 @@ function draftInputs(db, ticket, store, now) {
   const facts = safeJson(ticket.order_facts_json);
   const text = `${ticket.subject || ''}\n${lastIn?.body_text || ''}`;
   const decision = decide({ text, facts, store, now });
-  const threadText = messages.map((m) => `${m.direction === 'out' ? 'Support' : m.from_email}: ${m.body_text}`).join('\n---\n');
+  const threadText = threadFromRows(messages, ticket, store);
   return { messages, facts, decision, threadText };
 }
 
 function threadFor(messages) {
+  const names = (m) => { try { return JSON.parse(m.attachments_json || '[]').map((a) => a.filename).filter(Boolean); } catch { return []; } };
   const items = messages.map((m) => ({
     direction: m.direction === 'out' ? 'out' : 'in',
+    who: m.direction === 'out' ? 'us' : 'customer',
     from: m.from_email || '',
     sent_at: m.sent_at || m.created_at,
-    body: String(m.body_text || '').slice(0, BODY_CAP),
+    body: stripQuoted(String(m.body_text || '')).slice(0, BODY_CAP),
+    ...(names(m).length ? { attachments: names(m) } : {}),
   }));
   let budget = THREAD_CAP;
   const kept = [];
@@ -118,6 +143,18 @@ function threadFor(messages) {
     kept.push(item);
   }
   return kept.reverse();
+}
+
+// Same as listPendingForClaude, after re-reading each ticket's order from Shopify so the
+// agent never drafts "please send your order number" for an order we can find.
+export async function listPendingForAgent(db, { store, limit = 20, now = Date.now(), lookupFor } = {}) {
+  const cap = Math.min(50, Math.max(1, Math.floor(Number(limit)) || 20));
+  const args = [];
+  let where = `draft_status = 'pending_claude'`;
+  if (store) { where += ' AND store_slug = ?'; args.push(String(store)); }
+  const rows = db.prepare(`SELECT * FROM cs_tickets WHERE ${where} ORDER BY claude_queued_at ASC, id ASC LIMIT ?`).all(...args, cap);
+  for (const row of rows) await refreshTicketFacts(db, { ...row }, { now, lookupFor });
+  return listPendingForClaude(db, { store, limit: cap, now });
 }
 
 export function listPendingForClaude(db, { store, limit = 20, now = Date.now() } = {}) {
@@ -147,6 +184,13 @@ export function listPendingForClaude(db, { store, limit = 20, now = Date.now() }
       reviewer_instruction: ticket.claude_instruction || '',
       thread: threadFor(messages),
       order: facts || { found: false },
+      order_summary: orderSummary(facts),
+      match_note: matchNote(facts),
+      flags: edgeFlags({ ticket, facts, messages, store: storeRow, now }).map((f) => f.label),
+      customer_other_tickets: ticket.customer_email
+        ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
+        : [],
+      notes: db.prepare('SELECT author, body, created_at FROM cs_notes WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((r) => ({ ...r })),
       decision: {
         intent: decision.intent,
         action_type: decision.action_type,
@@ -218,8 +262,8 @@ export function submitClaudeDraft(db, ticketId, payload = {}, { now = Date.now()
   const translation = clean(payload.draft_translation_en, 8000);
   const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
   const draftId = Number(db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, draft_source, draft_translation_en, created_at)
-    VALUES (?, ?, ?, 'claude', ?, ?, ?, 0, 'claude', ?, ?)`)
-    .run(ticket.id, version, body, PROMPT_VERSION, qa.ok ? 1 : 0, qa.reasons.join('; ') || null, translation, iso(now)).lastInsertRowid);
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'claude', ?, ?)`)
+    .run(ticket.id, version, body, payload.agent === 'grok' ? 'grok' : 'claude', PROMPT_VERSION, qa.ok ? 1 : 0, qa.reasons.join('; ') || null, translation, iso(now)).lastInsertRowid);
 
   const sets = ['draft_status = ?', 'updated_at = ?'];
   const args = ['drafted', iso(now)];
@@ -256,7 +300,7 @@ export function submitClaudeDraft(db, ticketId, payload = {}, { now = Date.now()
 // Gemini takes over for tickets that waited too long. Idempotent; never overwrites
 // a Claude draft or anything a human touched. `draft` is injectable for tests.
 export async function runClaudeFallback(db, { now = Date.now(), draft = draftReply, revise, onDrafted } = {}) {
-  const cutoff = iso(now - fallbackMinutes() * 60000);
+  const cutoff = iso(now - fallbackMinutes(db) * 60000);
   const rows = db.prepare(`SELECT * FROM cs_tickets WHERE draft_status = 'pending_claude' AND claude_queued_at <= ? ORDER BY claude_queued_at ASC, id ASC`).all(cutoff);
   const result = { drafted: 0, skipped: 0 };
   for (const row of rows) {
@@ -292,7 +336,8 @@ export async function runClaudeFallback(db, { now = Date.now(), draft = draftRep
       continue;
     }
     try {
-      const { facts, decision, threadText } = draftInputs(db, ticket, store, now);
+      await refreshTicketFacts(db, ticket, { now });
+      const { facts, decision, threadText } = draftInputs(db, getTicket(db, ticket.id), store, now);
       const out = await draft(db, { store, decision, facts, thread: threadText, instruction: ticket.claude_instruction || '' });
       const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
       db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, draft_source, draft_translation_en, created_at)
@@ -321,7 +366,9 @@ export function claudeQueueStatus(db, { now = Date.now() } = {}) {
   const since = iso(now - 86400000);
   return {
     enabled: claudeDraftsEnabled(),
-    fallback_minutes: fallbackMinutes(),
+    fallback_minutes: fallbackMinutes(db),
+    agent_active: agentActive(db, now),
+    last_agent_at: db.prepare(`SELECT MAX(at) AS at FROM (SELECT MAX(claude_claimed_at) AS at FROM cs_tickets UNION ALL SELECT MAX(created_at) FROM cs_drafts WHERE draft_source = 'claude')`).get()?.at || null,
     pending: db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets WHERE draft_status = 'pending_claude'`).get().n,
     drafted_by_claude_24h: db.prepare(`SELECT COUNT(*) AS n FROM cs_drafts WHERE draft_source = 'claude' AND created_at >= ?`).get(since).n,
     fallback_24h: db.prepare(`SELECT COUNT(*) AS n FROM cs_events WHERE kind = 'claude_fallback' AND created_at >= ?`).get(since).n,

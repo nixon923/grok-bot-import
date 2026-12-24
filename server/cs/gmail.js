@@ -160,17 +160,36 @@ export function extractText(payload) {
   return '';
 }
 
-// Attachment names only (photos of damage, labels). The bytes stay in Gmail.
+// The HTML part of a message, if any (newsletters, Shopify forms, rich replies).
+export function extractHtml(payload) {
+  if (!payload) return '';
+  if (payload.mimeType === 'text/html' && payload.body?.data) return decodeBody(payload.body.data);
+  for (const part of payload.parts || []) {
+    const nested = extractHtml(part);
+    if (nested) return nested;
+  }
+  return '';
+}
+
+// Attachment metadata (photos of damage, labels). The bytes stay in Gmail and are
+// fetched on demand by the desk (attachment_id); inline images keep their Content-ID.
 export function listAttachments(payload, out = []) {
   if (!payload) return out;
-  if (payload.filename && payload.body?.attachmentId) {
-    out.push({ filename: String(payload.filename).slice(0, 120), mime_type: payload.mimeType || '', size: Number(payload.body.size) || 0 });
+  if (payload.body?.attachmentId && (payload.filename || /^image\//i.test(payload.mimeType || ''))) {
+    const cid = String(headerValue(payload.headers || [], 'Content-ID') || '').replace(/[<>]/g, '').trim();
+    out.push({
+      filename: String(payload.filename || `image-${out.length + 1}`).slice(0, 120),
+      mime_type: payload.mimeType || '',
+      size: Number(payload.body.size) || 0,
+      attachment_id: payload.body.attachmentId,
+      ...(cid ? { content_id: cid } : {}),
+    });
   }
   for (const part of payload.parts || []) listAttachments(part, out);
   return out;
 }
 
-function parseMessage(message) {
+export function parseMessage(message) {
   const headers = message.payload?.headers || [];
   const collected = {};
   for (const name of ['Auto-Submitted', 'Precedence', 'X-Auto-Reply', 'List-Unsubscribe', 'Content-Type', 'Message-ID', 'References', 'To', 'Cc', 'Delivered-To', 'X-Original-To', 'Reply-To', 'In-Reply-To']) {
@@ -187,6 +206,7 @@ function parseMessage(message) {
     date: headerValue(headers, 'Date') || new Date(Number(message.internalDate) || Date.now()).toISOString(),
     headers: collected,
     bodyText: extractText(message.payload) || message.snippet || '',
+    bodyHtml: extractHtml(message.payload),
     attachments: listAttachments(message.payload),
   };
 }
@@ -260,23 +280,31 @@ export async function verifySentFrom(token, messageId, expectedEmail, fetchImpl 
   }
 }
 
+// Everything except Spam, Trash, Chats and Drafts-only threads. Own-only threads are
+// dropped cheaply by the ingest's own-reply guard.
+export const INTAKE_QUERY = (days) => `newer_than:${days}d -in:spam -in:trash -in:chats -in:drafts`;
+
+async function listThreadIds(token, query, cap, fetchImpl) {
+  const q = encodeURIComponent(query);
+  const out = [];
+  let pageToken = '';
+  do {
+    const data = await gmailFetch(token, `/threads?q=${q}&maxResults=${Math.min(100, cap)}${pageToken ? `&pageToken=${pageToken}` : ''}`, {}, fetchImpl);
+    out.push(...(data.threads || []));
+    pageToken = data.nextPageToken || '';
+  } while (pageToken && out.length < cap);
+  return out.slice(0, cap);
+}
+
 export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
   return {
     mock: false,
     async listThreads({ newerThanDays = 7, maxThreads = 500 } = {}) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
-      const list = async (query, cap) => {
-        const q = encodeURIComponent(query);
-        const out = [];
-        let pageToken = '';
-        do {
-          const data = await gmailFetch(token, `/threads?q=${q}&maxResults=100${pageToken ? `&pageToken=${pageToken}` : ''}`, {}, fetchImpl);
-          out.push(...(data.threads || []));
-          pageToken = data.nextPageToken || '';
-        } while (pageToken && out.length < cap);
-        return out.slice(0, cap);
-      };
-      const threads = await list(`in:inbox -in:spam newer_than:${newerThanDays}d`, maxThreads);
+      const list = (query, cap) => listThreadIds(token, query, cap, fetchImpl);
+      // v4: all mail, not only the Inbox. Gmail filters that skip the Inbox, labels, Grok
+      // or a person archiving a thread used to hide real customers from the desk.
+      const threads = await list(INTAKE_QUERY(newerThanDays), maxThreads);
       // Real customers sometimes land in Spam: scan it too; ingest keeps only order matches.
       let spam = [];
       try {
@@ -284,6 +312,21 @@ export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
       } catch { /* spam scan is best effort */ }
       const seen = new Set(threads.map((t) => t.id));
       return [...threads, ...spam.filter((t) => !seen.has(t.id)).map((t) => ({ ...t, spam: true }))];
+    },
+    // Find threads with a Gmail search ("from:jane@x.com", a subject) for "find a missing email".
+    async searchThreads(query, { max = 10 } = {}) {
+      const token = await getAccessToken(db, storeSlug, fetchImpl);
+      return listThreadIds(token, `${String(query || '').slice(0, 200)} -in:trash -in:chats`, max, fetchImpl);
+    },
+    async getMessage(messageId) {
+      const token = await getAccessToken(db, storeSlug, fetchImpl);
+      return parseMessage(await gmailFetch(token, `/messages/${encodeURIComponent(messageId)}?format=full`, {}, fetchImpl));
+    },
+    // Raw bytes of one attachment (base64url from Gmail -> Buffer).
+    async getAttachment(messageId, attachmentId) {
+      const token = await getAccessToken(db, storeSlug, fetchImpl);
+      const data = await gmailFetch(token, `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, {}, fetchImpl);
+      return Buffer.from(String(data.data || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
     },
     async getThread(threadId) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);

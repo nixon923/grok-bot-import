@@ -12,6 +12,12 @@ import { insertDraft, reviseDraft } from './revise.js';
 import { qaDraft } from './qa.js';
 import { decide } from './policy.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
+import { deskSummary } from './summary.js';
+import { listSkips } from './run.js';
+import { deskHealth } from './desk.js';
+import { claudeQueueStatus } from './claudeQueue.js';
+import { orderSummary, stripQuoted } from './prompts.js';
+import { supportMockEnabled } from './mock.js';
 
 const STORE_KEYS = Object.keys(MANAGER_STORE_FIELDS);
 
@@ -31,7 +37,7 @@ export function csUpdateSettings(db, { store, changes = {}, actor = 'mcp' } = {}
   const storePatch = {};
   for (const [key, value] of Object.entries(changes)) {
     if (key === 'drafting_source' && store) storePatch[key] = value;
-    else if (['drafting_source', 'poll_minutes'].includes(key)) globalPatch[key] = value;
+    else if (['drafting_source', 'poll_minutes', 'agent_wait_minutes'].includes(key)) globalPatch[key] = value;
     else if (STORE_KEYS.includes(key)) storePatch[key] = value;
     else throw new Error(`Unknown setting: ${key}`);
   }
@@ -82,7 +88,10 @@ export function csGetTicket(db, id) {
     wait: full.wait.label,
     flags: full.flags.map((f) => f.label),
     safety: full.safety.text,
-    thread: messages.slice(-8).map((m) => ({ dir: m.direction, at: m.sent_at || m.created_at, body: String(m.body_text || '').slice(0, 1500), en: m.translation_en ? String(m.translation_en).slice(0, 1500) : undefined })),
+    wants: ticket.intent_plain,
+    steps: (full.steps || []).map((s) => `${s.done ? '[x]' : '[ ]'} ${s.label}`),
+    thread: messages.slice(-14).map((m) => ({ who: m.direction === 'out' ? 'us' : 'customer', at: m.sent_at || m.created_at, body: stripQuoted(String(m.body_text || '')).slice(0, 3000), attachments: (m.attachments || []).map((a) => a.filename), en: m.translation_en ? String(m.translation_en).slice(0, 1500) : undefined })),
+    order_summary: orderSummary(facts),
     draft: draft ? { version: draft.version, source: draft.draft_source, body: draft.body, en: draft.draft_translation_en || undefined, qa: draft.qa_ok ? 'ok' : draft.qa_reasons } : null,
     order: facts.found ? {
       number: facts.order_number, total: facts.paid_total, currency: facts.currency, payment: facts.financial_status, fulfilment: facts.fulfillment_status,
@@ -126,7 +135,7 @@ export function csDeskToolDefs(db) {
   return {
     cs_get_settings: ['Customer support: read global desk settings (drafting source, inbox check minutes) and per-store settings.', { store: z.string().optional() }, wrap(({ store }) => csGetSettings(db, { store }))],
     cs_update_settings: [
-      `Customer support: change settings (logged, undoable). Global: drafting_source (claude|api|auto), poll_minutes (0=off). Per store (pass store): ${STORE_KEYS.join(', ')}. Cannot send, refund or cancel.`,
+      `Customer support: change settings (logged, undoable). Global: drafting_source (claude|grok = agent session over this connector, claude_api = Anthropic key, api = Vertex/Gemini, auto), poll_minutes (0=off), agent_wait_minutes (how long tickets wait for an agent before the API writes them). Per store (pass store): ${STORE_KEYS.join(', ')}. Cannot send, refund or cancel.`,
       { store: z.string().optional(), changes: z.record(z.string(), z.any()) },
       wrap(({ store, changes }) => csUpdateSettings(db, { store, changes })),
     ],
@@ -147,6 +156,19 @@ export function csDeskToolDefs(db) {
       'Customer support: revise a draft. With body: save your rewrite as the new version. Without body: queue or apply the instruction per the drafting source. Never sends.',
       { ticket_id: z.number().int().positive(), instruction: z.string().max(500), body: z.string().max(8000).optional(), draft_translation_en: z.string().max(8000).optional() },
       wrap((args) => csReviseDraft(db, args)),
+    ],
+    cs_summary: [
+      'Customer support manager view: tickets by category and reason, products with the most complaints / returns / refunds (watch list), daily volume and desk KPIs. Read-only.',
+      { days: z.number().int().min(1).max(180).optional(), store: z.string().optional() },
+      wrap(({ days, store }) => {
+        const out = deskSummary(db, { days: days || 30, store: store || null });
+        return { ...out, products: out.products.slice(0, 20).map(({ image, ...rest }) => rest), watch: out.watch.map(({ image, ...rest }) => rest) };
+      }),
+    ],
+    cs_inbox_coverage: [
+      'Customer support: is every customer email reaching the desk? Gmail connection + last check per mailbox, the agent drafting queue, and emails the desk skipped (with the reason, e.g. answered in Gmail before the desk saw it). Read-only.',
+      { days: z.number().int().min(1).max(60).optional() },
+      wrap(({ days }) => ({ health: deskHealth(db, { mock: supportMockEnabled() }), agent_queue: claudeQueueStatus(db), skipped: listSkips(db, { days: days || 7, limit: 50 }) })),
     ],
     cs_metrics: [
       'Customer support: open now, oldest wait, first response time, refunds (count, amount, % of revenue), partial-refund acceptance, returns, disputes, escalations.',
