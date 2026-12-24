@@ -459,8 +459,11 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
 
   api.post('/cs/run', async (req, res) => {
     const slug = (req.body?.store_slug || '').trim();
+    // days: one-off backfill window (1-30). Default is the normal 7-day check.
+    const days = Math.min(30, Math.max(0, Math.floor(Number(req.body?.days) || 0)));
+    const options = days ? { newerThanDays: days } : {};
     try {
-      const result = slug ? await runStore(db, slug) : await runAllStores(db);
+      const result = slug ? await runStore(db, slug, options) : await runAllStores(db, options);
       res.json({ result });
     } catch (error) {
       res.status(400).json({ error: error.message });

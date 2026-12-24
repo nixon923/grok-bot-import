@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from './api.js';
+import { api, setAdminPassword } from './api.js';
 import { Icon, IconButton } from './ui.jsx';
 import { timeAgo } from './ads/format.js';
 import { buildNotifications, markSeen, unreadIds } from './notifications.js';
@@ -35,6 +35,9 @@ const SETTINGS = [
 
 const GROUPS = [['products', 'Products', PRODUCTS], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
 const LINKS = [...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
+// Support role (VA login): the queue only. No home, no Products/Ads/Settings.
+const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines']]]];
+const SUPPORT_LINKS = SUPPORT_GROUPS[0][2];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([gid, name, list]) => list.map(([id]) => [id, [gid, name]])));
 
 const MOBILE = '(max-width: 860px)';
@@ -123,7 +126,15 @@ function Notifications({ items, unread, unavailable, loadedAt, open, onToggle, o
   );
 }
 
-export function Shell({ section, children }) {
+function signOut() {
+  setAdminPassword('');
+  window.location.reload();
+}
+
+export function Shell({ section, role = 'owner', children }) {
+  const support = role === 'support';
+  const NAV_GROUPS = support ? SUPPORT_GROUPS : GROUPS;
+  const links = support ? SUPPORT_LINKS : LINKS;
   const saved = storedNav();
   const userSet = useRef(saved != null);
   const [open, setOpen] = useState(saved ?? (section !== 'spy' && section !== 'mine'));
@@ -312,6 +323,7 @@ export function Shell({ section, children }) {
       if (!stop) setLoadedAt(Date.now());
     }
     async function loadCmd() {
+      if (support) return;
       const id = ++seq.cmd;
       last.cmd = Date.now();
       let body = null;
@@ -360,14 +372,14 @@ export function Shell({ section, children }) {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener(METRICS_REFRESHED, onRefreshed);
     };
-  }, []);
+  }, [support]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return LINKS.filter(([id, label]) => !q || label.toLowerCase().includes(q) || (GROUP_OF[id]?.[1] || '').toLowerCase().includes(q));
-  }, [query]);
+    return links.filter(([id, label]) => !q || label.toLowerCase().includes(q) || (GROUP_OF[id]?.[1] || '').toLowerCase().includes(q));
+  }, [query, links]);
 
-  const title = LINKS.find(([id]) => id === section)?.[1] || 'Desk';
+  const title = links.find(([id]) => id === section)?.[1] || 'Desk';
   const rail = !mobile && !open;
   const toggleGroup = (gid) => setGroups((prev) => {
     const next = { ...prev, [gid]: prev[gid] === false };
@@ -431,11 +443,11 @@ export function Shell({ section, children }) {
           )}
         </div>
         <nav aria-label="Sections">
-          <a href={`#${HOME[0]}`} className="sb-item sb-home" title={rail ? HOME[1] : undefined} aria-current={section === HOME[0] ? 'page' : undefined} onClick={() => setDrawer(false)}>
+          {support ? null : <a href={`#${HOME[0]}`} className="sb-item sb-home" title={rail ? HOME[1] : undefined} aria-current={section === HOME[0] ? 'page' : undefined} onClick={() => setDrawer(false)}>
             <Icon name={HOME[2]} size={14} />
             <span className="sb-label">{HOME[1]}</span>
-          </a>
-          {GROUPS.map(([gid, name, list]) => {
+          </a>}
+          {NAV_GROUPS.map(([gid, name, list]) => {
             const gOpen = rail || groups[gid] !== false;
             return (
               <div className="sb-group" key={gid}>
@@ -459,6 +471,12 @@ export function Shell({ section, children }) {
             <span className={`dot ${up ? 'up' : 'down'}`} />
             <span className="sb-label">{up ? 'Live' : 'Offline'}</span>
           </span>
+          {support ? (
+            <button type="button" className="ux-btn sb-signout" title="Sign out" style={{ marginLeft: 'auto', gap: 4 }} onClick={signOut}>
+              <Icon name="close" size={12} />
+              <span className="sb-label">Sign out</span>
+            </button>
+          ) : null}
         </div>
       </aside>
       {drawer && mobile ? <button className="scrim" type="button" aria-label="Close menu" onClick={() => setDrawer(false)} /> : null}

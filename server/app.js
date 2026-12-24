@@ -77,6 +77,7 @@ import {
 import cors from 'cors';
 import express from 'express';
 import { keysMatch } from './crypto.js';
+import { createRequireAdmin, mountDeskSession } from './deskAuth.js';
 import { blankContext, flattenBrandNames, normalizeContexts } from './brandProfiles.js';
 import {
   activeJob,
@@ -592,7 +593,10 @@ export function createApp(db, opts = {}) {
   app.use('/bot/v1', bot);
 
   const api = express.Router();
-  api.use((req, res, next) => requireAdmin(req, res, next));
+  // Owner (ADMIN_PASSWORD) = full desk; support password = /cs/* only. See server/deskAuth.js.
+  const requireAdmin = createRequireAdmin(db);
+  api.use(requireAdmin);
+  mountDeskSession(api, db);
   api.get('/feeds', asyncRoute(async (req, res) => {
     const linked = listSpyStores(db).filter((store) => store.cohort === 'own' && store.enabled);
     if (linked.length < listStores(db).filter((store) => store.feed_domain || store.shopify_domain).length) setOwnStores(db, true);
@@ -1890,14 +1894,6 @@ function requireBot(db, req, res, next) {
   if (!match) return res.status(401).json({ error: 'Missing Authorization: Bearer token.' });
   if (!keysMatch(match[1], resolved.value)) return res.status(401).json({ error: 'Invalid bearer token.' });
   next();
-}
-
-function requireAdmin(req, res, next) {
-  const expected = (process.env.ADMIN_PASSWORD || '').trim();
-  if (!expected) return next();
-  const got = String(req.get('x-admin-password') || '');
-  if (keysMatch(got, expected)) return next();
-  return res.status(401).json({ error: 'Admin password required.', admin_auth: true });
 }
 
 function presentCandidate(db, candidate) {

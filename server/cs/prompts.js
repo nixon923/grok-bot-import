@@ -177,8 +177,17 @@ export function localize(text, locale) {
 // Template-only fallback when Vertex is unavailable: still a reviewable draft.
 export function renderFallback({ decision, facts, store }) {
   const vars = templateVars({ decision, facts, store });
+  // No offer decided yet: lead with the first ladder step (playbook: 30% keep-it), never "a % refund ()".
+  if (vars.offer_pct === '' || vars.offer_pct === null) {
+    vars.offer_pct = store?.ladder_first_pct ?? 30;
+    const total = Number(facts?.paid_total);
+    vars.offer_amount = total > 0 ? `${currencySymbol(facts?.currency || store?.currency)}${(total * vars.offer_pct / 100).toFixed(2)}` : '';
+  }
   const key = decision.template_key || 'track.no_order';
-  let body = fillTemplate(localize(TEMPLATES[key] || TEMPLATES['track.no_order'], store?.locale), vars);
+  let body = fillTemplate(localize(TEMPLATES[key] || TEMPLATES['track.no_order'], store?.locale), vars)
+    .replace(/ \(\)/g, '')
+    .replace(/\s*(?:Details|Policy|Full policy):\s*\.(?=\s|$)/g, '')
+    .replace(/:\s*\./g, '.');
   if (key === 'mod.cancel') {
     body = decision.allowed
       ? fillTemplate(localize('We\'ve flagged order {{order_number}} to stop before it ships. May I ask why you\'d like to cancel, just for our records?', store?.locale), vars)
