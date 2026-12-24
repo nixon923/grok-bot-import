@@ -11,6 +11,8 @@ import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
 import { refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
 import { refreshAdsShopDays, syncGoogleChanges } from '../pnl/desk/googleSync.js';
 import { syncLedger } from '../pnl/desk/ledger.js';
+import { syncPayouts } from '../pnl/desk/payouts.js';
+import { ensureBocRates } from '../pnl/desk/bocfx.js';
 import { adsMockEnabled } from '../ads/mock.js';
 
 export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup', 'daily_snapshot'];
@@ -253,6 +255,13 @@ export async function syncStoreRecent(db, slug, opts = {}) {
       const r = await (opts.syncLedgerImpl || syncLedger)(db, slug, { fetchImpl, nowIso });
       if (r.status !== 'skipped') results.pnl_ledger = r;
     } catch (err) { results.pnl_ledger = { ok: false, status: 'error', reason: shortErr(err) }; }
+    // R110 books bridge: payouts (one call) and, once a day, Bank of Canada rates.
+    try {
+      const r = await (opts.syncPayoutsImpl || syncPayouts)(db, slug, { fetchImpl, nowIso });
+      if (r.status !== 'skipped') results.pnl_payouts = r;
+    } catch (err) { results.pnl_payouts = { ok: false, status: 'error', reason: shortErr(err) }; }
+    try { results.pnl_boc = await (opts.ensureBocImpl || ensureBocRates)(db, { fetchImpl, today: String(nowIso).slice(0, 10) }); }
+    catch (err) { results.pnl_boc = { ok: false, status: 'error', reason: shortErr(err) }; }
   }
   if (storeCfg && googleLevels.length && !(adsMock ?? adsMockEnabled()) && opts.pnlDesk !== false) {
     try {

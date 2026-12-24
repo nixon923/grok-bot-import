@@ -28,7 +28,8 @@ export function orderKey(name) {
 // separate fee rows, so real fees are exact and nothing is added on top.
 const FEES = 'fees { type rateName amount { amount currencyCode } flatFee { amount currencyCode } taxAmount { amount currencyCode } }';
 /** Bump to re-read every order once (new fields or a fixed fee read). */
-export const LEDGER_VERSION = 2;
+// v3 (R110): tax lines, so Canadian GST/HST collected is known per order.
+export const LEDGER_VERSION = 3;
 export function ledgerQuery(withFees = true) {
   return `query PnlLedger($cursor: String, $q: String!) {
   orders(first: ${PAGE_SIZE}, after: $cursor, query: $q, sortKey: UPDATED_AT) {
@@ -39,6 +40,7 @@ export function ledgerQuery(withFees = true) {
       subtotalPriceSet { shopMoney { amount } }
       totalPriceSet { shopMoney { amount } }
       totalTaxSet { shopMoney { amount } }
+      taxLines { title rate priceSet { shopMoney { amount } } }
       fulfillments(first: 2) { createdAt }
       lineItems(first: 6) { nodes { quantity title sku discountedTotalSet { shopMoney { amount } } variant { id title product { id title } inventoryItem { id unitCost { amount } } } } }
       refunds { id createdAt totalRefundedSet { shopMoney { amount } } }
@@ -56,6 +58,23 @@ export function feeAmount(f) {
 /** Payout or local-currency conversion fee row (international_currency_payout_fee, currency_conversion_fee…). */
 export function isFxFee(f) {
   return /conversion|payout|currency/i.test(`${f?.type || ''} ${f?.rateName || ''}`);
+}
+
+/**
+ * Canadian sales tax on one order, in shop currency (R110, for the GST34).
+ * gst = GST + HST (federal, what the GST return reports); pst = PST / QST / RST
+ * (provincial, filed separately or not at all). Other countries' tax is ignored.
+ */
+export function canadaTax(taxLines = []) {
+  let gst = 0;
+  let pst = 0;
+  for (const t of taxLines || []) {
+    const title = String(t?.title || '');
+    const amt = num(t?.priceSet?.shopMoney?.amount);
+    if (/\b(GST|HST)\b/i.test(title)) gst += amt;
+    else if (/\b(PST|QST|RST|TVQ)\b/i.test(title)) pst += amt;
+  }
+  return { gst: r2(gst), pst: r2(pst) };
 }
 
 /** Shop app vs everything else (Online Store, draft orders, …). */
@@ -108,6 +127,7 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
       if (isFxFee(f)) fxFee = true;
     }
   }
+  const ca = canadaTax(order.taxLines);
   const fulfilled = (order.fulfillments || []).map((f) => f.createdAt).filter(Boolean).sort()[0] || '';
   const row = {
     order_id: String(order.id || ''),
@@ -129,6 +149,8 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
     gateway,
     test: order.test ? 1 : 0,
     presentment: String(order.presentmentCurrencyCode || currency),
+    gst: ca.gst,
+    pst: ca.pst,
   };
   const refunds = (order.refunds || []).map((r) => ({
     refund_id: String(r.id || ''),
@@ -187,8 +209,8 @@ export async function syncLedger(db, slug, opts = {}) {
   const q = `updated_at:>='${sinceQ}'`;
   let withFees = state.no_fees ? false : true;
   const upOrder = db.prepare(`INSERT OR REPLACE INTO pnl_orders (store_slug, order_id, name, name_key, day, created_at, updated_at, channel, net, total, tax,
-    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at, presentment)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at, presentment, gst, pst)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const delLines = db.prepare('DELETE FROM pnl_order_lines WHERE store_slug = ? AND order_id = ?');
   const upLine = db.prepare(`INSERT INTO pnl_order_lines (store_slug, order_id, idx, product_id, product_title, variant_id, variant_title, inventory_item_id, sku, qty, gross, unit_cost)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -220,7 +242,7 @@ export async function syncLedger(db, slug, opts = {}) {
         const { row, refunds: rs, lines } = orderRow(node, { tz, currency: cfg.currency });
         if (!row.order_id) continue;
         upOrder.run(slug, row.order_id, row.name, row.name_key, row.day, row.created_at, row.updated_at, row.channel, row.net, row.total, row.tax,
-          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now, row.presentment);
+          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now, row.presentment, row.gst, row.pst);
         delLines.run(slug, row.order_id);
         lines.forEach((l, i) => upLine.run(slug, row.order_id, i, l.product_id, l.product_title, l.variant_id, l.variant_title, l.inventory_item_id, l.sku, l.qty, l.gross, l.unit_cost));
         for (const r of rs) { upRefund.run(slug, r.refund_id, r.order_id, r.day, r.amount, r.created_at); refunds += 1; }

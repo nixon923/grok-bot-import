@@ -97,6 +97,8 @@ Confirm it returns sensible data before attaching it to an automated task.
 | `unhide_on_shelf` | Restore hidden picks |
 | `get_rules` | Return the current operating rules for this desk |
 
+P&L / CFO tools (`pnl_*`) are listed in `docs/PNL_DESK.md` (R107–R110). The CFO routine that uses them is in `docs/CFO_ROUTINE.md`.
+
 ## Active push opt-in (R50)
 
 By default `push_to_shopify` creates Shopify **draft** products only. To allow the tool to push **Active** products, Tony must:

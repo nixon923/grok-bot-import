@@ -184,6 +184,9 @@ export function ensurePnlDeskSchema(db) {
   add('pnl_fixed_costs', 'source', "TEXT NOT NULL DEFAULT 'desk'");
   add('pnl_fixed_costs', 'ext_id', "TEXT NOT NULL DEFAULT ''");
   add('pnl_fixed_costs', 'note', "TEXT NOT NULL DEFAULT ''");
+  // R110: Canadian GST/HST and PST/QST collected per order (shop currency).
+  add('pnl_orders', 'gst', 'REAL NOT NULL DEFAULT 0');
+  add('pnl_orders', 'pst', 'REAL NOT NULL DEFAULT 0');
   db.exec(`
     CREATE TABLE IF NOT EXISTS pnl_order_lines (
       store_slug TEXT NOT NULL,
@@ -215,5 +218,55 @@ export function ensurePnlDeskSchema(db) {
       author TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT ''
     );
+  `);
+  // R110 books bridge: Shopify Payments payouts (cash that lands in Airwallex),
+  // Bank of Canada daily rates (the books are in CAD), and what is already in QuickBooks.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pnl_payouts (
+      store_slug TEXT NOT NULL,
+      payout_id TEXT NOT NULL,
+      issued_at TEXT NOT NULL DEFAULT '',
+      day TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      direction TEXT NOT NULL DEFAULT 'DEPOSIT',
+      currency TEXT NOT NULL DEFAULT '',
+      net REAL NOT NULL DEFAULT 0,
+      charges_gross REAL NOT NULL DEFAULT 0,
+      charges_fee REAL NOT NULL DEFAULT 0,
+      refunds_gross REAL NOT NULL DEFAULT 0,
+      refunds_fee REAL NOT NULL DEFAULT 0,
+      adjustments_gross REAL NOT NULL DEFAULT 0,
+      adjustments_fee REAL NOT NULL DEFAULT 0,
+      reserved_gross REAL NOT NULL DEFAULT 0,
+      reserved_fee REAL NOT NULL DEFAULT 0,
+      retried_gross REAL NOT NULL DEFAULT 0,
+      advance_gross REAL NOT NULL DEFAULT 0,
+      synced_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, payout_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pnl_payouts_day ON pnl_payouts(store_slug, day);
+    CREATE TABLE IF NOT EXISTS pnl_fx_boc (
+      date TEXT NOT NULL,
+      currency TEXT NOT NULL,
+      cad REAL NOT NULL,
+      fetched_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (date, currency)
+    );
+    -- One row per thing booked in QuickBooks (journal entry, matched deposit).
+    -- doc_number is the QuickBooks DocNumber, e.g. Y2-SALES-AH-2612. Never post the same one twice.
+    CREATE TABLE IF NOT EXISTS pnl_books_posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_number TEXT NOT NULL,
+      store_slug TEXT NOT NULL DEFAULT '',
+      period TEXT NOT NULL DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'journal',
+      qbo_id TEXT NOT NULL DEFAULT '',
+      amount_cad REAL,
+      ref TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      author TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pnl_books_doc ON pnl_books_posts(doc_number, kind, ref);
   `);
 }

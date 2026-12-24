@@ -5,6 +5,7 @@ import { listDeskStores } from './build.js';
 import { cfoBrief, upsertFixedCosts, setVariableCosts, FIXED_CATEGORIES, VARIABLE_FIELDS } from './cfo.js';
 import { getStoreConfig } from '../config.js';
 import { reportFor } from './routes.js';
+import { trueProfitReport, booksMonth } from './books.js';
 
 const MONTH = /^\d{4}-\d{2}$/;
 const wrap = (fn) => async (req, res) => {
@@ -48,5 +49,15 @@ export function mountPnlBot(app, db, auth) {
     if (!known(db, b.store)) return res.status(400).json({ error: 'Unknown store.' });
     if (!Array.isArray(b.entries) || !b.entries.length || b.entries.length > 400) return res.status(400).json({ error: 'entries must be a list (1–400).' });
     res.json({ ok: true, ...setVariableCosts(db, String(b.store), b.entries, { author: 'grok' }) });
+  }));
+  // R110: the CFO numbers and month-end journal proposals (read-only).
+  app.get('/bot/v1/pnl/true-profit', auth, wrap(async (req, res) => {
+    const store = req.query.store && known(db, req.query.store) ? String(req.query.store) : null;
+    res.json(trueProfitReport(db, { days: Number(req.query.days) || 14, to: /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to || '')) ? req.query.to : undefined, store }));
+  }));
+  app.get('/bot/v1/pnl/books', auth, wrap(async (req, res) => {
+    if (!MONTH.test(String(req.query.month || ''))) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    const store = req.query.store && known(db, req.query.store) ? String(req.query.store) : null;
+    res.json(booksMonth(db, { month: String(req.query.month), store, method: req.query.method === 'clearing' ? 'clearing' : 'payouts' }));
   }));
 }

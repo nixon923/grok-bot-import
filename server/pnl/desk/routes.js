@@ -17,6 +17,10 @@ import { importSeed, parseSheetValues, tabToMonth, tsvToValues, writeImport } fr
 import { createInvoice, deleteInvoice, getInvoice, listInvoices, orderPrefix, parseInvoiceText, pdfToText } from './invoices.js';
 import { refreshAdsShopDays, syncGoogleChanges } from './googleSync.js';
 import { syncLedger, storeForOrderPrefix } from './ledger.js';
+import { syncPayouts } from './payouts.js';
+import { ensureBocRates } from './bocfx.js';
+import { trueProfitReport, booksMonth, gstReport, listAccounts, listPosted, payoutSummary } from './books.js';
+import { listPayouts } from './payouts.js';
 import { readInvoicePdf } from './pdfInvoice.js';
 import { readSnapshots } from '../../metrics/snapshots.js';
 
@@ -54,6 +58,33 @@ export function mountPnlDesk(api, db, deps = {}) {
     const slug = storeOr400(db, res, req.query.store); if (!slug) return;
     res.json(buildDeskMonth(db, slug, month, { nowIso: nowIso() }));
   }));
+
+  // R110 CFO books bridge (read-only; posting to QuickBooks is Claude + the owner).
+  api.get('/pnl/desk/books/true-profit', wrap(async (req, res) => {
+    const store = req.query.store && req.query.store !== 'all' ? storeOr400(db, res, req.query.store) : null;
+    if (req.query.store && req.query.store !== 'all' && !store) return;
+    res.json(trueProfitReport(db, { days: Number(req.query.days) || 14, to: DATE.test(String(req.query.to || '')) ? req.query.to : undefined, store, nowIso: nowIso() }));
+  }));
+  api.get('/pnl/desk/books/month', wrap(async (req, res) => {
+    const month = String(req.query.month || '');
+    if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    const store = req.query.store ? storeOr400(db, res, req.query.store) : null;
+    if (req.query.store && !store) return;
+    res.json(booksMonth(db, { month, store, method: req.query.method === 'clearing' ? 'clearing' : 'payouts', nowIso: nowIso() }));
+  }));
+  api.get('/pnl/desk/books/payouts', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    const from = String(req.query.from || ''); const to = String(req.query.to || '');
+    if (!DATE.test(from) || !DATE.test(to)) return res.status(400).json({ error: 'from and to must be YYYY-MM-DD.' });
+    res.json({ summary: payoutSummary(db, slug, from, to), payouts: listPayouts(db, slug, from, to) });
+  }));
+  api.get('/pnl/desk/books/gst', wrap(async (req, res) => {
+    const from = String(req.query.from || ''); const to = String(req.query.to || '');
+    if (!DATE.test(from) || !DATE.test(to)) return res.status(400).json({ error: 'from and to must be YYYY-MM-DD.' });
+    res.json(gstReport(db, { from, to }));
+  }));
+  api.get('/pnl/desk/books/accounts', wrap(async (_req, res) => { res.json(listAccounts(db)); }));
+  api.get('/pnl/desk/books/posted', wrap(async (req, res) => { res.json({ posted: listPosted(db, { period: String(req.query.period || ''), store: String(req.query.store || '') }) }); }));
 
   // R109: media-buyer text. kind=daily (yesterday + day before + MTD) | month. store=all → one block per store.
   api.get('/pnl/desk/report', wrap(async (req, res) => {
@@ -319,6 +350,12 @@ export function mountPnlDesk(api, db, deps = {}) {
       out.orders = await (deps.syncLedger || syncLedger)(db, slug, { graphql: deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });
       out.calls += out.orders.pages || 0;
     } catch (e) { out.orders = err(e); }
+    // R110: payouts (cash to the bank) + Bank of Canada rates for the books.
+    try {
+      out.payouts = await (deps.syncPayouts || syncPayouts)(db, slug, { graphql: deps.payoutsGraphql || deps.ledgerGraphql, fetchImpl: deps.fetchImpl, nowIso: nowIso() });
+      out.calls += out.payouts.pages || 0;
+    } catch (e) { out.payouts = err(e); }
+    try { out.boc = await (deps.ensureBocRates || ensureBocRates)(db, { fetchImpl: deps.fetchImpl || fetch, today: nowIso().slice(0, 10) }); } catch (e) { out.boc = err(e); }
 
     // Snapshot range: earliest missing day of the month (or full), through today; min. the last 3 days.
     let from = addDays(today, -2) < mFrom ? mFrom : addDays(today, -2);
