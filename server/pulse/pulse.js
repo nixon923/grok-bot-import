@@ -202,6 +202,52 @@ function adSpend(db, stores, from, to, nowMs, cur) {
   return { total: r2(google + meta), google: r2(google), meta: r2(meta), checked_at: checked };
 }
 
+/**
+ * All revenue, every channel (email, Meta, Google, direct, …): Shopify's own daily sales
+ * (the snapshot Command Center uses) plus paid orders that arrived by webhook after that
+ * day was last synced. A store-day with no snapshot falls back to its webhook orders.
+ * A day only partly inside the window counts pro rata.
+ */
+export function allRevenue(db, stores, from, to, nowMs, cur, orders, value) {
+  const hasSnap = tableExists(db, 'metrics_daily_snapshot');
+  let revenue = 0;
+  let count = 0;
+  for (const s of stores) {
+    const mine = orders.filter((o) => o.store_slug === s.slug);
+    for (let d = localDate(from, s.tz); d <= localDate(to - 1, s.tz); d = shiftDate(d, 1)) {
+      const a = startOfDayMs(d, s.tz);
+      const b = startOfDayMs(shiftDate(d, 1), s.tz);
+      const dayEnd = Math.min(b, nowMs);
+      const lo = Math.max(from, a);
+      const hi = Math.min(to, dayEnd);
+      if (hi <= lo) continue;
+      const row = hasSnap ? db.prepare('SELECT net_revenue, orders, currency, synced_at FROM metrics_daily_snapshot WHERE store_slug = ? AND date = ?').get(s.slug, d) : null;
+      if (!row) {
+        const hooks = mine.filter((o) => o.order_ts >= lo && o.order_ts < hi);
+        revenue += hooks.reduce((t, o) => t + value(o), 0);
+        count += hooks.length;
+        continue;
+      }
+      const since = Date.parse(row.synced_at || '') || 0;
+      const live = mine.filter((o) => o.order_ts > since && o.order_ts >= a && o.order_ts < dayEnd);
+      const dayRev = convert(row.net_revenue || 0, row.currency || s.currency, cur) + live.reduce((t, o) => t + value(o), 0);
+      const dayOrders = (row.orders || 0) + live.length;
+      const share = dayEnd > a ? Math.min(1, (hi - lo) / (dayEnd - a)) : 0;
+      revenue += dayRev * share;
+      count += dayOrders * share;
+    }
+  }
+  return { revenue: Math.round(revenue * 100) / 100, orders: Math.round(count) };
+}
+
+/** Rescale a cumulative series so it ends on `total` (shape from order timing). */
+function scaleTo(series, total) {
+  const end = series.length ? series[series.length - 1][1] : 0;
+  if (!(end > 0) || !(total > 0)) return series;
+  const k = total / end;
+  return series.map(([x, y]) => [x, Math.round(y * k * 100) / 100]);
+}
+
 function visitorsNow(db, slugs, nowMs) {
   const since = nowMs - 5 * 60_000;
   const ids = new Set();
@@ -237,11 +283,14 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
 
   const now = readOrders(db, range.from, range.to, slugs);
   const prev = readOrders(db, range.prevFrom, range.prevTo, slugs);
-  const revenue = now.reduce((t, o) => t + value(o), 0);
-  const prevTotal = prev.reduce((t, o) => t + value(o), 0);
-  // "At this point" for today: yesterday up to the same clock time.
   const elapsed = range.to - range.from;
-  const prevAtPoint = prev.filter((o) => o.order_ts < range.prevFrom + elapsed).reduce((t, o) => t + value(o), 0);
+  const cur0 = allRevenue(db, stores, range.from, range.to, nowMs, cur, now, value);
+  const prev0 = allRevenue(db, stores, range.prevFrom, range.prevTo, nowMs, cur, prev, value);
+  // "At this point" for today: yesterday up to the same clock time.
+  const prevPoint = allRevenue(db, stores, range.prevFrom, range.prevFrom + elapsed, nowMs, cur, prev, value);
+  const revenue = cur0.revenue;
+  const prevTotal = prev0.revenue;
+  const prevAtPoint = prevPoint.revenue;
   const spend = adSpend(db, stores, range.from, range.to, nowMs, cur);
   const axisSpan = range.axisEnd - range.from;
   const r2 = (n) => Math.round(n * 100) / 100;
@@ -256,8 +305,9 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
     scope: query.store && query.store !== 'all' ? names[query.store] || query.store : 'All companies',
     stores: all.map(({ slug, name, currency }) => ({ slug, name, currency })),
     revenue: r2(revenue),
-    orders: now.length,
-    aov: now.length ? r2(revenue / now.length) : 0,
+    orders: cur0.orders,
+    aov: cur0.orders ? r2(revenue / cur0.orders) : 0,
+    revenue_basis: 'all_channels',
     ad_spend: spend,
     roas: spend.total > 0 ? Math.round((revenue / spend.total) * 100) / 100 : null,
     visitors_now: visitorsNow(db, slugs, nowMs),
@@ -267,8 +317,8 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
       pct: prevAtPoint > 0 ? Math.round(((revenue - prevAtPoint) / prevAtPoint) * 1000) / 10 : null,
       progress: axisSpan > 0 ? Math.min(1, elapsed / axisSpan) : 1,
       axis: { from: new Date(range.from).toISOString(), to: new Date(range.axisEnd).toISOString() },
-      now: cumulative(now, range.from, axisSpan, 48, range.to, value),
-      prev: cumulative(prev, range.prevFrom, axisSpan, 48, range.prevFrom + axisSpan, value),
+      now: scaleTo(cumulative(now, range.from, axisSpan, 48, range.to, value), revenue),
+      prev: scaleTo(cumulative(prev, range.prevFrom, axisSpan, 48, range.prevFrom + axisSpan, value), prevTotal),
     },
     feed: now.slice(0, 40).map((o) => ({
       id: `${o.store_slug}:${o.order_id}`,

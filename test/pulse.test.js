@@ -92,3 +92,22 @@ test('buildPulse: webhook orders roll into revenue, feed, globe and currency tog
   assert.equal(odd.currency, 'USD');
   assert.equal(odd.tz, 'UTC');
 });
+
+test('buildPulse: revenue is all channels (Shopify daily sales + orders since sync), not just tracked orders', () => {
+  const db = tmpDb();
+  const now = Date.parse('2026-12-24T18:00:00Z');
+  const syncedAt = '2026-12-24T12:00:00.000Z';
+  // Shopify says 40 orders / $4,000 today (email, Meta, direct, …) as of noon.
+  db.prepare(`INSERT INTO metrics_daily_snapshot (store_slug, date, currency, orders, net_revenue, synced_at)
+              VALUES ('adler-house', '2026-12-24', 'USD', 40, 4000, ?)`).run(syncedAt);
+  // One webhook order before the sync (already in the $4,000) and one after it.
+  recordPulseOrder(db, 'adler-house', { id: 10, processed_at: '2026-12-24T11:00:00Z', total_price: '100', currency: 'USD' });
+  recordPulseOrder(db, 'adler-house', { id: 11, processed_at: '2026-12-24T15:00:00Z', total_price: '60', currency: 'USD' });
+  const body = buildPulse(db, { window: 'today', currency: 'USD', store: 'adler-house', tz: 'UTC' }, { nowMs: now });
+  assert.equal(body.revenue_basis, 'all_channels');
+  // Adler House runs on Los Angeles time: its whole day so far sits inside the UTC "today" window.
+  // $4,000 from Shopify + the $60 order after the sync; the $100 order is not double counted.
+  assert.equal(body.revenue, 4060);
+  assert.equal(body.orders, 41);
+  assert.equal(body.pace.now.at(-1)[1], body.revenue);
+});
