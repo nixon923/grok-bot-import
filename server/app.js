@@ -135,6 +135,7 @@ import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
 import { mountPnl } from './pnl/routes.js';
+import { storeProgress } from './progress.js';
 import { mountMcp } from './mcp/index.js';
 import { generateCopy } from './copy.js';
 import { priceFor } from './pricing.js';
@@ -1555,6 +1556,11 @@ export function createApp(db, opts = {}) {
       }
     }
     res.json({ results });
+  }));
+
+  // My Feeds home: live product counts per store from the Shopify Admin API (read only).
+  api.get('/progress', asyncRoute(async (req, res) => {
+    res.json(await storeProgress(db, { fresh: req.query.fresh === '1' }));
   }));
 
   // Overview stats — GET /api/overview

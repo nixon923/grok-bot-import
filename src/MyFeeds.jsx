@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Tile } from './ProductPanel.jsx';
 import { Banner, Button } from './ui.jsx';
+import { ProgressBoard } from './ProgressBoard.jsx';
 
 function money(val) {
   const n = Number(val);
@@ -144,6 +145,7 @@ export function MyFeeds() {
 
   return (
     <div className="hub-page">
+      <ProgressBoard />
       <div className="command">
         <div className="hud">
           <p className="count">{all.length}<span>products</span></p>

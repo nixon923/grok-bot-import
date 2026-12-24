@@ -11,7 +11,6 @@ export { Icon };
 const HOME = ['command', 'Command Center', 'home'];
 
 const PRODUCTS = [
-  ['overview', 'Overview', 'chart'],
   ['imports', 'Imports', 'radar'],
   ['picks', 'AI Picks ✦', 'spark'],
   ['mine', 'My Feeds', 'home'],

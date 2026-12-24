@@ -9,6 +9,7 @@ export function hashParts(hash) {
 export function resolveSection(hash) {
   const first = hashParts(hash)[0] || HOME_SECTION;
   if (first === 'queue') return 'imports';
+  if (first === 'overview') return 'mine';
   return SECTIONS.includes(first) ? first : HOME_SECTION;
 }
 
