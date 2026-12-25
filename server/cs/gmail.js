@@ -1,6 +1,7 @@
 // Gmail OAuth + REST adapter. Plain fetch, no new dependencies. Tokens live
 // encrypted in cs_gmail_accounts and are never logged or returned by the API.
 import { randomBytes } from 'node:crypto';
+import { htmlToText, looksLikeHtml } from './cleanText.js';
 import { decrypt, encrypt } from '../crypto.js';
 
 const SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send';
@@ -129,29 +130,19 @@ function decodeBody(data) {
   return Buffer.from(data.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 }
 
+// v6: the full HTML-to-text pass (head, CSS, comments, invisible padding removed).
 export function stripHtml(html) {
-  return String(html)
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:p|div|tr|li|h\d)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return htmlToText(html);
 }
+
+const plainOrHtml = (text) => (looksLikeHtml(text) ? htmlToText(text) : text);
 
 export function extractText(payload) {
   if (!payload) return '';
-  if (payload.mimeType === 'text/plain' && payload.body?.data) return decodeBody(payload.body.data);
+  if (payload.mimeType === 'text/plain' && payload.body?.data) return plainOrHtml(decodeBody(payload.body.data));
   if (payload.mimeType === 'text/html' && payload.body?.data) return stripHtml(decodeBody(payload.body.data));
   for (const part of payload.parts || []) {
-    if (part.mimeType === 'text/plain' && part.body?.data) return decodeBody(part.body.data);
+    if (part.mimeType === 'text/plain' && part.body?.data) return plainOrHtml(decodeBody(part.body.data));
   }
   for (const part of payload.parts || []) {
     const nested = extractText(part);

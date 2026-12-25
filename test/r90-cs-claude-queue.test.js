@@ -157,7 +157,7 @@ test('submitClaudeDraft saves a Claude draft, translations and flags, and sends 
   assert.equal(drafts.length, 1);
   assert.equal(drafts[0].draft_source, 'claude');
   assert.equal(drafts[0].model, 'claude');
-  assert.equal(drafts[0].prompt_version, 'v5');
+  assert.equal(drafts[0].prompt_version, 'v6');
   assert.equal(drafts[0].draft_translation_en, 'same');
   const after = byThread(db, t.id === 0 ? '' : 'thr-return-1');
   assert.equal(after.draft_status, 'drafted');
@@ -289,7 +289,7 @@ test('fallback calls Gemini with the playbook in the system prompt (fetch is fak
     assert.match(system, /App overrides \(read first\)/);
     const row = db.prepare(`SELECT * FROM cs_drafts WHERE draft_source = 'gemini' LIMIT 1`).get();
     assert.ok(row);
-    assert.equal(row.prompt_version, 'v5');
+    assert.equal(row.prompt_version, 'v6');
   } finally {
     process.env.SUPPORT_MOCK = saved.mock;
     if (saved.node === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = saved.node;
@@ -337,7 +337,7 @@ test('THANKS15OFF passes QA, bare THANKS15 is flagged, prompt no longer bans the
   assert.match(system, /bare "THANKS15" \(the delay code is THANKS15OFF\)/);
   assert.ok(!/"recent personnel changes", "THANKS15",/.test(system));
   assert.match(system, /\*<Store Name> Customer Support\*/);
-  assert.equal(PROMPT_VERSION, 'v5');
+  assert.equal(PROMPT_VERSION, 'v6');
   assert.match(loadPlaybook(), /^## App overrides \(read first\)/);
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../api.js';
-import { Icon, initials, stamp } from './ui.jsx';
+import { Icon, stamp } from './ui.jsx';
 
 // The conversation as a chat: the customer on the left, us on the right, notes in amber.
 // Every message shows the new part; quoted history folds away. Photos preview inline,
@@ -9,7 +9,7 @@ import { Icon, initials, stamp } from './ui.jsx';
 // Long quoted history and forwarded footers make a thread unreadable: show the new part, fold the rest.
 export function splitQuoted(text) {
   const source = String(text || '');
-  const markers = [/\n\s*On .{6,80}wrote:\s*\n/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\nSent: /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\nLe .{6,80}a écrit\s*:\s*\n/i, /\n(?:>.*\n?){3,}$/];
+  const markers = [/\n-{4,}\s*Forwarded message\s*-{2,}/i, /\nBegin forwarded message:/i, /\n\s*On .{6,80}wrote:\s*\n/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\nSent: /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\nLe .{6,80}a écrit\s*:\s*\n/i, /\n(?:>.*\n?){3,}$/];
   let cut = -1;
   for (const rx of markers) {
     const m = source.match(rx);
@@ -145,13 +145,12 @@ function Bubble({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFl
   const canFormat = inbound && m.has_html !== false && Boolean(m.gmail_message_id || m.has_html);
   return (
     <div className={`sx-turn sx-turn-${inbound ? 'in' : 'out'}`}>
-      {inbound ? <span className="sx-avatar" aria-hidden="true">{initials(who)}</span> : null}
       <article className={`sx-bub sx-bub-${inbound ? 'in' : 'out'}`}>
         <p className="sx-bub-head">
-          <b>{inbound ? who : 'You replied'}</b>
+          <b>{inbound ? who : 'We replied'}</b>
           <span>{stamp(item.at)}</span>
           {useEnglish ? <em>translated</em> : null}
-          {canFormat && !formatted ? <button type="button" className="sx-bub-tool" onClick={() => setFormatted(true)} title="Show the email as they sent it"><Icon name="eye" size={12} /> Formatted</button> : null}
+          {canFormat && !formatted ? <button type="button" className="sx-bub-tool" onClick={() => setFormatted(true)} title="Show the email as they sent it"><Icon name="eye" size={12} /> Original</button> : null}
         </p>
         {formatted ? <HtmlView messageId={m.id} onClose={() => setFormatted(false)} /> : <pre>{main || (m.attachments?.length ? '' : '(empty)')}</pre>}
         {quoted && !formatted ? <details className="sx-quoted"><summary>Earlier text</summary><pre>{quoted}</pre></details> : null}
@@ -170,7 +169,8 @@ export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
     ...(notes || []).map((n) => ({ kind: 'note', at: n.created_at, n })),
   ].sort((a, b) => String(a.at).localeCompare(String(b.at)));
   const lastInId = [...(messages || [])].reverse().find((m) => m.direction === 'in')?.id;
-  const visible = showAll || items.length <= 6 ? items : items.slice(-4);
+  // v6: the story above already says what happened; show the latest two, fold the rest.
+  const visible = showAll || items.length <= 3 ? items : items.slice(-2);
   const hidden = items.length - visible.length;
   const inCount = (messages || []).filter((m) => m.direction === 'in').length;
   const outCount = (messages || []).length - inCount;
@@ -183,17 +183,11 @@ export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   }, [lightbox]);
 
   return (
-    <section className="sx-block sx-thread" aria-label="Conversation">
-      <div className="sx-block-head">
-        <h3><Icon name="chat" size={14} /> Conversation</h3>
-        <span className="sx-meta">{inCount} from them · {outCount} from us</span>
-        {nonEnglish ? (
-          <div className="sx-block-tools">
-            <button type="button" className={`sx-btn sx-btn-quiet ${showOriginal ? 'sx-on' : ''}`} onClick={() => setShowOriginal((v) => !v)}><Icon name="globe" size={13} />{showOriginal ? 'Show English' : 'Show original'}</button>
-          </div>
-        ) : null}
+    <section className="dk-thread" aria-label="Conversation">
+      <div className="dk-thread-head">
+        {hidden > 0 ? <button type="button" className="sx-link" onClick={() => setShowAll(true)}>{hidden} earlier message{hidden === 1 ? '' : 's'}</button> : <span>{inCount} from them · {outCount} from us</span>}
+        {nonEnglish ? <button type="button" className="sx-link" onClick={() => setShowOriginal((v) => !v)}><Icon name="globe" size={12} /> {showOriginal ? 'English' : 'Original'}</button> : null}
       </div>
-      {hidden > 0 ? <button type="button" className="sx-earlier" onClick={() => setShowAll(true)}>Show {hidden} earlier message{hidden === 1 ? '' : 's'}</button> : null}
       <div className="sx-turns">
         {visible.map((item) => (
           <Bubble key={item.kind === 'note' ? `n${item.n.id}` : `m${item.m.id}`} item={item} ticket={ticket} nonEnglish={nonEnglish} showOriginal={showOriginal}

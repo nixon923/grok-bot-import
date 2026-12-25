@@ -69,6 +69,18 @@ Answer these from the ticket (MOAR Desk: `order_summary`, `thread`, `flags`, `de
 
 90–180 words, short paragraphs, blank lines between them. Complete, never padded.
 
+## Angry customers and objections
+
+Read `chargeback_risk` and `how_to_handle` on the ticket first; follow them.
+
+- **Angry or upset:** one sincere, specific sorry in the first line ("I'm so sorry your boots still haven't shipped, and right before Christmas."). Agree with the feeling, not the blame. Short sentences, plain facts, one next step with a time. No excuses (supplier, holidays, volume).
+- **"I want a full refund, not a partial":** a full refund comes with a return (give the address); the keep-it offer stays open if they'd rather skip the post office. Offer the next step up once (30% → 50%) only if `decision` allows it, then stop.
+- **"Return postage costs too much" / "send me a label":** we don't send prepaid labels; the keep-it offer saves them the trip.
+- **"It's been weeks" / "still nothing":** name the latest scan or status and when the next update comes.
+- **"Scam" / "I'll report you" / chargeback threat:** answer fast and calm, show the facts (order, tracking), fix the real problem. Never threaten back, never mention a dispute first, never say one is open unless the order shows it.
+- **"It looks different from the photos":** ask for one photo, then the options.
+- **They already agreed** (chose an option, shipped the return): confirm what happens next and when. Do not offer the options again.
+
 ## Never
 
 - Invent an amount, date, tracking number, code or address. Every one comes from the order or the store.

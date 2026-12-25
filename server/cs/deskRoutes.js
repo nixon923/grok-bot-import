@@ -19,6 +19,8 @@ import { clearSchedule, denyVa, logEvent } from './workflow.js';
 import { INTENT_PLAIN, stepsFor } from './steps.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
 import { ORDER_CHECK_STATUS, orderCheckFor } from './orderCheck.js';
+import { cleanEmailText } from './cleanText.js';
+import { chargebackRisk, handleGuide, moodOf, story } from './approach.js';
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -45,7 +47,8 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     const { body_html: html, ...rest } = m;
     // has_html: true / false, or null when an older message was stored before HTML was kept (fetched on demand).
     const hasHtml = html === null || html === undefined ? (m.gmail_message_id ? null : false) : Boolean(String(html).trim());
-    return { ...rest, has_html: hasHtml, attachments: attachmentsOf(m) };
+    // v6: readable text (no HTML, CSS or long tracking links); the original stays in the database.
+    return { ...rest, body_text: cleanEmailText(m.body_text), has_html: hasHtml, attachments: attachmentsOf(m) };
   });
   const drafts = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 10').all(ticket.id).map((d) => ({ ...d }));
   const draft = drafts[0] || null;
@@ -63,7 +66,13 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
   const offers = offersFor(db, ticket.id);
   const win = facts?.found ? returnWindow(facts, store, now) : null;
   const check = orderCheckFor(db, ticket.id);
+  const risk = chargebackRisk({ ticket, facts, messages, offers, store, now });
   return {
+    // v6: what happened, chargeback risk with reasons, and how to handle this customer.
+    story: story({ facts, messages, offers, refunds: refundHistory, locale: store?.locale }),
+    risk,
+    guide: handleGuide({ ticket, facts, messages, offers, risk, flags }),
+    mood: moodOf(messages),
     return_window: win ? { ...win, text: returnWindowText(win) } : null,
     order_check: check ? { status: check.status, status_text: ORDER_CHECK_STATUS[check.status] || check.status, risk_level: check.risk_level, order_number: check.order_number, sent_at: check.sent_at, answered_at: check.answered_at } : null,
     ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },

@@ -11,6 +11,9 @@ import { edgeFlags } from './desk.js';
 import { refreshTicketFacts } from './facts.js';
 import { activeOrderCheck } from './orderCheck.js';
 import { STYLE_RULES } from './prompts.js';
+import { cleanEmailText } from './cleanText.js';
+import { chargebackRisk, handleGuide } from './approach.js';
+import { offersFor } from './refunds.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 
 export class ClaudeQueueError extends Error {
@@ -30,6 +33,7 @@ export const WORKER_INSTRUCTIONS = [
   'Follow style_guide exactly: greeting, warm opener that names how they feel, what we found (order number + item + status), the answer (numbered options with amounts when there are 2+), the next step, a warm close, the two-line sign-off. Usually 90-180 words; complete and well structured, never curt.',
   'Use order_summary (live from Shopify). If match_note says the order was found by email, name the order number and item(s) so they can confirm it; do NOT ask for the order number. If order_summary shows a refund or cancellation, confirm it with the date and amount and offer nothing new. return_window says whether returns are still open (30 days after delivery).',
   'Never say a chargeback is open unless order_summary.open_chargeback is true; a threat gets a fast, kind fix of their real problem.',
+  'When how_to_handle is given, follow it: it is the playbook for this kind of customer (angry, threatening, said no to an offer, waited too long).',
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
   'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note.',
@@ -37,6 +41,17 @@ export const WORKER_INSTRUCTIONS = [
 ].join(' ');
 
 const iso = (ms) => new Date(ms).toISOString();
+
+// v6: chargeback risk + the matching playbook tips, so the writer handles objections and anger well.
+function handling(ticket, facts, messages, store, db, now) {
+  const offers = offersFor(db, ticket.id);
+  const risk = chargebackRisk({ ticket, facts, messages, offers, store, now });
+  const guide = handleGuide({ ticket, facts, messages, offers, risk, flags: edgeFlags({ ticket, facts, messages, store, now }) });
+  return {
+    chargeback_risk: `${risk.level}${risk.reasons.length ? `: ${risk.reasons.join('; ')}` : ''}`,
+    ...(guide ? { how_to_handle: `${guide.title}. ${guide.tips.join(' ')}` } : {}),
+  };
+}
 
 function event(db, { ticketId = null, storeSlug = null, kind, detail = '', now = Date.now() }) {
   db.prepare('INSERT INTO cs_events (ticket_id, store_slug, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -133,7 +148,7 @@ function threadFor(messages) {
     who: m.direction === 'out' ? 'us' : 'customer',
     from: m.from_email || '',
     sent_at: m.sent_at || m.created_at,
-    body: stripQuoted(String(m.body_text || '')).slice(0, BODY_CAP),
+    body: stripQuoted(cleanEmailText(m.body_text)).slice(0, BODY_CAP),
     ...(names(m).length ? { attachments: names(m) } : {}),
   }));
   let budget = THREAD_CAP;
@@ -189,6 +204,7 @@ export function listPendingForClaude(db, { store, limit = 20, now = Date.now() }
       order_summary: orderSummary(facts, storeRow),
       match_note: matchNote(facts),
       flags: edgeFlags({ ticket, facts, messages, store: storeRow, now }).map((f) => f.label),
+      ...handling(ticket, facts, messages, storeRow, db, now),
       customer_other_tickets: ticket.customer_email
         ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
         : [],

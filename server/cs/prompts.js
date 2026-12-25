@@ -3,8 +3,9 @@
 import { loadPlaybook } from './playbook.js';
 import { storeDisplayName } from './schema.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
+import { cleanEmailText } from './cleanText.js';
 
-export const PROMPT_VERSION = 'v5';
+export const PROMPT_VERSION = 'v6';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -54,6 +55,14 @@ Rules:
 - Usually 90–180 words, in short paragraphs separated by blank lines. Complete and well structured, never curt; no padding either.
 - Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent; move the conversation forward. If they wrote more than once without an answer, thank them for their patience and say sorry for the wait.
 - If they quote our policy back, answer what they quoted directly and kindly.
+- Angry or upset: open with one sincere, specific sorry, agree with the feeling (not the blame), then plain facts and one clear next step with a time. No excuses (supplier, holidays, volume). Short sentences.
+- Objections, handled kindly and firmly:
+  - "I want a full refund, not a partial": a full refund comes with a return (give the address); the keep-it offer stays open if they would rather skip the post office. Never raise the offer unless DECISION does.
+  - "Return postage costs too much" / "send me a label": we don't send prepaid labels; the keep-it offer saves them the trip.
+  - "It's been weeks" / "still nothing": name the latest scan or status and the next update time.
+  - "Scam" / "I'll report you" / a chargeback threat: stay calm, show the facts (order, tracking), fix the real problem fast. Never threaten back, never mention disputes first.
+  - "It looks different from the photos": ask for one photo, then the options.
+- Already answered and they agreed (chose an option, shipped the return): confirm what happens next and when. Do not re-offer options.
 - Never promise dates you do not have. Never invent tracking, amounts, addresses or codes. Every number, date, code, address and tracking number must come from FACTS, ORDER or STORE below.
 - Never say a refund or cancellation already happened unless ORDER says so. When ORDER shows it already happened, say so clearly with the date and amount.
 - Do not change the offer. Do not mention internal policy reasoning, risk scores or tools.
@@ -184,7 +193,7 @@ export function orderSummary(facts, store = null) {
 // Long quoted history makes every message repeat the last one: keep the new part.
 export function stripQuoted(text) {
   const source = String(text || '');
-  const markers = [/\n\s*On .{6,120}wrote:\s*\n?/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\n(?:Sent|Date): /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
+  const markers = [/\n-{4,}\s*Forwarded message\s*-{2,}/i, /\nBegin forwarded message:/i, /\n\s*On .{6,120}wrote:\s*\n?/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\n(?:Sent|Date): /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
   let cut = -1;
   for (const rx of markers) {
     const m = source.match(rx);
@@ -200,7 +209,7 @@ export function formatThread(rows, { customerName = '', agentName = '' } = {}) {
     const who = row.own ? `US${agentName ? ` (${agentName})` : ''}` : `CUSTOMER${customerName ? ` (${customerName})` : ''}`;
     const when = row.at ? String(row.at).slice(0, 16).replace('T', ' ') : '';
     const files = (row.attachments || []).length ? `\n[attached: ${row.attachments.join(', ')}]` : '';
-    return `--- ${who}${when ? ` · ${when}` : ''}\n${stripQuoted(row.text) || '(empty)'}${files}`;
+    return `--- ${who}${when ? ` · ${when}` : ''}\n${stripQuoted(cleanEmailText(row.text)) || '(empty)'}${files}`;
   }).join('\n');
 }
 
