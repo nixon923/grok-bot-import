@@ -72,3 +72,23 @@ utm_source=tiktok&utm_medium=paid&utm_campaign=__CAMPAIGN_ID__&utm_id=__CAMPAIGN
 ```
 utm_source=klaviyo&utm_medium=email&utm_campaign=<flow-or-campaign>
 ```
+
+## Which campaign gets the purchase (R113)
+
+The channel comes from the rules above. The campaign is looked for in this order, and left blank when nobody knows it:
+
+1. The visit's own URL: campaign ID first, name second. `gad_campaignid` (added by Google's auto-tagging) counts, so a store with no Final URL suffix still works.
+2. The order itself: Shopify's first / last visit and the cart attributes written by the theme snippet (`orderTouches.js`). These join the path only when they add something; the same click is never counted twice.
+3. The same click ID seen on another visit.
+4. Google's click log (`click_view`, 90 days, Performance Max included): `clickCampaigns.js`. One Composio call covers a whole day of clicks. At most 10 calls in the daily sync and 2 on Refresh, none when nothing is missing. A click Google does not know is tried 3 times.
+
+`attr_match` on the order says which one it was: `url`, `order` or `click_log`. When the table is built, `campaignMap.js` turns names and creative IDs into the platform's campaign and ad group. The page footer shows how many ad purchases were matched.
+
+## Budgets, pause and resume (R113)
+
+The Budget column shows the last synced budget and status, in the ad account's currency (daily sync and Refresh; `ads_entity_settings`). Active campaigns stay listed with zero spend. Tap a budget to change it or to pause / resume.
+
+- Google campaigns: `GOOGLE_ADS_WRITES=1`. Meta campaigns and ad sets: `META_ADS_WRITES=1`. Without the flag the editor says so and changes nothing.
+- Limits per change: at most double, at most half, `GOOGLE_ADS_MAX_DAILY_BUDGET` / `META_ADS_MAX_DAILY_BUDGET` (default 1000), 10 minutes between budget changes. Daily budgets only; shared Google budgets are refused.
+- The server reads the live value, has the platform validate, writes, then logs to `pnl_change_log` (`server/ads/adControl.js`).
+- Meta uses the store's `META_ACCESS_TOKEN` when set, else the Meta Ads login connected in Composio (`server/meta/access.js`). The store also needs its ad account ID saved in Meta Launch. The Conversions API still needs the token.

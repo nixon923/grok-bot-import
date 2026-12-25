@@ -21,6 +21,7 @@ export function setClassifyTouch(fn) { _classifyTouch = fn || classifyTouch; }
 // Uses browser.localStorage / browser.cookie / analytics.subscribe (sandbox APIs).
 // STORE_SLUG_PLACEHOLDER and SHOP_DOMAIN_PLACEHOLDER are replaced at serve time.
 const PIXEL_JS_TEMPLATE = `
+// R113: keeps Google's own campaign id (gad_campaignid) when the ad URL has no utm_id
 // R100: records the real cookie choice (granted / declined / unanswered); marketing alone counts as granted
 // R97: TikTok / Microsoft / Pinterest / Snap / Reddit / X / LinkedIn click ids (moar_aux), US opt-out of sale (GPC)
 // R84: moar_vid visitor id + 90-day gclid/gbraid/wbraid persistence (cookie + localStorage)
@@ -157,7 +158,7 @@ function buildTouch(event, capture) {
   try { var loc = new URL(href); var lp = loc.pathname; } catch (e) { var lp = ''; }
   return {
     ts: Date.now(),
-    utm: { source: params.utm_source || '', medium: params.utm_medium || '', campaign: params.utm_campaign || '', content: params.utm_content || '', term: params.utm_term || '', id: params.utm_id || '' },
+    utm: { source: params.utm_source || '', medium: params.utm_medium || '', campaign: params.utm_campaign || '', content: params.utm_content || '', term: params.utm_term || '', id: params.utm_id || params.gad_campaignid || '' },
     click_type: clickType,
     click_id: clickId,
     referrer_host: referrerHost(event),
@@ -510,7 +511,7 @@ async function postEvent(eventName, event, capture) {
         campaign: hrefParams.utm_campaign || '',
         content: hrefParams.utm_content || '',
         term: hrefParams.utm_term || '',
-        id: hrefParams.utm_id || '',
+        id: hrefParams.utm_id || hrefParams.gad_campaignid || '',
       }),
       hashed_email: hashed_email,
       hashed_phone: hashed_phone,
@@ -595,7 +596,7 @@ async function postFunnelEvent(eventName, event, capture, extra) {
         campaign: hrefParams.utm_campaign || '',
         content: hrefParams.utm_content || '',
         term: hrefParams.utm_term || '',
-        id: hrefParams.utm_id || '',
+        id: hrefParams.utm_id || hrefParams.gad_campaignid || '',
       }),
       referrer_host: referrerHost(event),
       landing_path: landingPath,

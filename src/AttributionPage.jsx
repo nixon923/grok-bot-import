@@ -9,11 +9,14 @@ import { AlertStrip, Banner, Icon, RoasPill, Skeleton } from './ui.jsx';
 import { Chip, RangeBar, RANGE_IDS, cacheGet, cachePut, roasBand } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { ChannelMark, GoogleMark, MetaMark, ServerMark } from './brand.jsx';
+import { AdEditor, BudgetCell } from './AdControl.jsx';
+import { useColumnWidth } from './useColumnWidth.js';
 
 const MODELS = [['last_paid', 'Last Paid'], ['last_click', 'Last Click'], ['first_click', 'First Click']];
 
 // [key, label, format, source, tip]. source: 'px' = our pixel (server attribution), 'ad' = the ad platform.
 const COLS = [
+  ['budget', 'Budget', 'budget', 'ad', 'Current budget in the ad account currency. Tap one to change it or pause the campaign.'],
   ['spend', 'Spend', 'money', 'ad', 'Ad spend reported by the platform'],
   ['server_roas', 'ROAS', 'roas', 'px', 'Pixel ROAS: attributed revenue (net of refunds) ÷ spend'],
   ['platform_roas', 'ROAS', 'roas2', 'ad', 'Platform ROAS: platform conversion value ÷ spend'],
@@ -31,7 +34,7 @@ const COLS = [
   ['cpc', 'CPC', 'money', 'ad', 'Spend ÷ clicks'],
 ];
 const COL_KEYS = COLS.map((c) => c[0]);
-const DEFAULT_COLS = ['spend', 'server_roas', 'platform_roas', 'purchases', 'platform_purchases', 'revenue', 'atc', 'cost_atc', 'cpa'];
+const DEFAULT_COLS = ['budget', 'spend', 'server_roas', 'platform_roas', 'purchases', 'platform_purchases', 'revenue', 'atc', 'cost_atc', 'cpa'];
 const LEVEL_PLURAL = { channel: 'Channels', campaign: 'Campaigns', adset: 'Ad sets', ad: 'Ads' };
 const SYNTH_TIP = 'Orders or spend that could not be matched to a campaign (for example a click-ID order without utm_campaign, or spend from days before the ad sync).';
 
@@ -53,6 +56,12 @@ function readCols() {
     const v = JSON.parse(localStorage.getItem('at.cols') || 'null');
     if (Array.isArray(v)) {
       const ok = v.filter((k) => COL_KEYS.includes(k));
+      // R113: show the new Budget column once to people who had already picked their columns.
+      if (ok.length && !localStorage.getItem('at.cols.budget')) {
+        localStorage.setItem('at.cols.budget', '1');
+        if (!ok.includes('budget')) ok.unshift('budget');
+        localStorage.setItem('at.cols', JSON.stringify(ok));
+      }
       if (ok.length) return ok;
     }
   } catch { /* ignore */ }
@@ -109,8 +118,9 @@ function fmtCount(v) {
   return Number.isInteger(n) ? fmtInt(n) : n.toFixed(2);
 }
 
-function Cell({ col, row, cur }) {
+function Cell({ col, row, cur, onBudget }) {
   const [key, , type, src] = col;
+  if (key === 'budget') return <BudgetCell row={row} onOpen={onBudget} />;
   const v = row[key];
   let content = '—';
   if (v != null) {
@@ -193,6 +203,8 @@ export function AttributionPage() {
   const [loading, setLoading] = useState(false);
   const [colKeys, setColKeys] = useState(readCols);
   const [picker, setPicker] = useState(false);
+  const [editing, setEditing] = useState(null); // { row, anchor }
+  const nameCol = useColumnWidth('at.nameW');
   const seq = useRef(0);
   const loadRef = useRef(null);
   const cols = useMemo(() => COLS.filter((c) => colKeys.includes(c[0])), [colKeys]);
@@ -230,6 +242,7 @@ export function AttributionPage() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
+  const closeEditor = useCallback(() => setEditing(null), []);
   const setCols = (next) => { setColKeys(next); writeLs('at.cols', JSON.stringify(next)); };
   const pick = (setter, key) => (v) => { setter(v); writeLs(key, v); };
   const pickRange = (id) => { setRange(id); if (id !== 'custom') writeLs('at.range', id); };
@@ -283,7 +296,7 @@ export function AttributionPage() {
               {r.unmatched ? <span className="at-tag" title="ID not found in synced ad data">unmatched</span> : null}
             </div>
           </td>
-          {cols.map((c) => <Cell key={c[0]} col={c} row={r} cur={cur} />)}
+          {cols.map((c) => <Cell key={c[0]} col={c} row={r} cur={cur} onBudget={(row, anchor) => setEditing({ row, anchor })} />)}
         </tr>,
       );
       if (open && kids.length) walk(kids, depth + 1);
@@ -370,13 +383,14 @@ export function AttributionPage() {
       </div>
       {data?.coverage_warning ? <div className="at-coverage" role="note">{data.coverage_warning}</div> : null}
       <AlertStrip issues={issues} />
-      <div className="at-scroll at-table-wrap">
+      <div className="at-scroll at-table-wrap" ref={nameCol.box}>
         <table className="at-table">
           <thead>
             <tr>
               <th className="at-name" aria-sort={ariaSort('name')}>
                 <button type="button" onClick={() => sortBy('name')}>{chanRow ? 'Campaign' : 'Channel'} {arrow('name')}</button>
                 {allKeys.length ? <button type="button" className="at-toggle-all" onClick={toggleAll} title={allOpen ? 'Collapse all' : 'Expand all'} aria-label={allOpen ? 'Collapse all' : 'Expand all'}>{allOpen ? '−' : '+'}</button> : null}
+                <span className="at-resize" {...nameCol.handle} />
               </th>
               {cols.map(([key, label, , src, tip]) => (
                 <th key={key} className={`at-num${key === 'server_roas' ? ' at-hl' : ''}${src === 'ad' ? ' atx-plat' : ''}`} title={tip || undefined} aria-sort={ariaSort(key)}>
@@ -406,7 +420,18 @@ export function AttributionPage() {
       <div className="at-foot">
         <i className="at-src at-src-logo"><ServerMark size={12} /></i> our tracking (server) · <i className="at-src at-src-logo atx-both"><GoogleMark size={11} /><MetaMark size={11} /></i> reported by the ad platform
         {chanRow ? null : ' · Totals ROAS = Google + Meta attributed ÷ total spend'}
+        {data?.match?.orders ? <span title="Google and Meta purchases where the exact campaign is known"> · {data.match.matched} of {data.match.orders} ad purchases matched to a campaign</span> : null}
       </div>
+      {editing ? (
+        <AdEditor
+          key={editing.row.key}
+          row={editing.row}
+          anchor={editing.anchor}
+          locked={data?.controls?.[editing.row.store]?.[editing.row.channel] || ''}
+          onClose={closeEditor}
+          onChanged={() => loadRef.current?.()}
+        />
+      ) : null}
     </div>
   );
 }

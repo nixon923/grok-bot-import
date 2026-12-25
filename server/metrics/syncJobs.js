@@ -3,13 +3,16 @@
 // One failing store or job never stops the others and never throws out of a tick.
 
 import { getToken, redactToken } from '../meta/routes.js';
+import { metaAccess, META_NOT_CONNECTED } from '../meta/access.js';
+import { syncGoogleSettings, syncMetaSettings } from '../ads/campaignSettings.js';
+import { syncClickCampaigns } from '../tracking/clickCampaigns.js';
+import { backfillMissingCampaigns, rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
 import { getStores, getStoreConfig } from '../pnl/config.js';
 import { dayInZone, makeGraphql } from '../ads/shopify.js';
 import { getStore } from '../db.js';
 import { syncProductCatalog } from '../pnl/desk/products.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
-import { rollupFunnelDaily } from '../tracking/funnelMaintenance.js';
 import { refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
 import { refreshAdsShopDays, syncGoogleChanges } from '../pnl/desk/googleSync.js';
 import { syncLedger } from '../pnl/desk/ledger.js';
@@ -46,7 +49,7 @@ export async function runMetaSpendSync(db, slug, { from, to, fetchImpl, fxFetchI
     const detail = result.fx_missing_days ? `fx_missing_days=${result.fx_missing_days}` : '';
     writeSyncState(db, slug, 'meta_spend', { status: 'ok', detail, rows: result.rows || 0 });
   } else {
-    const skipped = result.reason === 'no_token' || result.reason === 'no_ad_account';
+    const skipped = result.reason === 'no_token' || result.reason === 'no_ad_account' || result.reason === META_NOT_CONNECTED;
     writeSyncState(db, slug, 'meta_spend', { status: skipped ? 'skipped' : 'error', detail: result.reason || '' });
     if (!skipped) console.warn(`[metrics-sync] ${slug} meta_spend: ${shortErr(result.reason)}`);
   }
@@ -57,13 +60,14 @@ export async function runMetaSpendSync(db, slug, { from, to, fetchImpl, fxFetchI
 export async function runMetaBackfill30(db, slug, { fetchImpl, fxFetchImpl, now = new Date() } = {}) {
   const done = db.prepare("SELECT status FROM metrics_sync_state WHERE store_slug = ? AND job = 'meta_backfill30'").get(slug);
   if (done?.status === 'ok') return { status: 'done_already' };
-  if (!getToken(slug) || !resolveMetaAdAccount(db, slug)) return { status: 'skipped' };
+  if (!metaAccess(slug) || !resolveMetaAdAccount(db, slug)) return { status: 'skipped' };
   const { to } = defaultSyncWindow(db, slug, now);
   const from = addDays(to, -30);
   let rows = 0;
   const errors = [];
   for (const [since, until] of chunkRange(from, to, 7)) {
     const spend = await fetchMetaSpend(db, slug, since, until, { fetchImpl, fxFetchImpl });
+    if (spend.reason === META_NOT_CONNECTED) return { status: 'skipped' };
     if (spend.status !== 'ok') { errors.push(`spend ${since}: ${spend.reason}`); break; }
     rows += spend.rows || 0;
     const ent = await syncMetaEntities(db, slug, since, until, { fetchImpl, fxFetchImpl });
@@ -226,8 +230,13 @@ export async function syncStoreRecent(db, slug, opts = {}) {
   if (meta) {
     try { results.meta_spend = await runMetaSpendSync(db, slug, { from: metaFrom, to: win.to, fetchImpl, fxFetchImpl }); }
     catch (err) { results.meta_spend = { ok: false, status: 'error', reason: shortErr(err) }; }
-    try { results.meta_entities = await syncMetaEntities(db, slug, metaFrom, win.to, { fetchImpl, fxFetchImpl }); }
-    catch (err) { results.meta_entities = { ok: false, status: 'error', reason: shortErr(err) }; }
+    if (results.meta_spend.reason !== META_NOT_CONNECTED) {
+      // Through Composio a Refresh reads campaigns only (like Google); the daily job reads every level.
+      const levels = catchUp || getToken(slug) ? null : ['campaign'];
+      try { results.meta_entities = await syncMetaEntities(db, slug, metaFrom, win.to, { fetchImpl, fxFetchImpl, levels }); }
+      catch (err) { results.meta_entities = { ok: false, status: 'error', reason: shortErr(err) }; }
+      if (opts.adSettings !== false) results.meta_settings = await syncMetaSettings(db, slug, { fetchImpl, nowIso });
+    }
   }
 
   let storeCfg = null;
@@ -247,6 +256,13 @@ export async function syncStoreRecent(db, slug, opts = {}) {
     } catch (err) {
       results.google_entities = { ok: false, status: 'error', reason: shortErr(err) };
     }
+  }
+
+  // R113: current budgets + status, then Google's click log for purchases with no campaign.
+  if (googleLevels.length && opts.adSettings !== false) {
+    results.google_settings = await syncGoogleSettings(db, slug, { searchGaqlImpl, fetchImpl, adsMock, nowIso });
+    results.click_campaigns = await syncClickCampaigns(db, slug, { searchGaqlImpl, fetchImpl, adsMock, nowIso, maxDays: catchUp ? 10 : 2 });
+    try { backfillMissingCampaigns(db, slug); } catch { /* runs hourly too */ }
   }
 
   // R107 PNL desk: Google spend in the shop's own day (only when the zones differ,

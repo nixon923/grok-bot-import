@@ -24,6 +24,7 @@ export function sourceForSlug(slug = '') {
   if (s === 'GOOGLEADS_UPLOAD_CONVERSION_ADJUSTMENTS') return 'tracking_refunds';
   if (s.startsWith('GOOGLEADS_MUTATE')) return 'tracking_setup';
   if (s.startsWith('GOOGLEADS')) return 'google_ads_reports';
+  if (s === 'COMPOSIO_PROXY_EXECUTE') return 'meta_ads'; // R113: the only proxied app
   if (s.startsWith('GOOGLE_MERCHANT')) return 'merchant_center';
   if (s.startsWith('COMPOSIO_REMOTE') || s.includes('WORKBENCH')) return 'workbench';
   if (s.startsWith('COMPOSIO_SEARCH')) return 'search';

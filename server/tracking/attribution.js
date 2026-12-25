@@ -3,6 +3,7 @@
 // Pure where possible; DB calls are isolated to named functions.
 
 import { onlineStoreSkipReason, orderNetValue, hashEmail, hashPhone } from './capture.js';
+import { orderTouches, mergeOrderTouches } from './orderTouches.js';
 
 // ── Channel classification ───────────────────────────────────────────────────
 // Rules run in order; first match wins.
@@ -110,13 +111,20 @@ function touchUtm(touch) {
  */
 export function deriveAttrFields(touch, channel) {
   const u = touchUtm(touch);
+  // R113: an ID always beats a name (names change and repeat).
+  const isId = (v) => /^\d{6,}$/.test(v);
   if (channel === 'google') {
-    // Account tracking template: utm_campaign={campaignid}, utm_content={adgroupid}
-    return { attr_campaign: u.campaign, attr_adset: u.content, attr_ad: '' };
+    // gad_campaignid is written by Google itself (auto-tagging), so it works with no URL suffix.
+    const own = cleanUtmValue(touch?.gad_campaignid);
+    const campaign = [u.campaign, u.id, own].find(isId) || u.campaign || u.id || own;
+    const group = cleanUtmValue(touch?.gadid);
+    // Live suffix: utm_content={creative} + gadid={adgroupid}. The pixel only keeps utm_content;
+    // campaignMap.js turns a creative id into its ad group when the table is built.
+    return { attr_campaign: campaign, attr_adset: group || u.content, attr_ad: group && group !== u.content ? u.content : '' };
   }
   if (channel === 'meta') {
     // Meta Launch: utm_campaign=campaign id, utm_term=ad set id, utm_content=ad id
-    return { attr_campaign: u.campaign || u.id, attr_adset: u.term, attr_ad: u.content };
+    return { attr_campaign: [u.campaign, u.id].find(isId) || u.campaign || u.id, attr_adset: u.term, attr_ad: u.content };
   }
   return { attr_campaign: u.campaign, attr_adset: u.term, attr_ad: u.content };
 }
@@ -219,6 +227,39 @@ export function loadPath(db, slug, clientIds, orderTs, lookbackDays = 90) {
      ORDER BY ts ASC
      LIMIT 500`,
   ).all(slug, ...clientIds, sinceTs, orderTs);
+}
+
+// ── R113: order evidence + campaign lookup ─────────────────────────────────
+
+/** Channel of a touch read from the order (adds Google's own auto-tagging params). */
+export function classifyOrderTouch(t) {
+  const ch = classifyTouch(t);
+  if (!PAID_CHANNELS.has(ch) && !t.click_id && (t.gad_campaignid || t.gad_source)) return 'google';
+  return ch;
+}
+
+const CLICK_LOOKUP = `SELECT * FROM tracking_touchpoints WHERE store_slug = ? AND click_id = ? AND (utm_campaign != '' OR utm_id != '')
+  ORDER BY ts DESC LIMIT 1`;
+
+/** The same click seen elsewhere (another visit, or Google's own click log) names the campaign. */
+function fillFromClick(db, slug, t) {
+  if (!t.click_id || deriveAttrFields(t, t.channel).attr_campaign) return;
+  const seen = db.prepare(CLICK_LOOKUP).get(slug, t.click_id);
+  if (seen) {
+    for (const k of ['utm_campaign', 'utm_content', 'utm_term', 'utm_id']) if (!t[k]) t[k] = seen[k];
+    return;
+  }
+  try {
+    const log = db.prepare("SELECT campaign_id, adset_id FROM tracking_click_campaigns WHERE store_slug = ? AND click_id = ? AND status = 'found'").get(slug, t.click_id);
+    if (log) { t.gad_campaignid = log.campaign_id; t.gadid = log.adset_id || ''; t.src = 'click_log'; }
+  } catch { /* table missing */ }
+}
+
+/** Where the winning campaign came from: url (pixel), order, click_log or ''. */
+function matchSource(t, campaign) {
+  if (!campaign) return '';
+  if (t?.src === 'click_log') return 'click_log';
+  return t?.kind === 'order' ? 'order' : 'url';
 }
 
 // ── Attribute a single order ─────────────────────────────────────────────────
@@ -337,6 +378,7 @@ export function attributeOrder({ order, path, windowDays = 7, pixelRow = null })
     attr_campaign: attr.attr_campaign,
     attr_adset: attr.attr_adset,
     attr_ad: attr.attr_ad,
+    attr_match: matchSource(winner || path[path.length - 1] || null, attr.attr_campaign),
   };
 }
 
@@ -461,8 +503,16 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
   // Resolve identity
   const allClientIds = resolveIdentity(db, slug, { clientIds, customerId, emailHash, phoneHash });
 
-  // Load touchpoint path
-  const path = loadPath(db, slug, allClientIds, orderTs);
+  // Load touchpoint path, then add what the order itself knows (R113).
+  // A recompute without the full Shopify order reuses the touches saved the first time.
+  let touches = orderTouches(order);
+  if (!touches.length) {
+    try { touches = JSON.parse(db.prepare('SELECT order_touches_json FROM tracking_order_attribution WHERE store_slug = ? AND order_id = ?').get(slug, orderId)?.order_touches_json || '[]'); } catch { touches = []; }
+  }
+  const path = mergeOrderTouches(loadPath(db, slug, allClientIds, orderTs), touches, {
+    orderTs, windowDays, classify: classifyOrderTouch, isPaid: (ch) => PAID_CHANNELS.has(ch),
+  });
+  for (const t of path) fillFromClick(db, slug, t);
 
   // Attribute
   const result = attributeOrder({ order, path, windowDays, pixelRow });
@@ -554,6 +604,10 @@ export function attributeAndStore(db, store, order, { pixelRow = null } = {}) {
   try {
     db.prepare('UPDATE tracking_order_attribution SET signals_json = ? WHERE store_slug = ? AND order_id = ?')
       .run(JSON.stringify(orderSignals(order, pixelRow)), slug, orderId);
+  } catch { /* column missing */ }
+  try {
+    db.prepare('UPDATE tracking_order_attribution SET attr_match = ?, order_touches_json = ? WHERE store_slug = ? AND order_id = ?')
+      .run(result.attr_match || '', JSON.stringify(touches), slug, orderId);
   } catch { /* column missing */ }
 
   return result;

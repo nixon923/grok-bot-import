@@ -1,5 +1,6 @@
 {% comment %}
-  MOAR Click Capture (R100) — cart attribute snippet for Google + Meta click tracking.
+  MOAR Click Capture (R113) — cart attribute snippet for Google + Meta click tracking.
+  - R113: also writes Google's own campaign id (`_gad_campaignid`, added by auto-tagging).
   - R100: writes the shopper's cookie answer as `_moar_consent` ("m=yes,a=no,p=,s=";
     empty = banner not answered) so the server can tell "declined" from "not answered"
     for orders the pixel misses. It carries no click ids or identifiers, only the answer.
@@ -123,6 +124,7 @@
 
       var fbclidVal = params.get('fbclid') || '';
       var gadSource = params.get('gad_source') || '';
+      var gadCampaign = params.get('gad_campaignid') || '';
       var utmAttrs = {};
       for (var u = 0; u < UTM_PARAMS.length; u++) {
         var uv = params.get(UTM_PARAMS[u]);
@@ -130,7 +132,7 @@
       }
 
       // Write once per (cart, click, visitor): a new cart after an order gets the attrs again.
-      var sentVal = [getCookie('cart'), best ? best.type + ':' + best.id : '', fbclidVal, gadSource, vid, JSON.stringify(utmAttrs), aux].join('|');
+      var sentVal = [getCookie('cart'), best ? best.type + ':' + best.id : '', fbclidVal, gadSource + gadCampaign, vid, JSON.stringify(utmAttrs), aux].join('|');
       if (lsGet(SENT_KEY) === sentVal) return;
 
       var attrs = { _moar_vid: vid };
@@ -142,6 +144,7 @@
       attrs['_moar_landing'] = location.pathname;
       if (aux) attrs['_moar_aux'] = aux;
       if (gadSource) attrs['_gad_source'] = gadSource;
+      if (gadCampaign) attrs['_gad_campaignid'] = gadCampaign;
       if (fbclidVal) {
         attrs['_fbclid'] = fbclidVal;
         attrs['_fbclid_ts'] = String(Date.now());

@@ -1,7 +1,8 @@
 // R78: Campaign / ad set / ad daily tables for Meta and Google Ads.
 // Data layer only — no UI. Every sync returns a result object and never throws.
 
-import { getToken, redactToken } from '../meta/routes.js';
+import { redactToken } from '../meta/routes.js';
+import { metaAccess, META_NOT_CONNECTED } from '../meta/access.js';
 import { findStoreConfig } from '../pnl/config.js';
 import { getAccount } from '../ads/sync.js';
 import { adsMockEnabled } from '../ads/mock.js';
@@ -165,7 +166,7 @@ export async function syncMetaEntities(db, slug, from, to, opts = {}) {
   const fxFetchImpl = opts.fxFetchImpl || fetchImpl;
   const levels = {};
   try {
-    const token = getToken(slug);
+    const token = metaAccess(slug);
     if (!token) {
       writeSyncState(db, slug, 'meta_entities', { status: 'skipped', detail: 'no_token' });
       return { ok: false, status: 'skipped', reason: 'no_token', rows: 0, levels };
@@ -179,7 +180,9 @@ export async function syncMetaEntities(db, slug, from, to, opts = {}) {
     const chunks = chunkRange(from, to, 7);
     let total = 0;
 
+    const wantLevels = Array.isArray(opts.levels) && opts.levels.length ? opts.levels : null;
     for (const def of META_LEVELS) {
+      if (wantLevels && !wantLevels.includes(def.level)) continue;
       levels[def.level] = { rows: 0 };
       try {
         const rows = [];
@@ -219,6 +222,10 @@ export async function syncMetaEntities(db, slug, from, to, opts = {}) {
         levels[def.level].rows = upsertEntityRows(db, 'metrics_meta_entities_daily', rows);
         total += levels[def.level].rows;
       } catch (err) {
+        if (err.code === META_NOT_CONNECTED) {
+          writeSyncState(db, slug, 'meta_entities', { status: 'skipped', detail: META_NOT_CONNECTED });
+          return { ok: false, status: 'skipped', reason: META_NOT_CONNECTED, rows: 0, levels: {} };
+        }
         levels[def.level].error = shortErr(err);
         console.warn(`[metrics-sync] ${slug} meta ${def.level}: ${levels[def.level].error}`);
       }
