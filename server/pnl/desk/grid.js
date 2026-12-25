@@ -17,6 +17,8 @@ export const INPUT_FIELDS = ['revenue', 'refunds', 'shop_refunds', 'gads_ads', '
 export const MONEY_SUM = ['revenue', 'refunds', 'shop_refunds', 'fees', 'gads_ads', 'gads_store', 'mb_fee', 'shop_rev', 'shop_ads', 'meta_ads', 'email_ads', 'cogs', 'va', 'other', 'profit', 'ads_total',
   'fixed', 'net_profit', 'google_value', 'meta_value', 'google_rev', 'meta_rev', 'email_rev', 'cogs_invoice', 'cancelled_lost', 'fees_est', 'var_costs', 'cb_fees'];
 export const COUNT_SUM = ['clicks', 'orders', 'shop_orders', 'orders_invoiced', 'orders_costed', 'cancelled', 'uninvoiced_shipped', 'refund_count'];
+// Profit margins the break-even card always shows a ROAS for.
+const PROFIT_STEPS = [0.1, 0.2, 0.3, 0.4];
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
@@ -232,6 +234,22 @@ export function targetRoas({ cogsPct, feePct = 0, refundPct = 0, mbPct = 0, targ
 }
 
 /**
+ * Break-even and target ROAS at a given Google spend, with fixed costs kept in dollars.
+ * Profit = (online + shop) × (1 − shares) − spend × (1 + mb) − dollars.
+ * For a target margin t of revenue: online = (spend × (1 + mb) + dollars) / (1 − shares − t) − shop.
+ * ROAS = online ÷ spend. Null with no spend, or when the margin can't be reached.
+ */
+export function spendRoas({ spend, shopRev = 0, cogsPct = 0, feePct = 0, refundPct = 0, varPct = 0, mbPct = 0, dollars = 0, targets = [] }) {
+  const base = 1 - (cogsPct || 0) - (feePct || 0) - (refundPct || 0) - (varPct || 0);
+  const one = (t) => {
+    if (!(spend > 0) || base - t <= 0) return null;
+    const online = (spend * (1 + (mbPct || 0)) + (dollars || 0)) / (base - t) - (shopRev || 0);
+    return r2(Math.max(0, online) / spend);
+  };
+  return { beroas: one(0), troas: targets.map((t) => ({ margin: t, roas: one(t) })) };
+}
+
+/**
  * Build the month view.
  * inputs: Map(date → input) covering at least weekRange(month).
  */
@@ -306,9 +324,10 @@ export function assembleMonth({ month, settings = {}, all = [], mbPct: mbOverrid
     at_target: targetRoas({ cogsPct: settings.cogs_target_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare }),
     at_actual: shares.cogs_pct == null ? null : targetRoas({ cogsPct: shares.cogs_pct, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare }),
   };
-  // True break-even (R111 ladder): the Google ROAS where net profit is zero at this month's
-  // mix — product, fees and refunds, then variable costs, other ad channels, fixed costs.
-  // (Fixed costs are a smaller share as revenue grows — scaling lowers the last step.)
+  // True break-even (R111 ladder, R114 fixed in dollars): the Google ROAS where net profit is
+  // zero at this month's Google spend. Costs that move with sales (product, fees, refunds,
+  // variable costs) are a share of revenue; fixed costs and the other ad channels stay in
+  // dollars, so a higher ROAS on the same spend spreads them over more revenue.
   const variable = (total.va || 0) + (total.other || 0) + (total.var_costs || 0);
   const otherAds = (total.shop_ads || 0) + (total.meta_ads || 0) + (total.email_ads || 0);
   const fixed = total.fixed || 0;
@@ -321,18 +340,20 @@ export function assembleMonth({ month, settings = {}, all = [], mbPct: mbOverrid
   targets.fixed_pct = r4(div(fixed, grossBase));
   targets.overhead = r2(overhead);
   targets.overhead_pct = r4(div(overhead, grossBase));
-  const at = (extra) => (shares.cogs_pct == null ? null : targetRoas({
-    cogsPct: (shares.cogs_pct || 0) + extra, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, mbPct, targets: T, revShare,
+  targets.google_spend = r2(total.gads_store || 0);
+  const at = (varPct, dollars) => (shares.cogs_pct == null ? null : spendRoas({
+    spend: total.gads_store || 0, shopRev: total.shop_rev || 0, mbPct, targets: PROFIT_STEPS, dollars,
+    cogsPct: shares.cogs_pct || 0, feePct: shares.fee_pct || 0, refundPct: shares.refund_pct || 0, varPct,
   }));
-  targets.with_overhead = at(targets.overhead_pct || 0);
-  const steps = [['product', 'Product, fees & refunds', 0]];
-  let acc = 0;
-  if (variable > 0.005) steps.push(['variable', 'Variable costs', (acc += targets.variable_pct || 0)]);
-  if (otherAds > 0.005) steps.push(['ads', 'Shop, Meta & email ads', (acc += targets.other_ads_pct || 0)]);
-  if (fixed > 0.005) steps.push(['fixed', 'Fixed costs', (acc += targets.fixed_pct || 0)]);
+  const varPct = targets.variable_pct || 0;
+  targets.with_overhead = at(varPct, otherAds + fixed);
+  const steps = [['product', 'Product, fees & refunds', 0, 0]];
+  if (variable > 0.005) steps.push(['variable', 'Variable costs', varPct, 0]);
+  if (otherAds > 0.005) steps.push(['ads', 'Shop, Meta & email ads', varPct, otherAds]);
+  if (fixed > 0.005) steps.push(['fixed', 'Fixed costs', varPct, otherAds + fixed]);
   let prev = null;
-  targets.ladder = shares.cogs_pct == null ? [] : steps.map(([id, label, extra]) => {
-    const roas = at(extra)?.beroas ?? null;
+  targets.ladder = shares.cogs_pct == null ? [] : steps.map(([id, label, vp, dollars]) => {
+    const roas = at(vp, dollars)?.beroas ?? null;
     const step = { id, label, roas, add: prev != null && roas != null ? r2(roas - prev) : null, amount: id === 'variable' ? r2(variable) : id === 'ads' ? r2(otherAds) : id === 'fixed' ? r2(fixed) : null };
     prev = roas;
     return step;

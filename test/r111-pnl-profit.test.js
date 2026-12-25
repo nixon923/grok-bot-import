@@ -80,13 +80,19 @@ test('3 break-even ladder: product → variable → other ads → fixed = true b
   const out = assembleMonth({ month: '2026-12', settings: { cogs_target_pct: 0.33, targets: [0.1] }, all });
   const L = out.targets.ladder;
   assert.deepEqual(L.map((s) => s.id), ['product', 'variable', 'ads', 'fixed']);
-  assert.equal(L[0].roas, 1.52); // 1 / (1 − .30 − .04)
-  assert.equal(L[1].roas, 1.59); // + 3% (VA + variable costs)
-  assert.equal(L[2].roas, 1.72); // + 5%
-  assert.equal(L[3].roas, 1.96); // + 7% → 1 / .51 (variable is VA 10 + 20)
+  // At this month's Google spend ($300): sales-linked costs are shares, fixed stay in dollars.
+  assert.equal(L[0].roas, 1.52); // 300 / (1 − .30 − .04) ÷ 300
+  assert.equal(L[1].roas, 1.59); // + 3% (VA 10 + variable 20)
+  assert.equal(L[2].roas, 1.85); // (300 + 50 shop ads) / .63 ÷ 300
+  assert.equal(L[3].roas, 2.22); // (300 + 50 + 70 fixed) / .63 ÷ 300
   assert.equal(L[3].roas, out.targets.with_overhead.beroas);
-  assert.equal(L[3].add, 0.24);
-  assert.equal(out.targets.with_overhead.troas[0].roas, 2.44);
+  assert.equal(L[3].add, 0.37);
+  assert.deepEqual(out.targets.with_overhead.troas.map((r) => r.margin), [0.1, 0.2, 0.3, 0.4]);
+  assert.equal(out.targets.with_overhead.troas[0].roas, 2.64); // 420 / .53 ÷ 300
+  assert.equal(out.targets.with_overhead.troas[3].roas, 6.09); // 420 / .23 ÷ 300
+  // Check: at the 20% ROAS (3.27 → $981 revenue), profit is 20% of revenue.
+  const r20 = out.targets.with_overhead.troas[1].roas * 300;
+  assert.ok(Math.abs(r20 * 0.63 - 420 - 0.2 * r20) < 2);
   // Shop revenue: ROAS is Online ÷ Google, so the break-even scales by Online's share.
   const shop = assembleMonth({ month: '2026-12', settings: {}, all: [mk('2026-12-01', { revenue: 800, shop_rev: 200, cogs: 300, fees: 0 })] });
   assert.equal(shop.targets.at_actual.beroas, 1.14); // 0.8 / 0.7
