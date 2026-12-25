@@ -424,12 +424,12 @@ function BreakEvenCard({ data }) {
   const o = data.overview;
   const steps = t.ladder || o.ladder || [];
   const be = steps.length ? steps[steps.length - 1].roas : o.beroas_true ?? o.beroas;
-  const goal = (t.with_overhead?.troas || []).find((r) => r.margin === 0.2 && r.roas != null);
+  const goals = (t.with_overhead?.troas || []).filter((r) => [0.1, 0.2, 0.3, 0.4].includes(r.margin));
   const v = roasVerdict(o.roas, o.beroas, be);
   if (be == null) return <section className="pv-card"><header><h3>Break-even ROAS</h3></header><p className="pv-empty">Needs a few days of sales.</p></section>;
   return (
     <section className="pv-card pv-be">
-      <header><h3>Break-even ROAS</h3><span>Google ROAS, after every cost</span></header>
+      <header><h3>Break-even ROAS</h3><span>At this month's Google spend</span></header>
       <div className="pv-be-row">
         <div title={steps.map((st, i) => `${i ? '+ ' : ''}${st.label}: ${x2(i ? st.add : st.roas)}`).join('\n')}>
           <p className="pv-label">Break-even</p><p className="pv-num">{x2(be)}</p><p className="pv-note">Below this you lose money</p>
@@ -437,12 +437,20 @@ function BreakEvenCard({ data }) {
         <div>
           <p className="pv-label">Your ROAS</p><p className={`pv-num ${v?.[0] || ''}`}>{o.roas != null ? x2(o.roas) : '—'}</p><p className={`pv-note ${v?.[0] || ''}`}>{v?.[1] || ''}</p>
         </div>
-        {goal ? (
-          <div>
-            <p className="pv-label">For 20% profit</p><p className="pv-num pv-dim">{x2(goal.roas)}</p><p className="pv-note">ROAS to aim for</p>
-          </div>
-        ) : null}
       </div>
+      {goals.length ? (
+        <div className="pv-be-goals" title="Fixed costs stay in dollars: more revenue on the same spend spreads them thinner.">
+          {goals.map((g) => {
+            const hit = g.roas != null && o.roas != null && o.roas >= g.roas;
+            return (
+              <div key={g.margin}>
+                <p className="pv-label">For {Math.round(g.margin * 100)}% profit</p>
+                <p className={`pv-num ${hit ? 'pos' : 'pv-dim'}`}>{g.roas != null ? x2(g.roas) : '—'}</p>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
     </section>
   );
 }
