@@ -584,7 +584,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
   let variants = parseVariants(payload, stage1, lang);
   const categoryBlob = [stage1?.category, stage1?.department, payload?.category, payload?.category_path].filter(Boolean).join(' ');
   const locale = store?.locale || store?.lang || store?._lang || '';
-  const shoeChart = shoeChartForListing({ tags, category: categoryBlob, market, locale });
+  const shoeChart = shoeChartForListing({ tags, category: categoryBlob, market, locale, lang });
   // Clothing/shoe size logic only runs when the listing really has a Size axis (never on Model/Style).
   const hasSizeAxis = variants.some((v) => v.size);
   let shoeListing = detectShoeListing(tags) || Boolean(shoeChart);
@@ -602,7 +602,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     if (!shoeGender) {
       // Cannot expand without knowing gender — will be surfaced as a doubt upstream.
       // Still append the women's chart as a fallback.
-      extraChartHtml = shoeChart || shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market, locale });
+      extraChartHtml = shoeChart || shoeChartForListing({ tags: ['WOMEN', 'SHOES'], market, locale, lang });
     } else {
       if (hasSizeAxis && !payload._shoe_market) {
         // Only re-expand if the pipeline hasn't already done shoe size expansion.
@@ -611,7 +611,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
         const expandedVariants = expandShoeVariants(variants, isUkMarket ? 'UK' : market, shoeGender, offerId);
         if (expandedVariants.length) variants = expandedVariants;
       }
-      extraChartHtml = shoeChart || shoeChartForListing({ tags, category: categoryBlob, gender: shoeGender, market, locale });
+      extraChartHtml = shoeChart || shoeChartForListing({ tags, category: categoryBlob, gender: shoeGender, market, locale, lang });
     }
   } else if (isClothingProduct(tags)) {
     // Apply sizeShiftDown — CN runs small, shift labels in Western sizing.
@@ -625,7 +625,7 @@ function buildProductSetInput(payload, stage1, copy, offerId, colorLabel, sizeLa
     }
     // Prefer AI-extracted size chart HTML (from Gemini image parsing) over JSON-to-HTML
     // Always the store's own size chart markup (h3 + table.size-chart), never inline-styled.
-    extraChartHtml = sizeChartHtmlForListing(payload, stage1);
+    extraChartHtml = sizeChartHtmlForListing(payload, stage1, { lang });
   }
 
   variants = sortVariantsCanonical(variants, { shoe: shoeListing });

@@ -11,6 +11,22 @@
  */
 import { detectShoeListing, SHOE_SIZE_CHART_MEN, SHOE_SIZE_CHART_WOMEN } from './shoeSizes.js';
 
+// Chart title per store language ([women, men]). EU / UK / US column names are the same everywhere.
+const SHOE_TITLES = {
+  en: ["Women's Size Chart", "Men's Size Chart"],
+  de: ['Größentabelle Damen', 'Größentabelle Herren'],
+  fr: ['Guide des tailles femme', 'Guide des tailles homme'],
+  nl: ['Maattabel dames', 'Maattabel heren'],
+  es: ['Guía de tallas mujer', 'Guía de tallas hombre'],
+  it: ['Tabella taglie donna', 'Tabella taglie uomo'],
+};
+
+function shoeTitle(gender, lang) {
+  const base = String(lang || '').trim().toLowerCase().slice(0, 2);
+  const titles = SHOE_TITLES[base] || SHOE_TITLES.en;
+  return gender === 'men' ? titles[1] : titles[0];
+}
+
 function fmtHalf(n) {
   return n % 1 === 0 ? String(n) : n.toFixed(1);
 }
@@ -88,14 +104,14 @@ function filterRows(rows, sizeRange, primaryKey) {
 /**
  * @param {{ gender?: 'women'|'men', market?: string, locale?: string, sizeRange?: {min:number,max:number} }} opts
  */
-export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = '', sizeRange = null } = {}) {
+export function shoeSizeChartHtml({ gender = 'women', market = 'US', locale = '', sizeRange = null, lang = 'en' } = {}) {
   const g = gender === 'men' ? 'men' : 'women';
   const cols = columnOrder(market, locale);
   const primaryKey = cols[0][0]; // first column is the primary size system
   let rows = shoeRows(g);
   rows = filterRows(rows, sizeRange, primaryKey);
   if (!rows.length) rows = shoeRows(g); // fallback to full chart
-  const title = g === 'men' ? "Men's Size Chart" : "Women's Size Chart";
+  const title = shoeTitle(g, lang);
   const head = cols.map(([, label]) => `<th>${label}</th>`).join('');
   const body = rows.map((row) => {
     const cells = cols.map(([key]) => `<td>${fmtHalf(row[key])}</td>`).join('');
@@ -111,14 +127,14 @@ ${body}
 }
 
 /** Chart HTML when tags or category say WOMEN>SHOES / MEN>SHOES, else ''. */
-export function shoeChartForListing({ tags, category, market, locale, gender, sizeRange } = {}) {
+export function shoeChartForListing({ tags, category, market, locale, gender, sizeRange, lang } = {}) {
   const list = Array.isArray(tags) ? tags : String(tags || '').split(/[>,]/);
   const blob = [...list, category, gender].filter(Boolean).join(' ').toUpperCase();
   const shoe = detectShoeListing(list) || blob.includes('SHOES') || blob.includes('FOOTWEAR');
   if (!shoe) return '';
   const men = /\bMEN\b/.test(blob) && !/\bWOMEN\b/.test(blob);
   const g = gender === 'men' || gender === 'women' ? gender : (men ? 'men' : 'women');
-  return shoeSizeChartHtml({ gender: g, market, locale, sizeRange });
+  return shoeSizeChartHtml({ gender: g, market, locale, sizeRange, lang });
 }
 
 /** Backward-compat aliases — old code may import these. */

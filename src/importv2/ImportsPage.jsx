@@ -9,7 +9,7 @@ import { api } from '../api.js';
 import { Banner, Chip, Tabs } from '../ui.jsx';
 import { buildPanelImages, preserveShotIndex, pipelineImgUrl } from '../../server/importv2/panelImages.js';
 import { queueReviewJobs, jobIsFlagged, jobTab } from '../../server/importv2/reviewQueue.js';
-import { normalizeSizeChartHtml, sizeChartHtmlForListing } from '../../server/importv2/sizeChart.js';
+import { normalizeSizeChartHtml, sizeChartHtmlForListing, localizeSizeChartHtml } from '../../server/importv2/sizeChart.js';
 import { findCategory } from '../../server/importv2/categories.js';
 import { clampCropBox, maxFitCropBox } from '../../server/importv2/cropMath.js';
 import { computeReviewEconomics } from '../../server/importv2/pipelineEconomics.js';
@@ -606,8 +606,10 @@ function V2Panel({ job, store, display, onClose, onPrev, onNext, onJump, onRefre
     category: [payload?.stage1?.category, payload?.category, copy?.product_type].filter(Boolean).join(' '),
     market: store?.market,
     locale: store?.locale || store?.lang,
+    lang: store?.language,
   });
-  const sizeChartHtml = shoeChart || sizeChartHtmlForListing(payload, payload.stage1) || normalizeSizeChartHtml(copy.size_chart_html || '');
+  const sizeChartHtml = shoeChart || sizeChartHtmlForListing(payload, payload.stage1, { lang: store?.language })
+    || localizeSizeChartHtml(normalizeSizeChartHtml(copy.size_chart_html || ''), store?.language);
   const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl || '';
   const compareAt = Number(copy.compare_at || displayCompare || 0);
   const taxonomyGid = job.suggested_taxonomy_gid || payload.suggested_taxonomy_gid || '';

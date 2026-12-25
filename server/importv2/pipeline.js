@@ -716,6 +716,7 @@ export async function processV2Job(db, jobId, options = {}) {
   const hasRealKeys = !useMock && (options.vertex || options.geminiPool);
 
   // R93: one optional model call for option words the dictionary did not know. Never fails the job.
+  let optionAiTranslations = null;
   if (hasRealKeys && (optionTranslation.unresolvedLabels.length || optionTranslation.unresolvedValues.length)) {
     const { translateUnresolvedOptions } = await import('./copyV2.js');
     const aiTranslations = await translateUnresolvedOptions({
@@ -726,7 +727,13 @@ export async function processV2Job(db, jobId, options = {}) {
       geminiPool: options.geminiPool,
     });
     if (aiTranslations) translatePayloadOptions(payload, { lang: targetLang, storeRules, learnedAliases: optionLearnedAliases, aiTranslations });
+    optionAiTranslations = aiTranslations;
   }
+  // Words still not in the store language after the dictionary (and the model, when keys are set).
+  const untranslatedOptions = targetLang === 'en' || targetLang === 'en-GB' ? [] : [
+    ...optionTranslation.unresolvedLabels.filter((l) => !optionAiTranslations?.labels?.[l]),
+    ...optionTranslation.unresolvedValues.filter((v) => !optionAiTranslations?.values?.[v]),
+  ];
 
   // Stage 1 — Understand
   // R87: on a retry after a failure, reuse the saved stage1/copy only when the failed step came after them.
@@ -1371,6 +1378,7 @@ export async function processV2Job(db, jobId, options = {}) {
     ...(shoeGenderUnknown(payload, stage1) ? [{ type: 'hard', code: 'shoe_gender_unknown', message: 'Shoe listing has no WOMEN/MEN tag. Which gender is it for?' }] : []),
     ...(stage1?._error ? [{ type: 'soft', code: 'understand_failed', message: `Stage 1 failed: ${stage1._error}` }] : []),
     ...variantCleanupDoubts.map(d => ({ type: 'soft', code: d.code, message: d.message })),
+    ...(untranslatedOptions.length ? [{ type: 'soft', code: 'untranslated_options', message: `Variant names not translated: ${untranslatedOptions.slice(0, 6).join(', ')}` }] : []),
     ...(copyResult?.seo_lint_failed ? [{ type: seoLintFlagType, code: 'seo_title_lint', message: 'All SEO title candidates failed lint rules' }] : []),
     ...(payload._needs_supplier_images ? [{ type: 'soft', code: 'needs_supplier_images', message: 'Using competitor reference images — replace with supplier or generated images before push' }] : []),
     ...(payload.cogs_estimated ? [{ type: 'soft', code: 'estimated_cogs', message: 'COGS is estimated — confirm real supplier cost' }] : []),

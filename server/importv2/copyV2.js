@@ -1245,7 +1245,7 @@ export async function translateUnresolvedOptions({ labels = [], values = [], tar
   const wantValues = [...new Set(values.map((s) => String(s).trim()).filter(Boolean))].slice(0, 40);
   if (!wantLabels.length && !wantValues.length) return null;
   const language = languageName(targetLang);
-  const systemText = `Translate these Shopify product option labels and values into ${language}. Keep any text already natural in ${language} unchanged. Keep size codes (S, M, L, XL, 38, US 8) unchanged. Return ONLY JSON: { "labels": { ... }, "values": { ... } }.`;
+  const systemText = `Translate these Shopify product option labels and values into ${language}. Every word a shopper reads must be in ${language}: colour names (e.g. Blue, Navy Stripe, Haze Blue), patterns, garment pieces (Top, Set, Pants), styles and age or fit words. Use the short, natural word a ${language} fashion store would show. Chinese text is translated too. Keep any text already natural in ${language} unchanged. Keep size codes (S, M, L, XL, 38, US 8), numbers and units unchanged. Never merge two different values into the same word. Return ONLY JSON: { "labels": { "<input>": "<translation>" }, "values": { "<input>": "<translation>" } }.`;
   try {
     const data = await callModel({
       vertex,
