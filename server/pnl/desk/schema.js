@@ -187,6 +187,8 @@ export function ensurePnlDeskSchema(db) {
   // R110: Canadian GST/HST and PST/QST collected per order (shop currency).
   add('pnl_orders', 'gst', 'REAL NOT NULL DEFAULT 0');
   add('pnl_orders', 'pst', 'REAL NOT NULL DEFAULT 0');
+  // R113: Shopify fraud risk level ('' = not read yet), for the medium-risk outcomes box.
+  add('pnl_orders', 'risk_level', "TEXT NOT NULL DEFAULT ''");
   db.exec(`
     CREATE TABLE IF NOT EXISTS pnl_order_lines (
       store_slug TEXT NOT NULL,

@@ -3918,6 +3918,13 @@ button.pv-row:hover > :first-child { color: #fff; }
 .pv-cat-item:last-child { padding-bottom: 10px; }
 .pv-cat-item small { color: var(--pv-ink-3); font-size: 11px; }
 .pv-cat-item b { font-weight: 500; color: var(--pv-ink); white-space: nowrap; }
+/* R113 medium-risk outcomes */
+.pv-risk-row { display: grid; grid-template-columns: 1.6fr 1fr 1fr; gap: 10px; padding: 7px 0; border-top: 1px solid var(--pv-line); font-size: 12.5px; color: var(--pv-ink-2); }
+.pv-risk-row > span + span { text-align: right; color: var(--pv-ink); }
+.pv-risk-row small { color: var(--pv-ink-3); font-size: 11px; margin-left: 4px; }
+.pv-risk-head { border-top: 0; padding-top: 0; font-size: 11px; }
+.pv-risk-head > span + span { color: var(--pv-ink-3); }
+.pv-risk-more { margin: 10px 0 4px; }
 .pv-cats > .pv-var { padding: 9px 0; border-bottom: 1px solid var(--pv-line); font-size: 13px; color: var(--pv-ink); }
 .pv-var > span { display: flex; flex-direction: column; min-width: 0; }
 .pv-var .pv-basis { margin-top: 2px; }

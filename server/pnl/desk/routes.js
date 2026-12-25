@@ -10,6 +10,7 @@ import { buildAllStoresMonth, buildDeskMonth, deskMonths, listDeskStores } from 
 import { mediaBuyerReport } from './report.js';
 import { applyProductPrice, metricsFromMonth, productCogs, syncProductCatalog, syncProductStatus } from './products.js';
 import { reconcileOrders } from './reconcile.js';
+import { riskOutcomes } from './risk.js';
 import { makeGraphql } from '../../ads/shopify.js';
 import { makeGraphqlWithErrors } from '../../ads/shopify.js';
 import { getStore } from '../../db.js';
@@ -127,6 +128,13 @@ export function mountPnlDesk(api, db, deps = {}) {
     }
     if (req.query.csv !== '1') delete out.csv;
     res.json(out);
+  }));
+  // R113: medium-risk orders → chargeback / return / cancelled, this month and the month before.
+  api.get('/pnl/desk/risk', wrap(async (req, res) => {
+    const slug = storeOr400(db, res, req.query.store); if (!slug) return;
+    const month = String(req.query.month || '');
+    if (!MONTH.test(month)) return res.status(400).json({ error: 'month must be YYYY-MM.' });
+    res.json(riskOutcomes(db, slug, month, { nowIso: nowIso() }));
   }));
   // One click: set a product's price (all variants, compare-at kept ≤ 50% off) and/or its unit cost.
   api.post('/pnl/desk/products/apply', wrap(async (req, res) => {
