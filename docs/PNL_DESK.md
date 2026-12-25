@@ -1,4 +1,4 @@
-# P&L desk (R107 → R111)
+# P&L desk (R107 → R112)
 
 The per-store P&L (sidebar → Ads → P&L). One row per **shop-timezone day**. Three views of the same month:
 
@@ -156,6 +156,12 @@ Where the numbers come from: **Shopify needs no statement.** Orders, refunds, re
 **Product prices** (was Product COGS). Shopify status, price and unit cost now are read on every Refresh (at most every 30 min, one Admin call per 50 products, table `pnl_products`). Columns: Sold, Price (Shopify now, before discounts), Cost (landed cost per unit from invoices; amber "Shopify $x" when Shopify's unit cost differs by ≥ 5% / $0.50), COGS % (cost ÷ what a sale really brings in at today's price after its usual discounts and VAT), BE ROAS (this product, after all costs), Profit / sale (at the store's ROAS now, after every cost), verdict. Tabs: *Over 33% COGS* (underpriced), *Under 30%* (room to lower), *Cost off*, *All active*. Only active products appear; drafts, archived and deleted products that still sold are listed under "sold but not active". Two separate buttons replace the old cost checkbox + Apply: **Price → $x** (sets the suggested charm price on every variant, compare-at kept ≤ 50% off) and **Cost → $x** (sets the Shopify unit cost to the invoiced cost, so orders not yet invoiced estimate COGS right). Both ask first and are logged; neither changes product status.
 
 **Orders vs invoices** (••• → *Invoices & COGS* → *Match*). Orders are what customers bought (Shopify). Invoices are what the supplier charged per order. Every invoice line is matched to its order by number; a matched order's COGS is the invoice amount, the rest use the Shopify unit cost until invoiced. The Match tab shows per month: invoiced / shipped with no invoice / not shipped / cancelled, invoice lines with no order, invoiced COGS %, invoice vs Shopify cost, and per order the products, what they sold for (before order discounts), invoice, Shopify cost and COGS %. Products whose Shopify cost is off are listed with *Update* / *Update all*. Lines saved before their order reached the ledger re-attach on the next look. Dropping PDFs shows *Check match*. API `GET /api/pnl/desk/match?store=&month=`; `GET /api/pnl/desk/invoices/:id` now includes each line's order. MCP `pnl_invoice_match`.
+
+## R112 — Clearer views
+
+- **Overview**: four tiles (net profit + pace, ROAS vs true break-even with a plain verdict, revenue + per order, ad spend + MER), then Today / Yesterday / Last 7 days, *Needs attention*, and *Where each $100 goes* (one bar: product cost, ads, fees, refunds, other costs, fixed, profit). Charts and channel tables moved out; the Monthly sheet keeps channel columns.
+- **Weekly**: a calendar like the old sheet. One block per week, Mon–Sun + Week total; rows Revenue, Ads (ad-account currency and store currency when they differ), ROAS, Profit, Changes. Click a Changes cell to log a change.
+- **Monthly cards**: Break-even (true break-even, ROAS now, net-margin targets, one bar showing what each cost layer adds), Fixed costs (total, % of revenue, per order, categories with a share bar; click to open), Variable costs (total and each item with how it's counted), Product prices (tabs Underpriced / Room to lower / Cost off / All active, a one-line explanation, columns Price, Cost, COGS, Profit / sale, one button per decision).
 
 ## Not done yet
 
