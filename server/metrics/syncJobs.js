@@ -314,7 +314,7 @@ async function liveShopifyDeps() {
   } catch { return {}; }
 }
 
-/** Every store, one after another; one failing store never stops the rest. */
+/** Every store (one after another, or side by side with `parallel`); one failing store never stops the rest. */
 export async function syncAllStoresRecent(db, opts = {}) {
   const out = [];
   let stores = [];
@@ -323,10 +323,14 @@ export async function syncAllStoresRecent(db, opts = {}) {
     for (const s of getStores(db)) set.add(s.slug);
     stores = opts.slugs?.length ? opts.slugs : [...set].filter(Boolean);
   } catch { stores = opts.slugs || []; }
-  for (const slug of stores) {
-    try { out.push(await syncStoreRecent(db, slug, opts)); }
-    catch (err) { out.push({ slug, error: shortErr(err) }); }
-  }
+  const one = async (slug) => {
+    try { return await syncStoreRecent(db, slug, opts); }
+    catch (err) { return { slug, error: shortErr(err) }; }
+  };
+  // The on-demand Refresh pulls stores side by side (each store's own steps stay in order),
+  // so it takes about as long as the slowest store instead of all of them added up.
+  if (opts.parallel) return Promise.all(stores.map(one));
+  for (const slug of stores) out.push(await one(slug));
   return out;
 }
 
