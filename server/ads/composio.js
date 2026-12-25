@@ -1,5 +1,5 @@
-// Composio client for Google Ads GAQL reads. No Google Ads writes here: the one
-// write (daily budgets, opt-in GOOGLE_ADS_WRITES=1) lives in ./budgetWrite.js.
+// Composio client for Google Ads GAQL reads. No Google Ads writes here: budgets and
+// pause / resume (opt-in GOOGLE_ADS_WRITES=1) live in ./budgetWrite.js and ./adControl.js.
 // Two transports: the Connect MCP (consumer `ck_` key, the default) and the
 // Platform REST API (an `ak_` project key). COMPOSIO_TRANSPORT=mcp|rest overrides.
 import { countComposioCall, sourceForSlug } from '../composioMeter.js';

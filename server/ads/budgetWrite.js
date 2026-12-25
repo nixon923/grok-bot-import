@@ -1,5 +1,5 @@
-// Live Google Ads daily-budget changes from the Command Center.
-// The ONLY Google Ads write in the app, and it is off unless GOOGLE_ADS_WRITES=1.
+// Live Google Ads daily-budget changes from the Command Center and Attribution.
+// The only budget write to Google Ads, off unless GOOGLE_ADS_WRITES=1. (Pause / resume: adControl.js.)
 // One tool is allowed (GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS), one field (amount_micros).
 // Every change: reads the live budget first, checks the guards, validates with
 // Google (validate_only), then writes, then logs it in pnl_change_log.
@@ -59,17 +59,17 @@ export function readLiveBudget(rows) {
 }
 
 /** Pure guard: throws BudgetWriteError when a change is not allowed. */
-export function checkChange(live, to, { maxDaily = LIMITS.defaultMaxDaily, expectFrom = null } = {}) {
-  if (!live || !live.resource_name) fail('This campaign was not found in Google Ads.', 'not_found', 404);
+export function checkChange(live, to, { maxDaily = LIMITS.defaultMaxDaily, expectFrom = null, platform = 'Google Ads' } = {}) {
+  if (!live || !live.resource_name) fail(`This campaign was not found in ${platform}.`, 'not_found', 404);
   if (live.shared) fail('This budget is shared by several campaigns. Change it in Google Ads.', 'shared_budget');
   if (live.period && !/DAILY/i.test(live.period)) fail('Only daily budgets can be changed here.', 'not_daily');
-  if (!(live.amount > 0)) fail('Google returned no current budget for this campaign.', 'no_budget');
+  if (!(live.amount > 0)) fail(`${platform} returned no current budget for this campaign.`, 'no_budget');
   if (!Number.isFinite(to) || to < LIMITS.minDaily) fail(`Enter a daily budget of at least ${LIMITS.minDaily}.`, 'bad_amount');
-  if (to > maxDaily) fail(`Above the ${maxDaily}/day ceiling. Change it in Google Ads.`, 'over_ceiling');
+  if (to > maxDaily) fail(`Above the ${maxDaily}/day ceiling. Change it in ${platform}.`, 'over_ceiling');
   if (to > live.amount * LIMITS.maxUp + 0.005) fail(`At most double in one step (up to ${round2(live.amount * LIMITS.maxUp)}).`, 'too_big');
-  if (to < live.amount * LIMITS.maxDown - 0.005) fail(`At most half in one step (down to ${round2(live.amount * LIMITS.maxDown)}). To stop it, pause it in Google Ads.`, 'too_small');
+  if (to < live.amount * LIMITS.maxDown - 0.005) fail(`At most half in one step (down to ${round2(live.amount * LIMITS.maxDown)}). To stop it, pause it.`, 'too_small');
   if (expectFrom != null && Math.abs(expectFrom - live.amount) > Math.max(0.5, live.amount * 0.01)) {
-    fail(`The budget in Google is now ${round2(live.amount)}, not ${round2(expectFrom)}. Reload and try again.`, 'stale', 409);
+    fail(`The budget in ${platform} is now ${round2(live.amount)}, not ${round2(expectFrom)}. Reload and try again.`, 'stale', 409);
   }
   if (Math.abs(to - live.amount) < 0.005) fail('That is already the budget.', 'no_change');
 }

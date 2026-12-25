@@ -213,7 +213,7 @@ export async function backfillOrderAttributionV2(db, { slug, batch = 500, limit 
 export function backfillMissingCampaigns(db, slug = null) {
   const rows = db.prepare(
     `SELECT store_slug, order_id, last_paid_channel, last_click_channel, path_json, last_touch_json,
-            attr_campaign, last_click_campaign
+            attr_campaign, last_click_campaign, last_paid_click_id
      FROM tracking_order_attribution
      WHERE (attr_campaign = '' OR last_click_campaign = '')
        AND (last_paid_channel IN ('google','meta') OR last_click_channel IN ('google','meta'))
@@ -226,13 +226,13 @@ export function backfillMissingCampaigns(db, slug = null) {
   );
   const update = db.prepare(
     `UPDATE tracking_order_attribution SET
-       attr_campaign = CASE WHEN attr_campaign = '' THEN ? ELSE attr_campaign END,
-       attr_adset = CASE WHEN attr_campaign = '' THEN ? ELSE attr_adset END,
-       attr_ad = CASE WHEN attr_campaign = '' THEN ? ELSE attr_ad END,
-       last_click_campaign = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_campaign END,
-       last_click_adset = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_adset END,
-       last_click_ad = CASE WHEN last_click_campaign = '' THEN ? ELSE last_click_ad END
-     WHERE store_slug = ? AND order_id = ?`,
+       attr_campaign = CASE WHEN attr_campaign = '' AND last_paid_channel = ?9 THEN ?1 ELSE attr_campaign END,
+       attr_adset = CASE WHEN attr_campaign = '' AND last_paid_channel = ?9 THEN ?2 ELSE attr_adset END,
+       attr_ad = CASE WHEN attr_campaign = '' AND last_paid_channel = ?9 THEN ?3 ELSE attr_ad END,
+       last_click_campaign = CASE WHEN last_click_campaign = '' AND last_click_channel = ?9 THEN ?4 ELSE last_click_campaign END,
+       last_click_adset = CASE WHEN last_click_campaign = '' AND last_click_channel = ?9 THEN ?5 ELSE last_click_adset END,
+       last_click_ad = CASE WHEN last_click_campaign = '' AND last_click_channel = ?9 THEN ?6 ELSE last_click_ad END
+     WHERE store_slug = ?7 AND order_id = ?8`,
   );
   let updated = 0;
   for (const r of rows) {
@@ -247,7 +247,8 @@ export function backfillMissingCampaigns(db, slug = null) {
       const t = byTs.get(r.store_slug, Number(item?.ts) || 0);
       if (t) candidates.push(t);
     }
-    const clickId = lastJson?.click_id || path.map((i) => i?.click_id).find(Boolean);
+    // R113: the full click ID (the saved path only keeps its last 6 characters).
+    const clickId = r.last_paid_click_id || lastJson?.click_id;
     if (clickId) {
       const t = byClick.get(r.store_slug, String(clickId));
       if (t) candidates.push(t);
@@ -261,12 +262,16 @@ export function backfillMissingCampaigns(db, slug = null) {
     update.run(
       attr.attr_campaign, attr.attr_adset || '', attr.attr_ad || '',
       attr.attr_campaign, attr.attr_adset || '', attr.attr_ad || '',
-      r.store_slug, r.order_id,
+      r.store_slug, r.order_id, channel,
     );
     updated++;
   }
   return { scanned: rows.length, updated };
 }
+
+/** SQL: a visit's campaign = utm_campaign, else utm_id / gad_campaignid, else Google's click log. */
+export const EFFECTIVE_CAMPAIGN = (t) => `COALESCE(NULLIF(${t}.utm_campaign, ''), NULLIF(${t}.utm_id, ''),
+  (SELECT k.campaign_id FROM tracking_click_campaigns k WHERE k.store_slug = ${t}.store_slug AND k.click_id = ${t}.click_id AND k.status = 'found'), '')`;
 
 export function rollupFunnelDaily(db, slug, from, to) {
   try {
@@ -274,11 +279,11 @@ export function rollupFunnelDaily(db, slug, from, to) {
     const startMs = new Date(`${from}T00:00:00Z`).getTime() - DAY_MS;
     const endMs = new Date(`${to}T00:00:00Z`).getTime() + 2 * DAY_MS;
     const touches = db.prepare(
-      `SELECT ts, channel, utm_campaign, utm_term, utm_content FROM tracking_touchpoints
+      `SELECT ts, channel, ${EFFECTIVE_CAMPAIGN('tracking_touchpoints')} utm_campaign, utm_term, utm_content FROM tracking_touchpoints
        WHERE store_slug = ? AND ts >= ? AND ts < ?`,
     ).all(slug, startMs, endMs);
     const events = db.prepare(
-      `SELECT ts, event, channel, utm_campaign, utm_term, utm_content, value FROM tracking_funnel_events
+      `SELECT ts, event, channel, ${EFFECTIVE_CAMPAIGN('tracking_funnel_events')} utm_campaign, utm_term, utm_content, value FROM tracking_funnel_events
        WHERE store_slug = ? AND ts >= ? AND ts < ?`,
     ).all(slug, startMs, endMs);
 
@@ -460,6 +465,8 @@ export async function runFunnelBoot(db) {
 
 export async function runFunnelHourly(db, state = {}) {
   const out = { rollup: {} };
+  // R113: later visits and Google's click log can name a campaign the order did not have.
+  try { out.campaigns = backfillMissingCampaigns(db); } catch (err) { out.campaigns = { error: shortErr(err) }; }
   for (const slug of maintenanceStores(db)) {
     try {
       const { timezone } = getStoreInfo(db, slug);

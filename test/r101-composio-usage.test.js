@@ -81,7 +81,7 @@ async function listen(mount) {
   return { server, base };
 }
 
-test('1 Refresh: all stores, 2 Composio calls per store, same spend as the single customer query', async () => {
+test('1 Refresh: all stores, 2 report calls + 1 budget read per store, same spend as the single customer query', async () => {
   const ref = setup();
   const r = fakes();
   await refreshDailySnapshots(ref, 'adler-house', { from: '2026-12-16', to: '2026-12-17', deps: r.deps, nowIso: NOW });
@@ -95,9 +95,9 @@ test('1 Refresh: all stores, 2 Composio calls per store, same spend as the singl
     const post = () => fetch(`${base}/metrics/refresh?wait=1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((x) => x.json());
     const first = await post();
     assert.equal(first.status, 'refreshed');
-    // 2 stores × (campaign spend + campaign purchases + R107 hourly spend for the shop day;
+    // 2 stores × (campaign spend + campaign purchases + R113 current budgets + R107 hourly spend for the shop day;
     // Vancouver Ads is UTC−7 all year, so it differs from both LA and London)
-    assert.equal(calls.gaql, 6);
+    assert.equal(calls.gaql, 8);
     assert.ok(calls.queries.every((q) => /FROM campaign /.test(q) || /segments\.hour.*FROM customer/.test(q)));
     assert.equal(calls.queries.filter((q) => /segments\.hour/.test(q)).length, 2);
     const got = readSnapshots(db, 'adler-house', '2026-12-16', '2026-12-17');
@@ -108,7 +108,7 @@ test('1 Refresh: all stores, 2 Composio calls per store, same spend as the singl
     nowMs += 30_000;
     const second = await post();
     assert.equal(second.status, 'cooldown');
-    assert.equal(calls.gaql, 6);
+    assert.equal(calls.gaql, 8);
 
     const st = await fetch(`${base}/metrics/refresh-status`).then((x) => x.json());
     assert.ok(st.synced_at);
@@ -116,7 +116,7 @@ test('1 Refresh: all stores, 2 Composio calls per store, same spend as the singl
   } finally { server.close(); }
 });
 
-test('2 daily sync: 6 Composio calls per store (3 levels × spend + purchases), snapshots need no extra query', async () => {
+test('2 daily sync: 6 report calls (3 levels × spend + purchases) + 1 budget read per store, snapshots need no extra query', async () => {
   const db = setup();
   const { deps, calls } = fakes();
   const out = await runDailyMetricsSync(db, {
@@ -124,8 +124,8 @@ test('2 daily sync: 6 Composio calls per store (3 levels × spend + purchases), 
     snapshotDeps: { makeGraphql: deps.makeGraphql, loadDisputesForStore: deps.loadDisputesForStore },
   });
   assert.equal(out.length, 2);
-  // 6 per store + R107: 1 hourly shop-day spend + 1 change_event (budget log) per store
-  assert.equal(calls.gaql, 16);
+  // 6 per store + R113: 1 current budgets + R107: 1 hourly shop-day spend + 1 change_event (budget log) per store
+  assert.equal(calls.gaql, 18);
   assert.ok(!calls.queries.some((q) => /FROM customer/.test(q) && !/segments\.hour/.test(q)));
   assert.equal(calls.queries.filter((q) => /FROM change_event/.test(q)).length, 2);
   const rows = readSnapshots(db, 'adler-house', '2026-12-10', '2026-12-17');

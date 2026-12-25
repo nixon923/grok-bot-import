@@ -1,5 +1,7 @@
 // R80 Attribution table: Channel → Campaign → Ad set → Ad with spend, funnel and
 // attributed purchases for one store or All Stores (USD). Read-only; no AI.
+// R113: every ID or name is resolved to the platform's own campaign (campaignMap.js), and
+// campaigns carry their current budget + status (ads_entity_settings).
 import { getStores } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
 import { fetchFxRates } from './sources.js';
@@ -7,6 +9,9 @@ import { getStoreInfo } from './entities.js';
 import { RANGE_PRESETS, resolveRange, CommandQueryError, dayStartMs } from './commandSummary.js';
 import { dateAdd, daysBetween, dateRange } from './storeDays.js';
 import { readSnapshots, latestSyncedAt } from './snapshots.js';
+import { EFFECTIVE_CAMPAIGN } from '../tracking/funnelMaintenance.js';
+import { loadCampaignMap, resolvePath } from '../tracking/campaignMap.js';
+import { controlState } from '../ads/adControl.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CACHE_MS = 20_000;
@@ -97,7 +102,9 @@ function entityNode(ctx, channel, level, id, parent) {
   const idx = `${channel}|${level}|${id}`;
   let n = ctx.index.get(idx);
   if (!n) {
-    n = makeNode(ctx, { level, channel, id, name: fallbackName(level, id), parent, unmatched: true });
+    // Known from an earlier day or the settings sync: use its name. Else it is unmatched.
+    const known = ctx.maps?.[channel]?.[level]?.get(id)?.name;
+    n = makeNode(ctx, { level, channel, id, name: known || fallbackName(level, id), parent, unmatched: !known });
     ctx.index.set(idx, n);
   }
   return n;
@@ -261,6 +268,40 @@ function loadEntities(db, slug, from, to, ctx, rateFor, warn) {
   }
 }
 
+/**
+ * R113: current budget + status. Active campaigns stay on the page with zero spend, so a
+ * budget can always be reached; anything else only decorates rows that are already there.
+ */
+function loadSettings(db, slug, ctx) {
+  let rows = [];
+  try { rows = db.prepare("SELECT * FROM ads_entity_settings WHERE store_slug = ? ORDER BY level = 'adset'").all(slug); } catch { return; }
+  for (const r of rows) {
+    if (!isPaid(r.channel)) continue;
+    let node = ctx.index.get(`${r.channel}|${r.level}|${r.entity_id}`);
+    if (!node && r.status === 'active') {
+      if (r.level === 'campaign') node = entityNode(ctx, r.channel, 'campaign', r.entity_id, channelNode(ctx, r.channel));
+      else {
+        const parent = ctx.index.get(`${r.channel}|campaign|${r.parent_id}`);
+        if (parent?.settings?.status === 'active') node = entityNode(ctx, r.channel, 'adset', r.entity_id, parent);
+      }
+    }
+    if (!node) continue;
+    node.unmatched = false;
+    if (r.name) node.name = r.name;
+    node.settings = {
+      status: r.status, budget: r.budget, budget_kind: r.budget_kind, budget_currency: r.currency,
+      budget_shared: Boolean(r.shared), target_roas: r.target_roas,
+    };
+  }
+}
+
+/** Sum of the active daily budgets below a row; null unless every one is in the same currency and not shared. */
+function childBudget(children) {
+  const live = children.filter((c) => c.status === 'active' && c.budget != null);
+  if (!live.length || live.some((c) => c.budget_shared || c.budget_kind !== 'daily' || c.budget_currency !== live[0].budget_currency)) return null;
+  return { budget: r2(live.reduce((t, c) => t + c.budget, 0)), budget_kind: 'daily', budget_currency: live[0].budget_currency, budget_sum: true };
+}
+
 function loadFunnel(db, slug, tz, from, to, today, ctx) {
   try {
     const sel = db.prepare(
@@ -275,20 +316,20 @@ function loadFunnel(db, slug, tz, from, to, today, ctx) {
       const a = dayStartMs(today, tz);
       const b = dayStartMs(dateAdd(today, 1), tz);
       for (const r of db.prepare(
-        `SELECT channel, utm_campaign c, utm_term t, utm_content n, COUNT(*) sessions FROM tracking_touchpoints
-         WHERE store_slug = ? AND ts >= ? AND ts < ? GROUP BY channel, utm_campaign, utm_term, utm_content`,
+        `SELECT channel, ${EFFECTIVE_CAMPAIGN('tracking_touchpoints')} c, utm_term t, utm_content n, COUNT(*) sessions FROM tracking_touchpoints
+         WHERE store_slug = ? AND ts >= ? AND ts < ? GROUP BY channel, c, utm_term, utm_content`,
       ).all(slug, a, b)) rows.push({ ...r, atc: 0, ic: 0 });
       for (const r of db.prepare(
-        `SELECT channel, utm_campaign c, utm_term t, utm_content n, event, COUNT(*) cnt FROM tracking_funnel_events
-         WHERE store_slug = ? AND ts >= ? AND ts < ? AND event IN ('atc','ic') GROUP BY event, channel, utm_campaign, utm_term, utm_content`,
+        `SELECT channel, ${EFFECTIVE_CAMPAIGN('tracking_funnel_events')} c, utm_term t, utm_content n, event, COUNT(*) cnt FROM tracking_funnel_events
+         WHERE store_slug = ? AND ts >= ? AND ts < ? AND event IN ('atc','ic') GROUP BY event, channel, c, utm_term, utm_content`,
       ).all(slug, a, b)) rows.push({ channel: r.channel, c: r.c, t: r.t, n: r.n, sessions: 0, atc: r.event === 'atc' ? r.cnt : 0, ic: r.event === 'ic' ? r.cnt : 0 });
     }
     for (const r of rows) {
       const channel = str(r.channel) || 'unattributed';
       const delta = { sessions: Number(r.sessions) || 0, atc: Number(r.atc) || 0, ic: Number(r.ic) || 0 };
       // Google: campaign=utm_campaign, ad group=utm_content. Meta: campaign / ad set=utm_term / ad=utm_content.
-      if (channel === 'google') addAtPath(ctx, channel, r.c, r.n, '', delta);
-      else addAtPath(ctx, channel, r.c, r.t, r.n, delta);
+      const path = channel === 'google' ? [r.c, r.n, ''] : [r.c, r.t, r.n];
+      addAtPath(ctx, channel, ...(ctx.maps[channel] ? resolvePath(ctx.maps[channel], channel, ...path) : path), delta);
     }
   } catch { /* funnel tables missing — zeros */ }
 }
@@ -316,7 +357,10 @@ async function buildStore(db, slug, q, deps, nowIso) {
   }
   const rateFor = (date) => (rates ? (rates.get(date) ?? null) : 1);
 
-  const ctx = { slug, channels: new Map(), index: new Map(), entityChannels: new Set() };
+  const ctx = {
+    slug, channels: new Map(), index: new Map(), entityChannels: new Set(),
+    maps: { google: loadCampaignMap(db, slug, 'google'), meta: loadCampaignMap(db, slug, 'meta') },
+  };
   loadEntities(db, slug, from, to, ctx, rateFor, warn);
   reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor);
 
@@ -337,16 +381,30 @@ async function buildStore(db, slug, q, deps, nowIso) {
        WHERE a.store_slug = ? AND a.order_ts >= ? AND a.order_ts < ? GROUP BY r.order_id`,
     ).all(slug, lo, hi)) refunds.set(String(r.order_id), Number(r.amount) || 0);
   } catch { /* no refund log */ }
+  // The refund log only holds Google-click orders. The P&L ledger knows every other refund.
+  try {
+    for (const r of db.prepare(
+      `SELECT r.order_id, SUM(r.amount) amount FROM pnl_order_refunds r
+       JOIN tracking_order_attribution a ON a.store_slug = r.store_slug AND a.order_id = r.order_id
+       WHERE a.store_slug = ? AND a.order_ts >= ? AND a.order_ts < ? GROUP BY r.order_id`,
+    ).all(slug, lo, hi)) if (!refunds.has(String(r.order_id))) refunds.set(String(r.order_id), Number(r.amount) || 0);
+  } catch { /* no ledger */ }
   const counters = { pending: 0 };
+  const match = { orders: 0, matched: 0 };
   const paidOrderChannels = new Set();
   for (const o of orders) {
     const day = dayInZone(new Date(o.order_ts).toISOString(), tz);
     if (day < from || day > to) continue;
     const rate = rateFor(day);
     if (rate == null) continue;
-    const [chRaw, c, a, d] = pickAttribution(o, q.model, counters);
+    let [chRaw, c, a, d] = pickAttribution(o, q.model, counters);
     const channel = str(chRaw) || 'unattributed';
-    if (isPaid(channel)) paidOrderChannels.add(channel);
+    if (isPaid(channel)) {
+      paidOrderChannels.add(channel);
+      [c, a, d] = resolvePath(ctx.maps[channel], channel, c, a, d);
+      match.orders++;
+      if (c) match.matched++;
+    }
     const ref = refunds.get(String(o.order_id)) || 0;
     const value = Number(o.value) || 0;
     addAtPath(ctx, channel, c, a, d, {
@@ -359,8 +417,9 @@ async function buildStore(db, slug, q, deps, nowIso) {
   // Funnel: dates before today from the daily rollup, today from raw rows.
   // Funnel counts are not money, so no FX is applied.
   loadFunnel(db, slug, tz, from, to, today, ctx);
+  loadSettings(db, slug, ctx);
 
-  return { slug, currency, channels: ctx.channels, warnings, range: { from, to, today } };
+  return { slug, currency, channels: ctx.channels, warnings, match, range: { from, to, today } };
 }
 
 // ── Finalize ─────────────────────────────────────────────────────────────────
@@ -371,7 +430,7 @@ function hasActivity(acc) {
 
 function finalize(node) {
   const children = [...node.children.values()].map(finalize).filter(Boolean);
-  if (!hasActivity(node.acc) && !children.length) return null;
+  if (!hasActivity(node.acc) && !children.length && node.settings?.status !== 'active') return null;
   const a = node.acc;
   const googleAdLevel = node.channel === 'google' && node.level === 'ad';
   const out = {
@@ -381,6 +440,9 @@ function finalize(node) {
   if (node.unmatched) out.unmatched = true;
   if (node.unattributed) out.unattributed = true;
   if (node.unallocated) out.unallocated = true;
+  if (node.settings) Object.assign(out, node.settings);
+  // Budgets on the ad sets (Meta), and the channel's total: shown, not editable.
+  if (out.budget == null && (node.level === 'channel' || node.level === 'campaign')) Object.assign(out, childBudget(children) || {});
   Object.assign(out, {
     spend: r2(a.spend), clicks: a.clicks, cpc: r2(ratio(a.spend, a.clicks)),
     sessions: googleAdLevel ? null : a.sessions, atc: googleAdLevel ? null : a.atc, ic: googleAdLevel ? null : a.ic,
@@ -412,6 +474,8 @@ function buildTotals(channelNodes) {
 // ── Public ───────────────────────────────────────────────────────────────────
 
 const caches = new WeakMap();
+/** After a budget or status change, the next read must show it. */
+export function clearAttributionCache(db) { caches.delete(db); }
 
 export async function buildAttributionTable(db, query = {}, deps = {}) {
   const q = parseAttributionQuery(query, db);
@@ -428,7 +492,8 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
   const settled = await Promise.allSettled(slugs.map((slug) => buildStore(db, slug, q, deps, nowIso)));
   const warnings = [];
   const addW = (w) => { if (!warnings.includes(w)) warnings.push(w); };
-  const included = []; const excluded = []; const perStore = {};
+  const included = []; const excluded = []; const perStore = {}; const controls = {};
+  const match = { orders: 0, matched: 0 };
   const merged = new Map();
   let currency = q.store === 'all' ? 'USD' : null;
   settled.forEach((res, i) => {
@@ -442,6 +507,8 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
     const s = res.value;
     included.push(slug);
     perStore[slug] = s.range;
+    controls[slug] = controlState(db, slug, deps.adControl?.env || process.env);
+    match.orders += s.match.orders; match.matched += s.match.matched;
     if (q.store !== 'all') currency = s.currency;
     for (const w of s.warnings) addW(q.store === 'all' ? `${slug}:${w}` : w);
     for (const [ch, node] of s.channels) {
@@ -483,7 +550,9 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
     stores_included: included,
     stores_excluded: excluded,
     available_stores: available,
-    totals: buildTotals(channelNodes),
+    controls,
+    match,
+    totals: { ...buildTotals(channelNodes), ...(childBudget(rows.map((r) => ({ ...r, status: 'active' }))) || {}) },
     rows,
   };
   cache.set(key, { at: Date.now(), value });

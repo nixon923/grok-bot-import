@@ -505,6 +505,39 @@ export function ensureTrackingSchema(db) {
   addColumnIfMissing('tracking_order_attribution', 'attr_v2', 'INTEGER NOT NULL DEFAULT 0');
   // R97: per-order install + consent signals ({ snippet, pixel, consent, sale_of_data })
   addColumnIfMissing('tracking_order_attribution', 'signals_json', "TEXT NOT NULL DEFAULT ''");
+  // R113: how the campaign was found (url | order | click_log | history) + the order's own touches
+  addColumnIfMissing('tracking_order_attribution', 'attr_match', "TEXT NOT NULL DEFAULT ''");
+  addColumnIfMissing('tracking_order_attribution', 'order_touches_json', "TEXT NOT NULL DEFAULT '[]'");
+  // R113: Google's click log (click_view): gclid → campaign / ad group. status: found | missing
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS tracking_click_campaigns (
+      store_slug TEXT NOT NULL,
+      click_id TEXT NOT NULL,
+      campaign_id TEXT NOT NULL DEFAULT '',
+      adset_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'missing',
+      tries INTEGER NOT NULL DEFAULT 0,
+      checked_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, click_id)
+    );
+    -- R113: live budget + status per campaign / ad set, as last read from the ad platform
+    CREATE TABLE IF NOT EXISTS ads_entity_settings (
+      store_slug TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      level TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      budget REAL,
+      budget_kind TEXT NOT NULL DEFAULT '',
+      shared INTEGER NOT NULL DEFAULT 0,
+      target_roas REAL,
+      currency TEXT NOT NULL DEFAULT '',
+      synced_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, channel, level, entity_id)
+    );
+  `);
   // R97: other ad platforms (TikTok, Microsoft, Pinterest, …) + US opt-out of sale (GPC)
   addColumnIfMissing('tracking_pixel_events', 'aux_click_type', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing('tracking_pixel_events', 'aux_click_id', "TEXT NOT NULL DEFAULT ''");

@@ -1,7 +1,8 @@
 // R68: Per-channel metrics — Meta spend, channel rollups, ROAS by channel.
 // New file; additive only.
 
-import { getToken, metaFetch, redactToken } from '../meta/routes.js';
+import { redactToken } from '../meta/routes.js';
+import { metaAccess, metaList } from '../meta/access.js';
 import { normalizeAdAccountId } from '../meta/plan.js';
 import { findStoreConfig } from '../pnl/config.js';
 import { fetchFxRates } from './sources.js';
@@ -25,19 +26,8 @@ export function resolveMetaAdAccount(db, slug) {
 
 // ── Insights pagination (shared with entities.js) ───────────────────────────
 
-export async function fetchInsightsAll(path, params, token, fetchImpl = fetch, { maxPages = 40 } = {}) {
-  const out = [];
-  let after = '';
-  for (let page = 0; page < maxPages; page++) {
-    const p = after ? { ...params, after } : { ...params };
-    const data = await metaFetch(path, { method: 'GET', params: p }, token, fetchImpl);
-    if (Array.isArray(data?.data)) out.push(...data.data);
-    const next = data?.paging?.next;
-    const cursor = data?.paging?.cursors?.after;
-    if (!next || !cursor || cursor === after) break;
-    after = cursor;
-  }
-  return out;
+export async function fetchInsightsAll(path, params, access, fetchImpl = fetch, opts = {}) {
+  return metaList(typeof access === 'string' ? { token: access } : access, path, params, fetchImpl, opts);
 }
 
 // ── FX maps per account currency ────────────────────────────────────────────
@@ -86,7 +76,7 @@ export async function fetchMetaSpend(db, slug, from, to, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
   const fxFetchImpl = opts.fxFetchImpl || fetchImpl;
   try {
-    const token = getToken(slug);
+    const token = metaAccess(slug); // R113: own token, else the Meta login in Composio
     if (!token) return { status: 'unavailable', reason: 'no_token' };
 
     const adAccountId = resolveMetaAdAccount(db, slug);
