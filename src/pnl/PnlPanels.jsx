@@ -7,7 +7,7 @@ import { Seg } from '../Sheet.jsx';
 const today = () => new Date().toISOString().slice(0, 10);
 const CHANNEL_OPTS = [['google', 'Google'], ['shop', 'Shop'], ['meta', 'Meta'], ['email', 'Email']];
 const FIXED_CATS = [['', '—'], ['platform', 'Platform'], ['apps', 'Apps'], ['software', 'Software'], ['wages', 'Wages'], ['services', 'Services'], ['banking', 'Banking'], ['other', 'Other']];
-const money = (v, cur) => (v == null ? '' : `${({ USD: '$', GBP: '£', CAD: '$', CNY: '¥', EUR: '€' })[cur] ?? ''}${Number(v).toFixed(2)}`);
+const money = (v, cur) => (v == null ? '' : `${Number(v) < 0 ? '−' : ''}${({ USD: '$', GBP: '£', CAD: '$', CNY: '¥', EUR: '€' })[cur] ?? ''}${Math.abs(Number(v)).toFixed(2)}`);
 
 function useList(path, deps) {
   const [rows, setRows] = useState(null);
@@ -206,7 +206,7 @@ export function MatchView({ store, currency, month, onChanged }) {
   );
 }
 
-export function CogsPanel({ store, currency, month, review, onFiles, onChanged, tab: tabIn = 'match' }) {
+export function CogsPanel({ store, currency, month, review, onFiles, onChanged, tab: tabIn = 'match', openInvoice = null }) {
   const [tab, setTab] = useState(review ? 'paste' : tabIn);
   useEffect(() => { if (review) setTab('paste'); }, [review]);
   useEffect(() => { if (!review) setTab(tabIn); }, [tabIn]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -222,18 +222,19 @@ export function CogsPanel({ store, currency, month, review, onFiles, onChanged, 
       </button>
       <Seg value={tab} onChange={setTab} label="View" options={[['match', 'Check'], ['invoices', 'Invoices'], ['paste', 'Paste'], ['topups', 'Top-ups']]} />
       {tab === 'match' ? <MatchView key={`m${stamp}`} store={store} currency={currency} month={month} onChanged={changed} /> : null}
-      {tab === 'invoices' ? <InvoiceList key={`i${stamp}`} store={store} currency={currency} onChanged={changed} /> : null}
+      {tab === 'invoices' ? <InvoiceList key={`i${stamp}`} store={store} currency={currency} onChanged={changed} openId={openInvoice} /> : null}
       {tab === 'paste' ? <PasteCosts store={store} currency={currency} review={review} onChanged={changed} /> : null}
       {tab === 'topups' ? <TopUps store={store} month={month} onChanged={changed} /> : null}
     </div>
   );
 }
 
-function InvoiceList({ store, currency, onChanged }) {
+function InvoiceList({ store, currency, onChanged, openId = null }) {
   const [inv, loadInv, err] = useList(`/api/pnl/desk/invoices?store=${store}`, [store]);
-  const [open, setOpen] = useState(null);
+  const [open, setOpen] = useState(openId);
+  useEffect(() => { if (openId) setOpen(openId); }, [openId]);
   const del = async (id) => { if (!window.confirm('Delete this invoice? Its orders go back to the Shopify cost.')) return; await api(`/api/pnl/desk/invoices/${id}?store=${store}`, { method: 'DELETE' }); setOpen(null); loadInv(); onChanged?.(); };
-  const view = async (id) => { if (open?.id === id) { setOpen(null); return; } const r = await api(`/api/pnl/desk/invoices/${id}`); setOpen(r.invoice); };
+  const view = (id) => setOpen(open === id ? null : id);
   const list = inv?.invoices || [];
   return (
     <div className="pnl-list">
@@ -247,26 +248,119 @@ function InvoiceList({ store, currency, onChanged }) {
             <span className="pnl-li-r">{money(i.total, i.currency)}</span>
             <button type="button" className="pnl-x" aria-label="Delete invoice" onClick={() => del(i.id)}>×</button>
           </div>
-          {open?.id === i.id ? (
-            <table className="pnl-t pnl-t-in">
-              <thead><tr><th>Order</th><th>Products</th><th>Sold</th><th>Invoice</th><th>Shopify</th><th>COGS %</th></tr></thead>
-              <tbody>
-                {open.lines.map((l) => (
-                  <tr key={l.id} className={l.match?.gap_flag ? 'is-flag' : ''}>
-                    <td><b>{l.order_name}</b></td>
-                    <td className="pnl-t-name" title={l.match ? itemsText(l.match.items) : l.product}>{l.match ? itemsText(l.match.items) : <span className="pnl-warn">{l.product || 'no order found'}</span>}</td>
-                    <td>{l.match ? money(l.match.sold, currency) : ''}</td>
-                    <td title={l.product_cost != null ? `Product ${l.product_cost} · Ship+fee ${l.service_fee} · Duty ${l.duty}` : undefined}>{money(l.amount_store, currency)}</td>
-                    <td className={l.match?.gap_flag ? 'neg' : 'pnl-dim'}>{l.match ? money(l.match.shopify_cost, currency) : ''}</td>
-                    <td>{l.match ? pctS(l.match.cogs_pct) : ''}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : null}
+          {open === i.id ? <InvoiceOverview id={i.id} store={store} currency={currency} onChanged={onChanged} /> : null}
         </div>
       ))}
       {inv && !list.length ? <div className="pnl-meta">No invoices yet.</div> : null}
+      {err ? <div className="pnl-err">{err}</div> : null}
+    </div>
+  );
+}
+
+// ── Invoice overview (R114) ───────────────────────────────────────────────
+// One bill next to its Shopify orders: what the P&L estimated vs what the
+// supplier really charged, profit before ads, and a price verdict per product.
+const VERDICT = { raise: ['Raise price', 'neg'], room: ['Room to lower', 'pos'], ok: ['OK', ''], '': ['—', ''] };
+const EST_SRC = { shopify: 'Shopify cost', est: 'target %', none: '—' };
+
+export function InvoiceOverview({ id, store, currency, onChanged }) {
+  const [ov, setOv] = useState(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  const [showOrders, setShowOrders] = useState(false);
+  const load = () => api(`/api/pnl/desk/invoices/${id}/overview`).then(setOv).catch((e) => setErr(e.message));
+  useEffect(() => { setOv(null); load(); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ov) return err ? <div className="pnl-err">{err}</div> : <div className="pnl-meta">Loading…</div>;
+  const cur = ov.currency || currency;
+  const s = ov.summary;
+  const apply = async (p, body, label) => {
+    if (!window.confirm(`${p.title}\n\n${label}`)) return;
+    setBusy(p.product_id); setErr('');
+    try { await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, reason: `Invoice ${ov.invoice.ref || ov.invoice.id}`, ...body } }); await load(); onChanged?.(); }
+    catch (e) { setErr(`${p.title}: ${e.message}`); }
+    finally { setBusy(''); }
+  };
+  const diffCls = s.diff > 0.5 ? 'neg' : s.diff < -0.5 ? 'pos' : '';
+  const beCls = s.be_roas != null && s.roas_now != null ? (s.roas_now >= s.be_roas ? 'pos' : 'neg') : '';
+  return (
+    <div className="inv-ov">
+      {s.verdict ? <p className="inv-ov-say">{s.verdict}</p> : null}
+      <div className="inv-ov-tiles">
+        <div><span>Shopify orders</span><b>{money(s.revenue, cur)}</b><small>{s.orders} orders · {money(s.avg_order, cur)} avg{s.cancelled ? ` · ${s.cancelled} cancelled` : ''}</small></div>
+        <div><span>True cost (bill)</span><b>{money(s.true_cost, cur)}</b><small>est {money(s.est_cost, cur)} · <em className={diffCls}>{s.diff > 0 ? '+' : ''}{money(s.diff, cur)}{s.diff_pct != null ? ` (${s.diff > 0 ? '+' : ''}${pctS(s.diff_pct, 0)})` : ''}</em></small></div>
+        <div><span>COGS % of revenue</span><b className={s.cogs_pct_true > s.cogs_target + 0.02 ? 'neg' : ''}>{pctS(s.cogs_pct_true)}</b><small>est {pctS(s.cogs_pct_est)} · target {pctS(s.cogs_target, 0)}</small></div>
+        <div><span>Profit before ads</span><b className={s.profit_before_ads < 0 ? 'neg' : ''}>{money(s.profit_before_ads, cur)}</b><small>{money(s.profit_per_order, cur)} / order · fees {money(s.fees, cur)}{s.refunds ? ` · refunds ${money(s.refunds, cur)}` : ''}</small></div>
+        <div><span>Break-even ROAS</span><b className={beCls}>{s.be_roas ?? '—'}</b><small>{s.roas_now != null ? `ROAS now ${s.roas_now}` : 'ROAS now —'}</small></div>
+      </div>
+      {s.cost_split ? <div className="pnl-stats"><span>Bill split: product <b>{pctS(s.cost_split.product, 0)}</b></span><span>ship + fee <b>{pctS(s.cost_split.ship, 0)}</b></span><span>duty <b>{pctS(s.cost_split.duty, 0)}</b></span>{s.est_from_target ? <span>{s.est_from_target} estimated from target % (no Shopify cost)</span> : null}</div> : null}
+
+      {ov.products.length ? (
+        <div className="inv-ov-scroll"><table className="pnl-t pnl-t-in inv-ov-prod">
+          <thead><tr>
+            <th title="Products on this bill (cancelled orders left out)">Product</th>
+            <th title="Units on this bill">Units</th>
+            <th title="Price on Shopify now (before discounts)">Price</th>
+            <th title="Cost per unit the P&L estimated before the bill">Est.</th>
+            <th title="Cost per unit from the bill (landed: product, shipping, duty)">True</th>
+            <th title="True cost ÷ what a sale brings in at today's price">COGS</th>
+            <th title="Google ROAS this product needs to break even (fees, refunds, media buyer)">BE ROAS</th>
+            <th title="Code-only: raise over the high %, room under the low %">Price check</th>
+          </tr></thead>
+          <tbody>
+            {ov.products.map((p) => {
+              const [label, tone] = VERDICT[p.verdict] || VERDICT[''];
+              return (
+                <tr key={p.product_id || p.title} className={p.verdict === 'raise' ? 'is-flag' : ''}>
+                  <td className="pnl-t-name" title={p.title}>{p.title}<StatusPill status={p.status} /></td>
+                  <td>{p.units}</td>
+                  <td>{money(p.price_now, cur)}</td>
+                  <td className="pnl-dim">{money(p.est_unit, cur)}</td>
+                  <td className={p.cost_update && p.true_unit > (p.shopify_cost_now || 0) ? 'neg' : ''}>{money(p.true_unit, cur)}</td>
+                  <td className={tone}>{pctS(p.cogs_pct_now)}</td>
+                  <td>{p.be_roas ?? '—'}</td>
+                  <td>
+                    <div className="pnl-t-act">
+                      <span className={`pnl-state ${tone}`}>{label}</span>
+                      {p.suggested_price && p.product_id ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} title={`COGS ${pctS(p.suggested_pct)} at the new price`}
+                        onClick={() => apply(p, { price: p.suggested_price }, `Price ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on every variant (compare-at kept, ≤ 50% off). COGS ${pctS(p.cogs_pct_now)} → ${pctS(p.suggested_pct)}.`)}>
+                        {busy === p.product_id ? '…' : `→ ${money(p.suggested_price, cur)}`}</button> : null}
+                      {p.cost_update && p.product_id ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} title="Set Shopify's unit cost to the billed cost, so new orders estimate right"
+                        onClick={() => apply(p, { unit_cost: p.cost_update }, `Shopify unit cost ${money(p.shopify_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (billed cost), so new orders estimate COGS right.`)}>
+                        {`Cost ${money(p.cost_update, cur)}`}</button> : null}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table></div>
+      ) : null}
+
+      <button type="button" className="pnl-link" onClick={() => setShowOrders(!showOrders)}>{showOrders ? 'Hide' : 'Show'} {ov.orders.length} orders</button>
+      {showOrders ? (
+        <div className="inv-ov-scroll"><table className="pnl-t pnl-t-in">
+          <thead><tr>
+            <th>Order</th><th>Products</th><th title="Revenue after discounts (0 if cancelled)">Sold</th>
+            <th title="What the P&L used before the bill">Est.</th><th title="Billed cost">True</th>
+            <th title="Shopify fees">Fees</th><th title="Sold − refunds − fees − true cost">Profit</th><th>COGS</th>
+          </tr></thead>
+          <tbody>
+            {ov.orders.map((o) => (
+              <tr key={o.order} className={o.profit < 0 || o.other_invoices ? 'is-flag' : ''}>
+                <td><b>{o.order}</b>{o.status !== 'paid' ? <small className="pnl-pill">{o.status.replace('_', ' ')}</small> : null}{o.other_invoices ? <small className="pnl-pill neg" title={`Also ${money(o.other_invoices, cur)} on another invoice`}>2 bills</small> : null}</td>
+                <td className="pnl-t-name" title={itemsText(o.items)}>{itemsText(o.items) || '—'}</td>
+                <td>{money(o.revenue, cur)}</td>
+                <td className="pnl-dim" title={EST_SRC[o.est_source] || ''}>{money(o.est_cost, cur)}</td>
+                <td className={o.diff > 0.5 ? 'neg' : ''}>{money(o.true_cost, cur)}</td>
+                <td className="pnl-dim">{money(o.fees, cur)}</td>
+                <td className={o.profit < 0 ? 'neg' : ''}>{money(o.profit, cur)}</td>
+                <td>{pctS(o.cogs_pct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div>
+      ) : null}
+      {ov.unmatched.length ? <p className="pnl-meta pnl-warn">No Shopify order for {ov.unmatched.length} line{ov.unmatched.length === 1 ? '' : 's'} ({money(s.unmatched_cost, cur)}): {ov.unmatched.slice(0, 8).map((u) => u.order).join(', ')}{ov.unmatched.length > 8 ? '…' : ''}</p> : null}
       {err ? <div className="pnl-err">{err}</div> : null}
     </div>
   );

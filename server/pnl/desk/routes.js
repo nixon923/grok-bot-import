@@ -27,6 +27,7 @@ import { listPayouts } from './payouts.js';
 import { readInvoicePdf } from './pdfInvoice.js';
 import { readSnapshots } from '../../metrics/snapshots.js';
 import { enrichInvoice, invoiceMatch } from './match.js';
+import { invoiceOverview } from './invoiceOverview.js';
 import { deleteVariableCost, listVariableCosts, upsertVariableCosts } from './variable.js';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -210,6 +211,12 @@ export function mountPnlDesk(api, db, deps = {}) {
     const inv = getInvoice(db, Number(req.params.id));
     if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
     res.json({ invoice: enrichInvoice(db, inv.store_slug, inv) });
+  }));
+  // R114: one invoice vs its Shopify orders — estimated vs true cost, profit before ads, price verdicts.
+  api.get('/pnl/desk/invoices/:id/overview', wrap(async (req, res) => {
+    const out = invoiceOverviewFor(db, Number(req.params.id), nowIso());
+    if (!out) return res.status(404).json({ error: 'Invoice not found.' });
+    res.json(out);
   }));
   // R111: the month's orders matched against supplier invoices (invoiced / missing / waiting / unmatched lines).
   api.get('/pnl/desk/match', wrap(async (req, res) => {
@@ -448,6 +455,16 @@ export function mountPnlDesk(api, db, deps = {}) {
 }
 
 /** Media-buyer text for one store. Daily uses yesterday's month (so the 1st still reports the 30th/31st). */
+/** Invoice overview with the store's ROAS / fee / refund shares for the invoice's month. */
+export function invoiceOverviewFor(db, id, nowIso = new Date().toISOString()) {
+  const inv = getInvoice(db, Number(id));
+  if (!inv) return null;
+  const month = /^\d{4}-\d{2}/.test(inv.invoice_date || '') ? inv.invoice_date.slice(0, 7) : nowIso.slice(0, 7);
+  let metrics = {};
+  try { metrics = metricsFromMonth(buildDeskMonth(db, inv.store_slug, month, { nowIso })); } catch { /* no month yet */ }
+  return { ...invoiceOverview(db, inv.id, { metrics }), month };
+}
+
 export function reportFor(db, slug, kind, monthIn, nowIso) {
   const cfg = getStoreConfig(slug, db);
   const today = dayInZone(nowIso, cfg.timezone || 'UTC');

@@ -887,7 +887,7 @@ async function uploadPdf(file, store) {
   return r;
 }
 
-function DropResults({ results, busy, cur, onClose, onReview, onMatch }) {
+function DropResults({ results, busy, cur, onClose, onReview, onMatch, onOpen }) {
   if (!results.length && !busy) return null;
   const added = results.filter((r) => r.status === 'added');
   const total = added.reduce((t, r) => t + (Number(r.total) || 0), 0);
@@ -903,6 +903,7 @@ function DropResults({ results, busy, cur, onClose, onReview, onMatch }) {
         <div className="pnl-toast-sub">
           {orders} orders · {money(total, added[0]?.currency || cur)}
           {added.some((r) => r.unmatched) ? <em className="pnl-warn"> · {added.reduce((n, r) => n + (r.unmatched || 0), 0)} without an order</em> : null}
+          {onOpen && !busy && added.length === 1 && added[0].id ? <button type="button" className="pnl-link" onClick={() => onOpen(added[0].id)}>Overview</button> : null}
           {onMatch && !busy ? <button type="button" className="pnl-link" onClick={onMatch}>Check match</button> : null}
         </div>
       ) : null}
@@ -936,6 +937,7 @@ export function PnlDesk() {
   const [drop, setDrop] = useState({ busy: '', results: [] });
   const [review, setReview] = useState(null);
   const [cogsTab, setCogsTab] = useState('match');
+  const [openInvoice, setOpenInvoice] = useState(null);
   const dragDepth = useRef(0);
   const isAll = store === ALL;
 
@@ -1079,7 +1081,8 @@ export function PnlDesk() {
 
       {drag ? <div className="pnl-drop"><div><Icon name="upload" size={22} /><b>Drop invoices</b><span>Supplier PDFs — one or many. Each line is matched to its order.</span></div></div> : null}
       <DropResults results={drop.results} busy={drop.busy} cur={cur} onClose={() => setDrop({ busy: '', results: [] })} onReview={(r) => { setReview(r); if (!isAll) setPanel('cogs'); }}
-        onMatch={!isAll ? () => { setReview(null); setCogsTab('match'); setPanel('cogs'); setDrop({ busy: '', results: [] }); } : null} />
+        onMatch={!isAll ? () => { setReview(null); setOpenInvoice(null); setCogsTab('match'); setPanel('cogs'); setDrop({ busy: '', results: [] }); } : null}
+        onOpen={!isAll ? (id) => { setReview(null); setOpenInvoice(id); setCogsTab('invoices'); setPanel('cogs'); setDrop({ busy: '', results: [] }); } : null} />
 
       <Sheet open={panel === 'cols'} onClose={() => setPanel('')} title="Columns">
         <ColumnPicker all={allCols} hidden={hiddenIds} onChange={setHiddenIds} />
@@ -1089,8 +1092,8 @@ export function PnlDesk() {
           <Sheet open={panel === 'settings'} onClose={() => setPanel('')} title="P&L settings" className="quick">
             {data && !data.all_stores ? <SettingsPanel store={store} settings={data.settings} currency={cur} onSaved={load} /> : null}
           </Sheet>
-          <Sheet open={panel === 'cogs'} onClose={() => { setPanel(''); setReview(null); }} title="Invoices & COGS" className="quick">
-            {data && !data.all_stores ? <CogsPanel store={store} currency={cur} month={month} review={review} tab={cogsTab} onFiles={onFiles} onChanged={load} /> : null}
+          <Sheet open={panel === 'cogs'} onClose={() => { setPanel(''); setReview(null); setOpenInvoice(null); }} title="Invoices & COGS" className="quick">
+            {data && !data.all_stores ? <CogsPanel store={store} currency={cur} month={month} review={review} tab={cogsTab} openInvoice={openInvoice} onFiles={onFiles} onChanged={load} /> : null}
           </Sheet>
           <Sheet open={panel === 'fixed'} onClose={() => setPanel('')} title="Fixed costs" className="quick">
             {data && !data.all_stores ? <FixedPanel store={store} currency={cur} month={month} onChanged={load} converted={data.fixed_costs || []} /> : null}

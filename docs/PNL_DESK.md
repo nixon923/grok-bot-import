@@ -176,6 +176,17 @@ Monthly → card under Fixed / Variable costs. For the month shown **and the mon
 - **120-day window:** card chargebacks can arrive up to 120 days after the order. Each month shows *open · date* (month end + 120 days) until then, so its numbers can still go up. After that date it shows *closed*.
 - API: `GET /api/pnl/desk/risk?store=&month=` (`server/pnl/desk/risk.js`).
 
+## R114 — Invoice overview
+
+••• → *Invoices & COGS* → *Invoices* → click an invoice (or *Overview* on the drop toast after dropping one PDF). One supplier bill next to the Shopify orders it bills:
+
+- **One sentence**: COGS % vs target, how far the bill is from the estimate, ROAS now vs this bill's break-even, how many products to raise.
+- **Tiles**: Shopify orders (revenue, count, avg order, cancelled) · True cost (bill) vs the estimate the P&L used before the bill (Shopify unit cost, else target %) · COGS % of revenue (true, est, target) · Profit before ads (per order, fees, refunds) · Break-even ROAS (incl. media buyer fee) vs ROAS now. Bill split product / ship + fee / duty when the PDF has it.
+- **Products**: units, Shopify price now, est. and true cost per unit (bill split across an order's items by Shopify cost, else by line value), COGS % at today's price, break-even ROAS, verdict *Raise price* (over `cogs_high_pct`) / *Room to lower* (under `cogs_low_pct`) / *OK*. Buttons: **→ $x** (charm price at the price target, same apply as Product prices) and **Cost $x** (set Shopify unit cost to the billed cost). Both ask first. Cancelled orders are left out of product prices.
+- **Orders** (*Show N orders*): sold, est., true, fees, profit before ads, COGS %; flags cancelled-but-billed, refunds, and orders on two bills. Lines with no Shopify order are listed under the table.
+
+Code only, no AI. API `GET /api/pnl/desk/invoices/:id/overview` (`server/pnl/desk/invoiceOverview.js`). MCP `pnl_invoice_overview` (`invoice_id`, or `store` for the latest).
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.

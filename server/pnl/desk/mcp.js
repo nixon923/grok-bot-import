@@ -8,7 +8,8 @@ import { metricsFromMonth, productCogs } from './products.js';
 import { deleteVariableCost, listVariableCosts, upsertVariableCosts, VAR_CATEGORIES, VAR_KINDS } from './variable.js';
 import { invoiceMatch } from './match.js';
 import { monthDays, addDays } from './grid.js';
-import { reportFor } from './routes.js';
+import { invoiceOverviewFor, reportFor } from './routes.js';
+import { listInvoices } from './invoices.js';
 import { getStoreConfig } from '../config.js';
 import { createInvoice, orderPrefix, parseInvoiceText } from './invoices.js';
 import { INPUT_FIELDS } from './grid.js';
@@ -254,6 +255,28 @@ export function registerPnlDeskTools(server, db, opts = {}) {
     { store: z.string(), month: z.string().regex(/^\d{4}-\d{2}$/) },
     async ({ store, month }) => {
       try { getStoreConfig(store, db); const r = invoiceMatch(db, store, month); return ok({ ...r, orders: r.orders.filter((o) => o.state !== 'invoiced' || o.gap_flag).slice(0, 80) }); } catch (e) { return err(e.message); }
+    },
+  );
+
+  server.tool(
+    'pnl_invoice_overview',
+    'P&L: one supplier invoice next to its Shopify orders — per order revenue, refunds, fees, the cost the P&L estimated before the bill (Shopify unit cost or target %), the true billed cost, the difference and profit before ads; per product true cost per unit, COGS % at today\'s Shopify price, break-even ROAS and a code-only price verdict (raise / room / ok, charm suggested price). Pass invoice_id, or store to get the latest invoice (list = recent invoices). Read-only; price changes stay a human click.',
+    { invoice_id: z.number().int().optional(), store: z.string().optional() },
+    async ({ invoice_id, store }) => {
+      try {
+        let id = invoice_id;
+        let recent = [];
+        if (!id) {
+          if (!store) return err('Pass invoice_id or store.');
+          getStoreConfig(store, db);
+          recent = listInvoices(db, store).slice(0, 10).map((i) => ({ id: i.id, ref: i.ref, supplier: i.supplier, date: i.invoice_date, orders: i.line_count, total: i.total, currency: i.currency }));
+          id = recent[0]?.id;
+          if (!id) return err('No invoices for this store yet.');
+        }
+        const r = invoiceOverviewFor(db, id, nowIso());
+        if (!r) return err('Invoice not found.');
+        return ok({ ...r, orders: r.orders.slice(0, 120), ...(recent.length ? { recent_invoices: recent } : {}) });
+      } catch (e) { return err(e.message); }
     },
   );
 
