@@ -1,50 +1,45 @@
 # Nightly media buyer (Google Ads)
 
-Claude acts as the Google Ads media buyer for each store. A scheduled task runs every night at **00:00 Vancouver** (the Google Ads accounts' time zone, so the day just ended is complete). Each run continues the same session, reads its memory, writes a short report per store, and saves what it learned.
+Claude acts as the Google Ads media buyer for each store, working with the CFO routine (`docs/CFO_ROUTINE.md`). **The goal is true profit**, not revenue or Google ROAS. A scheduled task runs every night at **00:00 Vancouver** (the Google Ads accounts' time zone, so the day just ended is complete). Each run continues the same session, reads its memory, writes a short report per store, and saves what it learned.
 
-It **suggests**. It changes nothing in Google Ads on its own. To apply a suggested Adler Bay change, Tony replies **"do it"** in that night's session. Adler House is run by a hired media buyer (Guy Ads): Claude never edits it, and phrases its suggestions as "ask your media buyer to…".
+It **suggests**. It changes nothing in Google Ads on its own. To apply a suggested Adler Bay or Urban Parker change, Tony replies **"do it"** in that night's session. Adler House is run by a hired media buyer (Guy Ads): Claude never edits it, and phrases its suggestions as "ask your media buyer to…".
 
 | Store | Desk slug | Google Ads account | Composio account | Who runs ads |
 | --- | --- | --- | --- | --- |
 | Adler House | `adler-house` | 5957841942 (CAD) | `googleads_coft-refall` | Guy Ads (hired media buyer) |
 | Adler Bay | `adler-bay` | 5563750550 (CAD) | `googleads_chest-damped` | Tony |
+| Urban Parker | `urban-parker` | 4865513156 (CAD) | `googleads_eared-hull` | Tony |
 
 ## What it reads
 
 | Source | Tool |
 | --- | --- |
 | The report block (revenue, spend, real ROAS, CPC, true profit, MTD, break-even) | MOAR Desk `pnl_media_buyer_update` (kind daily) |
-| Margin, break-even incl. fixed costs, alerts | MOAR Desk `pnl_cfo_brief` |
+| True profit 3 / 7 days / MTD, break-even (variable and incl. fixed), refunds %, COGS %, checks | MOAR Desk `pnl_true_profit` |
+| CFO alerts and ranked actions | MOAR Desk `pnl_cfo_brief` |
+| Attribution: Google state (live/test), click match %, Merchant Center ID, fixes | MOAR Desk `tracking_summary` |
+| Products losing money in ads (Mondays, or COGS over target) | MOAR Desk `pnl_products_cogs` |
 | Per-day real ROAS for the 3- and 7-day windows | MOAR Desk `pnl_month` |
 | Campaigns: budget, tROAS, spend, clicks, Google conv. value, last 14 days | Composio `GOOGLEADS_SEARCH_GAQL` on `campaign` |
 | Who changed what, last 30 days | Composio `GOOGLEADS_SEARCH_GAQL` on `change_event` |
 | Memory: past changes, watches, learnings | Desk change log (`pnl_month` ACTION column) + earlier reports in the session |
 
-## Scale rules
+## Profit rules
 
-Judge on **real ROAS** = store revenue from our Shopify orders ÷ Google spend (what the desk shows). Google's own ROAS is a second opinion only: it under-counts Adler Bay badly and drops to zero on tracking outages.
+**Real ROAS** = store revenue from our Shopify orders ÷ Google spend. **BE** = `break_even_roas` from `pnl_true_profit` (COGS, fees, refunds, media buyer fee). Daily budget calls use BE, because fixed costs don't grow with spend. The month must also clear `break_even_roas_incl_fixed`.
 
-**BE** = the desk's break-even ROAS for the month (`Break-even ROAS` line).
+1. Never decide on one day: 3-day window, confirmed by 7 days. Under 3 orders and under 2× AOV spend = too early, hold.
+2. 3-day real ROAS under 0.8 × BE: cut 20–30% (or tROAS +20 pts). 0.8–1.0 × BE: cut 10–20%. 1.0–1.25 × BE: hold. 1.25–1.5 × BE with 7-day margin over 10%: +10–15%. Over 1.5 × BE, 7-day over 1.25 × BE, margin over 10%: +15–20%.
+3. At most +20% / −30% per move. Budget or tROAS on a campaign, not both on one day.
+4. 3-day watch after any change by anyone; each watch is judged on profit at day 3. Emergency cut: 2 days in a row under 0.7 × BE.
+5. Store losing money over 7 days: no scaling there. No scaling on Dec 24–26, Jan 1 or big sale days.
+6. Profit leaks come before budget moves: refunds over 8%, COGS over target, missing supplier invoices. They all raise BE.
+7. Tracking first: test mode, click match under 50%, no Merchant Center ID, or $0 Google value on a day with orders → ⚠️ CHECK and the one fix. Don't cut on bad data.
+8. Move money toward the store with the most profit per extra dollar, within the step limits.
 
-1. **Never decide on one day.** Use the last 3 days, and check the last 7. One great or awful day is noise at 2–5 orders a day.
-2. **Enough data.** A 3-day window with under 3 orders and under 2× the average order value in spend is "too early": hold.
-3. **The ladder** (3-day real ROAS):
+## Working with the CFO
 
-   | 3-day real ROAS | Action |
-   | --- | --- |
-   | under 0.8 × BE | **Cut 20–30%** (or raise tROAS 20 points). Two days in a row under 0.7 × BE: cut now even inside a watch. |
-   | 0.8–1.0 × BE | **Cut 10–20%** |
-   | 1.0–1.25 × BE | **Hold** |
-   | 1.25–1.5 × BE and MTD margin over 10% | **Scale +10–15%** |
-   | over 1.5 × BE, 7-day over 1.25 × BE, MTD margin over 10% | **Scale +15–20%** |
-
-4. **Steps.** At most ±20% per move up, ±30% down. Bigger jumps reset Google's learning and swing ROAS (see the late-November 160→450 jumps).
-5. **One lever at a time.** Budget or tROAS on a campaign, not both on the same day, so the next 3 days say which one worked.
-6. **3-day watch.** After any change (by anyone), no further change on that campaign for 3 days, except the emergency cut in rule 3. Each night reports "day N of 3" and the result at day 3: kept, reversed, or next step.
-7. **Month margin wins.** If MTD true profit is negative, no scaling anywhere, even on a good 3 days. Fix the losers first.
-8. **Holidays and sales.** Dec 24–26, Jan 1 and big sale days are not a basis for scaling. Note them and wait.
-9. **Tracking first.** Spend with zero Google conversion value on a day the store had orders = tracking problem, not a bad day. Flag it and don't cut on it.
-10. **Learn.** Every night, one line: what a past change actually did. Rules that keep proving wrong get a note in memory, not a silent change.
+The nightly run writes a "Media buyer:" note per store in the desk change log. The Monday CFO report (`CFO weekly report` task) reads the week's notes and budget changes, grades each change on the profit of the 3 days after, proposes next week's budget mix across stores (±20%), and writes a "CFO:" note per store. The media buyer reads those notes the next night and follows the guidance.
 
 ## Report format
 
