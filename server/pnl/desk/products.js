@@ -262,11 +262,14 @@ const VARIANTS_UPDATE = `mutation PnlPriceUpdate($productId: ID!, $variants: [Pr
   }
 }`;
 
-/** Compare-at that keeps the old discount, never more than 50% off (Merchant Center). */
+/**
+ * Compare-at that keeps the old % off (rounded up to the next $5) and only ever goes up:
+ * a lower price keeps the old compare-at. Never more than 50% off (Merchant Center).
+ */
 export function compareFor(newPrice, oldPrice, oldCompare) {
   const op = Number(oldPrice); const oc = Number(oldCompare);
   if (!(oc > op) || !(op > 0)) return null;
-  let c = Math.ceil(((newPrice * oc) / op) / 5) * 5;
+  let c = Math.max(oc, Math.ceil(((newPrice * oc) / op) / 5) * 5);
   if (c > newPrice * 2) {
     const cap = Math.floor(newPrice * 2); // largest whole dollar ending in 9 (e.g. $44.99 → $89)
     c = cap - ((((cap - 9) % 10) + 10) % 10);
@@ -313,6 +316,13 @@ export async function applyProductPrice(db, slug, { product_id, price = null, un
   if (res.errors?.length) return { ok: false, error: res.errors[0].message };
   const ue = res.data?.productVariantsBulkUpdate?.userErrors || [];
   if (ue.length) return { ok: false, error: ue.map((e) => e.message).join('; ') };
+  // Shopify answers with the saved variants: check the price really changed.
+  const saved = res.data?.productVariantsBulkUpdate?.productVariants || [];
+  if (p != null && saved.length) {
+    const want = new Map(planned.map((v) => [v.id, Number(v.price)]));
+    const off = saved.filter((v) => want.has(v.id) && Math.abs(Number(v.price) - want.get(v.id)) > 0.005);
+    if (off.length) return { ok: false, error: `Shopify kept the old price on ${off.length} variant${off.length === 1 ? '' : 's'}.` };
+  }
   const oldPrice = planned.length ? Math.max(...planned.map((v) => v.old || 0)) : null;
   const oldCost = Number(vs[0]?.inventoryItem?.unitCost?.amount) || null;
   const now = new Date().toISOString();

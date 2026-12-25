@@ -140,6 +140,8 @@ test('5 products: actual invoiced COGS → high / low flags, charm price suggest
   assert.equal(compareFor(44.99, 39.99, 99), 89); // would be 115 → capped at the largest $x9 under 2×
   assert.equal(compareFor(49.99, 39.99, 59), 75);
   assert.equal(compareFor(49.99, 39.99, null), null);
+  assert.equal(compareFor(59.99, 39.99, 69), 105); // 42% off kept: 59.99 × 69 / 39.99 = 103.5 → 105
+  assert.equal(compareFor(34.99, 39.99, 69), 69); // lower price: compare-at stays, never lowered
   const vp = variantPrices([{ id: 'a', price: '39.99' }, { id: 'b', price: '44.99' }], 54.99);
   assert.deepEqual(vp.map((v) => v.price), [49.99, 54.99]);
 });
@@ -160,6 +162,11 @@ test('6 apply price + cost to Shopify: one bulk update, logged', async () => {
   assert.deepEqual(v.inventoryItem, { cost: '16' });
   assert.equal(db.prepare('SELECT new_price FROM pnl_price_changes').get().new_price, 49.99);
   assert.equal((await applyProductPrice(db, 'adler-house', { product_id: 'x', price: 1 }, graphql)).ok, false);
+  // Shopify returns the old price → reported, not "done".
+  const stale = async (q, vars) => (/PnlProductVariants/.test(q) ? graphql(q, vars) : { data: { productVariantsBulkUpdate: { productVariants: [{ id: 'gid://shopify/ProductVariant/1', price: '39.99' }], userErrors: [] } }, errors: [] });
+  const bad = await applyProductPrice(db, 'adler-house', { product_id: 'gid://shopify/Product/77', price: 49.99 }, stale);
+  assert.equal(bad.ok, false);
+  assert.match(bad.error, /kept the old price/);
 });
 
 test('7 FX: fixed costs in any currency convert at the ECB month rate', () => {
