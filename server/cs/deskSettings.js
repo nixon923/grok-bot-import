@@ -22,7 +22,11 @@ const DEFAULTS = {
   drafting_source: 'claude',
   poll_minutes: null, // null = SUPPORT_POLL_MINUTES env, else 15 minutes
   agent_wait_minutes: null, // null = SUPPORT_CLAUDE_FALLBACK_MINUTES env, else 30
+  autopilot_kinds: 'tracking', // v5: what Autopilot may answer (per-store switch turns it on)
+  autopilot_hold_minutes: '10',
+  autopilot_daily_cap: '150',
 };
+export const AUTOPILOT_KIND_KEYS = ['tracking', 'order_check', 'confirm', 'info'];
 
 const SETTING_RULES = {
   drafting_source: (v) => (DRAFTING_SOURCES.includes(String(v)) ? String(v) : null),
@@ -31,6 +35,19 @@ const SETTING_RULES = {
     if (!Number.isFinite(n) || n < 0) return null;
     if (n === 0) return '0';
     return String(Math.min(1440, Math.max(5, Math.floor(n))));
+  },
+  autopilot_kinds: (v) => {
+    const list = (Array.isArray(v) ? v : String(v ?? '').split(',')).map((k) => String(k).trim()).filter(Boolean);
+    if (list.some((k) => !AUTOPILOT_KIND_KEYS.includes(k))) return null; // a typo must not silently switch a kind off
+    return [...new Set(list)].join(',');
+  },
+  autopilot_hold_minutes: (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 1440 ? String(Math.floor(n)) : null;
+  },
+  autopilot_daily_cap: (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= 2000 ? String(Math.floor(n)) : null;
   },
   agent_wait_minutes: (v) => {
     const n = Number(v);

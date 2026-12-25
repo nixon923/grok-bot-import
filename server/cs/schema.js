@@ -256,6 +256,7 @@ function migrateR99(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_kind ON cs_events(kind, created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_ticket ON cs_events(ticket_id)');
   migrateV4(db);
+  migrateV5(db);
 }
 
 export const WARM_TONE = 'warm, kind and genuinely caring; friendly first, then helpful; short and clear; no corporate filler';
@@ -291,6 +292,38 @@ function migrateV4(db) {
     db.prepare('UPDATE cs_stores SET tone_profile = ? WHERE tone_profile = ?').run(WARM_TONE, OLD_TONE);
     db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('v4_tone', 'warm default', ?)`).run(new Date().toISOString());
   }
+}
+
+// v5: order checks (medium-risk orders get a "did you place this?" email) and autopilot.
+function migrateV5(db) {
+  addColumnIfMissing(db, 'cs_stores', 'order_check_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  addColumnIfMissing(db, 'cs_stores', 'order_check_high', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'cs_tickets', 'template_key', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_order_checks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_slug TEXT NOT NULL,
+      order_id TEXT NOT NULL,
+      order_number TEXT,
+      email TEXT,
+      first_name TEXT,
+      risk_level TEXT,
+      risk_facts TEXT,
+      total REAL,
+      currency TEXT,
+      status TEXT NOT NULL,
+      detail TEXT,
+      ticket_id INTEGER,
+      gmail_thread_id TEXT,
+      order_created_at TEXT,
+      sent_at TEXT,
+      answered_at TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE (store_slug, order_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_order_checks_ticket ON cs_order_checks(ticket_id);
+    CREATE INDEX IF NOT EXISTS idx_cs_order_checks_created ON cs_order_checks(created_at);
+  `);
 }
 
 // CS-V2 additive migration: shared mailbox, per-store From + locale, SLA, macros, notes.

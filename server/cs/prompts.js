@@ -2,8 +2,9 @@
 // amounts, offers and actions arrive pre-decided in the fact bundle.
 import { loadPlaybook } from './playbook.js';
 import { storeDisplayName } from './schema.js';
+import { returnWindow, returnWindowText } from './returnWindow.js';
 
-export const PROMPT_VERSION = 'v4';
+export const PROMPT_VERSION = 'v5';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -24,24 +25,41 @@ export const TEMPLATES = {
   'general.currency': 'Our prices are charged in {{currency}} at checkout. Your bank or wallet converts that to your local currency at its own rate, which is why the statement amount can differ slightly.',
   'general.size_label': 'The sewn-in label can show an international size — the size you ordered is the store-chart size, so a label reading M can be the XS you bought. If it still doesn\'t fit, I\'m happy to sort out an exchange or refund.',
   'general.ships_from': '{{ships_from_statement}}',
+  'chargeback.threat': 'I\'m so sorry for the wait and the frustration. Let\'s sort this out for you right now. (Answer their actual problem with the facts and options; never say a chargeback or dispute is open, and never threaten them back.)',
   'chargeback.open': 'Thanks for letting us know. Because there\'s an open payment dispute on this order, we\'re unable to start a return or refund until it\'s resolved with your payment provider. Once it\'s cleared, we\'re here to help.',
   'unique.customs_hold': 'Your order {{order_number}} is currently held at customs ({{tracking_number}} — {{tracking_url}}). Customs processing is outside our control, so the fastest route is to contact your local customs office. Import duties may be due on delivery.',
   'general.order_found': 'Thank you so much for getting in touch about your order {{order_number}} — I have it right here. I\'m looking into this for you now and will reply with the next step as soon as I can.',
+  // v5
+  'order.already_refunded': 'I\'ve checked your order {{order_number}}, and I can confirm a full refund of {{refunded_amount}} was issued on {{refunded_on}}. Refunds usually take 5–10 business days to show on your statement, depending on your bank. If it still hasn\'t appeared after that, just reply here and I\'ll look into it with you.',
+  'order.cancelled': 'I\'ve checked your order {{order_number}}: it was cancelled on {{cancelled_on}}{{cancel_refund_note}}. Nothing else is needed from you. If you\'d still like the item, you\'re very welcome to place a new order any time.',
+  'return.outside_window': 'I\'ve checked your order {{order_number}}: it was delivered on {{delivered_at}}, and our return policy allows returns within {{return_window_days}} days of delivery, so unfortunately we\'re not able to accept a return on this one. I\'m really sorry I can\'t help more with that. If something is faulty or not working as it should, please send me a photo and I\'ll gladly take a look.',
+  'order_check.confirmed': 'Thank you so much for confirming! Your order {{order_number}} is all cleared now and will be on its way soon. You\'ll get a tracking email as soon as it ships.',
+  'order_check.denied': 'Thank you for letting us know straight away. We\'re cancelling order {{order_number}} so you won\'t be charged, and you\'ll get a cancellation confirmation by email shortly. If you notice any other charges you don\'t recognise, please also let your bank or card provider know.',
+  'order_check.unclear': 'Thank you for getting back to us! Just so I get this right: did you place order {{order_number}} yourself? A quick "yes" or "no" is all I need, and then I\'ll take care of the rest.',
   'unique.failed_delivery': 'The carrier couldn\'t complete delivery, so your parcel is waiting at the local depot. Please contact the carrier with tracking {{tracking_number}} ({{tracking_url}}) and collect it soon so it isn\'t returned to sender.',
 };
 
-const STYLE_RULES = `Style rules:
-- Warm first. Sound like a kind, capable person who is glad to help: greet them by first name when you know it, thank them, and acknowledge how they feel in one genuine sentence before the facts ("I'm so sorry your parcel is taking this long — I know how frustrating that wait is.").
-- Then be clear and useful: what is happening, what we are doing, what they can expect. Short sentences, short paragraphs, plain words. No corporate filler ("We apologize for any inconvenience", "Please be advised").
-- Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent word for word; move the conversation forward.
-- No bullet lists unless the customer listed options.
-- Never promise dates you do not have. Never invent tracking, amounts, addresses or codes.
-- Never say a refund or cancellation already happened unless the facts say so.
-- Every number, date, code, address and tracking number must come from FACTS or STORE below.
-- Do not change the offer. Do not mention internal policy reasoning.
-- Close warmly ("Warm regards," or "Speak soon,"), then sign off with two lines and nothing after them: the agent's first name, then the italic store line written with asterisks (*<Store Name> Customer Support*; German: *<Store Name> Kundenservice*).
+// v5 (from the Adler customer-support skill, made warmer and fuller): replies read like a
+// kind, capable person wrote them: structured, complete, never a one-liner.
+export const STYLE_RULES = `How to write the reply:
+1. Greeting: "Hi <first name>," (or "Hi there," when no name is known).
+2. Warm opener (1–2 sentences): thank them for reaching out and acknowledge how they feel in one genuine sentence ("I'm so sorry the jacket didn't fit as you hoped. I know how disappointing that is when you've been looking forward to it."). Never "We apologize for any inconvenience".
+3. What we found: name their order number and the item(s) from ORDER, and where it is (shipped on…, tracking…, delivered on…, refunded on…). This shows we read their message and checked.
+4. The answer: what we can do, in plain words. When there are 2 or more options, list them as a short numbered list (1., 2., 3.), one option per line with its amount, the option we recommend first. Say clearly what each option means for them.
+5. Next step: exactly what they need to do (reply with a photo, choose an option, send it to the address) or what we will do and when.
+6. Warm close (one line): "I'm here if you need anything at all." / "Thank you so much for your patience."
+7. Sign-off: a warm closing ("Warm regards,"), then two lines and nothing after them: the agent's first name, then the italic store line written with asterisks (*<Store Name> Customer Support*; German: *<Store Name> Kundenservice*).
+
+Rules:
+- Usually 90–180 words, in short paragraphs separated by blank lines. Complete and well structured, never curt; no padding either.
+- Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent; move the conversation forward. If they wrote more than once without an answer, thank them for their patience and say sorry for the wait.
+- If they quote our policy back, answer what they quoted directly and kindly.
+- Never promise dates you do not have. Never invent tracking, amounts, addresses or codes. Every number, date, code, address and tracking number must come from FACTS, ORDER or STORE below.
+- Never say a refund or cancellation already happened unless ORDER says so. When ORDER shows it already happened, say so clearly with the date and amount.
+- Do not change the offer. Do not mention internal policy reasoning, risk scores or tools.
+- Never say a chargeback or payment dispute is open unless ORDER shows open_chargeback: true. A customer threatening one gets a calm, fast, helpful answer to their real problem.
 - Reply in the customer's language if it is not English.
-- Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", bare "THANKS15" (the delay code is THANKS15OFF), Pinecone, Telegram, GPT-4.`;
+- Never use: "Sahara" (unless it is the agent name), "Alder House", "recent personnel changes", bare "THANKS15" (the delay code is THANKS15OFF), Pinecone, Telegram, GPT-4, markdown headings or bold.`;
 
 const UK_RULE = 'Write in British English (colour, parcel, postcode, cancelled, apologise; £ amounts; dates like 12 Dec 2026). Never use US spellings or ZIP/dollar wording.';
 const US_RULE = 'Write in American English (color, package, ZIP code, canceled; $ amounts).';
@@ -81,7 +99,7 @@ export function buildSystemPrompt(store, { playbook } = {}) {
     '',
     STYLE_RULES,
     '',
-    'Write one plain-text email reply. No subject line, no markdown.',
+    'Write one plain-text email reply. No subject line, no markdown (a plain numbered list for options is fine).',
   ];
   const rules = playbook === undefined ? loadPlaybook() : playbook;
   if (rules) lines.push('', 'PLAYBOOK (follow it; App overrides and DECISION win on conflict):', rules);
@@ -114,7 +132,7 @@ export function buildUserPrompt({ decision, facts, store, thread, instruction = 
     '',
     'FACTS (the only numbers, dates, codes and addresses you may use):',
     JSON.stringify(vars),
-    facts?.found ? `ORDER (from Shopify, live):\n${JSON.stringify(orderSummary(facts))}` : '',
+    facts?.found ? `ORDER (from Shopify, live):\n${JSON.stringify(orderSummary(facts, store))}` : '',
     '',
     template ? `WORDING GUIDE (adapt it to the facts, do not paste blindly):\n${fillTemplate(template, vars)}` : '',
     '',
@@ -138,7 +156,7 @@ export function matchNote(facts) {
 }
 
 // Compact, model-friendly order facts: items, statuses, tracking and refunds.
-export function orderSummary(facts) {
+export function orderSummary(facts, store = null) {
   if (!facts?.found) return null;
   const t = facts.tracking || null;
   return {
@@ -159,6 +177,7 @@ export function orderSummary(facts) {
     delivered_on: facts.delivered_at ? String(facts.delivered_at).slice(0, 10) : null,
     refunds: (facts.refunds || []).map((r) => ({ amount: r.amount, on: String(r.created_at || '').slice(0, 10) })),
     open_chargeback: Boolean(facts.has_open_dispute),
+    return_window: returnWindowText(returnWindow(facts, store)) || null,
   };
 }
 
@@ -197,11 +216,16 @@ export function templateVars({ decision, facts, store }) {
   const tracking = facts?.tracking || {};
   const trackingUrl = tracking.url || (tracking.number ? `https://t.17track.net/en#nums=${tracking.number}` : '');
   const amount = decision?.action?.amount;
+  const sym = currencySymbol(facts?.currency || store?.currency);
+  const refunds = facts?.refunds || [];
+  const refundedTotal = refunds.reduce((sum, r) => sum + (Number(r?.amount) || 0), 0);
+  const lastRefund = refunds.map((r) => String(r?.created_at || '').slice(0, 10)).filter(Boolean).sort().pop() || '';
+  const win = facts?.found ? returnWindow(facts, store) : null;
   return {
     order_number: facts?.order_number || '',
     tracking_number: tracking.number || '',
     tracking_url: trackingUrl,
-    delivered_at: facts?.delivered_at ? String(facts.delivered_at).slice(0, 10) : '',
+    delivered_at: facts?.delivered_at ? String(facts.delivered_at).slice(0, 10) : (decision?.return_window?.delivered_on || ''),
     currency: facts?.currency || store?.currency || '',
     offer_pct: decision?.action?.pct ?? '',
     offer_amount: amount != null ? `${currencySymbol(facts?.currency || store?.currency)}${Number(amount).toFixed(2)}` : '',
@@ -214,6 +238,12 @@ export function templateVars({ decision, facts, store }) {
     agent_name: store?.agent_name || '',
     store_name: store ? storeDisplayName(store) : '',
     customer_first_name: facts?.customer_first_name || '',
+    refunded_amount: refundedTotal > 0 ? `${sym}${refundedTotal.toFixed(2)}` : '',
+    refunded_on: lastRefund,
+    cancelled_on: facts?.cancelled_at ? String(facts.cancelled_at).slice(0, 10) : '',
+    cancel_refund_note: facts?.cancelled_at && refundedTotal > 0 ? `, and the full ${sym}${refundedTotal.toFixed(2)} was refunded${lastRefund ? ` on ${lastRefund}` : ''}` : '',
+    return_window_days: store?.return_window_days ?? 30,
+    return_window: win ? returnWindowText(win) : '',
   };
 }
 

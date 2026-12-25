@@ -13,9 +13,8 @@ export function startCsScheduler(db) {
   async function fallback() {
     try {
       const { runClaudeFallback } = await import('./claudeQueue.js');
-      const { maybeAutoSend } = await import('./autoSend.js');
-      // Off by default per store; only simple tracking replies that pass every guard ever go out.
-      await runClaudeFallback(db, { onDrafted: (id) => maybeAutoSend(db, id).catch(() => {}) });
+      // Autopilot sends these later from its own tick (after the hold window).
+      await runClaudeFallback(db);
     } catch (error) {
       console.error('Support Claude fallback failed', error?.message || error);
     }
@@ -39,6 +38,23 @@ export function startCsScheduler(db) {
   }
   const scheduledTimer = setInterval(scheduledSends, 5 * 60 * 1000);
   scheduledTimer.unref?.();
+
+  // v5 Autopilot: drafts of the kinds you picked, past the hold window, per-store switch. Idempotent.
+  let piloting = false;
+  async function autopilot() {
+    if (piloting) return;
+    piloting = true;
+    try {
+      const { runAutopilot } = await import('./autoSend.js');
+      await runAutopilot(db);
+    } catch (error) {
+      console.error('Support autopilot failed', error?.message || error);
+    } finally {
+      piloting = false;
+    }
+  }
+  const autopilotTimer = setInterval(autopilot, 3 * 60 * 1000);
+  autopilotTimer.unref?.();
 
   let lastKey = '';
   async function runNow(reason) {
@@ -89,6 +105,9 @@ export function startCsScheduler(db) {
         if (!connected?.refresh_token_enc) continue;
         await runMailbox(db, mailbox, { newerThanDays: 2, poll: true });
       }
+      // v5: medium-risk orders get one "did you place this?" email (per-store switch).
+      const { scanOrderChecks } = await import('./orderCheck.js');
+      await scanOrderChecks(db);
     } catch (error) {
       console.error('Support poll failed', error?.message || error);
     } finally {
@@ -116,6 +135,7 @@ export function startCsScheduler(db) {
       clearInterval(timer);
       clearInterval(fallbackTimer);
       clearInterval(scheduledTimer);
+      clearInterval(autopilotTimer);
       if (pollTimer) clearInterval(pollTimer);
       clearTimeout(boot);
     },

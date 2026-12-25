@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { inDays, inHours, localInputToIso, tomorrowAt, whenLabel } from './time.js';
 import { HistoryCard, OrderCard, TrackingCard } from './OrderCards.jsx';
 import { Thread } from './Thread.jsx';
-import { CategoryTag, Copy, daysSince, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
+import { CategoryTag, Copy, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
 
 // One ticket, top to bottom in the order a person works it:
 //   1. What they want + what to do (one line each), the order at a glance
@@ -15,6 +15,7 @@ const CLOSED = new Set(['sent', 'closed', 'spam']);
 const MONEY = new Set(['offer_partial_refund_30', 'offer_partial_refund_50', 'issue_refund', 'cancel_order']);
 const RISK_TEXT = {
   dispute: 'Chargeback risk',
+  fraud: 'They say they did not place this order: cancel + refund it in Shopify first',
   legal: 'Legal mention',
   abuse: 'Abusive message',
   low_confidence: 'The desk is unsure what they want',
@@ -69,39 +70,89 @@ function riskNote(ticket, safety, currency, orderNumber) {
   return parts.join(' ');
 }
 
-function Brief({ ticket, safety, flags, order, currency }) {
-  const item = order?.line_items?.[0];
-  const shippedDays = daysSince(order?.tracking?.shipped_at);
+// v5: the top card. What they want, what to do, and the order at a glance (photos,
+// status, tracking, return window) so nobody has to hunt for Shopify.
+function orderStatus(order) {
+  const refunded = (order.refunds || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+  const pills = [];
+  if (order.cancelled_at) pills.push(['bad', 'Cancelled']);
+  if (order.financial_status === 'refunded' || (refunded > 0 && refunded >= Number(order.paid_total) - 0.5)) pills.push(['bad', 'Refunded']);
+  else if (refunded > 0) pills.push(['warn', 'Part refunded']);
+  else if (order.financial_status === 'paid') pills.push(['ok', 'Paid']);
+  if (!order.cancelled_at) {
+    if (order.delivered_at) pills.push(['ok', `Delivered ${shortDay(order.delivered_at)}`]);
+    else if (order.tracking?.number) pills.push(['info', `Shipped ${shortDay(order.tracking.shipped_at)}`]);
+    else pills.push(['warn', 'Not shipped']);
+  }
+  if (order.has_open_dispute) pills.push(['bad', 'Chargeback open']);
+  return pills;
+}
+function shortDay(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function Brief({ ticket, safety, flags, order, currency, returnWindow, orderCheck, context }) {
+  const items = order?.line_items || [];
+  const first = items[0];
+  const tracking = order?.tracking;
+  const trackUrl = tracking?.number ? (tracking.url || `https://t.17track.net/en#nums=${encodeURIComponent(tracking.number)}`) : '';
+  const win = returnWindow && returnWindow.status !== 'unknown' ? returnWindow : null;
   return (
     <section className={`sx-brief sx-brief-${safety.level}`} aria-label="What to do">
-      <div className="sx-brief-row">
-        <span className="sx-brief-k">Wants</span>
+      <div className="sx-brief-want">
         <b>{ticket.intent_plain || 'Needs a read'}</b>
-      </div>
-      <div className="sx-brief-row">
-        <span className="sx-brief-k">Do</span>
         <span className="sx-brief-do">
           <Icon name={safety.level === 'green' ? 'check' : safety.level === 'red' ? 'shield' : 'alert'} size={14} />
           {safety.text || 'Read the thread, then send.'}
         </span>
       </div>
       {order ? (
-        <div className="sx-brief-row sx-brief-order">
-          <span className="sx-brief-k">Order</span>
-          <span className="sx-brief-order-v">
-            {item ? <Thumb src={item.image} alt={item.title} size={26} /> : null}
-            <b>{order.order_number}</b>
-            <span>{item ? `${item.title}${order.line_items.length > 1 ? ` +${order.line_items.length - 1}` : ''}` : ''}</span>
-            <em>
-              {order.cancelled_at ? 'cancelled' : order.delivered_at ? 'delivered' : order.tracking?.number ? `shipped${shippedDays !== null ? ` ${shippedDays}d ago` : ''}` : 'not shipped'}
-              {' · '}{money(order.paid_total, currency)}
-            </em>
-          </span>
+        <div className="sx-ostrip">
+          <div className="sx-ostrip-pics">
+            {items.slice(0, 3).map((i, n) => <Thumb key={`${i.title}${n}`} src={i.image} alt={i.title} size={items.length > 1 ? 40 : 52} />)}
+          </div>
+          <div className="sx-ostrip-main">
+            <div className="sx-ostrip-top">
+              {context?.admin_url ? <a href={context.admin_url} target="_blank" rel="noreferrer"><b>{order.order_number}</b></a> : <b>{order.order_number}</b>}
+              <span className="sx-ostrip-total">{money(order.paid_total, currency)}</span>
+              {orderStatus(order).map(([tone, label]) => <span key={label} className={`sx-pill sx-pill-${tone}`}>{label}</span>)}
+            </div>
+            <span className="sx-ostrip-item">
+              {first ? `${first.qty > 1 ? `${first.qty}× ` : ''}${first.title}${first.variant ? ` · ${first.variant}` : ''}` : 'No items'}
+              {items.length > 1 ? <em> +{items.length - 1} more</em> : null}
+            </span>
+            <div className="sx-ostrip-facts">
+              {tracking?.number ? (
+                <span><Icon name="truck" size={13} /><a href={trackUrl} target="_blank" rel="noreferrer">{tracking.number}</a>{tracking.carrier ? ` · ${tracking.carrier}` : ''}</span>
+              ) : null}
+              {win ? <span className={`sx-win sx-win-${win.status}`}><Icon name="calendar" size={13} />{winLabel(win)}</span> : null}
+              {order.matched_by === 'email' || order.matched_by === 'tracking' ? <span className="sx-dim">Found by their {order.matched_by === 'email' ? 'email' : 'tracking number'}</span> : null}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="sx-ostrip sx-ostrip-none">
+          <Icon name="box" size={16} />
+          <span>{context ? ((context.error || context.order?.lookup_error) ? `Shopify: ${context.error || context.order.lookup_error}` : 'No Shopify order found for this email yet. Find it in the Order card.') : 'Looking up the order in Shopify…'}</span>
+        </div>
+      )}
+      {orderCheck ? (
+        <div className={`sx-ocheck sx-ocheck-${orderCheck.status}`}>
+          <Icon name="lock" size={14} />
+          <span><b>Order check</b> ({orderCheck.risk_level} risk): {orderCheck.status_text}</span>
         </div>
       ) : null}
       {flags.length ? <div className="sx-flags">{flags.map((f) => <span key={f.key} className={`sx-flag ${f.manager ? 'sx-flag-mgr' : ''}`}>{f.label}</span>)}</div> : null}
     </section>
   );
+}
+
+function winLabel(win) {
+  if (win.status === 'not_delivered') return 'Return window starts on delivery';
+  if (win.status === 'open') return `Returns open · ${win.days_left} day${win.days_left === 1 ? '' : 's'} left${win.estimated ? ' (est.)' : ''}`;
+  return `Returns closed · delivered ${shortDay(win.delivered_on)}${win.estimated ? ' (est.)' : ''}`;
 }
 
 function Checklist({ steps, busy, onToggle }) {
@@ -275,7 +326,7 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
 
       <div className="sx-body">
         <div className="sx-main">
-          <Brief ticket={ticket} safety={safety} flags={flags} order={order} currency={currency} />
+          <Brief ticket={ticket} safety={safety} flags={flags} order={order} currency={currency} returnWindow={detail.return_window} orderCheck={detail.order_check} context={context} />
           {detail.draft_failed ? (
             <div className="sx-guide sx-guide-amber"><Icon name="alert" /><span>{detail.draft_failed}</span><button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New draft')}>Retry</button></div>
           ) : null}
@@ -390,7 +441,7 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
           )}
         </div>
 
-        <aside className="sx-side" aria-label="Details">
+        <div className="sx-side" role="complementary" aria-label="Order details">
           <OrderCard order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} />
           {showTracking ? <TrackingCard order={order} store={store} /> : null}
           {showRefunds ? (
@@ -452,7 +503,7 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
               {detail.other_open.map((o) => <p key={o.id} className="sx-dim">#{o.id} · {String(o.subject || '').slice(0, 48)}</p>)}
             </section>
           ) : null}
-        </aside>
+        </div>
       </div>
     </div>
   );

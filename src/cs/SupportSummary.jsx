@@ -1,86 +1,67 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { CAT, day, Icon, minutesLabel, moneyMap, pct, Thumb } from './ui.jsx';
+import { CAT, Icon, minutesLabel, moneyMap, pct, Thumb } from './ui.jsx';
 
-// Summary: how support is going, why people write, and which products cause the trouble.
-// One series per chart, one colour; every number is also in a table.
+// Summary v5, built like the My Feeds overview: one line of totals, one tile per store
+// (big number, a small trend you can hover), then only what needs a person:
+// products causing trouble and the top reasons people write. Nothing decorative.
 
-function Tile({ label, value, hint, tone }) {
+const shortDay = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+function Spark({ series, hover, onHover, id }) {
+  const W = 160;
+  const H = 44;
+  if (!series?.length) return null;
+  const vals = series.map((s) => s.tickets);
+  const hi = Math.max(1, ...vals);
+  const last = series.length - 1;
+  const x = (i) => (i / Math.max(1, last)) * W;
+  const y = (v) => 3 + (H - 6) * (1 - v / hi);
+  const line = series.map((s, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(s.tickets).toFixed(1)}`).join('');
+  const dot = hover ?? last;
+  const pick = (clientX, rect) => onHover(Math.max(0, Math.min(last, Math.round(((clientX - rect.left) / rect.width) * last))));
   return (
-    <div className={`sx-tile ${tone ? `sx-tile-${tone}` : ''}`} title={hint}>
-      <span>{label}</span>
-      <b>{value}</b>
-      {hint ? <small>{hint}</small> : null}
+    <div className="sx-spark">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Tickets per day"
+        onMouseLeave={() => onHover(null)}
+        onMouseMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
+        onTouchMove={(e) => pick(e.touches[0].clientX, e.currentTarget.getBoundingClientRect())}
+        onTouchEnd={() => onHover(null)}>
+        <defs>
+          <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="currentColor" stopOpacity="0.22" />
+            <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path d={`${line}L${W},${H}L0,${H}Z`} fill={`url(#${id})`} />
+        <path d={line} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        {hover != null ? <line x1={x(hover)} x2={x(hover)} y1="0" y2={H} className="sx-spark-cross" vectorEffect="non-scaling-stroke" /> : null}
+      </svg>
+      <i className="sx-spark-dot" style={{ left: `${(x(dot) / W) * 100}%`, top: `${(y(series[dot].tickets) / H) * 100}%` }} />
     </div>
   );
 }
 
-function DailyChart({ series }) {
+function StoreTile({ s, index }) {
   const [hover, setHover] = useState(null);
-  const [table, setTable] = useState(false);
-  if (!series?.length) return null;
-  const max = Math.max(1, ...series.map((d) => d.tickets));
-  const total = series.reduce((sum, d) => sum + d.tickets, 0);
-  const ticks = [0, Math.floor((series.length - 1) / 2), series.length - 1];
+  const point = hover != null ? s.series[hover] : null;
   return (
-    <section className="sx-block sx-chart-block" aria-label="Tickets per day">
-      <div className="sx-block-head">
-        <h3><Icon name="chart" size={14} /> New tickets per day</h3>
-        <span className="sx-meta">{total} in {series.length} days</span>
-        <div className="sx-block-tools"><button type="button" className={`sx-btn sx-btn-quiet ${table ? 'sx-on' : ''}`} onClick={() => setTable((v) => !v)}>{table ? 'Chart' : 'Table'}</button></div>
+    <div className="sx-stile">
+      <p className="sx-stile-name">{s.name}</p>
+      <div className="sx-stile-big">
+        <b>{point ? point.tickets : s.open}</b>
+        <span>{point ? `new on ${shortDay(point.day)}` : 'open now'}</span>
       </div>
-      {table ? (
-        <div className="sx-table-wrap">
-          <table className="sx-table"><thead><tr><th>Day</th><th className="sx-num">Tickets</th></tr></thead>
-            <tbody>{[...series].reverse().map((d) => <tr key={d.day}><td>{day(`${d.day}T12:00:00Z`)}</td><td className="sx-num">{d.tickets}</td></tr>)}</tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="sx-chart">
-          <div className="sx-chart-y" aria-hidden="true"><span>{max}</span><span>0</span></div>
-          <div className="sx-chart-plot" onPointerLeave={() => setHover(null)}>
-            <i className="sx-chart-grid" style={{ bottom: '100%' }} />
-            <i className="sx-chart-grid" style={{ bottom: '50%' }} />
-            <div className="sx-bars" style={{ gridTemplateColumns: `repeat(${series.length}, minmax(0, 1fr))` }}>
-              {series.map((d, index) => (
-                <button type="button" key={d.day} className={`sx-bar ${hover === index ? 'sx-bar-on' : ''}`} aria-label={`${day(`${d.day}T12:00:00Z`)}: ${d.tickets} tickets`}
-                  onPointerEnter={() => setHover(index)} onFocus={() => setHover(index)} onBlur={() => setHover(null)}>
-                  <i style={{ height: d.tickets ? `max(3px, ${(d.tickets / max) * 100}%)` : 0 }} />
-                </button>
-              ))}
-            </div>
-            {hover !== null ? (
-              <div className="sx-tip" style={{ left: `${((hover + 0.5) / series.length) * 100}%` }} role="status">
-                <b>{series[hover].tickets}</b><span>{day(`${series[hover].day}T12:00:00Z`)}</span>
-              </div>
-            ) : null}
-          </div>
-          <div className="sx-chart-x" aria-hidden="true">
-            {ticks.map((i) => <span key={i} style={{ left: `${((i + 0.5) / series.length) * 100}%` }}>{day(`${series[i].day}T12:00:00Z`)}</span>)}
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function BarList({ title, icon, rows, empty }) {
-  const max = Math.max(1, ...rows.map((r) => r.count));
-  return (
-    <section className="sx-block">
-      <div className="sx-block-head"><h3><Icon name={icon} size={14} /> {title}</h3></div>
-      {!rows.length ? <p className="sx-dim">{empty}</p> : (
-        <ul className="sx-barlist">
-          {rows.map((r) => (
-            <li key={r.key}>
-              <span className="sx-barlist-label">{r.label}</span>
-              <span className="sx-barlist-track"><i style={{ width: `${(r.count / max) * 100}%` }} /></span>
-              <b>{r.count}</b>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+      <p className="sx-stile-notes">
+        {s.late ? <em className="sx-late">{s.late} late · </em> : null}
+        +{s.today} today · {s.tickets} in {s.series.length}d
+      </p>
+      <p className="sx-stile-notes">
+        First reply {minutesLabel(s.first_reply_minutes)}
+        {s.refunds_pct != null ? <> · refunds <span className={s.refunds_pct > 5 ? 'sx-late' : ''}>{s.refunds_pct}%</span></> : null}
+      </p>
+      <Spark series={s.series} hover={hover} onHover={setHover} id={`sx-spark-${index}`} />
+    </div>
   );
 }
 
@@ -89,51 +70,52 @@ function topCategory(byCategory) {
   return entries[0]?.[0] || null;
 }
 
-function ProductTable({ products }) {
-  const [watchOnly, setWatchOnly] = useState(false);
-  const rows = watchOnly ? products.filter((p) => p.watch) : products;
-  const watchCount = products.filter((p) => p.watch).length;
+function Attention({ products }) {
+  const rows = products.filter((p) => p.watch || p.problems).slice(0, 8);
   return (
-    <section className="sx-block" aria-label="Products">
+    <section className="sx-block sx-attn" aria-label="Products to check">
       <div className="sx-block-head">
-        <h3><Icon name="box" size={14} /> Products customers write about</h3>
-        <span className="sx-meta">{products.length}</span>
-        {watchCount ? (
-          <div className="sx-block-tools">
-            <button type="button" className={`sx-btn sx-btn-quiet ${watchOnly ? 'sx-on' : ''}`} onClick={() => setWatchOnly((v) => !v)}><Icon name="flag" size={13} /> Watch list · {watchCount}</button>
-          </div>
-        ) : null}
+        <h3><Icon name="flag" size={14} /> Products to check</h3>
+        <span className="sx-meta">quality, fit and refund complaints</span>
       </div>
-      {!rows.length ? <p className="sx-dim">No tickets linked to a product yet. Products show up once tickets match a Shopify order.</p> : (
-        <div className="sx-table-wrap">
-          <table className="sx-table sx-products-table">
-            <thead>
-              <tr><th>Product</th><th className="sx-num">Tickets</th><th className="sx-num" title="Damaged, wrong item, size, not as described">Problems</th><th className="sx-num">Refunds</th><th className="sx-num">Refunded</th><th>Mostly</th></tr>
-            </thead>
-            <tbody>
-              {rows.map((p) => {
-                const cat = topCategory(p.by_category);
-                return (
-                  <tr key={p.title}>
-                    <td>
-                      <span className="sx-prod-cell">
-                        <Thumb src={p.image} alt="" size={36} />
-                        <span><b>{p.title}</b>{p.watch ? <em className="sx-watch"><Icon name="flag" size={11} /> Watch</em> : null}<small>{p.orders} order{p.orders === 1 ? '' : 's'}</small></span>
-                      </span>
-                    </td>
-                    <td className="sx-num">{p.tickets}</td>
-                    <td className="sx-num">{p.problems || '—'}</td>
-                    <td className="sx-num">{p.refunds || '—'}</td>
-                    <td className="sx-num">{moneyMap(p.refunded)}</td>
-                    <td>{cat ? (CAT[cat]?.short || cat) : '—'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+      {!rows.length ? <p className="sx-dim">No product has repeat problems. Nice.</p> : (
+        <ul className="sx-attn-list">
+          {rows.map((p) => {
+            const cat = topCategory(p.by_category);
+            return (
+              <li key={p.title}>
+                <Thumb src={p.image} alt="" size={40} />
+                <span className="sx-attn-main">
+                  <b>{p.title}</b>
+                  <small>{p.tickets} ticket{p.tickets === 1 ? '' : 's'} · {p.problems || 0} problem{p.problems === 1 ? '' : 's'}{p.refunds ? ` · ${p.refunds} refund${p.refunds === 1 ? '' : 's'} ${moneyMap(p.refunded)}` : ''}{cat ? ` · mostly ${CAT[cat]?.short?.toLowerCase() || cat}` : ''}</small>
+                </span>
+                {p.watch ? <span className="sx-pill sx-pill-bad">Watch</span> : <span className="sx-pill sx-pill-warn">{p.problems}</span>}
+              </li>
+            );
+          })}
+        </ul>
       )}
-      <p className="sx-dim sx-small">Watch = 3+ customers reported a problem, or 2+ refunds. Check the supplier, the photos and the size chart.</p>
+      {rows.some((p) => p.watch) ? <p className="sx-dim sx-small">Watch = 3+ problem reports or 2+ refunds. Check the supplier, photos and size chart.</p> : null}
+    </section>
+  );
+}
+
+function Reasons({ reasons, total }) {
+  const rows = reasons.slice(0, 6);
+  return (
+    <section className="sx-block sx-reasons" aria-label="Why they write">
+      <div className="sx-block-head"><h3><Icon name="chat" size={14} /> Why they write</h3></div>
+      {!rows.length ? <p className="sx-dim">No tickets in this period.</p> : (
+        <ul>
+          {rows.map((r) => (
+            <li key={r.intent}>
+              <span>{r.label}</span>
+              <b>{r.count}</b>
+              <em>{total ? `${Math.round((r.count / total) * 100)}%` : ''}</em>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -156,6 +138,9 @@ export function SupportSummary({ stores }) {
 
   const m = data?.metrics || {};
   const refundPct = m.refunds?.pct_of_revenue;
+  const checks = data?.order_checks || {};
+  const checksSent = Object.values(checks).reduce((sum, n) => sum + n, 0);
+  const tiles = data?.store_tiles || [];
   return (
     <div className="sx-summary">
       <div className="sx-summary-bar">
@@ -173,20 +158,25 @@ export function SupportSummary({ stores }) {
       {!data && !error ? <p className="sx-empty">Loading…</p> : null}
       {data ? (
         <>
-          <div className="sx-tiles">
-            <Tile label="Tickets" value={data.tickets} hint={`New conversations, last ${data.days} days`} />
-            <Tile label="Open now" value={`${m.open_now ?? 0}${m.late_now ? ` · ${m.late_now} late` : ''}`} hint="Waiting for us" tone={m.late_now ? 'warn' : ''} />
-            <Tile label="First reply" value={minutesLabel(m.first_response_minutes?.avg)} hint="Average. Aim under 12h." />
-            <Tile label="Refunds" value={refundPct === null || refundPct === undefined ? '—' : `${refundPct}%`} hint="Of sales. Keep under 5%." tone={refundPct > 10 ? 'bad' : refundPct > 5 ? 'warn' : ''} />
-            <Tile label="Kept by partials" value={moneyMap(m.money_kept)} hint={m.partial_offers?.acceptance_rate == null ? 'Order value saved by partial refunds' : `${pct(m.partial_offers.acceptance_rate)} of offers accepted`} />
-            <Tile label="Chargebacks stopped" value={`${m.chargebacks_prevented ?? 0} / ${m.chargeback_threats ?? 0}`} hint={`${m.disputes_opened ?? 0} disputes opened`} tone={m.disputes_opened ? 'bad' : ''} />
-          </div>
-          <DailyChart series={data.series} />
+          <p className="sx-sumline">
+            <span><b>{data.tickets}</b> tickets</span>
+            <span><b>{m.open_now ?? 0}</b> open{m.late_now ? <em className="sx-late"> · {m.late_now} late</em> : null}</span>
+            <span><b>{minutesLabel(m.first_response_minutes?.avg)}</b> first reply</span>
+            <span className={refundPct > 5 ? 'sx-late' : ''}><b>{refundPct == null ? '—' : `${refundPct}%`}</b> refunds</span>
+            <span title={m.partial_offers?.acceptance_rate == null ? 'Order value kept by partial refunds' : `${pct(m.partial_offers.acceptance_rate)} of partial offers accepted`}><b>{moneyMap(m.money_kept)}</b> kept by partials</span>
+            {m.chargeback_threats ? <span><b>{m.chargebacks_prevented ?? 0}/{m.chargeback_threats}</b> chargebacks stopped</span> : null}
+            {data.autopilot_sent ? <span><b>{data.autopilot_sent}</b> sent by Autopilot</span> : null}
+            {checksSent ? <span title="Medium/high-risk orders we emailed to confirm"><b>{checksSent}</b> order checks{checks.denied ? <em className="sx-late"> · {checks.denied} not them</em> : null}</span> : null}
+          </p>
+          {tiles.length ? (
+            <div className="sx-stiles">
+              {tiles.map((s, i) => <StoreTile key={s.store_slug} s={s} index={i} />)}
+            </div>
+          ) : null}
           <div className="sx-summary-grid">
-            <BarList title="Why they write" icon="chat" rows={(data.reasons || []).map((r) => ({ key: r.intent, label: r.label, count: r.count }))} empty="No tickets in this period." />
-            <BarList title="Categories" icon="list" rows={(data.categories || []).filter((c) => c.count).map((c) => ({ key: c.key, label: c.label, count: c.count }))} empty="No tickets in this period." />
+            <Attention products={data.products || []} />
+            <Reasons reasons={data.reasons || []} total={data.tickets} />
           </div>
-          <ProductTable products={data.products || []} />
         </>
       ) : null}
     </div>

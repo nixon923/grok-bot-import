@@ -5,12 +5,14 @@
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
 import { getStore } from '../db.js';
 import { maybeAutoSend } from './autoSend.js';
+import { hasManagerFlag } from './desk.js';
 import { ClaudeQueueError, claudeQueueStatus, listPendingForAgent, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
 import { mountContext } from './context.js';
 import { DRAFTING_SOURCES, logStoreDiff } from './deskSettings.js';
 import { mountDesk } from './deskRoutes.js';
 import { mountDeskV4 } from './deskV4Routes.js';
+import { mountDeskV5 } from './deskV5Routes.js';
 import { computeSla } from './inbox.js';
 import { mountMacros } from './macros.js';
 import { pickAgentName, defaultSignature } from './names.js';
@@ -29,6 +31,7 @@ const EDITABLE_STORE_FIELDS = [
   'ai_disclosure_mode', 'qa_sample_rate', 'tone_profile',
   'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting', 'auto_send_low_risk',
   'drafting_source', 'va_refund_max_pct', 'supplier_whatsapp', 'supplier_contact',
+  'order_check_enabled', 'order_check_high',
 ];
 
 const LOCALES = new Set(['en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'nl-NL', 'it-IT']);
@@ -116,7 +119,7 @@ function holdReason(ticket) {
   return 'Random QA sample';
 }
 
-export function mountCs(api, db, { random = Math.random, gmailFactory = realGmailAdapter, now = () => Date.now(), checkSendAsImpl, lookupFor, ordersFor, refundClient, reviseModel } = {}) {
+export function mountCs(api, db, { random = Math.random, gmailFactory = realGmailAdapter, now = () => Date.now(), checkSendAsImpl, lookupFor, ordersFor, riskOrdersFor, refundClient, reviseModel } = {}) {
   // Working-as role for every CS route (X-CS-Agent). A workflow role, not a security boundary.
   api.use('/cs', (req, _res, next) => {
     req.csActor = resolveActor(db, req);
@@ -127,6 +130,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   mountWorkflow(api, db, { now });
   mountDesk(api, db, { now, lookupFor, refundClient, reviseModel });
   mountDeskV4(api, db, { now, gmailFactory, lookupFor });
+  mountDeskV5(api, db, { now, gmailFactory, ordersFor: riskOrdersFor });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {
@@ -140,6 +144,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     mailbox_slug: store.mailbox_slug || null,
     claude_drafting: store.claude_drafting ?? 1,
     auto_send_low_risk: store.auto_send_low_risk ?? 0,
+    order_check_enabled: store.order_check_enabled ?? 1,
+    order_check_high: store.order_check_high ?? 0,
     timezone: store.timezone,
   } : null);
   const withSla = (ticket) => computeSla(ticket, storeOf(ticket.store_slug)?.sla_hours, now());
@@ -460,6 +466,36 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     res.json({ results });
   });
 
+  // v5: send many safe drafts in one click (the person picked them). Only drafts with no
+  // money, no risk and no manager flag; a QA sample hold is confirmed by a manager's click.
+  api.post('/cs/tickets/bulk-approve-send', async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number).filter(Number.isFinite).slice(0, 200) : [];
+    const manager = isManagerActor(req.csActor);
+    const results = [];
+    for (const id of ids) {
+      const ticket = getTicket(db, id);
+      if (!ticket) { results.push({ id, skipped: 'missing' }); continue; }
+      if (!['drafted', 'needs_info'].includes(ticket.status)) { results.push({ id, skipped: ticket.status }); continue; }
+      const raw = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(id);
+      if (MONEY_ACTIONS.has(ticket.action_type) || (ticket.risk && !['none', 'vip'].includes(ticket.risk)) || ticket.needs_manager
+        || hasManagerFlag(raw, getCsStore(db, raw.store_slug), now())) {
+        results.push({ id, skipped: 'needs a look (money or risk)' });
+        continue;
+      }
+      const result = approveTicket(db, ticket, { reviewer: req.body?.reviewer, random });
+      if (result.error) { results.push({ id, error: result.error }); continue; }
+      if (result.status === 'qa_hold') {
+        if (!manager) { results.push({ id, held: 'QA sample: a manager sends it' }); continue; }
+        qaDecide(db, getTicket(db, id), 'approve', { reviewer: req.body?.reviewer, note: 'bulk send (QA sample)' });
+      }
+      clearSchedule(db, id);
+      results.push(await sendTicket(db, id, { adapterFor: gmailFactory }));
+    }
+    const sent = results.filter((r) => r.sent).length;
+    event(db, { kind: 'bulk_send', detail: `${sent}/${ids.length}` });
+    res.json({ results, sent });
+  });
+
   api.post('/cs/tickets/:id/qa', (req, res) => {
     if (denyVa(req, res)) return;
     const ticket = getTicket(db, req.params.id);
@@ -581,6 +617,9 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const check = validateStoreFields(body, store.store_slug);
     if (check.error) return res.status(400).json({ error: check.error });
     if (body.auto_send_low_risk !== undefined && (body.auto_send_low_risk ? 1 : 0) !== (store.auto_send_low_risk ? 1 : 0) && denyVa(req, res)) return;
+    for (const key of ['order_check_enabled', 'order_check_high']) {
+      if (body[key] !== undefined && (body[key] ? 1 : 0) !== (store[key] ? 1 : 0) && denyVa(req, res)) return;
+    }
     if (body.va_refund_max_pct !== undefined && Number(body.va_refund_max_pct) !== Number(store.va_refund_max_pct) && denyVa(req, res)) return;
     if (body.drafting_source !== undefined && body.drafting_source !== null && body.drafting_source !== '' && !DRAFTING_SOURCES.includes(body.drafting_source)) {
       return res.status(400).json({ error: `drafting_source must be one of ${DRAFTING_SOURCES.join(', ')} or empty.` });
@@ -591,7 +630,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       if (body[field] === undefined) continue; // unknown / missing keys are ignored
       sets.push(`${field} = ?`);
       let value = body[field];
-      if (field === 'enabled' || field === 'claude_drafting' || field === 'auto_send_low_risk') value = value ? 1 : 0;
+      if (['enabled', 'claude_drafting', 'auto_send_low_risk', 'order_check_enabled', 'order_check_high'].includes(field)) value = value ? 1 : 0;
       else if (field === 'mailbox_slug' || field === 'drafting_source' || field === 'supplier_contact') value = value ? String(value) : null;
       else if (field === 'supplier_whatsapp') value = String(value || '').replace(/[^\d+]/g, '').slice(0, 20) || null;
       else if (field === 'va_refund_max_pct') value = Math.min(100, Math.max(0, Math.round(Number(value) || 0)));
