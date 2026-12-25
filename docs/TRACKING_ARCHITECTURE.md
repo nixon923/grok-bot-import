@@ -17,6 +17,8 @@ These checkouts still raise `checkout_started`, `checkout_contact_info_submitted
 
 When `send_cart_data=1` and a Merchant Center `merchant_id` is configured, conversion payloads include `cart_data` with item-level product IDs, quantities, and unit prices. Product IDs are formatted using `merchant_item_id_format` (e.g. `shopify_{country}_{product_id}_{variant_id}`). Cart data is only sent with gclid conversions (Google requirement). `local_transaction_cost` is computed as the difference between conversion value and sum of item totals (shipping + tax).
 
+R114: when the tracking config has no Merchant Center ID, the Labelizer's `label_settings.merchant_id` for the same store is used, and an empty feed country falls back to the store's market (`UK` → `GB`), so Adler Bay items go as `shopify_GB_…`. The tracking summary shows `merchant_source` (`tracking` / `labelizer`).
+
 When `send_customer_type=1`, conversions include `customer_type` = `NEW` (first order) or `RETURNING` (2+ orders), derived from Shopify `customer.numberOfOrders`.
 
 A safety net catches Google validation errors mentioning `cart_data` or `customer_type` and retries without those optional fields, preventing orders from getting stuck.

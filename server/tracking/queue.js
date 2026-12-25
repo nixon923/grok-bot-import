@@ -28,6 +28,31 @@ function isExpired(row) {
   return ageMs > MAX_AGE_DAYS * 86_400_000;
 }
 
+// Merchant Center for cart_data: the tracking config's own ID, else the Labelizer's (same
+// Merchant Center account). Feed country: the config's, else the store's market (UK → GB),
+// so Adler Bay items are sent as shopify_GB_… and match its feed.
+export function effectiveMerchant(db, slug, config = {}) {
+  let merchantId = String(config.merchant_id || '').replace(/\D/g, '');
+  let source = merchantId ? 'tracking' : '';
+  if (!merchantId) {
+    try {
+      const l = db.prepare('SELECT merchant_id FROM label_settings WHERE store = ?').get(slug);
+      merchantId = String(l?.merchant_id || '').replace(/\D/g, '');
+      if (merchantId) source = 'labelizer';
+    } catch { /* no labelizer table */ }
+  }
+  let country = String(config.feed_country_code || '').toUpperCase().trim();
+  if (!country) {
+    try {
+      const st = db.prepare('SELECT market FROM stores WHERE slug = ?').get(slug);
+      country = String(st?.market || '').toUpperCase().trim();
+    } catch { /* no stores table */ }
+  }
+  if (country === 'UK') country = 'GB';
+  if (!/^[A-Z]{2}$/.test(country)) country = 'US';
+  return { merchant_id: merchantId, feed_country_code: country, source };
+}
+
 function adsAccountFor(db, slug) {
   return db.prepare('SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = ?').get(slug, 'google') || {};
 }
@@ -208,6 +233,7 @@ function partialFailureReject(db, row, msg, now) {
 // Composio / Google settings for one store's uploads (shared by single-row and batch paths).
 function composioConfigFor(db, slug, config) {
   const adsAccount = adsAccountFor(db, slug);
+  const merchant = effectiveMerchant(db, slug, config);
   return {
     ads_customer_id: config.ads_customer_id || adsAccount.customer_id || '',
     conversion_action_id: config.conversion_action_id || '',
@@ -217,8 +243,8 @@ function composioConfigFor(db, slug, config) {
     composio_googleads_account: strictComposioGoogleAdsAccount(adsAccount.composio_googleads_account || '', slug),
     login_customer_id: adsAccount.login_customer_id || '',
     // R57: cart_data + customer_type config
-    merchant_id: config.merchant_id || '',
-    feed_country_code: config.feed_country_code || '',
+    merchant_id: merchant.merchant_id,
+    feed_country_code: merchant.feed_country_code,
     feed_language_code: config.feed_language_code || 'en',
     merchant_item_id_format: config.merchant_item_id_format || 'shopify_{country}_{product_id}_{variant_id}',
     send_cart_data: config.send_cart_data ?? 1,

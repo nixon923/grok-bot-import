@@ -4,6 +4,7 @@
 import { composioUsage } from '../composioMeter.js';
 import { unansweredConsentMode } from './ingest.js';
 import { metaUnansweredMode } from './metaCapi.js';
+import { effectiveMerchant } from './queue.js';
 
 const DAY_MS = 86_400_000;
 
@@ -47,7 +48,7 @@ export function trackingSummary(db, slug, { days = 7, now = Date.now() } = {}) {
             SUM(CASE WHEN status = 'accepted' AND error = 'accepted_unmatched' THEN 1 ELSE 0 END) AS sent_unmatched,
             SUM(CASE WHEN status = 'accepted' THEN value ELSE 0 END) AS sent_value,
             SUM(CASE WHEN cart_json != '' THEN 1 ELSE 0 END) AS with_cart,
-            SUM(CASE WHEN user_data_hash_json LIKE '%hashed_email%' OR user_data_hash_json LIKE '%hashed_phone%' THEN 1 ELSE 0 END) AS with_ids,
+            SUM(CASE WHEN user_data_hash_json LIKE '%"email":"_%' OR user_data_hash_json LIKE '%"phone":"_%' THEN 1 ELSE 0 END) AS with_ids,
             MAX(CASE WHEN status = 'accepted' THEN updated_at ELSE '' END) AS last_sent
      FROM tracking_upload_queue WHERE store_slug = ? AND event_type = 'conversion' AND created_at >= ?`, slug, since);
   const orders = Number(g.orders || 0);
@@ -79,8 +80,9 @@ export function trackingSummary(db, slug, { days = 7, now = Date.now() } = {}) {
   else if (googleState === 'stopped') fixes.push('Google: the kill switch is on, nothing is being sent.');
   else if (googleState === 'test') fixes.push('Google: switch Live on so orders count for bidding.');
   if (cfg.enabled && !cfg.conversion_action_id) fixes.push('Google: add the conversion action (Setup step).');
-  if (cfg.enabled && !cfg.merchant_id) fixes.push('Google: add the Merchant Center ID so Google learns which product sold.');
-  if (cfg.enabled && cfg.merchant_id && !cfg.send_cart_data) fixes.push('Google: turn on "Send cart data" so Google learns which product sold.');
+  const merchant = effectiveMerchant(db, slug, cfg);
+  if (cfg.enabled && !merchant.merchant_id) fixes.push('Google: add the Merchant Center ID so Google learns which product sold.');
+  if (cfg.enabled && merchant.merchant_id && !cfg.send_cart_data) fixes.push('Google: turn on "Send cart data" so Google learns which product sold.');
   if (Number(byStatus.rejected || 0) > 0) fixes.push(`Google refused ${byStatus.rejected} order(s): see the Upload Log.`);
   if (orders >= 5 && googleLive && sent === 0) fixes.push('Google: nothing sent in the last 7 days. Check the Upload Log.');
   if (metaState === 'off') fixes.push('Meta: turn on Meta CAPI (Meta tab).');
@@ -106,7 +108,8 @@ export function trackingSummary(db, slug, { days = 7, now = Date.now() } = {}) {
       click_match_pct: pct(Number(g.with_click || 0), orders),
       with_email_or_phone_pct: pct(Number(g.with_ids || 0), orders),
       with_products_pct: pct(Number(g.with_cart || 0), orders),
-      merchant_center: Boolean(cfg.merchant_id),
+      merchant_center: Boolean(merchant.merchant_id),
+      merchant_source: merchant.source,
       uk_no_answer: unansweredConsentMode(cfg),
       last_sent: g.last_sent || '',
       not_sent: notSent,
