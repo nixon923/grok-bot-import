@@ -29,8 +29,10 @@ export function orderKey(name) {
 const FEES = 'fees { type rateName amount { amount currencyCode } flatFee { amount currencyCode } taxAmount { amount currencyCode } }';
 /** Bump to re-read every order once (new fields or a fixed fee read). */
 // v3 (R110): tax lines, so Canadian GST/HST collected is known per order.
-export const LEDGER_VERSION = 3;
-export function ledgerQuery(withFees = true) {
+// v4 (R113): Shopify's fraud risk level per order (medium-risk outcomes box).
+export const LEDGER_VERSION = 4;
+const RISK = 'risk { recommendation assessments { riskLevel } }';
+export function ledgerQuery(withFees = true, withRisk = true) {
   return `query PnlLedger($cursor: String, $q: String!) {
   orders(first: ${PAGE_SIZE}, after: $cursor, query: $q, sortKey: UPDATED_AT) {
     pageInfo { hasNextPage endCursor }
@@ -45,6 +47,7 @@ export function ledgerQuery(withFees = true) {
       lineItems(first: 6) { nodes { quantity title sku discountedTotalSet { shopMoney { amount } } variant { id title product { id title } inventoryItem { id unitCost { amount } } } } }
       refunds { id createdAt totalRefundedSet { shopMoney { amount } } }
       transactions(first: 4) { kind status gateway ${withFees ? FEES : ''} }
+      ${withRisk ? RISK : ''}
     }
   }
 }`;
@@ -75,6 +78,21 @@ export function canadaTax(taxLines = []) {
     else if (/\b(PST|QST|RST|TVQ)\b/i.test(title)) pst += amt;
   }
   return { gst: r2(gst), pst: r2(pst) };
+}
+
+/**
+ * Shopify's fraud analysis → 'high' | 'medium' | 'low', or '' when the order
+ * was read without risk (old token, or not re-read yet).
+ */
+export function orderRiskLevel(order) {
+  const risk = order?.risk;
+  if (!risk) return '';
+  if (!(risk.assessments || []).length && !['CANCEL', 'INVESTIGATE'].includes(String(risk.recommendation || '').toUpperCase())) return ''; // not assessed yet
+  const levels = (risk.assessments || []).map((a) => String(a?.riskLevel || '').toUpperCase());
+  const rec = String(risk.recommendation || '').toUpperCase();
+  if (levels.includes('HIGH') || rec === 'CANCEL') return 'high';
+  if (levels.includes('MEDIUM') || rec === 'INVESTIGATE') return 'medium';
+  return 'low';
 }
 
 /** Shop app vs everything else (Online Store, draft orders, …). */
@@ -151,6 +169,7 @@ export function orderRow(order, { tz = 'UTC', currency = 'USD' } = {}) {
     presentment: String(order.presentmentCurrencyCode || currency),
     gst: ca.gst,
     pst: ca.pst,
+    risk_level: orderRiskLevel(order),
   };
   const refunds = (order.refunds || []).map((r) => ({
     refund_id: String(r.id || ''),
@@ -200,6 +219,7 @@ export async function syncLedger(db, slug, opts = {}) {
     if (state.since) state.reread_until = state.since;
     state.since = '';
     state.no_fees = false;
+    state.no_risk = false;
     state.version = LEDGER_VERSION;
   }
   const since = state.since || LEDGER_START;
@@ -208,9 +228,10 @@ export async function syncLedger(db, slug, opts = {}) {
   const sinceQ = state.since ? new Date(Date.parse(since) - 120_000).toISOString() : since;
   const q = `updated_at:>='${sinceQ}'`;
   let withFees = state.no_fees ? false : true;
+  let withRisk = state.no_risk ? false : true;
   const upOrder = db.prepare(`INSERT OR REPLACE INTO pnl_orders (store_slug, order_id, name, name_key, day, created_at, updated_at, channel, net, total, tax,
-    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at, presentment, gst, pst)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    cancelled_at, fulfilled_at, unit_cost, cost_missing_value, fees_real, fx_fee_real, gateway, test, synced_at, presentment, gst, pst, risk_level)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const delLines = db.prepare('DELETE FROM pnl_order_lines WHERE store_slug = ? AND order_id = ?');
   const upLine = db.prepare(`INSERT INTO pnl_order_lines (store_slug, order_id, idx, product_id, product_title, variant_id, variant_title, inventory_item_id, sku, qty, gross, unit_cost)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -226,12 +247,22 @@ export async function syncLedger(db, slug, opts = {}) {
   do {
     let data;
     try {
-      data = await graphql(ledgerQuery(withFees), { cursor, q });
+      data = await graphql(ledgerQuery(withFees, withRisk), { cursor, q });
     } catch (err) {
+      const msg = String(err?.message || '');
+      // An API version or token that cannot read order risk: drop it once (risk stays unknown).
+      if (withRisk && /risk/i.test(msg)) {
+        withRisk = false; state.no_risk = true;
+        try { data = await graphql(ledgerQuery(withFees, false), { cursor, q }); } catch (err2) {
+          if (withFees && /fee|access|permission/i.test(String(err2?.message || ''))) {
+            withFees = false; state.no_fees = true;
+            data = await graphql(ledgerQuery(false, false), { cursor, q });
+          } else throw err2;
+        }
       // Some tokens cannot read transaction fees: drop them once, estimate instead.
-      if (withFees && /fee|access|permission/i.test(String(err?.message || ''))) {
+      } else if (withFees && /fee|access|permission/i.test(msg)) {
         withFees = false; state.no_fees = true;
-        data = await graphql(ledgerQuery(false), { cursor, q });
+        data = await graphql(ledgerQuery(false, withRisk), { cursor, q });
       } else throw err;
     }
     pages += 1;
@@ -242,7 +273,7 @@ export async function syncLedger(db, slug, opts = {}) {
         const { row, refunds: rs, lines } = orderRow(node, { tz, currency: cfg.currency });
         if (!row.order_id) continue;
         upOrder.run(slug, row.order_id, row.name, row.name_key, row.day, row.created_at, row.updated_at, row.channel, row.net, row.total, row.tax,
-          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now, row.presentment, row.gst, row.pst);
+          row.cancelled_at, row.fulfilled_at, row.unit_cost, row.cost_missing_value, row.fees_real, row.fx_fee_real, row.gateway, row.test, now, row.presentment, row.gst, row.pst, row.risk_level);
         delLines.run(slug, row.order_id);
         lines.forEach((l, i) => upLine.run(slug, row.order_id, i, l.product_id, l.product_title, l.variant_id, l.variant_title, l.inventory_item_id, l.sku, l.qty, l.gross, l.unit_cost));
         for (const r of rs) { upRefund.run(slug, r.refund_id, r.order_id, r.day, r.amount, r.created_at); refunds += 1; }

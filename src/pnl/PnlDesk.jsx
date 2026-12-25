@@ -1,8 +1,9 @@
-// P&L desk (R107 → R109). One store, or every store in USD. Three views of a month:
+// P&L desk (R107 → R113). One store, or every store in USD. Three views of a month:
 //   Overview — net profit, ROAS vs true break-even, revenue, ad spend; today /
 //              yesterday / last 7; what needs attention; where each $100 goes.
 //   Weekly   — a Mon–Sun calendar per week: revenue, ads, ROAS, profit, changes.
-//   Monthly  — the day-by-day sheet, then break-even, fixed + variable costs
+//   Monthly  — the day-by-day sheet, then break-even, fixed + variable costs,
+//              medium-risk order outcomes (R113)
 //              and product prices (one decision per tab).
 // One DB-only request per month. Refresh is the one call that updates everything.
 // Copy buttons give the media buyer yesterday + MTD, or the month, as plain text.
@@ -708,6 +709,62 @@ function ReconcileBox({ data, store }) {
   );
 }
 
+// R113: what Shopify's medium-risk orders turned into, this month and the month before.
+const OUTCOME = { chargeback: 'Chargeback', returned: 'Returned', cancelled: 'Cancelled', clean: 'OK' };
+const CHECK_ANSWER = { confirmed: 'said it was them', denied: 'said not them', no_reply: 'no reply', sent: 'asked', unclear: 'answered' };
+function RiskCard({ data, store }) {
+  const [r, setR] = useState(null);
+  const [err, setErr] = useState('');
+  const [open, setOpen] = useState(false);
+  const cur = data.store.currency;
+  useEffect(() => {
+    setErr(''); setR(null);
+    api(`/api/pnl/desk/risk?store=${encodeURIComponent(store)}&month=${data.month}`).then(setR).catch((e) => setErr(e.message));
+  }, [store, data.month]);
+  const ms = r?.months || [];
+  const any = ms.some((m) => m.medium.orders);
+  const known = ms.some((m) => m.risk_known);
+  const n = (v, rate) => (v ? <>{v}{rate != null ? <small> {pct(rate, 1)}</small> : null}</> : <span className="pv-dim">0</span>);
+  const rows = [
+    ['Medium-risk orders', (m) => (m.medium.orders ? <>{m.medium.orders}<small> {money0(m.medium.revenue, cur)}</small></> : <span className="pv-dim">0</span>)],
+    ['Chargeback', (m) => <span className={m.medium.chargeback ? 'neg' : ''}>{n(m.medium.chargeback, m.medium.chargeback_rate)}</span>],
+    ['Returned / refunded', (m) => <span className={m.medium.returned ? 'warn' : ''}>{n(m.medium.returned, m.medium.returned_rate)}</span>],
+    ['Cancelled before ship', (m) => n(m.medium.cancelled)],
+    ['No problem', (m) => n(m.medium.clean)],
+    ['Other orders, chargeback / return', (m) => (m.other.orders ? <span className="pv-dim">{pct(m.other.chargeback_rate, 1)} / {pct(m.other.returned_rate, 1)}</span> : <span className="pv-dim">—</span>)],
+    ['Chargeback window', (m) => (m.window_open ? <span className="warn" title={`${m.medium_in_window} medium-risk orders still under ${r.window_days} days old`}>open · {dayLabel(m.window_ends)}</span> : <span className="pv-dim">closed</span>)],
+  ];
+  const problems = ms.flatMap((m) => m.list.filter((o) => o.outcome !== 'clean'));
+  return (
+    <section className="pv-card pv-risk">
+      <header><h3>Medium-risk orders</h3><span>Chargebacks can come up to {r?.window_days || 120} days later</span></header>
+      {err ? <div className="pnl-err">{err}</div> : null}
+      {!r ? <p className="pv-empty">Loading…</p> : !known && ms.some((m) => m.orders) ? (
+        <p className="pv-empty">Risk levels load on the next Refresh.</p>
+      ) : !any ? <p className="pv-empty">No medium-risk orders in {monthTitle(ms[0].month)} or {monthTitle(ms[1].month)}.</p> : (
+        <>
+          <div className="pv-risk-row pv-risk-head"><span />{ms.map((m) => <span key={m.month}>{monthTitle(m.month)}</span>)}</div>
+          {rows.map(([label, cell]) => (
+            <div key={label} className="pv-risk-row"><span>{label}</span>{ms.map((m) => <span key={m.month}>{cell(m)}</span>)}</div>
+          ))}
+          {problems.length ? (
+            <>
+              <button type="button" className="pv-edit pv-risk-more" onClick={() => setOpen(!open)}>{open ? 'Hide orders' : `${problems.length} problem order${problems.length > 1 ? 's' : ''}`}</button>
+              {open ? problems.map((o) => (
+                <div key={o.order} className="pv-cat-item">
+                  <span>{o.order}<small> · {dayLabel(o.day)} · {money(o.revenue, cur)}{CHECK_ANSWER[o.check] ? ` · ${CHECK_ANSWER[o.check]}` : ''}</small></span>
+                  <b className={o.outcome === 'chargeback' ? 'neg' : ''}>{OUTCOME[o.outcome]}{o.dispute?.status ? <small> {o.dispute.status.replace(/_/g, ' ')}</small> : null}{o.outcome === 'returned' && o.refunded ? <small> {money(o.refunded, cur)}</small> : null}</b>
+                </div>
+              )) : null}
+            </>
+          ) : null}
+          {!r.disputes_synced_at ? <p className="pv-foot">Chargebacks load on the next Refresh.</p> : r.disputes_amounts === false ? <p className="pv-foot">Chargeback amounts need the Shopify Payments disputes permission.</p> : null}
+        </>
+      )}
+    </section>
+  );
+}
+
 function MonthBoxes({ data, store, onPanel }) {
   return (
     <div className="pv pv-month">
@@ -716,6 +773,7 @@ function MonthBoxes({ data, store, onPanel }) {
         <FixedCard data={data} onPanel={onPanel} />
         <VariableCard data={data} onPanel={onPanel} />
       </div>
+      {!data.all_stores ? <RiskCard data={data} store={store} /> : null}
       {!data.all_stores ? <ProductsCard data={data} store={store} /> : null}
       {!data.all_stores ? <ReconcileBox data={data} store={store} /> : null}
     </div>

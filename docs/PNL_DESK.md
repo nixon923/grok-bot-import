@@ -167,6 +167,15 @@ Where the numbers come from: **Shopify needs no statement.** Orders, refunds, re
 
 Applying a price keeps the compare-at at the same % off (rounded up to $5) and never lowers it (still ≤ 2× price). The desk reads back the saved prices and reports if Shopify kept the old one.
 
+## R113 — Medium-risk orders
+
+Monthly → card under Fixed / Variable costs. For the month shown **and the month before**: how many orders Shopify marked **medium risk** turned into a **chargeback**, a **return / refund** (money back after it shipped), or were **cancelled before shipping**, and how many had no problem. These sit next to the same chargeback / return rates for the store's other orders. *N problem orders* lists each one with its dispute status, the refund, and the support desk's order-check answer ("said it was them", "no reply"…).
+
+- **Risk level:** order ledger v4 reads `risk { recommendation assessments { riskLevel } }` on every order (`pnl_orders.risk_level`). Bumping the version re-reads every order once. Orders the support desk emailed through *order checks* (`cs_order_checks`) count as medium too. If the token or API version can't read risk, the ledger drops it once (`no_risk`) and the card says the levels aren't loaded.
+- **Chargebacks:** Shopify Payments disputes (`store_disputes`, refreshed with the snapshots on Refresh), matched by order number. Inquiries count too. A chargeback outranks a refund on the same order.
+- **120-day window:** card chargebacks can arrive up to 120 days after the order. Each month shows *open · date* (month end + 120 days) until then, so its numbers can still go up. After that date it shows *closed*.
+- API: `GET /api/pnl/desk/risk?store=&month=` (`server/pnl/desk/risk.js`).
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
