@@ -156,7 +156,17 @@ describe('R78 A: Meta spend sync', () => {
   it('no token → no_token; no account → no_ad_account', async () => {
     const db = makeDb();
     delete process.env.META_ACCESS_TOKEN;
-    let r = await fetchMetaSpend(db, 'adler-house', '2026-12-01', '2026-12-01', { fetchImpl: failingFx });
+    // R113: with no token, the Meta login in Composio still counts as access, so
+    // "no token" only means no_token when Composio is not configured either.
+    const savedKey = process.env.COMPOSIO_API_KEY;
+    delete process.env.COMPOSIO_API_KEY;
+    let r;
+    try {
+      r = await fetchMetaSpend(db, 'adler-house', '2026-12-01', '2026-12-01', { fetchImpl: failingFx });
+    } finally {
+      if (savedKey === undefined) delete process.env.COMPOSIO_API_KEY;
+      else process.env.COMPOSIO_API_KEY = savedKey;
+    }
     assert.deepEqual(r, { status: 'unavailable', reason: 'no_token' });
     process.env.META_ACCESS_TOKEN = 't';
     r = await fetchMetaSpend(db, 'adler-house', '2026-12-01', '2026-12-01', { fetchImpl: failingFx });
