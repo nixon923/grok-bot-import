@@ -55,6 +55,10 @@ Suggested weekly Grok prompt: *"Use the MOAR Desk connector. Run cs_summary for 
 
 Change one setting (Settings → Who writes replies). Every writer gets the same input: the whole thread (customer / us labelled, quotes stripped, attachments listed), the live Shopify order, the decision and the playbook, and every draft passes the same QA (amounts, codes, percentages must match the facts).
 
+## v6
+
+Each ticket in `cs_list_pending_drafts` now carries `chargeback_risk` ("high: Threatened a chargeback Dec 16; In transit 27 days") and, when it applies, `how_to_handle` (the playbook tips for angry customers, threats, a declined offer, and so on). Follow `how_to_handle`. Message bodies arrive cleaned: no HTML, CSS or long tracking links. `cs_get_ticket` also returns `story` (a dated timeline). See `docs/cs/CS_V6.md`.
+
 ## v5
 
 Order checks for medium-risk orders, Autopilot for safe replies, the light desk and the policy fixes are described in `docs/cs/CS_V5.md`. The scheduled Claude task also receives `style_guide` from `cs_list_pending_drafts`: follow it (7-part shape, 90–180 words).

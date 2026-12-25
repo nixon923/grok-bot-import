@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, csAgentId, setCsAgentId } from '../api.js';
 import { SupportSummary } from './SupportSummary.jsx';
 import { TicketView } from './TicketView.jsx';
-import { CategoryTag, Icon, minutesLabel, moneyMap, storeHue, Thumb, timeAgoShort } from './ui.jsx';
+import { Icon, minutesLabel, moneyMap, timeAgoShort } from './ui.jsx';
 import './support.css';
+import './desk.css';
 
-// Support desk v5. Two tabs: Inbox and Summary. Light by default; the moon button switches to dark.
-// The sidebar button hides the inbox list so the ticket gets the full width.
-// Inbox = a quiet list (who, what they want, category, wait) and the open ticket:
-// what they want, a checklist, the whole conversation, and the reply with Send right under it.
+// Support desk v6. Two tabs: Inbox and Summary. Light by default; the moon button switches to dark.
+// Inbox = a quiet list: what they want, their last words, how long they waited, and at most one
+// marker (Chargeback risk, Manager, Refund, Ready, Writing). Three lanes: All, Ready, Needs you.
+// The open ticket shows the case on the left and the reply on the right; Send never scrolls away.
 // Nothing sends or refunds without a click. Money and risk show a plain note above Send.
 
 export { timeAgoShort };
@@ -56,7 +57,7 @@ export function SupportPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [doneToday, setDoneToday] = useState(0);
-  const [onlySafe, setOnlySafe] = useState(false);
+  const [lane, setLane] = useState('all');
   const [confirmBulkSend, setConfirmBulkSend] = useState(false);
   const [theme, setTheme] = useState(() => readPref('sx-theme', 'light'));
   const [inboxMin, setInboxMin] = useState(() => readPref('sx-inbox-min', '') === '1');
@@ -121,13 +122,15 @@ export function SupportPage() {
 
   const allRows = list?.tickets || [];
   const safeCount = allRows.filter((t) => t.safe).length;
-  const rows = onlySafe ? allRows.filter((t) => t.safe) : allRows;
+  const needsYou = (t) => ['risk', 'manager', 'money'].includes(t.mark?.kind);
+  const needCount = allRows.filter(needsYou).length;
+  const onlySafe = lane === 'ready';
+  const rows = lane === 'ready' ? allRows.filter((t) => t.safe) : lane === 'needs' ? allRows.filter(needsYou) : allRows;
   rowsRef.current = rows;
   openRef.current = openId;
   const me = agents.find((a) => String(a.id) === String(agentId)) || null;
   const canManage = !me || me.role === 'manager';
   const csStores = storeData?.stores || [];
-  const storeIndex = (slug) => Math.max(0, csStores.findIndex((s) => s.store_slug === slug));
   const storeName = (slug) => csStores.find((s) => s.store_slug === slug)?.display_name || slug;
   const writer = WRITER_NAME[settings?.settings?.drafting_source || settings?.drafting_source] || 'Claude';
 
@@ -423,15 +426,15 @@ export function SupportPage() {
 
       {tab === 'summary' ? <SupportSummary stores={csStores} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} /> : (
         <div className="sx-grid">
-          <section className="sx-inbox" aria-label="Inbox">
-            <div className="sx-inbox-head">
+          <section className="sx-inbox dk-list" aria-label="Inbox">
+            <div className="dk-list-head">
               <label className="sx-search">
-                <Icon name="search" />
-                <input type="search" placeholder="Search name, email, order" value={search} onChange={(event) => setSearch(event.target.value)} />
+                <Icon name="search" size={14} />
+                <input type="search" placeholder="Search email, order, subject" value={search} onChange={(event) => setSearch(event.target.value)} />
               </label>
-              <div className="sx-filters">
-                <select aria-label="View" value={view} onChange={(event) => { setView(event.target.value); setOnlySafe(false); closeTicket(); }}>
-                  {VIEWS.map(([key, label]) => <option key={key} value={key}>{label}{counts[key] ? ` · ${counts[key]}` : ''}</option>)}
+              <div className="dk-filters">
+                <select aria-label="View" value={view} onChange={(event) => { setView(event.target.value); setLane('all'); closeTicket(); }}>
+                  {VIEWS.map(([key, label]) => <option key={key} value={key}>{label}{key !== 'open' && key !== 'closed' && key !== 'spam' && counts[key] ? ` · ${counts[key]}` : ''}</option>)}
                 </select>
                 {csStores.length > 1 ? (
                   <select aria-label="Store" value={store} onChange={(event) => setStore(event.target.value)}>
@@ -439,45 +442,43 @@ export function SupportPage() {
                     {csStores.map((s) => <option key={s.store_slug} value={s.store_slug}>{s.display_name || s.store_slug}</option>)}
                   </select>
                 ) : null}
-                <button type="button" className={`sx-btn sx-btn-quiet ${selecting ? 'sx-on' : ''}`} onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }} title="Select several">Select</button>
+                <select aria-label="Type" value={category} onChange={(event) => setCategory(event.target.value)}>
+                  <option value="">All types</option>
+                  {categories.filter((c) => catCounts[c.key] || category === c.key).map((c) => <option key={c.key} value={c.key}>{c.label} · {catCounts[c.key] || 0}</option>)}
+                </select>
+                <button type="button" className={`sx-icbtn ${selecting ? 'sx-on' : ''}`} onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }} title="Select several" aria-pressed={selecting}><Icon name="list" size={15} /></button>
               </div>
-              <div className="sx-cats" role="tablist" aria-label="Category">
-                <button type="button" role="tab" aria-selected={!category && !onlySafe} className={`sx-cat ${!category && !onlySafe ? 'sx-cat-on' : ''}`} onClick={() => { setCategory(''); setOnlySafe(false); }}>All <em>{counts[view] ?? ''}</em></button>
-                {view === 'open' && (safeCount || onlySafe) ? (
-                  <button type="button" className={`sx-cat sx-cat-safe ${onlySafe ? 'sx-cat-on' : ''}`} aria-pressed={onlySafe} title="Replies with no money and no risk: read fast, send in bulk"
-                    onClick={() => { setOnlySafe((v) => !v); setConfirmBulkSend(false); }}>
-                    <Icon name="check" size={12} />Ready to send <em>{safeCount}</em>
-                  </button>
-                ) : null}
-                {categories.filter((c) => catCounts[c.key] || category === c.key).map((c) => (
-                  <button type="button" role="tab" key={c.key} aria-selected={category === c.key} title={c.label}
-                    className={`sx-cat sx-cat-${c.key} ${category === c.key ? 'sx-cat-on' : ''}`}
-                    onClick={() => setCategory(category === c.key ? '' : c.key)}>
-                    <i className={`sx-cat-dot sx-dot-${c.key}`} />{c.label} <em>{catCounts[c.key] || 0}</em>
-                  </button>
-                ))}
-              </div>
+              {view === 'open' ? (
+                <div className="dk-lanes" role="tablist" aria-label="Lane">
+                  {[['all', 'All', allRows.length], ['ready', 'Ready', safeCount], ['needs', 'Needs you', needCount]].map(([key, label, n]) => (
+                    <button type="button" role="tab" key={key} aria-selected={lane === key} className={`dk-lane dk-lane-${key} ${lane === key ? 'dk-on' : ''}`}
+                      onClick={() => { setLane(key); setConfirmBulkSend(false); }}>
+                      {label}<em>{n}</em>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
             {selecting ? (
-              <div className="sx-bulk">
+              <div className="dk-bulk">
                 <button type="button" className="sx-link" onClick={() => setPicked(picked.size === rows.length ? new Set() : new Set(rows.map((t) => t.id)))}>{picked.size === rows.length && rows.length ? 'None' : 'All'}</button>
                 <span>{picked.size} selected</span>
-                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('close')}><Icon name="check" size={14} /> Done</button>
-                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('spam')}><Icon name="spam" size={14} /> Spam</button>
+                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('close')}>Done</button>
+                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('spam')}>Spam</button>
               </div>
             ) : null}
             {onlySafe && rows.length && !selecting ? (
-              <div className="sx-bulk sx-bulk-safe">
+              <div className="dk-bulk dk-bulk-ready">
                 {confirmBulkSend ? (
                   <>
-                    <span>Send all <b>{rows.length}</b> replies now?</span>
+                    <span>Send all <b>{rows.length}</b> now?</span>
                     <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={bulkSendSafe}>Send {rows.length}</button>
                     <button type="button" className="sx-btn sx-btn-quiet" onClick={() => setConfirmBulkSend(false)}>Cancel</button>
                   </>
                 ) : (
                   <>
-                    <span>No money, no risk. Skim, then send.</span>
-                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={() => setConfirmBulkSend(true)}><Icon name="send" size={13} />Send all {rows.length}</button>
+                    <span>No money, no risk.</span>
+                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={() => setConfirmBulkSend(true)}>Send all {rows.length}</button>
                   </>
                 )}
               </div>
@@ -486,38 +487,33 @@ export function SupportPage() {
             {list === null && !error ? <p className="sx-empty">Loading…</p> : null}
             {list && !rows.length ? (
               <div className="sx-zero">
-                <Icon name="check" size={28} />
-                <b>{view === 'open' ? 'All caught up' : 'Nothing here'}</b>
+                <Icon name="check" size={26} />
+                <b>{view === 'open' ? (lane === 'all' ? 'All caught up' : 'Nothing in this lane') : 'Nothing here'}</b>
                 {view === 'open' && doneToday ? <span>{doneToday} handled this session</span> : null}
               </div>
             ) : null}
-            <ul className="sx-rows">
+            <ul className="dk-rows">
               {rows.map((t) => (
                 <li key={t.id}>
-                  <button type="button" className={`sx-row ${openId === t.id ? 'sx-row-on' : ''} ${t.category === 'urgent' ? 'sx-row-urgent' : ''} ${picked.has(t.id) ? 'sx-row-picked' : ''}`}
-                    onClick={() => (selecting ? pick(t.id) : openTicket(t.id))}>
+                  <button type="button" className={`dk-row ${openId === t.id ? 'dk-row-on' : ''} ${picked.has(t.id) ? 'dk-row-picked' : ''} ${t.mark?.kind === 'risk' ? 'dk-row-risk' : ''}`}
+                    onClick={() => (selecting ? pick(t.id) : openTicket(t.id))} aria-current={openId === t.id ? 'true' : undefined}>
                     {selecting ? <span className={`sx-check ${picked.has(t.id) ? 'sx-check-on' : ''}`} aria-hidden="true">{picked.has(t.id) ? <Icon name="check" size={12} /> : null}</span> : null}
-                    <Thumb src={t.thumb} size={36} />
-                    <span className="sx-row-main">
-                      <span className="sx-row-top">
-                        <span className="sx-row-name">{t.customer || '—'}</span>
-                        <em className={t.wait?.late ? 'sx-late' : ''}>{t.wait?.label || timeAgoShort(t.last_inbound_at)}</em>
+                    <span className="dk-row-main">
+                      <span className="dk-row-top">
+                        <b>{t.intent_plain || t.subject || 'Needs a read'}</b>
+                        {csStores.length > 1 && !store ? <span className="dk-row-store">{storeName(t.store_slug)}</span> : null}
+                        <time className={t.wait?.late ? 'dk-late' : ''}>{t.wait?.label || timeAgoShort(t.last_inbound_at)}</time>
                       </span>
-                      <span className="sx-row-subject">{t.subject || t.preview || '(no subject)'}</span>
-                      <span className="sx-row-meta">
-                        <CategoryTag category={t.category} small />
-                        {t.intent_plain ? <span className="sx-row-want">{t.intent_plain}</span> : null}
-                        <span className="sx-row-end">
-                          {t.dot === 'manager' || t.dot === 'escalated' ? <i className="sx-pip sx-pip-mgr" title="Needs manager" /> : t.dot === 'drafting' ? <i className="sx-pip sx-pip-wait" title="Reply being written" /> : t.safe ? <span className="sx-ready" title="Reply ready: no money, no risk"><Icon name="check" size={11} /></span> : null}
-                          {csStores.length > 1 ? <i className="sx-store-dot" style={{ background: storeHue(storeIndex(t.store_slug)) }} title={storeName(t.store_slug)} /> : null}
-                        </span>
+                      <span className="dk-row-sub">
+                        <span className="dk-row-text">{t.preview || t.subject || '(no text)'}</span>
+                        {t.mark ? <span className={`dk-mark dk-mark-${t.mark.kind}`}>{t.mark.kind === 'ready' ? <Icon name="check" size={11} /> : null}{t.mark.label}</span> : null}
                       </span>
                     </span>
                   </button>
                 </li>
               ))}
             </ul>
-            {list && !onlySafe && list.total > rows.length ? <p className="sx-more">Showing {rows.length} of {list.total}</p> : null}
+            {list && lane === 'all' && list.total > rows.length ? <p className="sx-more">Showing {rows.length} of {list.total}</p> : null}
           </section>
 
           <section className="sx-pane" aria-label="Ticket">
@@ -539,7 +535,7 @@ export function SupportPage() {
                 canManage={canManage}
                 agents={agents}
                 siblings={siblings}
-                hue={detail?.ticket ? storeHue(storeIndex(detail.ticket.store_slug)) : '#888'}
+                storeCount={csStores.length}
                 position={position}
                 total={rows.length}
                 editorRef={editorRef}

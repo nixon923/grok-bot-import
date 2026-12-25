@@ -1,4 +1,5 @@
 import { stripUrls } from './identify.js';
+import { cleanEmailText } from './cleanText.js';
 // R99 desk core: the Open view, waiting time, the "why is the desk empty" banner,
 // edge-case flags, the supplier message and the one-line safety verdict on a reply.
 // Pure reads and pure functions. Nothing here sends mail or moves money.
@@ -90,6 +91,27 @@ export function categoryCounts(db, { view = 'open', store, now = Date.now() } = 
   return out;
 }
 
+// v6: at most one quiet marker per inbox row, only when it changes what you do.
+//   risk   red    chargeback / legal / fraud / open dispute
+//   manager red    a manager has to look first
+//   money  amber  the reply moves money
+//   ready  green  safe to send as written
+//   writing grey  the reply is still being written
+export function rowMark(row, listed = {}) {
+  let facts = null;
+  try { facts = row.order_facts_json ? JSON.parse(row.order_facts_json) : null; } catch { facts = null; }
+  const text = `${row.subject || ''} ${row.preview || ''}`;
+  if (facts?.has_open_dispute) return { kind: 'risk', label: 'Chargeback filed' };
+  if (row.risk === 'fraud') return { kind: 'risk', label: 'Not their order' };
+  if (row.risk === 'dispute' || row.intent === 'DISPUTE' || RX.chargebackThreat.test(text)) return { kind: 'risk', label: 'Chargeback risk' };
+  if (row.risk === 'legal' || row.intent === 'LEGAL') return { kind: 'risk', label: 'Legal' };
+  if (row.status === 'escalated' || row.manager_escalated || row.needs_manager || row.status === 'qa_hold') return { kind: 'manager', label: 'Manager' };
+  if (row.draft_status === 'pending_claude' || !row.has_draft) return { kind: 'writing', label: 'Writing' };
+  if (MONEY_ACTION_RX.test(String(row.action_type || ''))) return { kind: 'money', label: 'Refund' };
+  if (listed.safe) return { kind: 'ready', label: 'Ready' };
+  return null;
+}
+
 // One dot per row: what the ticket needs next.
 export function rowDot(ticket) {
   if (ticket.status === 'escalated' || ticket.manager_escalated) return 'escalated';
@@ -140,7 +162,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
       store_slug: row.store_slug,
       customer: row.customer_name || row.customer_email || '',
       subject: row.subject || '',
-      preview: String(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      preview: cleanEmailText(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
       status: row.status,
       intent: row.intent || null,
       category: categoryOf(row),
@@ -153,7 +175,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
         && ['none', 'vip', null, ''].includes(row.risk ?? null) && !row.needs_manager
         && !hasManagerFlag(row, storeBySlug.get(row.store_slug), now),
       thumb: firstImage(row.order_facts_json),
-    })),
+    })).map((t, index) => ({ ...t, mark: rowMark(rows[index], t) })),
   };
 }
 
