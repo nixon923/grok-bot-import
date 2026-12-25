@@ -8,6 +8,8 @@ import { dateAdd, daysBetween } from './storeDays.js';
 import { computeAlerts } from '../tracking/queue.js';
 import { computeSla } from '../cs/inbox.js';
 import { readSnapshots } from './snapshots.js';
+import { getStoreInfo } from './entities.js';
+import { loadCampaignMap, resolvePath } from '../tracking/campaignMap.js';
 import { budgetMove, BOOSTER_DAILY_USD, MOVES } from './budgetRules.js';
 import { getStoreConfig } from '../pnl/config.js';
 import { canWriteBudgets } from '../ads/budgetWrite.js';
@@ -146,23 +148,69 @@ function daysSinceBudgetChange(db, slug, today) {
   } catch { return null; }
 }
 
-/** The store's budget move from today's Server ROAS windows (Google ROAS when server is missing). */
+// Server tracking that shows no Google orders for 7 days while Google spends is a tracking
+// gap, not a 0x ROAS: no move until tracking is back (never a cut, never Google's number).
+const TRACKING_GAP = 'No server-tracked Google orders in 7 days: check tracking';
+const gapMove = () => ({ id: 'no_data', ...MOVES.no_data, reason: TRACKING_GAP });
+
+/** The store's budget move from today's Server ROAS windows. Server ROAS only, never Google ROAS. */
 export function storeBudget(db, slug, days, today) {
   const t = days[0];
   const y = days[1];
-  if (!t) return budgetMove({});
-  // Server tracking that reports nothing for 7 days is a tracking gap, not a 0x ROAS.
-  const useServer = t.server.d3 != null && t.server.d7 > 0;
-  const basis = useServer ? 'server' : 'google';
-  const b = useServer ? t.server : t.google;
-  const prev = y ? (useServer ? y.server.d1 : y.google.d1) : null;
+  if (!t) return { ...budgetMove({}), basis: 'server' };
+  if (t.server.d7 === 0) return { ...gapMove(), basis: 'server' };
   const m = budgetMove({
-    d1: b.d1, d3: b.d3, d7: b.d7, prevD1: prev,
+    d1: t.server.d1, d3: t.server.d3, d7: t.server.d7, prevD1: y ? y.server.d1 : null,
     spendD1Usd: t.spend_usd, cpcUsd: t.cpc_usd, prevCpcUsd: y?.cpc_usd ?? null,
     testingDays: spendDays(db, slug, today),
     daysSinceChange: daysSinceBudgetChange(db, slug, today),
   });
-  return { ...m, basis };
+  return { ...m, basis: 'server' };
+}
+
+/**
+ * Server-tracked Google value per campaign per store day (store currency), net of refunds:
+ * last-paid Google orders in tracking_order_attribution, each resolved to its Google
+ * campaign ID (campaignMap.js), the same orders the Attribution table counts.
+ * -> { byCampaign: Map(id -> Map(date -> value)), orders: Map(date -> count) }
+ */
+export function serverCampaignValues(db, slug, from, to, tz) {
+  const byCampaign = new Map();
+  const orders = new Map();
+  const lo = Date.parse(`${from}T00:00:00Z`) - 86_400_000;
+  const hi = Date.parse(`${to}T00:00:00Z`) + 2 * 86_400_000;
+  let rows = [];
+  try {
+    rows = db.prepare(
+      `SELECT order_id, order_ts, value, attr_campaign, attr_adset FROM tracking_order_attribution
+       WHERE store_slug = ? AND last_paid_channel = 'google' AND order_ts >= ? AND order_ts < ?`,
+    ).all(slug, lo, hi);
+  } catch { return { byCampaign, orders }; }
+  if (!rows.length) return { byCampaign, orders };
+  // The refund log holds Google-click orders; the P&L ledger knows the rest.
+  const refunds = new Map();
+  for (const table of ['tracking_refund_log', 'pnl_order_refunds']) {
+    try {
+      for (const r of db.prepare(
+        `SELECT r.order_id, SUM(r.amount) amount FROM ${table} r
+         JOIN tracking_order_attribution a ON a.store_slug = r.store_slug AND a.order_id = r.order_id
+         WHERE a.store_slug = ? AND a.last_paid_channel = 'google' AND a.order_ts >= ? AND a.order_ts < ? GROUP BY r.order_id`,
+      ).all(slug, lo, hi)) if (!refunds.has(String(r.order_id))) refunds.set(String(r.order_id), Number(r.amount) || 0);
+    } catch { /* table missing */ }
+  }
+  const map = loadCampaignMap(db, slug, 'google');
+  for (const o of rows) {
+    const day = dayInZone(new Date(o.order_ts).toISOString(), tz);
+    if (day < from || day > to) continue;
+    orders.set(day, (orders.get(day) || 0) + 1);
+    const [c] = resolvePath(map, 'google', o.attr_campaign, o.attr_adset, '');
+    if (!c) continue;
+    const v = Math.max(0, (Number(o.value) || 0) - (refunds.get(String(o.order_id)) || 0));
+    const days = byCampaign.get(c) || new Map();
+    days.set(day, (days.get(day) || 0) + v);
+    byCampaign.set(c, days);
+  }
+  return { byCampaign, orders };
 }
 
 function marketOf(db, slug) {
@@ -175,12 +223,13 @@ export const ACTION_ORDER = { hard_cut: 0, trim: 1, double: 2, scale_hard: 3, sc
 const MOVE_PCT = { double: [1, 1], scale_hard: [0.5, 1], scale_steady: [0.2, 0.3], trim: [-0.3, -0.25], hard_cut: [-1, -0.5] };
 
 /**
- * One budget move per Google campaign, from Google Ads ROAS (value ÷ cost) for the
- * day `end`, its trailing 3 days and 7 days. CPC and day spend in USD use the
+ * One budget move per Google campaign, from Server ROAS (server-tracked order value ÷
+ * Google spend) for the day `end`, its trailing 3 days and 7 days. Never Google's
+ * reported ROAS: that stays on each row as `google_roas`, for reference only. CPC and day spend in USD use the
  * snapshot's FX rate. The last logged daily budget (P&L change log) gives the
  * suggested new budget.
  */
-export function campaignMoves(db, slug, end) {
+export function campaignMoves(db, slug, end, tz = getStoreInfo(db, slug).timezone) {
   const readFrom = dateAdd(end, -13);
   let rows = [];
   try {
@@ -199,6 +248,9 @@ export function campaignMoves(db, slug, end) {
     if (r.name) c.name = r.name;
     byId.set(r.entity_id, c);
   }
+  const server = serverCampaignValues(db, slug, readFrom, end, tz);
+  let orders7 = 0;
+  for (let i = 0; i < 7; i++) orders7 += server.orders.get(dateAdd(end, -i)) || 0;
   const lastBudget = (name) => {
     try {
       return db.prepare(
@@ -212,10 +264,16 @@ export function campaignMoves(db, slug, end) {
 
   const out = [];
   for (const c of byId.values()) {
+    const sv = server.byCampaign.get(String(c.id)) || new Map();
     const win = (from, k) => {
-      let sp = 0; let v = 0; let cl = 0;
-      for (let i = 0; i < k; i++) { const d = c.days.get(dateAdd(from, -i)); if (d) { sp += d.spend; v += d.value; cl += d.clicks; } }
-      return { spend: sp, value: v, clicks: cl, roas: sp > 0 ? r4(v / sp) : null };
+      let sp = 0; let v = 0; let cl = 0; let s = 0;
+      for (let i = 0; i < k; i++) {
+        const date = dateAdd(from, -i);
+        const d = c.days.get(date);
+        if (d) { sp += d.spend; v += d.value; cl += d.clicks; }
+        s += sv.get(date) || 0;
+      }
+      return { spend: sp, value: s, clicks: cl, roas: sp > 0 ? r4(s / sp) : null, google: sp > 0 ? r4(v / sp) : null };
     };
     const w1 = win(end, 1); const w3 = win(end, 3); const w7 = win(end, 7);
     if (!(w3.spend > 0)) continue; // only campaigns with spend (last 3 days); paused ones drop off
@@ -232,7 +290,7 @@ export function campaignMoves(db, slug, end) {
     const booster = dailyUsd < BOOSTER_DAILY_USD;
     const m = booster
       ? { id: 'booster', ...MOVES.booster, reason: `About $${dailyUsd.toFixed(0)}/day: too few clicks for ROAS rules. Leave it.` }
-      : budgetMove({
+      : orders7 === 0 ? gapMove() : budgetMove({
         d1: w1.roas, d3: w3.roas, d7: w7.roas, prevD1: prev.roas,
         spendD1Usd: rate ? w1.spend * rate : null, cpcUsd, prevCpcUsd,
         testingDays: testing, daysSinceChange: lb ? daysBetween(lb.date, end) : null,
@@ -244,6 +302,8 @@ export function campaignMoves(db, slug, end) {
       name,
       move: m,
       roas: { d1: w1.roas, d3: w3.roas, d7: w7.roas },
+      roas_basis: 'server',
+      google_roas: { d1: w1.google, d3: w3.google, d7: w7.google },
       spend_d1: r2(w1.spend),
       spend_7d: r2(w7.spend),
       cpc_usd: cpcUsd,
@@ -551,7 +611,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     const days = roasDays(db, st.slug, to, 2);
     const budget = storeBudget(db, st.slug, days, to);
     moves[budget.id] = (moves[budget.id] || 0) + 1;
-    const campaigns = campaignMoves(db, st.slug, to);
+    const campaigns = campaignMoves(db, st.slug, to, tz);
     for (const [k, v] of Object.entries(campaigns.counts)) campaignCounts[k] = (campaignCounts[k] || 0) + v;
 
     stores.push({

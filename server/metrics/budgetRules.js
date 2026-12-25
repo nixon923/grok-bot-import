@@ -58,7 +58,7 @@ export function bandMove(d3, d7, testingDays = 0) {
 
 /**
  * input: { d1, d3, d7, prevD1, spendD1Usd, cpcUsd, prevCpcUsd, testingDays, daysSinceChange }
- * ROAS values are the basis ROAS (Server ROAS, Google ROAS when server is missing).
+ * ROAS values are Server ROAS (server-tracked value ÷ Google spend), never Google-reported ROAS.
  */
 export function budgetMove(input = {}) {
   const { d1, d3, d7, prevD1, spendD1Usd, cpcUsd, prevCpcUsd, testingDays = 0, daysSinceChange = null } = input;

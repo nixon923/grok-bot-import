@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
 import { AlertStrip, Banner, Icon, RoasPill, Skeleton } from './ui.jsx';
-import { Chip, RangeBar, RANGE_IDS, cacheGet, cachePut, roasBand } from './metricsUi.jsx';
+import { RangeBar, RANGE_IDS, cacheGet, cachePut } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { ChannelMark, GoogleMark, MetaMark, ServerMark } from './brand.jsx';
 import { AdEditor, BudgetCell } from './AdControl.jsx';
@@ -313,15 +313,6 @@ export function AttributionPage() {
   const issues = [...warns.map(warnText), ...excluded.map((e) => `${e.slug} excluded: ${WARN_TEXT[e.reason] || e.reason}`)];
   const first = !data && loading;
 
-  const kpis = foot ? [
-    ['Spend', fmtMoney(foot.spend ?? 0, cur), foot.clicks ? `${fmtInt(foot.clicks)} clicks · CPC ${foot.cpc != null ? fmtMoney(foot.cpc, cur) : '—'}` : null],
-    ['Revenue', fmtMoney(foot.revenue ?? 0, cur), foot.refunds ? `${fmtMoney(foot.refunds, cur)} refunded` : 'our tracking'],
-    ['ROAS', <Chip key="r" value={foot.server_roas} band={roasBand} />, 'our tracking'],
-    ['Platform ROAS', foot.platform_roas != null ? fmtRoas(foot.platform_roas) : '—', foot.platform_value ? `${fmtMoney(foot.platform_value, cur)} reported` : 'reported by ads'],
-    ['Purchases', fmtInt(foot.purchases ?? 0), foot.platform_purchases != null ? `${fmtCount(foot.platform_purchases)} reported by ads` : null],
-    ['CPA', foot.cpa != null ? fmtMoney(foot.cpa, cur) : '—', 'spend ÷ purchases'],
-  ] : null;
-
   return (
     <div className={`hub-page mx at atx${loading && data ? ' mx-updating' : ''}`}>
       <div className="mx-bar">
@@ -347,12 +338,6 @@ export function AttributionPage() {
         <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}
-
-      <div className="atx-kpis" aria-label="Totals">
-        {kpis ? kpis.map(([k, v, sub]) => (
-          <div key={k} className="atx-kpi"><small>{k}</small><b>{v}</b><span>{sub || '\u00a0'}</span></div>
-        )) : [0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="atx-kpi"><Skeleton w="40%" h={9} /><Skeleton w="65%" h={20} style={{ marginTop: 6 }} /></div>)}
-      </div>
 
       <div className="mx-bar atx-tools">
         <div className="atx-tabs" role="tablist" aria-label="Channel">
