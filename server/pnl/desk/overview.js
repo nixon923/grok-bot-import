@@ -66,6 +66,8 @@ export function buildOverview({ month, days = [], total = {}, targets = {}, sett
     month: r2(fixedMonth),
     to_date: r2(total.fixed || 0),
     covered_pct: fixedMonth > 0 && contribution != null ? r4(Math.max(0, contribution) / fixedMonth) : null,
+    // Revenue that pays the month's fixed costs at today's margin before fixed (profit ÷ revenue).
+    cover_revenue: fixedMonth > 0 && contribution > 0 && gross > 0 ? r2(fixedMonth / (contribution / gross)) : null,
     pct_of_revenue: r4(div(fixedMonth, gross ? (gross / Math.max(1, past.length)) * dim : null)),
   };
 

@@ -282,7 +282,7 @@ function Tile({ label, value, valueClass = '', children, small = false }) {
 function roasVerdict(roas, be, beTrue) {
   if (roas == null || beTrue == null) return null;
   if (roas >= beTrue) return ['pos', `${x2(roas - beTrue)} above break-even`];
-  if (be != null && roas >= be) return ['warn', 'Covers product costs, not fixed'];
+  if (be != null && roas >= be) return ['warn', 'Covers product costs, not all'];
   return ['neg', `${x2(beTrue - roas)} below — losing money`];
 }
 
@@ -352,7 +352,7 @@ function Overview({ data, onPanel, onStore }) {
           {isCurrent && o.projected != null ? <p className="pv-note pv-end">On pace for <b className={tone(o.projected)}>{money0(o.projected, cur)}</b></p> : <p className="pv-note pv-end">After every cost, fixed included</p>}
         </Tile>
         <Tile label="ROAS" value={o.roas != null ? x2(o.roas) : '—'} valueClass={verdict ? verdict[0] : ''}>
-          <p className="pv-note">Break-even <b>{x2(o.beroas_true ?? o.beroas)}</b> <span className="pv-dim">all costs</span></p>
+          <p className="pv-note">Break-even <b>{x2(o.beroas_true ?? o.beroas)}</b> <span className="pv-dim">before fixed</span></p>
           {verdict ? <p className={`pv-note pv-end ${verdict[0]}`}>{verdict[1]}</p> : <p className="pv-note pv-end">Online revenue ÷ Google</p>}
         </Tile>
         <Tile label="Revenue" value={money0(o.revenue, cur)}>
@@ -429,7 +429,7 @@ function BreakEvenCard({ data }) {
   if (be == null) return <section className="pv-card"><header><h3>Break-even ROAS</h3></header><p className="pv-empty">Needs a few days of sales.</p></section>;
   return (
     <section className="pv-card pv-be">
-      <header><h3>Break-even ROAS</h3><span>At this month's Google spend</span></header>
+      <header><h3>Break-even ROAS</h3><span>Before fixed costs · same at any volume</span></header>
       <div className="pv-be-row">
         <div title={steps.map((st, i) => `${i ? '+ ' : ''}${st.label}: ${x2(i ? st.add : st.roas)}`).join('\n')}>
           <p className="pv-label">Break-even</p><p className="pv-num">{x2(be)}</p><p className="pv-note">Below this you lose money</p>
@@ -439,7 +439,7 @@ function BreakEvenCard({ data }) {
         </div>
       </div>
       {goals.length ? (
-        <div className="pv-be-goals" title="Fixed costs stay in dollars: more revenue on the same spend spreads them thinner.">
+        <div className="pv-be-goals" title="Profit as a share of revenue, before fixed costs.">
           {goals.map((g) => {
             const hit = g.roas != null && o.roas != null && o.roas >= g.roas;
             return (
@@ -450,6 +450,11 @@ function BreakEvenCard({ data }) {
             );
           })}
         </div>
+      ) : null}
+      {o.fixed?.month > 0 ? (
+        <p className="pv-note pv-be-fixed">
+          Fixed {money0(o.fixed.month, data.store.currency)}/mo{o.fixed.cover_revenue != null ? ` · paid for once revenue reaches ${money0(o.fixed.cover_revenue, data.store.currency)}` : ''}
+        </p>
       ) : null}
     </section>
   );
