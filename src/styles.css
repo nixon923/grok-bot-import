@@ -3881,6 +3881,9 @@ button.pv-row:hover > :first-child { color: #fff; }
 .pv-weeks .pv-foot { padding: 0 4px; }
 
 /* break-even card */
+.pv-be-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.pv-be-row > div { padding: 14px 16px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); }
+@media (max-width: 640px) { .pv-be-row { grid-template-columns: 1fr 1fr; } .pv-be-row > div:nth-child(3) { grid-column: 1 / -1; } }
 .pv-be-top { display: flex; flex-wrap: wrap; gap: 12px 44px; align-items: flex-start; }
 .pv-be-tro { margin-left: auto; min-width: 150px; }
 .pv-be-tro .pv-note { justify-content: space-between; margin-top: 4px !important; }
@@ -3971,6 +3974,29 @@ button.pv-row:hover > :first-child { color: #fff; }
   .pv-prod > div[data-l]::before { content: attr(data-l); display: block; font-size: 10.5px; font-weight: 400; color: var(--pv-ink-3); margin-bottom: 1px; }
   .pv-prod-act { justify-content: flex-start; }
 }
+
+/* Invoice check (R112) */
+.ic { display: flex; flex-direction: column; gap: 10px; font-variant-numeric: tabular-nums; }
+.ic-cover { display: flex; align-items: baseline; gap: 10px; padding: 4px 2px 6px; font-size: 12.5px; color: #a4a5ad; line-height: 1.45; }
+.ic-cover b { font-size: 28px; font-weight: 600; letter-spacing: -0.02em; color: #ededf0; }
+.ic-sec { border-radius: 12px; background: rgba(255, 255, 255, 0.035); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05); overflow: hidden; }
+.ic-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; border: 0; background: transparent; color: #ededf0; text-align: left; cursor: pointer; }
+.ic-head:disabled { cursor: default; }
+.ic-head > i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: #6fd69f; }
+.ic-sec.warn .ic-head > i { background: #e8b465; } .ic-sec.neg .ic-head > i { background: #ff8a80; }
+.ic-title { display: flex; flex-direction: column; gap: 3px; flex: 1; min-width: 0; }
+.ic-title b { font-size: 13.5px; font-weight: 600; } .ic-title small { font-size: 12px; color: #8b8c95; line-height: 1.4; }
+.ic-sec.ok .ic-title small { color: #6fd69f; }
+.ic-num { display: flex; flex-direction: column; align-items: flex-end; } .ic-num b { font-size: 22px; font-weight: 600; line-height: 1; } .ic-num small { margin-top: 3px; font-size: 11.5px; color: #8b8c95; }
+.ic-sec.neg .ic-num b { color: #ff8a80; }
+.ic-act { padding: 0 16px 12px 36px; }
+.ic-list { border-top: 1px solid rgba(255, 255, 255, 0.06); max-height: 360px; overflow-y: auto; }
+.ic-row { display: flex; align-items: center; gap: 12px; padding: 8px 16px 8px 36px; font-size: 12.5px; color: #c9cad0; border-bottom: 1px solid rgba(255, 255, 255, 0.04); }
+.ic-row:last-child { border-bottom: 0; }
+.ic-row b { flex: none; color: #ededf0; font-weight: 500; }
+.ic-row span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #8b8c95; }
+.ic-row > span:first-child { color: #ededf0; }
+.ic-row em { flex: none; font-style: normal; color: #ededf0; } .ic-row em.ic-dim { color: #8b8c95; } .ic-row em b { color: #ededf0; font-weight: 600; }
 
 /* UIUX-V1 — shared theme, primitives, shell. Square corners (0–2px), hairlines, no blur/glow. */
 html, body { overflow-x: clip; }

@@ -119,11 +119,26 @@ export function StatusPill({ status }) {
   return <small className={`pnl-pill ${status === 'DELETED' ? 'neg' : ''}`}>{status === 'DRAFT' ? 'Draft' : status === 'ARCHIVED' ? 'Archived' : status === 'DELETED' ? 'Deleted' : status.toLowerCase()}</small>;
 }
 
+function CheckSection({ tone, title, count, amount, currency, why, open, onToggle, action, children }) {
+  return (
+    <section className={`ic-sec ${count ? tone : 'ok'}`}>
+      <button type="button" className="ic-head" onClick={count ? onToggle : undefined} aria-expanded={open} disabled={!count}>
+        <i />
+        <span className="ic-title"><b>{title}</b><small>{count ? why : 'All clear'}</small></span>
+        {count ? <span className="ic-num"><b>{count}</b>{amount != null ? <small>{money(amount, currency)}</small> : null}</span> : null}
+      </button>
+      {count && action ? <div className="ic-act">{action}</div> : null}
+      {count && open ? <div className="ic-list">{children}</div> : null}
+    </section>
+  );
+}
+
+/** Invoice check: three questions about the supplier's bills, each with one action. */
 export function MatchView({ store, currency, month, onChanged }) {
   const [m, setM] = useState(null);
   const [p, setP] = useState(null);
   const [err, setErr] = useState('');
-  const [filter, setFilter] = useState('');
+  const [open, setOpen] = useState('');
   const [busy, setBusy] = useState('');
   const load = () => {
     api(`/api/pnl/desk/match?store=${encodeURIComponent(store)}&month=${month}`).then(setM).catch((e) => setErr(e.message));
@@ -131,14 +146,20 @@ export function MatchView({ store, currency, month, onChanged }) {
   };
   useEffect(load, [store, month]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!m) return err ? <div className="pnl-err">{err}</div> : <div className="pnl-meta">Loading…</div>;
-  const s = m.summary;
-  const f = filter || (s.missing ? 'missing' : s.gaps ? 'gaps' : s.unmatched ? 'unmatched' : 'all');
-  const rows = m.orders.filter((o) => (f === 'all' ? true : f === 'missing' ? o.state === 'missing' : f === 'gaps' ? o.gap_flag : f === 'waiting' ? o.state === 'waiting' : false));
+  const missing = m.orders.filter((o) => o.state === 'missing');
+  const mistakes = [
+    ...m.unmatched.map((l) => ({ key: `l${l.id}`, name: l.order_name, what: l.product || 'No such order in Shopify', ref: l.ref, amount: l.amount })),
+    ...m.orders.filter((o) => o.state === 'cancelled_shipped').map((o) => ({ key: o.order_id, name: o.name, what: `Cancelled · ${itemsText(o.items) || ''}`, ref: '', amount: o.invoice })),
+  ];
   const updates = p?.cost_updates || [];
+  const shipped = m.orders.filter((o) => ['invoiced', 'missing'].includes(o.state)).length;
+  const cover = shipped ? m.summary.invoiced / shipped : null;
+  const sum = (list, k) => list.reduce((a, x) => a + (Number(x[k]) || 0), 0);
+  const tog = (k) => setOpen(open === k ? '' : k);
   const setCost = async (list) => {
     const msg = list.length === 1
-      ? `${list[0].title}\n\nShopify unit cost ${money(list[0].unit_cost_now, currency) || '—'} → ${money(list[0].cost_update, currency)} (all variants).`
-      : `Update the Shopify unit cost of ${list.length} products to their invoiced cost?\n\n${list.slice(0, 12).map((x) => `${x.title}: ${money(x.unit_cost_now, currency) || '—'} → ${money(x.cost_update, currency)}`).join('\n')}`;
+      ? `${list[0].title}\n\nShopify unit cost ${money(list[0].unit_cost_now, currency) || '—'} → ${money(list[0].cost_update, currency)} (what the supplier now charges).`
+      : `Set the Shopify unit cost of ${list.length} products to what the supplier now charges?\n\n${list.slice(0, 12).map((x) => `${x.title}: ${money(x.unit_cost_now, currency) || '—'} → ${money(x.cost_update, currency)}`).join('\n')}`;
     if (!window.confirm(msg)) return;
     setErr('');
     for (const x of list) {
@@ -149,79 +170,37 @@ export function MatchView({ store, currency, month, onChanged }) {
     setBusy(''); load(); onChanged?.();
   };
   return (
-    <div className="pnl-form">
-      <p className="pnl-meta">Each supplier invoice line is matched to its Shopify order. A matched order&rsquo;s COGS is the invoice amount; the rest use the Shopify unit cost until invoiced.</p>
-      <div className="pnl-stats">
-        <span><b>{s.invoiced}</b>/{s.orders} invoiced</span>
-        <span className={s.missing ? 'neg' : ''}><b>{s.missing}</b> shipped, no invoice</span>
-        <span><b>{s.waiting}</b> not shipped</span>
-        {s.cancelled ? <span><b>{s.cancelled}</b> cancelled{s.cancelled_shipped ? ` (${s.cancelled_shipped} shipped)` : ''}</span> : null}
-        {s.unmatched ? <span className="neg"><b>{s.unmatched}</b> invoice line{s.unmatched === 1 ? '' : 's'} with no order</span> : null}
+    <div className="ic">
+      <div className="ic-cover">
+        <b>{cover == null ? '—' : `${Math.round(cover * 100)}%`}</b>
+        <span>of shipped orders this month have a supplier bill. Billed orders use the bill as their real product cost.</span>
       </div>
-      {s.invoiced ? (
-        <div className="pnl-stats">
-          <span>Invoiced COGS <b>{pctS(s.cogs_pct)}</b> of sales</span>
-          <span>{money(s.invoiced_cost, currency)} on {money(s.invoiced_revenue, currency)}</span>
-          {s.invoice_vs_shopify ? <span className={s.invoice_vs_shopify > 0 ? 'neg' : 'pos'} title="Invoice cost minus the Shopify unit cost on the same orders">{s.invoice_vs_shopify > 0 ? '+' : '−'}{money(Math.abs(s.invoice_vs_shopify), currency)} vs Shopify cost</span> : null}
-        </div>
-      ) : null}
 
-      {updates.length ? (
-        <div className="pnl-sub">
-          <div className="pnl-sub-h"><b>Shopify cost is off</b><span className="pnl-meta">{updates.length} active product{updates.length === 1 ? '' : 's'} · last 60 days</span>
-            {updates.length > 1 ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => setCost(updates)}>Update all</button> : null}
+      <CheckSection tone="warn" title="Shipped, not billed yet" count={missing.length} amount={sum(missing, 'shopify_cost')} currency={currency}
+        why="Profit uses Shopify's cost for now. Drop the bill when it comes." open={open === 'missing'} onToggle={() => tog('missing')}>
+        {missing.slice(0, 100).map((o) => (
+          <div key={o.order_id} className="ic-row"><b>{o.name}</b><span title={itemsText(o.items)}>{itemsText(o.items) || '—'}</span><em>{money(o.shopify_cost, currency) || '—'}</em></div>
+        ))}
+      </CheckSection>
+
+      <CheckSection tone="neg" title="Billed by mistake?" count={mistakes.length} amount={sum(mistakes, 'amount')} currency={currency}
+        why="Bills for orders that don't exist or were cancelled. Ask the supplier for this back." open={open === 'mistakes'} onToggle={() => tog('mistakes')}>
+        {mistakes.map((x) => (
+          <div key={x.key} className="ic-row"><b>{x.name}</b><span title={x.what}>{x.what}{x.ref ? ` · ${x.ref}` : ''}</span><em>{money(x.amount, currency)}</em></div>
+        ))}
+      </CheckSection>
+
+      <CheckSection tone="warn" title="Supplier cost changed" count={updates.length} currency={currency}
+        why="The bills don't match Shopify's cost. Update it so profit and prices stay right." open={open === 'cost'} onToggle={() => tog('cost')}
+        action={updates.length > 1 ? <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => setCost(updates)}>Update all</button> : null}>
+        {updates.map((x) => (
+          <div key={x.product_id} className="ic-row">
+            <span title={x.title}>{x.title}</span>
+            <em className="ic-dim">{money(x.unit_cost_now, currency) || '—'} → <b>{money(x.cost_update, currency)}</b></em>
+            <button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => setCost([x])}>{busy === x.product_id ? '…' : 'Update'}</button>
           </div>
-          <table className="pnl-t">
-            <thead><tr><th>Product</th><th title="Shopify unit cost now">Shopify</th><th title="Landed cost per unit from invoices">Invoice</th><th /></tr></thead>
-            <tbody>
-              {updates.map((x) => (
-                <tr key={x.product_id}>
-                  <td className="pnl-t-name" title={x.title}>{x.title}</td>
-                  <td>{money(x.unit_cost_now, currency) || '—'}</td>
-                  <td><b>{money(x.cost_update, currency)}</b></td>
-                  <td><button type="button" className="pnl-btn pnl-sm" disabled={Boolean(busy)} onClick={() => setCost([x])}>{busy === x.product_id ? '…' : 'Update'}</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
-
-      <Seg value={f} onChange={setFilter} label="Orders" options={[['missing', 'No invoice', s.missing], ['gaps', 'Cost gaps', s.gaps], ['unmatched', 'No order', s.unmatched], ['waiting', 'Not shipped', s.waiting], ['all', 'All', s.orders]]} />
-      {f === 'unmatched' ? (
-        m.unmatched.length ? (
-          <table className="pnl-t">
-            <thead><tr><th>Invoice line</th><th>Invoice</th><th>Product</th><th>Cost</th></tr></thead>
-            <tbody>{m.unmatched.map((l) => <tr key={l.id}><td>{l.order_name}</td><td className="pnl-dim">{l.ref}</td><td className="pnl-t-name">{l.product || '—'}</td><td>{money(l.amount, currency)}</td></tr>)}</tbody>
-          </table>
-        ) : <div className="pnl-meta">Every invoice line found its order.</div>
-      ) : rows.length ? (
-        <table className="pnl-t">
-          <thead>
-            <tr>
-              <th>Order</th><th>Products</th>
-              <th title="What the customer paid for the items (before order discounts)">Sold</th>
-              <th title="Supplier invoice for this order">Invoice</th>
-              <th title="Shopify unit cost × qty">Shopify</th>
-              <th title="Invoice ÷ net revenue">COGS %</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.slice(0, 200).map((o) => (
-              <tr key={o.order_id} className={o.gap_flag ? 'is-flag' : ''}>
-                <td><b>{o.name}</b><small className="pnl-dim"> {o.day.slice(5)}</small></td>
-                <td className="pnl-t-name" title={itemsText(o.items)}>{itemsText(o.items) || '—'}</td>
-                <td>{money(o.sold, currency)}</td>
-                <td>{o.invoice != null ? money(o.invoice, currency) : <span className="pnl-dim">—</span>}</td>
-                <td className={o.gap_flag ? 'neg' : 'pnl-dim'} title={o.gap != null ? `Gap ${money(o.gap, currency)}` : undefined}>{money(o.shopify_cost, currency) || '—'}</td>
-                <td>{pctS(o.cogs_pct)}</td>
-                <td><span className={`pnl-state ${STATE[o.state]?.[1] || ''}`}>{STATE[o.state]?.[0] || o.state}</span></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : <div className="pnl-meta">Nothing here.</div>}
+        ))}
+      </CheckSection>
       {err ? <div className="pnl-err">{err}</div> : null}
     </div>
   );
@@ -241,7 +220,7 @@ export function CogsPanel({ store, currency, month, review, onFiles, onChanged, 
         <span>or anywhere on the P&L page · many at once · duplicates are skipped</span>
         <input ref={fileRef} type="file" accept="application/pdf" multiple hidden onChange={(e) => { if (e.target.files?.length) onFiles(e.target.files).then(changed); e.target.value = ''; }} />
       </button>
-      <Seg value={tab} onChange={setTab} label="View" options={[['match', 'Match'], ['invoices', 'Invoices'], ['paste', 'Paste'], ['topups', 'Top-ups']]} />
+      <Seg value={tab} onChange={setTab} label="View" options={[['match', 'Check'], ['invoices', 'Invoices'], ['paste', 'Paste'], ['topups', 'Top-ups']]} />
       {tab === 'match' ? <MatchView key={`m${stamp}`} store={store} currency={currency} month={month} onChanged={changed} /> : null}
       {tab === 'invoices' ? <InvoiceList key={`i${stamp}`} store={store} currency={currency} onChanged={changed} /> : null}
       {tab === 'paste' ? <PasteCosts store={store} currency={currency} review={review} onChanged={changed} /> : null}

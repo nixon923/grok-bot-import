@@ -418,41 +418,29 @@ function Overview({ data, onPanel, onStore }) {
 }
 
 // ── Monthly cards under the sheet ────────────────────────────────────────
-const LADDER_NAME = { product: 'Product, fees & refunds', variable: 'Variable costs', ads: 'Shop, Meta & email ads', fixed: 'Fixed costs' };
-
 function BreakEvenCard({ data }) {
   const t = data.targets || {};
   const o = data.overview;
   const steps = t.ladder || o.ladder || [];
-  const last = steps[steps.length - 1];
-  const verdict = last ? roasVerdict(o.roas, o.beroas, last.roas) : null;
-  const tro = (t.with_overhead?.troas || []).filter((r) => r.roas != null && r.margin <= 0.3);
-  const cur = data.store.currency;
-  if (!last) return <section className="pv-card"><header><h3>Break-even ROAS</h3></header><p className="pv-empty">Needs a few days of sales.</p></section>;
-  const scale = Math.max(last.roas, o.roas || 0) * 1.08;
+  const be = steps.length ? steps[steps.length - 1].roas : o.beroas_true ?? o.beroas;
+  const goal = (t.with_overhead?.troas || []).find((r) => r.margin === 0.2 && r.roas != null);
+  const v = roasVerdict(o.roas, o.beroas, be);
+  if (be == null) return <section className="pv-card"><header><h3>Break-even ROAS</h3></header><p className="pv-empty">Needs a few days of sales.</p></section>;
   return (
     <section className="pv-card pv-be">
-      <header><h3>Break-even ROAS</h3><span>Google ROAS you need</span></header>
-      <div className="pv-be-top">
-        <div><p className="pv-label">True break-even</p><p className="pv-num warn">{x2(last.roas)}</p><p className="pv-note">After every cost</p></div>
-        <div><p className="pv-label">ROAS now</p><p className={`pv-num ${verdict?.[0] || ''}`}>{o.roas != null ? x2(o.roas) : '—'}</p><p className={`pv-note ${verdict?.[0] || ''}`}>{verdict?.[1] || ''}</p></div>
-        {tro.length ? (
-          <div className="pv-be-tro"><p className="pv-label">For a net margin of</p>{tro.map((r) => <p key={r.margin} className="pv-note"><span>{pct(r.margin)}</span><b>{x2(r.roas)}</b></p>)}</div>
-        ) : null}
-      </div>
-      <div className="pv-be-bar">
-        {steps.map((st, i) => <i key={st.id} className={`k-${st.id}`} style={{ width: `${((i ? st.add : st.roas) / scale) * 100}%` }} title={`${LADDER_NAME[st.id] || st.label} ${i ? '+' : ''}${x2(i ? st.add : st.roas)}`} />)}
-        {o.roas != null ? <span className="pv-be-now" style={{ left: `${Math.min(100, (o.roas / scale) * 100)}%` }} title={`ROAS now ${x2(o.roas)}`} /> : null}
-      </div>
-      <div className="pv-be-steps">
-        {steps.map((st, i) => (
-          <div key={st.id}>
-            <i className={`k-${st.id}`} />
-            <span>{LADDER_NAME[st.id] || st.label}</span>
-            <b>{i ? `+${x2(st.add)}` : x2(st.roas)}</b>
-            <small>{st.amount ? money0(st.amount, cur) : i ? '' : 'COGS, fees, refunds, MB'}</small>
+      <header><h3>Break-even ROAS</h3><span>Google ROAS, after every cost</span></header>
+      <div className="pv-be-row">
+        <div title={steps.map((st, i) => `${i ? '+ ' : ''}${st.label}: ${x2(i ? st.add : st.roas)}`).join('\n')}>
+          <p className="pv-label">Break-even</p><p className="pv-num">{x2(be)}</p><p className="pv-note">Below this you lose money</p>
+        </div>
+        <div>
+          <p className="pv-label">Your ROAS</p><p className={`pv-num ${v?.[0] || ''}`}>{o.roas != null ? x2(o.roas) : '—'}</p><p className={`pv-note ${v?.[0] || ''}`}>{v?.[1] || ''}</p>
+        </div>
+        {goal ? (
+          <div>
+            <p className="pv-label">For 20% profit</p><p className="pv-num pv-dim">{x2(goal.roas)}</p><p className="pv-note">ROAS to aim for</p>
           </div>
-        ))}
+        ) : null}
       </div>
     </section>
   );
@@ -550,7 +538,7 @@ function ProductRow({ p, cur, store, onApplied, tab }) {
   const apply = async (kind) => {
     const isPrice = kind === 'price';
     const msg = isPrice
-      ? `${p.title}\n\nPrice ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on Shopify (all variants, compare-at kept ≤ 50% off).`
+      ? `${p.title}\n\nPrice ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on Shopify (all variants). Compare-at goes up to keep the same % off.`
       : `${p.title}\n\nShopify unit cost ${money(p.unit_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (the invoiced landed cost), so new orders estimate COGS right.`;
     if (!window.confirm(msg)) return;
     setBusy(kind);

@@ -124,7 +124,7 @@ export function cfoAlerts({ last7 = [], t7 = {}, total = {}, targets = {}, beroa
   const refundPct = targets.refund_pct;
   if (refundPct != null && refundPct > 0.08 && gross > 0) out.push({ tone: 'warn', text: `Refunds are ${(refundPct * 100).toFixed(1)}% of revenue`, value: r2(-((total.refunds || 0) + (total.shop_refunds || 0))) });
   const late = complete.filter((r) => r.date <= addDays(today, -3)).reduce((n, r) => n + (r.v.uninvoiced_shipped || 0), 0);
-  if (late) out.push({ tone: 'info', text: `${late} shipped order${late === 1 ? '' : 's'} without a supplier invoice`, action: 'cogs' });
+  if (late) out.push({ tone: 'info', text: `${late} shipped order${late === 1 ? '' : 's'} not billed after 3+ days`, action: 'cogs' });
   if (!fixedMonth && gross > 0) out.push({ tone: 'info', text: 'No fixed costs yet — profit is overstated', action: 'fixed' });
   return out;
 }
