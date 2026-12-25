@@ -148,6 +148,10 @@ API (admin): `GET /api/pnl/desk/books/{true-profit,month,payouts,gst,accounts,po
 - **Weekly**: a calendar like the old sheet. One block per week, Mon–Sun + Week total; rows Revenue, Ads (ad-account currency and store currency when they differ), ROAS, Profit, Changes. Click a Changes cell to log a change.
 - **Monthly cards**: Break-even (true break-even, ROAS now, net-margin targets, one bar showing what each cost layer adds), Fixed costs (total, % of revenue, per order, categories with a share bar; click to open), Variable costs (total and each item with how it's counted), Product prices (tabs Underpriced / Room to lower / Cost off / All active, a one-line explanation, columns Price, Cost, COGS, Profit / sale, one button per decision).
 
+**Invoice check** (••• → Invoices & COGS → *Check*, replaces *Match*). One number: the share of shipped orders this month that have a supplier bill (billed orders use the bill as their real product cost). Then three questions, each green when clear: *Shipped, not billed yet* (profit uses Shopify's cost until the bill comes), *Billed by mistake?* (bill lines for orders that don't exist or were cancelled — ask the supplier for it back), *Supplier cost changed* (bills don't match Shopify's cost — Update / Update all). Overview's alert counts only orders shipped 3+ days ago.
+
+Applying a price keeps the compare-at at the same % off (rounded up to $5) and never lowers it (still ≤ 2× price). The desk reads back the saved prices and reports if Shopify kept the old one.
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.
