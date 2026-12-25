@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { openDatabase } from '../server/db.js';
 import { bandMove, budgetMove } from '../server/metrics/budgetRules.js';
-import { buildCommandHome, roasDays, estimateNewCustomers, blendedCpa, campaignMoves, liveSinceSync } from '../server/metrics/commandHome.js';
+import { buildCommandHome, roasDays, estimateNewCustomers, blendedCpa, campaignMoves, liveSinceSync, storeBudget } from '../server/metrics/commandHome.js';
 import { upsertSnapshot } from '../server/metrics/snapshots.js';
 import { dateRange } from '../server/metrics/storeDays.js';
 import { buildNotifications } from '../src/notifications.js';
@@ -53,6 +53,12 @@ test('CPA and CAC', () => {
   assert.equal(estimateNewCustomers(10, { new: 3, returning: 1 }), 7.5, 'tracked new share scaled to all orders');
   assert.equal(estimateNewCustomers(10, { new: 0, returning: 0 }), null, 'no tracking → unknown, never ∞ CAC');
 });
+
+/** One server-tracked Google order (last paid Google, store day `date`). */
+function serverOrder(db, campaign, date, value, id = `${campaign}-${date}`) {
+  db.prepare(`INSERT OR REPLACE INTO tracking_order_attribution (store_slug, order_id, order_ts, value, last_click_channel, last_paid_channel, attr_campaign)
+    VALUES ('adler-house', ?, ?, ?, 'google', 'google', ?)`).run(id, Date.parse(`${date}T18:00:00Z`), value, campaign);
+}
 
 function seed(db) {
   dateRange('2026-12-01', '2026-12-13').forEach((date, i) => {
@@ -118,9 +124,11 @@ test('home payload: ROAS for the selected day (day/3d/7d) or range average; CPA;
 test('campaign moves: rule book per Google campaign, worst first, budget suggestion from change log', () => {
   const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
   seed(db); // c1: ROAS ~1.45 day, ~1.47 3d → cut
+  dateRange('2026-12-01', '2026-12-13').forEach((date, i) => serverOrder(db, 'c1', date, 150 + i));
   dateRange('2026-12-01', '2026-12-13').forEach((date) => {
     db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
       VALUES ('adler-house', ?, 'campaign', 'c2', 'Winner', 200, 200, 400, 800, 800)`).run(date);
+    serverOrder(db, 'c2', date, 800);
   });
   db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value) VALUES ('adler-house', '2026-12-05', 'google', 'budget', 'Winner', 80, 100)`).run();
   const out = campaignMoves(db, 'adler-house', '2026-12-13');
@@ -135,6 +143,44 @@ test('campaign moves: rule book per Google campaign, worst first, budget suggest
   db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value) VALUES ('adler-house', '2026-12-12', 'google', 'budget', 'Winner', 100, 150)`).run();
   const w = campaignMoves(db, 'adler-house', '2026-12-13').campaigns.find((c) => c.id === 'c2');
   assert.equal(w.move.id, 'scale_hard', 'day ROAS 4.0 with 3d ≥ 3.3 is outlier momentum');
+});
+
+test('campaign moves follow Server ROAS, not Google-reported ROAS', () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  dateRange('2026-12-01', '2026-12-13').forEach((date) => {
+    // Google claims ROAS 4; our tracking sees 1.2 (by name: utm_campaign carried the name).
+    db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
+      VALUES ('adler-house', ?, 'campaign', 'g1', 'Brand Search', 100, 100, 200, 400, 400)`).run(date);
+    serverOrder(db, 'Brand Search', date, 150, `a-${date}`);
+    serverOrder(db, 'Brand Search', date, 0, `b-${date}`);
+  });
+  // A refund comes off the server value: 150 − 30 = 120 on the last day.
+  db.prepare(`INSERT INTO pnl_order_refunds (store_slug, order_id, refund_id, amount) VALUES ('adler-house', 'a-2026-12-13', 'r1', 30)`).run();
+  const c = campaignMoves(db, 'adler-house', '2026-12-13', 'America/Vancouver').campaigns[0];
+  assert.equal(c.roas_basis, 'server');
+  assert.equal(c.roas.d1, 1.2);
+  assert.equal(c.roas.d7, Math.round(((150 * 6 + 120) / 700) * 10000) / 10000);
+  assert.equal(c.google_roas.d7, 4, 'Google ROAS is kept for reference only');
+  assert.equal(c.move.id, 'hard_cut', 'Server 3d < 1.5 cuts, whatever Google says');
+});
+
+test('no server-tracked Google orders in 7 days = tracking gap: no move, never Google ROAS', () => {
+  const db = openDatabase({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'moar-rb-')) });
+  dateRange('2026-12-01', '2026-12-13').forEach((date) => {
+    db.prepare(`INSERT INTO metrics_google_entities_daily (store_slug, date, level, entity_id, name, spend, spend_store, clicks, platform_value, platform_value_store)
+      VALUES ('adler-house', ?, 'campaign', 'g1', 'PMax', 100, 100, 200, 500, 500)`).run(date);
+  });
+  const c = campaignMoves(db, 'adler-house', '2026-12-13', 'America/Vancouver').campaigns[0];
+  assert.equal(c.move.id, 'no_data');
+  assert.match(c.move.reason, /check tracking/);
+  // Store move: server 7d = 0 → gap; Google ROAS 5 is not used.
+  const day = { server: { d1: 0, d3: 0, d7: 0 }, google: { d1: 5, d3: 5, d7: 5 }, spend_usd: 100, cpc_usd: 0.5 };
+  const s = storeBudget(db, 'adler-house', [day, day], '2026-12-13');
+  assert.equal(s.id, 'no_data');
+  assert.equal(s.basis, 'server');
+  // Server missing (no spend) → no data, not Google.
+  const none = { server: { d1: null, d3: null, d7: null }, google: { d1: 5, d3: 5, d7: 5 }, spend_usd: 0, cpc_usd: null };
+  assert.equal(storeBudget(db, 'adler-house', [none, none], '2026-12-13').id, 'no_data');
 });
 
 test('live top-up counts webhook orders after the snapshot sync, store day only', () => {

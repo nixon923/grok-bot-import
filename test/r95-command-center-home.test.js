@@ -179,6 +179,9 @@ function campaignDay(db, slug, id, date, spend, value, conv = 1) {
   db.prepare(`INSERT OR REPLACE INTO metrics_google_entities_daily
     (store_slug, date, level, entity_id, name, spend, spend_store, platform_conv, platform_value, platform_value_store, updated_at)
     VALUES (?, ?, 'campaign', ?, ?, ?, ?, ?, ?, ?, '')`).run(slug, date, id, `Camp ${id}`, spend, spend, conv, value, value);
+  // The same value as one server-tracked Google order: moves follow Server ROAS.
+  db.prepare(`INSERT OR REPLACE INTO tracking_order_attribution (store_slug, order_id, order_ts, value, last_click_channel, last_paid_channel, attr_campaign)
+    VALUES (?, ?, ?, ?, 'google', 'google', ?)`).run(slug, `${id}-${date}`, Date.parse(`${date}T18:00:00Z`), value, id);
 }
 const TODAY = '2026-12-17';
 function seedCampaign(db, id, { days = 7, spend = 10, value, conv = 1, startAgo = 10 } = {}) {
@@ -189,7 +192,7 @@ function seedCampaign(db, id, { days = 7, spend = 10, value, conv = 1, startAgo 
   }
 }
 
-test('7 campaign moves follow the ROAS rule book (Google ROAS), worst first, zero spend skipped', () => {
+test('7 campaign moves follow the ROAS rule book (Server ROAS), worst first, zero spend skipped', () => {
   const db = tempDb();
   seedCampaign(db, 'raise', { value: 40 });              // ROAS 4 → scale hard
   seedCampaign(db, 'lower', { value: 10 });              // ROAS 1 → cut

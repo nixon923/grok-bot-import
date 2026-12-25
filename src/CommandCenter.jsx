@@ -300,7 +300,7 @@ function CampaignRow({ c, store, onLogged }) {
       <div className="facts">
         <span><i>Spend</i>{budget(c.spend_d1, store.currency)}</span>
         <span><i>Budget</i>{c.budget ? `${budget(from, cur)}/day` : '—'}</span>
-        <span className="roas" title="Google ROAS 1D · 3D · 7D">
+        <span className="roas" title="Server ROAS 1D · 3D · 7D">
           <b className={roasBand(c.roas.d1)}>{fmtR(c.roas.d1)}</b>
           <b className={roasBand(c.roas.d3)}>{fmtR(c.roas.d3)}</b>
           <b className={roasBand(c.roas.d7)}>{fmtR(c.roas.d7)}</b>
@@ -410,7 +410,7 @@ const RULE_ROWS = [
 function RuleBook() {
   return (
     <details className="ch-rules">
-      <summary>Rule book · campaign moves use Google ROAS</summary>
+      <summary>Rule book · moves use Server ROAS</summary>
       <ul>
         {RULE_ROWS.map(([id, change, when]) => (
           <li key={id}><MoveChip id={id} /><span className="chg">{change}</span><span className="when">{when}</span></li>
