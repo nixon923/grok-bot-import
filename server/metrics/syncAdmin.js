@@ -94,7 +94,7 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
     };
     const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
     const run = () => syncAllStoresRecent(db, {
-      lookbackDays: 1, googleLevels: ['campaign'], meta: true, catchUp: false,
+      lookbackDays: 1, googleLevels: ['campaign'], meta: true, catchUp: false, parallel: true,
       slugs, nowIso, snapshotDeps,
       searchGaqlImpl: deps.searchGaqlImpl || deps.searchGaql,
       fetchImpl: deps.fetchImpl, fxFetchImpl: deps.fxFetchImpl, adsMock: deps.adsMock,

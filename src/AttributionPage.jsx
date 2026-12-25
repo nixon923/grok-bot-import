@@ -1,15 +1,15 @@
 // R80 / R101: Attribution. Triple Whale-style table: one channel at a time (or all),
 // campaigns expand to ad sets and ads, pixel vs platform columns side by side,
-// pick your own columns. Reads saved rows only; Refresh is the shared button.
+// pick your own columns. A totals strip on top says the answer first.
+// Reads saved rows only (the last answer paints at once); Refresh is the shared button.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
-import { AlertStrip, Banner, DatePill, Icon, RoasPill, Skeleton } from './ui.jsx';
+import { AlertStrip, Banner, Icon, RoasPill, Skeleton } from './ui.jsx';
+import { Chip, RangeBar, RANGE_IDS, cacheGet, cachePut, roasBand } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { ChannelMark, GoogleMark, MetaMark, ServerMark } from './brand.jsx';
 
-const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
-const RANGE_IDS = RANGES.map(([id]) => id);
 const MODELS = [['last_paid', 'Last Paid'], ['last_click', 'Last Click'], ['first_click', 'First Click']];
 
 // [key, label, format, source, tip]. source: 'px' = our pixel (server attribution), 'ad' = the ad platform.
@@ -136,7 +136,7 @@ function SrcBadge({ src, chan }) {
   if (src === 'px') return <i className="at-src at-src-logo" title="Server (our tracking)"><ServerMark size={12} /></i>;
   const g = chan === 'Google Ads'; const m = chan === 'Meta Ads';
   if (g || m) return <i className="at-src at-src-logo" title={`Reported by ${chan}`}>{g ? <GoogleMark size={12} /> : <MetaMark size={12} />}</i>;
-  return <i className="at-src at-src-ad" title="Reported by the ad platform">A</i>;
+  return <i className="at-src at-src-logo atx-both" title="Reported by the ad platform (Google Ads, Meta)"><GoogleMark size={11} /><MetaMark size={11} /></i>;
 }
 
 function ColumnPicker({ cols, onChange, onClose }) {
@@ -198,18 +198,23 @@ export function AttributionPage() {
   const cols = useMemo(() => COLS.filter((c) => colKeys.includes(c[0])), [colKeys]);
 
   // DB-only read: opening the page, changing range or store never calls an ad platform.
+  // The last answer for the same view paints at once while the fresh one loads.
   const load = useCallback(async () => {
     const qs = new URLSearchParams({ store, model, currency });
     if (range === 'custom') {
       if (!from || !to) return;
       qs.set('from', from); qs.set('to', to);
     } else qs.set('range', range);
+    const key = `at:${qs}`;
     const id = ++seq.current;
+    const cached = cacheGet(key);
+    if (cached) setData(cached);
     setLoading(true);
     try {
       const res = await api(`/api/attribution/table?${qs}`);
       if (id !== seq.current) return;
       setData(res); setError('');
+      cachePut(key, res);
     } catch (e) {
       if (id === seq.current) setError(e.message || String(e));
     } finally {
@@ -295,39 +300,62 @@ export function AttributionPage() {
   const issues = [...warns.map(warnText), ...excluded.map((e) => `${e.slug} excluded: ${WARN_TEXT[e.reason] || e.reason}`)];
   const first = !data && loading;
 
+  const kpis = foot ? [
+    ['Spend', fmtMoney(foot.spend ?? 0, cur), foot.clicks ? `${fmtInt(foot.clicks)} clicks · CPC ${foot.cpc != null ? fmtMoney(foot.cpc, cur) : '—'}` : null],
+    ['Revenue', fmtMoney(foot.revenue ?? 0, cur), foot.refunds ? `${fmtMoney(foot.refunds, cur)} refunded` : 'our tracking'],
+    ['ROAS', <Chip key="r" value={foot.server_roas} band={roasBand} />, 'our tracking'],
+    ['Platform ROAS', foot.platform_roas != null ? fmtRoas(foot.platform_roas) : '—', foot.platform_value ? `${fmtMoney(foot.platform_value, cur)} reported` : 'reported by ads'],
+    ['Purchases', fmtInt(foot.purchases ?? 0), foot.platform_purchases != null ? `${fmtCount(foot.platform_purchases)} reported by ads` : null],
+    ['CPA', foot.cpa != null ? fmtMoney(foot.cpa, cur) : '—', 'spend ÷ purchases'],
+  ] : null;
+
   return (
-    <div className={`hub-page at${loading && data ? ' cc-updating' : ''}`}>
-      <div className="at-bar">
-        <select className="ux-select at-chan" aria-label="Channel" value={activeChan} onChange={(e) => pick(setChan, 'at.chan')(e.target.value)}>
-          <option value="all">All channels</option>
-          {channels.map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <DatePill
-          value={range}
-          presets={RANGES}
-          onChange={pickRange}
-          custom={{ from, to, onApply: (f, tt) => { setFrom(f); setTo(tt); setRange('custom'); } }}
-        />
-        <select className="ux-select" aria-label="Store" value={store} onChange={(e) => pick(setStore, 'at.store')(e.target.value)}>
+    <div className={`hub-page mx at atx${loading && data ? ' mx-updating' : ''}`}>
+      <div className="mx-bar">
+        <select className="ux-select atx-store" aria-label="Store" value={store} onChange={(e) => pick(setStore, 'at.store')(e.target.value)}>
           <option value="all">All stores (USD)</option>
           {stores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
           {single && !stores.some((s) => s.slug === store) ? <option value={store}>{store}</option> : null}
         </select>
+        <RangeBar
+          value={range}
+          onChange={pickRange}
+          custom={{ from, to, onApply: (f, tt) => { setFrom(f); setTo(tt); setRange('custom'); } }}
+        />
         {single ? (
-          <div className="ux-seg" role="radiogroup" aria-label="Currency">
+          <div className="mx-seg" role="radiogroup" aria-label="Currency">
             {[['native', storeCur], ['USD', 'USD']].map(([id, text]) => (
               <button key={id} type="button" role="radio" aria-checked={currency === id} className={currency === id ? 'on' : ''} onClick={() => pick(setCurrency, 'at.currency')(id)}>{text}</button>
             ))}
           </div>
         ) : null}
-        <span className="at-grow" />
+        <span className="mx-grow" />
+        {loading && data ? <span className="mx-dot" title="Updating" /> : null}
         <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
       </div>
-      <div className="at-bar">
-        <input className="ux-input at-search" type="search" aria-label="Search" placeholder="Search campaigns, ad sets, ads" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <span className="at-grow" />
-        {loading && data ? <span className="cc-dot" title="updating" /> : null}
-        <label className="at-model">
+      {error ? <Banner kind="bad">{error}</Banner> : null}
+
+      <div className="atx-kpis" aria-label="Totals">
+        {kpis ? kpis.map(([k, v, sub]) => (
+          <div key={k} className="atx-kpi"><small>{k}</small><b>{v}</b><span>{sub || '\u00a0'}</span></div>
+        )) : [0, 1, 2, 3, 4, 5].map((i) => <div key={i} className="atx-kpi"><Skeleton w="40%" h={9} /><Skeleton w="65%" h={20} style={{ marginTop: 6 }} /></div>)}
+      </div>
+
+      <div className="mx-bar atx-tools">
+        <div className="atx-tabs" role="tablist" aria-label="Channel">
+          {['all', ...channels].map((c) => (
+            <button key={c} type="button" role="tab" aria-selected={activeChan === c} className={activeChan === c ? 'on' : ''} onClick={() => pick(setChan, 'at.chan')(c)}>
+              {c === 'all' ? null : <ChannelMark id={chanId(c)} size={13} />}
+              <span>{c === 'all' ? 'All channels' : c}</span>
+            </button>
+          ))}
+        </div>
+        <span className="mx-grow" />
+        <label className="atx-search">
+          <Icon name="search" size={13} />
+          <input type="search" aria-label="Search" placeholder="Search campaigns, ad sets, ads" value={search} onChange={(e) => setSearch(e.target.value)} />
+        </label>
+        <label className="at-model" title="Attribution model for our tracking (server) columns">
           <i className="at-src at-src-logo" aria-hidden="true"><ServerMark size={12} /></i>
           <select className="ux-select" aria-label="Attribution model" value={model} onChange={(e) => pick(setModel, 'at.model')(e.target.value)}>
             {MODELS.map(([id, text]) => <option key={id} value={id}>{text}</option>)}
@@ -340,7 +368,6 @@ export function AttributionPage() {
           {picker ? <ColumnPicker cols={colKeys} onChange={setCols} onClose={() => setPicker(false)} /> : null}
         </div>
       </div>
-      {error ? <Banner kind="bad">{error}</Banner> : null}
       {data?.coverage_warning ? <div className="at-coverage" role="note">{data.coverage_warning}</div> : null}
       <AlertStrip issues={issues} />
       <div className="at-scroll at-table-wrap">
@@ -352,7 +379,7 @@ export function AttributionPage() {
                 {allKeys.length ? <button type="button" className="at-toggle-all" onClick={toggleAll} title={allOpen ? 'Collapse all' : 'Expand all'} aria-label={allOpen ? 'Collapse all' : 'Expand all'}>{allOpen ? '−' : '+'}</button> : null}
               </th>
               {cols.map(([key, label, , src, tip]) => (
-                <th key={key} className={`at-num${key === 'server_roas' ? ' at-hl' : ''}`} title={tip || undefined} aria-sort={ariaSort(key)}>
+                <th key={key} className={`at-num${key === 'server_roas' ? ' at-hl' : ''}${src === 'ad' ? ' atx-plat' : ''}`} title={tip || undefined} aria-sort={ariaSort(key)}>
                   <button type="button" onClick={() => sortBy(key)}><SrcBadge src={src} chan={activeChan} />{label} {arrow(key)}</button>
                 </th>
               ))}
@@ -369,7 +396,7 @@ export function AttributionPage() {
           {foot ? (
             <tfoot>
               <tr className="at-totals">
-                <td className="at-name">{footLabel}</td>
+                <td className="at-name">Total {footLabel}</td>
                 {cols.map((c) => <Cell key={c[0]} col={c} row={foot} cur={cur} />)}
               </tr>
             </tfoot>
@@ -377,7 +404,7 @@ export function AttributionPage() {
         </table>
       </div>
       <div className="at-foot">
-        <i className="at-src at-src-logo"><ServerMark size={12} /></i> server (our tracking) · <i className="at-src at-src-ad">A</i> reported by the ad platform
+        <i className="at-src at-src-logo"><ServerMark size={12} /></i> our tracking (server) · <i className="at-src at-src-logo atx-both"><GoogleMark size={11} /><MetaMark size={11} /></i> reported by the ad platform
         {chanRow ? null : ' · Totals ROAS = Google + Meta attributed ÷ total spend'}
       </div>
     </div>

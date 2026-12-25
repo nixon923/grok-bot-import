@@ -26,12 +26,25 @@ function stateGet(db) {
   try { const r = db.prepare("SELECT value FROM pnl_desk_state WHERE key = 'boc:last'").get(); return r?.value || ''; } catch { return ''; }
 }
 
+// Stores refresh side by side: one Bank of Canada read serves them all.
+const inflight = new WeakMap();
+
 /**
  * Fill pnl_fx_boc through `to` (default today). Skips when already fetched today
  * unless force. opts: { fetchImpl, today, force }. Returns { status, rows }.
  */
-export async function ensureBocRates(db, { fetchImpl = fetch, today = new Date().toISOString().slice(0, 10), force = false } = {}) {
-  if (!force && stateGet(db) === today) return { status: 'fresh', rows: 0 };
+export function ensureBocRates(db, opts = {}) {
+  const today = opts.today || new Date().toISOString().slice(0, 10);
+  if (!opts.force && stateGet(db) === today) return Promise.resolve({ status: 'fresh', rows: 0 });
+  const key = `${today}|${opts.force ? 1 : 0}`;
+  let run = inflight.get(db)?.[key];
+  if (run) return run;
+  run = readBocRates(db, { ...opts, today }).finally(() => { delete inflight.get(db)?.[key]; });
+  inflight.set(db, { ...(inflight.get(db) || {}), [key]: run });
+  return run;
+}
+
+async function readBocRates(db, { fetchImpl = fetch, today, force = false } = {}) {
   let start = BOC_START;
   try {
     const r = db.prepare('SELECT MAX(date) d FROM pnl_fx_boc').get();

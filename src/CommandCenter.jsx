@@ -1,17 +1,18 @@
 // R95 Command Center home: quick access → All stores → one equal card per store.
-// Each card: 3 rows (money · ads · ROAS/POAS) and its Google campaigns one tap away,
-// with the rule-book move and a budget change you can log. One DB-only request
-// (/api/command/home, built on the /api/command/summary snapshots).
+// All stores: four headline numbers, revenue mix by store, ROAS by window.
+// Each card: profit and revenue, three facts, ROAS/POAS by window and its Google
+// campaigns one tap away, with the rule-book move and a budget change you can log.
+// One DB-only request (/api/command/home, built on the /api/command/summary snapshots);
+// the last answer paints at once while it reloads.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, timeAgo } from './ads/format.js';
-import { Banner, DatePill, Icon, Skeleton } from './ui.jsx';
+import { Banner, Icon, Skeleton } from './ui.jsx';
+import { Chip, RangeBar, RANGE_IDS, cacheGet, cachePut, roasBand, poasBand } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { Flag, GoogleMark, ServerMark } from './brand.jsx';
 import { hasNew, sectionSeenAt } from './route.js';
 
-const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['3d', '3D'], ['7d', '7D'], ['14d', '14D'], ['30d', '30D'], ['mtd', 'MTD'], ['custom', 'Custom']];
-const RANGE_IDS = RANGES.map(([id]) => id);
 const QUICK = [
   ['picks', 'AI Picks', 'spark', '#picks'],
   ['imports', 'Import', 'radar', '#imports'],
@@ -35,21 +36,7 @@ function writeLs(key, value) {
 const fmtX = (v) => (v == null ? '—' : `${Number(v).toFixed(2)}x`);
 const fmtR = (v) => (v == null ? '—' : Number(v).toFixed(2));
 const fmtPct = (v) => (v == null ? '—' : `${(Number(v) * 100).toFixed(1)}%`);
-// Rule-book bands: ≥2.5 scale · 1.9–2.5 hold · 1.5–1.9 trim zone · <1.5 below break-even.
-export function roasBand(v) {
-  if (v == null) return 'mut';
-  if (v >= 2.5) return 'pos';
-  if (v >= 1.9) return '';
-  if (v >= 1.5) return 'warn';
-  return 'neg';
-}
-// POAS: profit before ads ÷ ad spend. 1.00 = break-even.
-export function poasBand(v) {
-  if (v == null) return 'mut';
-  if (v >= 1.3) return 'pos';
-  if (v >= 1) return '';
-  return 'neg';
-}
+export { roasBand, poasBand }; // rule-book colour bands (metricsUi.jsx)
 // Whole units from 1,000 up keeps cards compact ($1,435 · £12,040); cents below.
 const wholeFormats = new Map();
 function money(v, cur) {
@@ -76,10 +63,10 @@ function storeToday(tz) {
 }
 function QuickTile({ id, label, icon, href, fresh }) {
   return (
-    <a className="ch-tile" href={href} aria-label={fresh ? `${label}, new` : label} data-section={id}>
-      <Icon name={icon} size={15} />
+    <a className="cx-tile" href={href} aria-label={fresh ? `${label}, new` : label} data-section={id}>
+      <Icon name={icon} size={14} />
       <span>{label}</span>
-      {fresh ? <i className="ux-dot ch-new" aria-hidden="true" /> : null}
+      {fresh ? <i className="cx-new" aria-hidden="true" /> : null}
     </a>
   );
 }
@@ -87,72 +74,126 @@ function QuickTile({ id, label, icon, href, fresh }) {
 const CPA_TITLE = 'CPA = ad spend ÷ orders. Blended CAC = ad spend ÷ new customers.';
 const POAS_TITLE = 'POAS = profit before ad spend ÷ ad spend. 1.00 = break-even, above 1 = profit.';
 const SHOP_TITLE = 'Shop app orders cost a Shop CAC each (P&L settings), counted as ad spend.';
+const RANGE_NAME = { today: 'today', yesterday: 'yesterday', '3d': 'last 3 days', '7d': 'last 7 days', '14d': 'last 14 days', '30d': 'last 30 days', mtd: 'month to date', custom: 'custom range' };
 
-/** One label · value row, like a Settings list. */
-function Line({ label, value, sub, tone, title }) {
+/** Blended ROAS for the headline: today's (day mode) or the range's. */
+function headlineRoas(m) {
+  if (!m.roas) return null;
+  return 'today' in m.roas ? m.roas.today : m.roas.range;
+}
+
+/** One headline number. */
+function Kpi({ label, value, sub, tone, title, big }) {
   return (
-    <div className="ch-line" title={title}>
-      <span className="k">{label}</span>
-      {sub ? <span className="s">{sub}</span> : null}
+    <div className={`cx-kpi${big ? ' big' : ''}`} title={title}>
+      <small>{label}</small>
       <b className={tone || ''}>{value}</b>
+      <span>{sub || '\u00a0'}</span>
     </div>
   );
 }
 
 /** One ROAS/POAS row: label, then 1D · 3D · 7D (or the range). */
 function RoasRow({ label, icon, w, band, title }) {
-  const v = (x) => <b className={band(x)}>{fmtR(x)}</b>;
+  const c = (x) => <Chip value={x} band={band} />;
   return (
     <tr title={title}>
       <th scope="row">{icon}{label}</th>
-      {!w ? <td colSpan={3}><b className="mut">—</b></td>
-        : 'range' in w ? <td colSpan={3}>{v(w.range)}</td>
-          : <><td>{v(w.d1)}</td><td>{v(w.d3)}</td><td>{v(w.d7)}</td></>}
+      {!w ? <td colSpan={3}><Chip value={null} band={band} /></td>
+        : 'range' in w ? <td colSpan={3}>{c(w.range)}</td>
+          : <><td>{c(w.d1)}</td><td>{c(w.d3)}</td><td>{c(w.d7)}</td></>}
     </tr>
   );
 }
 
-/**
- * The same layout for All stores and every store card:
- * the two numbers that matter (profit, revenue), a short list, then ROAS in rows.
- */
-function Rows({ m, cur }) {
-  const profitTone = m.profit < 0 ? 'neg' : m.profit > 0 ? 'pos' : '';
+/** Blended · Google · Server · POAS, by day window (or the range). */
+function RoasTable({ m }) {
   const blended = m.roas && 'today' in m.roas ? { d1: m.roas.today, d3: m.roas.p3d, d7: m.roas.p7d } : { range: m.roas?.range };
   const range = 'range' in blended;
-  const shop = m.shop_app_orders > 0 ? ` · ${m.shop_app_orders} Shop` : '';
-  const spendSub = m.shop_ads > 0
-    ? `incl. Shop ${money(m.shop_ads, cur)}`
-    : (m.ad_cost > 0 ? `${fmtPct(m.ad_pct)} of revenue` : null);
   return (
-    <div className="ch-body">
-      <div className="ch-hero">
-        <div>
-          <small>Net Profit</small>
-          <b className={profitTone}>{money(m.profit, cur)}</b>
-          <span>{m.revenue_net > 0 ? `${fmtPct(m.margin_pct)} margin` : '\u00a0'}</span>
-        </div>
-        <div>
-          <small>Revenue</small>
-          <b>{money(m.revenue_net, cur)}</b>
-          <span>{`${m.orders || 0} ${m.orders === 1 ? 'order' : 'orders'}${shop}`}</span>
-        </div>
+    <table className="cx-roas" aria-label="ROAS">
+      <thead><tr><th scope="col"><span className="sr">Metric</span></th>{range ? <th colSpan={3}>Range</th> : <><th>1D</th><th>3D</th><th>7D</th></>}</tr></thead>
+      <tbody>
+        <RoasRow label="Blended" w={blended} band={roasBand} title="Blended ROAS: net revenue ÷ all ad spend (Google, Meta, Shop)" />
+        <RoasRow label="Google" icon={<GoogleMark size={11} />} w={m.google_roas} band={roasBand} title="Google ROAS: as reported by Google Ads" />
+        <RoasRow label="Server" icon={<ServerMark size={11} />} w={m.server_roas} band={roasBand} title="Server ROAS: our tracking (pixel + Shopify)" />
+        <RoasRow label="POAS" w={m.poas} band={poasBand} title={POAS_TITLE} />
+      </tbody>
+    </table>
+  );
+}
+
+function orderText(m) {
+  const n = m.orders || 0;
+  const shop = m.shop_app_orders > 0 ? ` · ${m.shop_app_orders} Shop` : '';
+  return `${n} ${n === 1 ? 'order' : 'orders'}${shop}`;
+}
+
+function spendSub(m, cur) {
+  if (m.shop_ads > 0) return `incl. Shop ${money(m.shop_ads, cur)}`;
+  return m.ad_cost > 0 && m.revenue_net > 0 ? `${fmtPct(m.ad_pct)} of revenue` : null;
+}
+
+/** Revenue split by store (USD): who is carrying the day. */
+function StoreMix({ stores }) {
+  const rows = stores
+    .filter((s) => !s.error)
+    .map((s) => ({ s, usd: (s.revenue_net || 0) * (s.currency === 'USD' ? 1 : (s.fx_usd || 0)) }))
+    .filter((r) => r.usd > 0)
+    .sort((a, b) => b.usd - a.usd);
+  const total = rows.reduce((t, r) => t + r.usd, 0);
+  if (!(total > 0)) return <div className="cx-mix empty">No sales yet</div>;
+  return (
+    <div className="cx-mix" aria-label="Revenue by store">
+      <div className="cx-mix-bar">
+        {rows.map((r, i) => <i key={r.s.slug} className={`m${i % 5}`} style={{ flexGrow: r.usd }} title={`${r.s.name}: ${money(r.usd, 'USD')}`} />)}
       </div>
-      <div className="ch-list">
-        <Line label="Ad Spend" value={money(m.ad_cost, cur)} sub={spendSub} title={m.shop_ads > 0 ? SHOP_TITLE : undefined} />
-        <Line label="Refunds" value={money(m.refunds, cur)} sub={m.refunds > 0 ? fmtPct(m.refund_pct) : null} tone={m.refunds > 0 ? 'soft' : 'mut'} />
-        <Line label="CPA" value={money(m.cpa, cur)} sub={m.blended_cac != null ? `CAC ${money(m.blended_cac, cur)}` : null} title={CPA_TITLE} />
-      </div>
-      <table className="ch-strip" aria-label="ROAS">
-        <thead><tr><th scope="col"><span className="sr">Metric</span></th>{range ? <th colSpan={3}>Range</th> : <><th>1D</th><th>3D</th><th>7D</th></>}</tr></thead>
-        <tbody>
-          <RoasRow label="Blended" w={blended} band={roasBand} title="Blended ROAS: net revenue ÷ all ad spend (Google, Meta, Shop)" />
-          <RoasRow label="Google" icon={<GoogleMark size={11} />} w={m.google_roas} band={roasBand} title="Google ROAS: as reported by Google Ads" />
-          <RoasRow label="Server" icon={<ServerMark size={11} />} w={m.server_roas} band={roasBand} title="Server ROAS: our tracking (pixel + Shopify)" />
-          <RoasRow label="POAS" w={m.poas} band={poasBand} title={POAS_TITLE} />
-        </tbody>
-      </table>
+      <ul>
+        {rows.map((r, i) => (
+          <li key={r.s.slug}>
+            <i className={`m${i % 5}`} aria-hidden="true" />
+            <span className="nm">{r.s.name}</span>
+            <b>{money(r.usd, 'USD')}</b>
+            <span className="pc">{Math.round((r.usd / total) * 100)}%</span>
+          </li>
+        ))}
+      </ul>
     </div>
+  );
+}
+
+/** All stores: four headline numbers, the mix, the small print and ROAS by window. */
+function AllStores({ m, stores, range, bridge, onBridge }) {
+  const cur = 'USD';
+  const r = headlineRoas(m);
+  const aov = m.orders > 0 ? m.revenue_net / m.orders : null;
+  return (
+    <section className="cx-all" aria-label="All stores">
+      <header className="cx-head">
+        <h2>All stores</h2>
+        <span className="cx-tag">USD</span>
+        <span className="cx-meta">{stores.filter((s) => !s.error).length} stores · {RANGE_NAME[range] || range}</span>
+        <button type="button" className="cx-link" aria-expanded={bridge} onClick={onBridge}>{bridge ? 'Hide profit bridge' : 'Profit bridge'}</button>
+      </header>
+      <div className="cx-kpis">
+        <Kpi big label="Net Profit" value={money(m.profit, cur)} tone={m.profit < 0 ? 'neg' : m.profit > 0 ? 'pos' : ''} sub={m.revenue_net > 0 ? `${fmtPct(m.margin_pct)} margin` : null} />
+        <Kpi big label="Revenue" value={money(m.revenue_net, cur)} sub={`${orderText(m)}${aov ? ` · AOV ${money(aov, cur)}` : ''}`} />
+        <Kpi big label="Ad Spend" value={money(m.ad_cost, cur)} sub={spendSub(m, cur)} title={m.shop_ads > 0 ? SHOP_TITLE : undefined} />
+        <Kpi big label="Blended ROAS" value={fmtX(r)} tone={roasBand(r) === 'mut' ? '' : roasBand(r)} sub={m.poas ? `POAS ${fmtR(m.poas.d1 ?? m.poas.range)}` : null} title="Net revenue ÷ all ad spend" />
+      </div>
+      <div className="cx-split">
+        <div className="cx-left">
+          <StoreMix stores={stores} />
+          <div className="cx-facts">
+            <div><small>Refunds</small><b className={m.refunds > 0 ? '' : 'mut'}>{money(m.refunds, cur)}</b>{m.refunds > 0 ? <span>{fmtPct(m.refund_pct)}</span> : null}</div>
+            <div title={CPA_TITLE}><small>CPA</small><b>{money(m.cpa, cur)}</b></div>
+            <div title={CPA_TITLE}><small>Blended CAC</small><b>{money(m.blended_cac, cur)}</b></div>
+          </div>
+        </div>
+        <RoasTable m={m} />
+      </div>
+      {bridge && m.bridge ? <Bridge t={m.bridge} /> : null}
+    </section>
   );
 }
 
@@ -168,9 +209,9 @@ function Bridge({ t }) {
     ...(t.live_revenue ? [['+ Orders since sync (revenue)', t.live_revenue], ['+ Their profit (est.)', t.live_profit]] : []),
   ];
   return (
-    <dl className="cc-kv ch-bridge">
+    <dl className="cx-bridge">
       {rows.map(([k, v, total]) => (
-        <div key={k} className={total ? 'cc-total' : ''}><dt>{k}</dt><dd className={total && v < 0 ? 'cc-neg' : ''}>{f(v)}</dd></div>
+        <div key={k} className={total ? 'tot' : ''}><dt>{k}</dt><dd className={total && v < 0 ? 'neg' : ''}>{f(v)}</dd></div>
       ))}
     </dl>
   );
@@ -318,27 +359,39 @@ function CampaignRow({ c, store, onLogged }) {
 
 function StoreCard({ s, onLogged }) {
   const [open, setOpen] = useState(false);
-  if (s.error) return <section className="ch-card ch-card-err"><header><b>{s.slug}</b></header><p>{s.error}</p></section>;
+  if (s.error) return <section className="cx-card err"><header><b className="cx-store">{s.slug}</b></header><p>{s.error}</p></section>;
+  const cur = s.currency;
   const syncBad = s.sync?.status === 'stale' || s.sync?.status === 'error';
   const camps = s.campaigns || [];
   const act = camps.filter((c) => ACTIONABLE.has(c.move.id));
   const worst = MOVE_ORDER.find((k) => act.some((c) => c.move.id === k));
+  const profitTone = s.profit < 0 ? 'neg' : s.profit > 0 ? 'pos' : '';
   return (
-    <section className={`ch-card${open ? ' open' : ''}`}>
+    <section className={`cx-card${open ? ' open' : ''}${s.inactive ? ' quiet' : ''}`} role="listitem">
       <header>
-        <Flag code={s.market} size={12} />
-        <button type="button" className="ch-plain ch-store" onClick={() => openAttribution(s.slug)} title="Open attribution">{s.name}</button>
-        {syncBad ? <i className={`ux-dot ch-sync ${s.sync.status}`} title={`Sync ${s.sync.status}${s.sync.last_ran_at ? ` · ${timeAgo(s.sync.last_ran_at)}` : ''}`} /> : null}
-        <span className="ch-clock" title={`Store time · ${s.timezone}`}>{localTime(s.timezone)}</span>
+        <Flag code={s.market} size={13} />
+        <button type="button" className="cx-store" onClick={() => openAttribution(s.slug)} title="Open attribution">{s.name}</button>
+        {syncBad ? <i className={`cx-sync ${s.sync.status}`} title={`Sync ${s.sync.status}${s.sync.last_ran_at ? ` · ${timeAgo(s.sync.last_ran_at)}` : ''}`} /> : null}
+        {s.live_orders > 0 ? <span className="cx-live" title="Paid orders since the last Shopify read, counted live">+{s.live_orders} live</span> : null}
+        <span className="cx-clock" title={`Store time · ${s.timezone}`}>{localTime(s.timezone)}</span>
       </header>
-      <Rows m={s} cur={s.currency} />
-      <button type="button" className={`ch-foot ${worst ? MOVE_TONE[worst] : 'calm'}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!camps.length}>
+      <div className="cx-card-hero">
+        <Kpi label="Net Profit" value={money(s.profit, cur)} tone={profitTone} sub={s.revenue_net > 0 ? `${fmtPct(s.margin_pct)} margin` : null} />
+        <Kpi label="Revenue" value={money(s.revenue_net, cur)} sub={orderText(s)} />
+      </div>
+      <div className="cx-stats">
+        <div title={s.shop_ads > 0 ? SHOP_TITLE : undefined}><small>Ad Spend</small><b>{money(s.ad_cost, cur)}</b><span>{spendSub(s, cur) || '\u00a0'}</span></div>
+        <div title={CPA_TITLE}><small>CPA</small><b>{money(s.cpa, cur)}</b><span>{s.blended_cac != null ? `CAC ${money(s.blended_cac, cur)}` : '\u00a0'}</span></div>
+        <div><small>Refunds</small><b className={s.refunds > 0 ? '' : 'mut'}>{money(s.refunds, cur)}</b><span>{s.refunds > 0 ? fmtPct(s.refund_pct) : '\u00a0'}</span></div>
+      </div>
+      <RoasTable m={s} />
+      <button type="button" className={`cx-foot ${worst ? MOVE_TONE[worst] : 'calm'}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!camps.length}>
         <GoogleMark size={13} />
         <span className="n">{camps.length ? `${camps.length} ${camps.length === 1 ? 'campaign' : 'campaigns'}` : 'No campaigns spending'}</span>
         {camps.length ? <span className="state">{act.length ? `${act.length} to change` : 'All good'}</span> : null}
-        {camps.length ? <span className={`sb-chev${open ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span> : null}
+        {camps.length ? <span className={`cx-chev${open ? ' open' : ''}`}><Icon name="chevron-right" size={10} /></span> : null}
       </button>
-      {open ? <ul className="ch-camps">{camps.map((c) => <CampaignRow key={c.id} c={c} store={s} onLogged={onLogged} />)}</ul> : null}
+      {open ? <ul className="ch-camps cx-camps">{camps.map((c) => <CampaignRow key={c.id} c={c} store={s} onLogged={onLogged} />)}</ul> : null}
     </section>
   );
 }
@@ -368,16 +421,12 @@ function RuleBook() {
 }
 
 function SkeletonHome() {
-  const body = (
-    <div className="ch-body">
-      <div className="ch-hero">{[0, 1].map((i) => <div key={i}><Skeleton w="45%" h={9} /><Skeleton w="70%" h={20} style={{ marginTop: 6 }} /></div>)}</div>
-      <div className="ch-list">{[0, 1, 2].map((i) => <div key={i} className="ch-line"><Skeleton w="30%" h={10} /></div>)}</div>
-    </div>
-  );
+  const kpi = (i) => <div key={i} className="cx-kpi"><Skeleton w="40%" h={9} /><Skeleton w="70%" h={22} style={{ marginTop: 8 }} /><Skeleton w="50%" h={9} style={{ marginTop: 8 }} /></div>;
   return (
     <>
-      <section className="ch-all"><header><b>All stores</b></header>{body}</section>
-      <div className="ch-grid">{[0, 1, 2, 3].map((i) => <section key={i} className="ch-card"><header><Skeleton w="40%" h={12} /></header>{body}</section>)}</div>
+      <section className="cx-all"><header className="cx-head"><h2>All stores</h2></header><div className="cx-kpis">{[0, 1, 2, 3].map(kpi)}</div></section>
+      <div className="cx-label">Per store</div>
+      <div className="cx-grid">{[0, 1, 2].map((i) => <section key={i} className="cx-card"><header><Skeleton w="45%" h={12} /></header><div className="cx-card-hero">{[0, 1].map(kpi)}</div></section>)}</div>
     </>
   );
 }
@@ -389,7 +438,8 @@ export function CommandCenter() {
   });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [data, setData] = useState(null);
+  const query = range === 'custom' ? (from && to ? `from=${from}&to=${to}` : '') : `range=${range}`;
+  const [data, setData] = useState(() => (query ? cacheGet(`cc:${query}`) : null));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [bridge, setBridge] = useState(false);
@@ -398,25 +448,24 @@ export function CommandCenter() {
   const lastLoad = useRef(0);
   const loadRef = useRef(null);
 
-  // Previous data stays on screen while it reloads.
+  // Last answer for this range paints at once; the fresh one replaces it.
   const load = useCallback(async () => {
+    if (!query) return;
     const id = ++seq.current;
-    const qs = new URLSearchParams();
-    if (range === 'custom') {
-      if (!from || !to) return;
-      qs.set('from', from); qs.set('to', to);
-    } else qs.set('range', range);
+    const cached = cacheGet(`cc:${query}`);
+    if (cached) setData(cached);
     setLoading(true);
     try {
-      const res = await api(`/api/command/home?${qs}`);
+      const res = await api(`/api/command/home?${query}`);
       if (id !== seq.current) return;
       setData(res); setError(''); lastLoad.current = Date.now();
+      cachePut(`cc:${query}`, res);
     } catch (e) {
       if (id === seq.current) setError(e.message || String(e));
     } finally {
       if (id === seq.current) setLoading(false);
     }
-  }, [range, from, to]);
+  }, [query]);
   loadRef.current = load;
 
   useEffect(() => { load(); }, [load]);
@@ -446,24 +495,21 @@ export function CommandCenter() {
   const stores = data?.stores || [];
 
   return (
-    <div className={`hub-page cc ch${loading && data ? ' cc-updating' : ''}`}>
-      <div className="cc-toolbar">
-        <div className="cc-tl">
-          <DatePill
-            value={range}
-            presets={RANGES}
-            onChange={pickRange}
-            custom={{ from, to, onApply: (f, t) => { setFrom(f); setTo(t); setRange('custom'); } }}
-          />
-        </div>
-        <div className="cc-tr">
-          {/* R101: the one Refresh, shared by every metrics page; POSTs /api/metrics/refresh for all stores. */}
-          <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
-        </div>
+    <div className={`hub-page mx cx${loading && data ? ' mx-updating' : ''}`}>
+      <div className="mx-bar">
+        <RangeBar
+          value={range}
+          onChange={pickRange}
+          custom={{ from, to, onApply: (f, t) => { setFrom(f); setTo(t); setRange('custom'); } }}
+        />
+        <span className="mx-grow" />
+        {loading && data ? <span className="mx-dot" title="Updating" /> : null}
+        {/* R101: the one Refresh, shared by every metrics page; POSTs /api/metrics/refresh for all stores. */}
+        <RefreshButton syncedAt={data?.synced_at} onDone={() => loadRef.current()} onError={setError} />
       </div>
       {error ? <Banner kind="bad">{error}</Banner> : null}
 
-      <div className="ch-quick" role="navigation" aria-label="Quick access">
+      <div className="cx-quick" role="navigation" aria-label="Quick access">
         {QUICK.map(([id, label, icon, href]) => (
           <QuickTile key={id} id={id} label={label} icon={icon} href={href} fresh={hasNew(qa[id]?.latest_at, sectionSeenAt(id))} />
         ))}
@@ -471,19 +517,11 @@ export function CommandCenter() {
 
       {!data ? <SkeletonHome /> : (
         <>
-          <section className="ch-all">
-            <header>
-              <b>All stores</b><span className="ch-cur">USD</span>
-              <span className="ch-all-n">{stores.filter((s) => !s.error).length} stores</span>
-              <button type="button" className="cc-link ch-bridge-btn" aria-expanded={bridge} onClick={() => setBridge((v) => !v)}>{bridge ? 'Hide profit bridge' : 'Profit bridge'}</button>
-            </header>
-            <Rows m={data.all} cur="USD" />
-            {bridge && data.all.bridge ? <Bridge t={data.all.bridge} /> : null}
-          </section>
-
+          <AllStores m={data.all} stores={stores} range={range} bridge={bridge} onBridge={() => setBridge((v) => !v)} />
+          <div className="cx-label">Per store</div>
           {stores.length ? (
-            <div className="ch-grid" role="list" aria-label="Per store">{stores.map((s) => <StoreCard key={s.slug} s={s} onLogged={() => loadRef.current()} />)}</div>
-          ) : <div className="cc-empty">No stores yet.</div>}
+            <div className="cx-grid" role="list" aria-label="Per store">{stores.map((s) => <StoreCard key={s.slug} s={s} onLogged={() => loadRef.current()} />)}</div>
+          ) : <div className="cx-empty">No stores yet.</div>}
           <RuleBook />
         </>
       )}

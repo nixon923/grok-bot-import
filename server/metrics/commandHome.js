@@ -13,6 +13,8 @@ import { getStoreConfig } from '../pnl/config.js';
 import { canWriteBudgets } from '../ads/budgetWrite.js';
 import { shopCac } from '../pnl/desk/ledger.js';
 import { getSettings } from '../pnl/desk/settings.js';
+import { startOfDayMs } from './shopDay.js';
+import { knownOrders, missingFromSnapshot, shopReadAt } from './liveOrders.js';
 
 const r2 = (n) => (n == null ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null ? null : Math.round(n * 10000) / 10000);
@@ -375,27 +377,23 @@ function contributionRate(db, slug, today) {
   } catch { return 0.6; }
 }
 
-/**
- * When today's Shopify numbers were last read. The snapshot can be rebuilt from an older
- * Shopify read, so orders between that read and the snapshot must still count as live.
- */
-export function shopReadAt(db, slug, today, syncedAt) {
-  let fetched = null;
-  try { fetched = db.prepare('SELECT fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?').get(slug, today)?.fetched_at || null; } catch { /* none */ }
-  if (fetched && syncedAt) return Date.parse(fetched) < Date.parse(syncedAt) ? fetched : syncedAt;
-  return syncedAt || null;
-}
+// When today's Shopify numbers were last read: shared with Live Pulse (liveOrders.js).
+export { shopReadAt };
 
-/** Paid orders that reached us by Shopify webhook after the snapshot for `today` was synced. Zero API calls. */
-export function liveSinceSync(db, slug, today, tz, syncedAt) {
+/**
+ * Paid orders the snapshot for `today` has not counted yet: every order after the Shopify
+ * read, plus (when `snapOrders` is given) orders before it that Shopify had not counted
+ * yet. All local sources (tracking, P&L ledger, webhooks), each order once. Zero API calls.
+ */
+export function liveSinceSync(db, slug, today, tz, syncedAt, snapOrders = null) {
   if (!syncedAt) return null;
   const since = Date.parse(syncedAt);
   if (!Number.isFinite(since)) return null;
-  let rows = [];
+  let known = [];
   try {
-    rows = db.prepare('SELECT order_ts, value FROM tracking_order_attribution WHERE store_slug = ? AND order_ts > ?').all(slug, since);
+    known = knownOrders(db, slug, startOfDayMs(today, tz), startOfDayMs(dateAdd(today, 1), tz));
   } catch { return null; }
-  const live = rows.filter((r) => dayInZone(new Date(r.order_ts).toISOString(), tz) === today);
+  const live = missingFromSnapshot(known, snapOrders, since);
   return { orders: live.length, revenue: r2(live.reduce((t, r) => t + (r.value || 0), 0)), since: syncedAt };
 }
 
@@ -516,7 +514,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
 
     // Today: paid orders that arrived by webhook since the last sync go straight into the numbers.
     const todaySnap = readSnapshots(db, st.slug, today, today)[0];
-    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, shopReadAt(db, st.slug, today, todaySnap?.synced_at)) : null;
+    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, shopReadAt(db, st.slug, today, todaySnap?.synced_at), todaySnap ? todaySnap.orders : null) : null;
     const live = raw && raw.orders > 0 ? { ...raw, profit: r2(raw.revenue * contributionRate(db, st.slug, today)) } : null;
     const included = main.all.stores_included.includes(st.slug);
     const fxToday = st.currency === 'USD' ? 1 : (todaySnap?.usd_fx_rate > 0 ? todaySnap.usd_fx_rate : null);
@@ -577,6 +575,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       budget,
       campaigns: campaigns.campaigns,
       live_orders: live ? live.orders : 0,
+      fx_usd: fxToday, // store currency → USD (today's rate): the home page's revenue-mix bar
       budget_writes: canWriteBudgets(db, st.slug, deps.env || process.env),
     });
   }

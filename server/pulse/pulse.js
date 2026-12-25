@@ -6,6 +6,7 @@ import { TO_USD } from '../spy/fx.js';
 import { getStoreConfig } from '../pnl/config.js';
 import { startOfDayMs } from '../metrics/shopDay.js';
 import { centroid } from './geo.js';
+import { knownOrders, missingFromSnapshot, orderKey, shopReadAt } from '../metrics/liveOrders.js';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -134,7 +135,10 @@ function tableExists(db, name) {
   try { return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name); } catch { return false; }
 }
 
-/** Paid orders in [from, to): Pulse rows, plus older tracked orders (no location) that Pulse never saw. */
+/**
+ * Paid orders in [from, to), newest first: Pulse rows (with location) plus every other
+ * order we hold (tracking, P&L ledger) that Pulse never saw. Each order once.
+ */
 export function readOrders(db, from, to, slugs) {
   const list = slugs.length ? slugs : ['__none__'];
   const marks = list.map(() => '?').join(',');
@@ -144,17 +148,15 @@ export function readOrders(db, from, to, slugs) {
     for (const r of db.prepare(
       `SELECT * FROM pulse_orders WHERE order_ts >= ? AND order_ts < ? AND store_slug IN (${marks}) ORDER BY order_ts DESC`,
     ).all(from, to, ...list)) {
-      seen.add(`${r.store_slug}|${r.order_id}`);
+      seen.add(`${r.store_slug}|${orderKey(r.order_id)}`);
       out.push(r);
     }
   }
-  if (tableExists(db, 'tracking_order_attribution')) {
-    for (const r of db.prepare(
-      `SELECT store_slug, order_id, order_name, order_ts, value, currency FROM tracking_order_attribution
-       WHERE order_ts >= ? AND order_ts < ? AND store_slug IN (${marks})`,
-    ).all(from, to, ...list)) {
-      if (seen.has(`${r.store_slug}|${r.order_id}`)) continue;
-      out.push({ ...r, total: r.value, country_code: '', city: '', lat: null, lng: null, item: '', items: 0 });
+  for (const slug of slugs) {
+    for (const o of knownOrders(db, slug, from, to)) {
+      if (seen.has(`${slug}|${o.id}`)) continue;
+      seen.add(`${slug}|${o.id}`);
+      out.push({ store_slug: slug, order_id: o.id, order_name: o.name || '', order_ts: o.ts, total: o.value, currency: o.currency, country_code: '', city: '', lat: null, lng: null, item: '', items: 0 });
     }
   }
   return out.sort((a, b) => b.order_ts - a.order_ts);
@@ -204,16 +206,18 @@ function adSpend(db, stores, from, to, nowMs, cur) {
 
 /**
  * All revenue, every channel (email, Meta, Google, direct, …): Shopify's own daily sales
- * (the snapshot Command Center uses) plus paid orders that arrived by webhook after that
- * day was last synced. A store-day with no snapshot falls back to its webhook orders.
- * A day only partly inside the window counts pro rata.
+ * (the snapshot Command Center uses) plus the paid orders it has not counted yet
+ * (liveOrders.js: placed after the Shopify read, or not yet in Shopify's day count).
+ * A store-day with no snapshot uses the orders we hold. A day only partly inside the
+ * window (viewer and store in different time zones, "yesterday at this time") counts the
+ * actual orders inside it, and the matching share of the day's sales.
  */
-export function allRevenue(db, stores, from, to, nowMs, cur, orders, value) {
+export function allRevenue(db, stores, from, to, nowMs, cur) {
   const hasSnap = tableExists(db, 'metrics_daily_snapshot');
   let revenue = 0;
   let count = 0;
   for (const s of stores) {
-    const mine = orders.filter((o) => o.store_slug === s.slug);
+    const val = (o) => convert(o.value, o.currency || s.currency, cur);
     for (let d = localDate(from, s.tz); d <= localDate(to - 1, s.tz); d = shiftDate(d, 1)) {
       const a = startOfDayMs(d, s.tz);
       const b = startOfDayMs(shiftDate(d, 1), s.tz);
@@ -221,20 +225,33 @@ export function allRevenue(db, stores, from, to, nowMs, cur, orders, value) {
       const lo = Math.max(from, a);
       const hi = Math.min(to, dayEnd);
       if (hi <= lo) continue;
+      const known = knownOrders(db, s.slug, a, dayEnd);
+      const inWin = known.filter((o) => o.ts >= lo && o.ts < hi);
       const row = hasSnap ? db.prepare('SELECT net_revenue, orders, currency, synced_at FROM metrics_daily_snapshot WHERE store_slug = ? AND date = ?').get(s.slug, d) : null;
       if (!row) {
-        const hooks = mine.filter((o) => o.order_ts >= lo && o.order_ts < hi);
-        revenue += hooks.reduce((t, o) => t + value(o), 0);
-        count += hooks.length;
+        revenue += inWin.reduce((t, o) => t + val(o), 0);
+        count += inWin.length;
         continue;
       }
-      const since = Date.parse(row.synced_at || '') || 0;
-      const live = mine.filter((o) => o.order_ts > since && o.order_ts >= a && o.order_ts < dayEnd);
-      const dayRev = convert(row.net_revenue || 0, row.currency || s.currency, cur) + live.reduce((t, o) => t + value(o), 0);
-      const dayOrders = (row.orders || 0) + live.length;
-      const share = dayEnd > a ? Math.min(1, (hi - lo) / (dayEnd - a)) : 0;
-      revenue += dayRev * share;
-      count += dayOrders * share;
+      const readMs = Date.parse(shopReadAt(db, s.slug, d, row.synced_at) || '');
+      const extra = missingFromSnapshot(known, row.orders, Number.isFinite(readMs) ? readMs : 0);
+      const dayRev = convert(row.net_revenue || 0, row.currency || s.currency, cur) + extra.reduce((t, o) => t + val(o), 0);
+      const dayOrders = (row.orders || 0) + extra.length;
+      if (lo <= a && hi >= dayEnd) {
+        revenue += dayRev;
+        count += dayOrders;
+        continue;
+      }
+      const knownRev = known.reduce((t, o) => t + val(o), 0);
+      if (known.length && known.length >= dayOrders && knownRev > 0) {
+        // We hold every order of the day: count the real ones inside the window.
+        count += inWin.length;
+        revenue += dayRev * (inWin.reduce((t, o) => t + val(o), 0) / knownRev);
+      } else {
+        const share = dayEnd > a ? Math.min(1, (hi - lo) / (dayEnd - a)) : 0;
+        revenue += dayRev * share;
+        count += Math.max(inWin.length, dayOrders * share);
+      }
     }
   }
   return { revenue: Math.round(revenue * 100) / 100, orders: Math.round(count) };
@@ -284,10 +301,10 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
   const now = readOrders(db, range.from, range.to, slugs);
   const prev = readOrders(db, range.prevFrom, range.prevTo, slugs);
   const elapsed = range.to - range.from;
-  const cur0 = allRevenue(db, stores, range.from, range.to, nowMs, cur, now, value);
-  const prev0 = allRevenue(db, stores, range.prevFrom, range.prevTo, nowMs, cur, prev, value);
+  const cur0 = allRevenue(db, stores, range.from, range.to, nowMs, cur);
+  const prev0 = allRevenue(db, stores, range.prevFrom, range.prevTo, nowMs, cur);
   // "At this point" for today: yesterday up to the same clock time.
-  const prevPoint = allRevenue(db, stores, range.prevFrom, range.prevFrom + elapsed, nowMs, cur, prev, value);
+  const prevPoint = allRevenue(db, stores, range.prevFrom, range.prevFrom + elapsed, nowMs, cur);
   const revenue = cur0.revenue;
   const prevTotal = prev0.revenue;
   const prevAtPoint = prevPoint.revenue;

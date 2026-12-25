@@ -199,7 +199,7 @@ export function KpiCard({ label, value, sub, delta, values, dates, tone, title, 
   );
 }
 
-export function DatePill({ value, onChange, custom, presets }) {
+export function DatePill({ value, onChange, custom, presets, placeholder = 'Range', className = '' }) {
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [from, setFrom] = useState(custom?.from || '');
@@ -215,7 +215,7 @@ export function DatePill({ value, onChange, custom, presets }) {
     return () => { document.removeEventListener('pointerdown', onDoc); document.removeEventListener('keydown', onKey, true); };
   }, [open]);
   const active = items.find(([id]) => id === value);
-  const text = value === 'custom' && custom?.from && custom?.to ? `${fmtShort(custom.from)} – ${fmtShort(custom.to)}` : active?.[1] || 'Range';
+  const text = value === 'custom' && custom?.from && custom?.to ? `${fmtShort(custom.from)} – ${fmtShort(custom.to)}` : active?.[1] || placeholder;
   function pick(id) {
     onChange(id);
     if (id !== 'custom') setOpen(false);
@@ -226,7 +226,7 @@ export function DatePill({ value, onChange, custom, presets }) {
     else if (e.key === 'Enter' && open && e.target.tagName !== 'INPUT') { e.preventDefault(); pick(items[cursor][0]); }
   }
   return (
-    <div className="ux-datepill" ref={ref} onKeyDown={onKeyDown}>
+    <div className={`ux-datepill${active ? ' on' : ''}${className ? ` ${className}` : ''}`} ref={ref} onKeyDown={onKeyDown}>
       <button type="button" className="ux-pill" aria-haspopup="listbox" aria-expanded={open} onClick={() => { setOpen((v) => !v); setCursor(Math.max(0, items.findIndex(([id]) => id === value))); }}>
         <Icon name="calendar" size={13} />
         <span>{text}</span>
