@@ -1,4 +1,4 @@
-import { isSizeOptionName } from './locale.js';
+import { isSizeOptionName, translateVariant, normalizeLang } from './locale.js';
 /**
  * Clothing size chart utilities for Import v2.
  *
@@ -132,9 +132,10 @@ function parseChartHeader(raw) {
   const name = (match ? match[1] : text).trim().toUpperCase();
   const unitText = (match ? match[2] : '').toLowerCase();
   let unit = '';
-  if (/\bin\b|inch|"|″/.test(unitText) && /cm|厘米/.test(unitText)) unit = 'both';
+  const inch = /\bin\b|inch|zoll|pouces?|\bpo\b|pulg|pollici|"|″/;
+  if (inch.test(unitText) && /cm|厘米/.test(unitText)) unit = 'both';
   else if (/cm|厘米/.test(unitText)) unit = 'cm';
-  else if (/\bin\b|inch|"|″/.test(unitText)) unit = 'in';
+  else if (inch.test(unitText)) unit = 'in';
   return { name, unit };
 }
 
@@ -203,25 +204,92 @@ export function chartRowSizeAllowed(label, allowedSizes) {
   return wanted.has(canonSizeLabel(label));
 }
 
-export function renderSizeChartHtml(chart) {
+// ---------------------------------------------------------------------------
+// Size chart words per store language (title, SIZE column, inch unit, measurements).
+// English stays the stored form; other languages are applied when the chart is shown or pushed.
+// ---------------------------------------------------------------------------
+
+const CHART_TEXT = {
+  de: { title: 'Größentabelle', size: 'GRÖSSE', inch: 'Zoll' },
+  fr: { title: 'Guide des tailles', size: 'TAILLE', inch: 'po' },
+  nl: { title: 'Maattabel', size: 'MAAT', inch: 'inch' },
+  es: { title: 'Guía de tallas', size: 'TALLA', inch: 'pulg.' },
+  it: { title: 'Tabella taglie', size: 'TAGLIA', inch: 'pollici' },
+};
+
+// [English header(s)], de, fr, nl, es, it
+const CHART_HEADER_ROWS = [
+  [['BUST'], 'BRUST', 'POITRINE', 'BORST', 'BUSTO', 'BUSTO'],
+  [['CHEST'], 'BRUST', 'POITRINE', 'BORST', 'PECHO', 'TORACE'],
+  [['UNDERBUST', 'UNDER BUST'], 'UNTERBRUST', 'SOUS-POITRINE', 'ONDERBORST', 'BAJO BUSTO', 'SOTTOSENO'],
+  [['WAIST', 'WAISTLINE'], 'TAILLE', 'TOUR DE TAILLE', 'TAILLE', 'CINTURA', 'VITA'],
+  [['HIP', 'HIPS'], 'HÜFTE', 'HANCHES', 'HEUP', 'CADERA', 'FIANCHI'],
+  [['LENGTH', 'TOP LENGTH', 'CLOTHES LENGTH', 'CLOTHING LENGTH', 'BODY LENGTH', 'GARMENT LENGTH', 'TOTAL LENGTH', 'FULL LENGTH'], 'LÄNGE', 'LONGUEUR', 'LENGTE', 'LARGO', 'LUNGHEZZA'],
+  [['SHOULDER', 'SHOULDERS', 'SHOULDER WIDTH'], 'SCHULTERBREITE', 'ÉPAULES', 'SCHOUDERBREEDTE', 'HOMBROS', 'SPALLE'],
+  [['SLEEVE', 'SLEEVES', 'SLEEVE LENGTH'], 'ÄRMELLÄNGE', 'LONGUEUR DE MANCHE', 'MOUWLENGTE', 'LARGO DE MANGA', 'LUNGHEZZA MANICA'],
+  [['UPPER ARM', 'ARM', 'BICEP', 'BICEPS', 'SLEEVE WIDTH'], 'OBERARM', 'TOUR DE BRAS', 'BOVENARM', 'BRAZO', 'BRACCIO'],
+  [['CUFF'], 'BÜNDCHEN', 'POIGNET', 'MANCHET', 'PUÑO', 'POLSINO'],
+  [['NECK', 'COLLAR'], 'HALS', 'COU', 'NEK', 'CUELLO', 'COLLO'],
+  [['HEM', 'HEM WIDTH', 'SWEEP'], 'SAUMWEITE', 'OURLET', 'ZOOMWIJDTE', 'BAJO', 'ORLO'],
+  [['INSEAM', 'INSIDE LEG'], 'INNENBEINLÄNGE', 'ENTREJAMBE', 'BINNENBEENLENGTE', 'ENTREPIERNA', 'CAVALLO INTERNO'],
+  [['THIGH'], 'OBERSCHENKEL', 'CUISSE', 'DIJ', 'MUSLO', 'COSCIA'],
+  [['RISE', 'FRONT RISE'], 'LEIBHÖHE', 'MONTANT', 'KRUISHOOGTE', 'TIRO', 'CAVALLO'],
+  [['PANTS LENGTH', 'PANT LENGTH', 'TROUSER LENGTH', 'TROUSERS LENGTH', 'LEG LENGTH', 'OUTSEAM'], 'HOSENLÄNGE', 'LONGUEUR DU PANTALON', 'BROEKLENGTE', 'LARGO DEL PANTALÓN', 'LUNGHEZZA PANTALONI'],
+  [['SKIRT LENGTH'], 'ROCKLÄNGE', 'LONGUEUR DE JUPE', 'ROKLENGTE', 'LARGO DE FALDA', 'LUNGHEZZA GONNA'],
+  [['DRESS LENGTH'], 'KLEIDLÄNGE', 'LONGUEUR DE ROBE', 'JURKLENGTE', 'LARGO DEL VESTIDO', 'LUNGHEZZA ABITO'],
+  [['FOOT LENGTH'], 'FUSSLÄNGE', 'LONGUEUR DU PIED', 'VOETLENGTE', 'LARGO DEL PIE', 'LUNGHEZZA PIEDE'],
+  [['HEIGHT'], 'KÖRPERGRÖSSE', 'HAUTEUR', 'LICHAAMSLENGTE', 'ALTURA', 'ALTEZZA'],
+  [['WEIGHT'], 'GEWICHT', 'POIDS', 'GEWICHT', 'PESO', 'PESO'],
+  [['WIDTH'], 'BREITE', 'LARGEUR', 'BREEDTE', 'ANCHO', 'LARGHEZZA'],
+];
+const CHART_LANGS = ['de', 'fr', 'nl', 'es', 'it'];
+const CHART_HEADER_MAP = new Map();
+for (const [ens, ...forms] of CHART_HEADER_ROWS) {
+  for (const en of ens) CHART_HEADER_MAP.set(en, forms);
+}
+
+function chartLang(lang) {
+  const l = normalizeLang(lang || 'en');
+  return CHART_TEXT[l] ? l : 'en';
+}
+
+/** "BUST" → "BRUST" for de. Unknown headers stay as they are. */
+export function translateChartHeader(name, lang = 'en') {
+  const l = chartLang(lang);
+  const key = String(name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (l === 'en') return key;
+  const forms = CHART_HEADER_MAP.get(key) || CHART_HEADER_MAP.get(key.replace(/\s*\(.*\)$/, ''));
+  return forms ? forms[CHART_LANGS.indexOf(l)] : key;
+}
+
+/** Size column cell: codes (S, XL, 38) stay; words (One Size) follow the store language. */
+function chartSizeLabel(label, lang) {
+  const l = chartLang(lang);
+  if (l === 'en' || !/\p{L}{3,}/u.test(label)) return label;
+  return translateVariant(label, l) || label;
+}
+
+export function renderSizeChartHtml(chart, { lang = 'en' } = {}) {
   if (!chart || !Array.isArray(chart.headers) || !Array.isArray(chart.rows)) return '';
   if (!chart.headers.length || !chart.rows.length) return '';
+  const l = chartLang(lang);
+  const text = CHART_TEXT[l] || { title: 'Size Chart', size: 'SIZE', inch: 'in' };
   const cols = chart.headers.map(parseChartHeader);
   const head = cols
     .map((col, i) => (i === 0
-      ? '<th class="header">SIZE</th>'
-      : `<th class="header">${escHtml(col.name)}<br><span>(in / cm)</span></th>`))
+      ? `<th class="header">${escHtml(text.size)}</th>`
+      : `<th class="header">${escHtml(translateChartHeader(col.name, l))}<br><span>(${escHtml(text.inch)} / cm)</span></th>`))
     .join('');
   const body = chart.rows
     .filter((row) => Array.isArray(row) && row.some((c) => cellText(c)))
     .map((row) => {
       const cells = cols.map((col, i) => (i === 0
-        ? `<td class="label">${escHtml(cellText(row[i]))}</td>`
+        ? `<td class="label">${escHtml(chartSizeLabel(cellText(row[i]), l))}</td>`
         : `<td>${escHtml(formatChartValue(row[i], col.unit))}</td>`));
       return `<tr>${cells.join('')}</tr>`;
     });
   if (!body.length) return '';
-  return `<h3>Size Chart</h3>\n<table class="size-chart"><thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody></table>`;
+  return `<h3>${escHtml(text.title)}</h3>\n<table class="size-chart"><thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody></table>`;
 }
 
 /** Read the first table out of pasted / AI html as { headers, rows }, or null. */
@@ -333,8 +401,24 @@ function relabelParsedChart(chart, steps) {
   return { headers: chart.headers, rows: newRows };
 }
 
+/**
+ * The stored (English) chart in the store language: title, SIZE, measurement names, inch unit
+ * and size words. Numbers and size codes stay. A chart that is not a table is returned as is.
+ */
+export function localizeSizeChartHtml(html, lang = 'en') {
+  if (!html || chartLang(lang) === 'en') return html || '';
+  const parsed = parseChartTable(sanitizeSizeChartHtml(html));
+  if (!parsed) return html;
+  return renderSizeChartHtml(parsed, { lang }) || html;
+}
+
+/** The size chart for a listing, in the store language (opts.lang). */
+export function sizeChartHtmlForListing(payload, stage1, { lang = 'en' } = {}) {
+  return localizeSizeChartHtml(englishSizeChartHtmlForListing(payload, stage1), lang);
+}
+
 /** The size chart for a listing: the AI/pasted chart, else a real supplier-supplied chart. Never drops rows. */
-export function sizeChartHtmlForListing(payload, _stage1) {
+function englishSizeChartHtmlForListing(payload, _stage1) {
   const requestedSteps = shiftStepsFromPayload(payload);
   const ai = payload?.ai_size_chart_html;
   if (ai) {

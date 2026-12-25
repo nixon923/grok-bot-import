@@ -39,6 +39,11 @@ export const CN_COLOUR = {
   '豆沙': 'Mauve', '豆沙色': 'Mauve',
   '裸色': 'Nude', '裸粉': 'Nude Pink',
   '透明': 'Clear', '彩色': 'Multicolor',
+  '雾霾蓝': 'Haze Blue', '雾蓝': 'Haze Blue', '灰蓝': 'Grey Blue', '牛仔蓝': 'Denim Blue',
+  '紫罗兰': 'Lavender', '浅紫': 'Lavender', '香芋紫': 'Lavender', '薰衣草紫': 'Lavender',
+  '姜黄': 'Mustard', '芥末黄': 'Mustard', '砖红': 'Brick Red', '铁锈红': 'Rust',
+  '豹纹': 'Leopard', '花色': 'Multicolor', '湖绿': 'Teal', '翠绿': 'Emerald', '墨绿色': 'Forest',
+  '巧克力色': 'Chocolate', '摩卡': 'Mocha', '桃粉': 'Peach', '蜜桃': 'Peach', '青色': 'Cyan',
   '加绒': 'Fleece-Lined', '加绒黑': 'Fleece-Lined Black', '加绒棕': 'Fleece-Lined Brown',
 };
 
@@ -160,6 +165,23 @@ const EN_COLOUR_CLEANUP = {
   'fleece-lined': 'Fleece-Lined',
   'with fleece': 'Fleece-Lined',
   'lined': 'Lined',
+  'leopard print': 'Leopard',
+  multi: 'Multicolor',
+  multicolour: 'Multicolor',
+  'multi-color': 'Multicolor',
+  'multi-colour': 'Multicolor',
+  'gray blue': 'Grey Blue',
+  'grey-blue': 'Grey Blue',
+  'gray-blue': 'Grey Blue',
+  'haze blue': 'Haze Blue',
+  'mist blue': 'Haze Blue',
+  'misty blue': 'Haze Blue',
+  'dusty blue': 'Haze Blue',
+  'denim blue': 'Denim Blue',
+  'brick red': 'Brick Red',
+  'mustard yellow': 'Mustard',
+  'emerald green': 'Emerald',
+  'lime green': 'Lime',
 };
 
 const EN_COMPOUND_MODIFIER_MAP = {
@@ -381,6 +403,39 @@ const COLOUR_ROWS = [
   ['Multicolor', ['Mehrfarbig'], ['Multicolore'], ['Meerkleurig'], ['Multicolor'], ['Multicolore']],
   ['Clear', ['Transparent'], ['Transparent'], ['Transparant'], ['Transparente'], ['Trasparente']],
   ['Rose', ['Rosé'], [], [], [], []],
+  ['Lime', ['Limettengrün', 'Limette'], ['Vert citron'], ['Limoen'], ['Lima'], ['Lime']],
+  ['Turquoise', ['Türkis'], ['Turquoise'], ['Turquoise'], ['Turquesa'], ['Turchese']],
+  ['Cyan', ['Cyan'], ['Cyan'], ['Cyaan'], ['Cian'], ['Ciano']],
+  ['Lavender', ['Lavendel'], ['Lavande'], ['Lavendel'], ['Lavanda'], ['Lavanda']],
+  ['Lilac', ['Flieder'], ['Lilas'], ['Lila'], ['Lila'], ['Lilla']],
+  ['Fuchsia', ['Fuchsia'], ['Fuchsia'], ['Fuchsia'], ['Fucsia'], ['Fucsia']],
+  ['Magenta', ['Magenta'], ['Magenta'], ['Magenta'], ['Magenta'], ['Magenta']],
+  ['Peach', ['Pfirsich'], ['Pêche'], ['Perzik'], ['Melocotón'], ['Pesca']],
+  ['Mustard', ['Senfgelb', 'Senf'], ['Moutarde'], ['Mosterd'], ['Mostaza'], ['Senape']],
+  ['Rust', ['Rostrot', 'Rost'], ['Rouille'], ['Roest'], ['Óxido'], ['Ruggine']],
+  ['Brick Red', ['Ziegelrot'], ['Rouge brique'], ['Steenrood'], ['Rojo ladrillo'], ['Rosso mattone']],
+  ['Taupe', ['Taupe'], ['Taupe'], ['Taupe'], ['Taupe'], ['Tortora']],
+  ['Chocolate', ['Schokobraun', 'Schokolade'], ['Chocolat'], ['Chocolade'], ['Chocolate'], ['Cioccolato']],
+  ['Mocha', ['Mokka'], ['Moka'], ['Mokka'], ['Moca'], ['Moka']],
+  ['Emerald', ['Smaragdgrün'], ['Émeraude'], ['Smaragdgroen'], ['Esmeralda'], ['Smeraldo']],
+  ['Grey Blue', ['Graublau'], ['Bleu gris'], ['Grijsblauw'], ['Azul grisáceo'], ['Grigio azzurro']],
+  ['Haze Blue', ['Rauchblau'], ['Bleu brume'], ['Nevelblauw'], ['Azul bruma'], ['Blu polvere']],
+  ['Denim Blue', ['Jeansblau'], ['Bleu jean'], ['Denimblauw'], ['Azul vaquero'], ['Blu denim']],
+  ['Leopard', ['Leopard', 'Leomuster'], ['Léopard'], ['Luipaard'], ['Leopardo'], ['Leopardato']],
+];
+
+// Garment pieces sold as a variant value ("Set", "Top", "Pants"). Not colours.
+const GARMENT_ROWS = [
+  ['Set', ['Set'], ['Ensemble'], ['Set'], ['Conjunto'], ['Completo']],
+  ['Top', ['Oberteil'], ['Haut'], ['Top'], ['Top'], ['Top']],
+  ['Pants', ['Hose'], ['Pantalon'], ['Broek'], ['Pantalón'], ['Pantaloni'], ['trousers']],
+  ['Skirt', ['Rock'], ['Jupe'], ['Rok'], ['Falda'], ['Gonna']],
+  ['Dress', ['Kleid'], ['Robe'], ['Jurk'], ['Vestido'], ['Vestito']],
+  ['Coat', ['Mantel'], ['Manteau'], ['Jas'], ['Abrigo'], ['Cappotto']],
+  ['Jacket', ['Jacke'], ['Veste'], ['Jasje'], ['Chaqueta'], ['Giacca']],
+  ['Vest', ['Weste'], ['Gilet'], ['Gilet'], ['Chaleco'], ['Gilet']],
+  ['Shirt', ['Hemd'], ['Chemise'], ['Overhemd'], ['Camisa'], ['Camicia']],
+  ['Shorts', ['Shorts'], ['Short'], ['Korte broek'], ['Pantalón corto'], ['Pantaloncini']],
 ];
 
 // Size / fit / length words (not colours).
@@ -447,6 +502,7 @@ function addRows(rows, { extraCol = false } = {}) {
 addRows(COLOUR_ROWS);
 addRows(SIZE_WORD_ROWS, { extraCol: true });
 addRows(MODIFIER_ROWS, { extraCol: true });
+addRows(GARMENT_ROWS, { extraCol: true });
 EN_KNOWN.add('gray'); EN_KNOWN.add('grey');
 for (const k of Object.keys(DE_COLOUR)) EN_KNOWN.add(k);
 // Existing German renderings win over the generic table (golden-tested).
@@ -635,6 +691,10 @@ export function translateVariant(name, rawLang = 'en', learnedAliases = []) {
   if (isEnLang(lang)) {
     const cleaned = EN_COLOUR_CLEANUP[lower];
     if (cleaned) return cleaned;
+    if (/[\s/&+,|]/.test(trimmed) && [...trimmed.matchAll(/\p{L}+/gu)].some((m) => foreignToCanonical(m[0]))) {
+      const combo = translateColourCombo(trimmed, lang);
+      if (combo) return combo;
+    }
     if (trimmed === lower && /^[\p{L}]/u.test(trimmed)) return titleCaseUnicode(trimmed);
     return trimmed;
   }
@@ -643,7 +703,63 @@ export function translateVariant(name, rawLang = 'en', learnedAliases = []) {
   const enNorm = EN_COLOUR_CLEANUP[lower] || trimmed;
   const out = canonicalToLang(enNorm, lang);
   if (out) return out;
+  const combo = translateColourCombo(trimmed, lang);
+  if (combo) return combo;
   return enNorm;
+}
+
+const COLOUR_CANON = new Set(COLOUR_ROWS.map((r) => foldKey(r[0])));
+
+/** One colour term (any supported language or English) → canonical English colour, or null. */
+function colourTermToCanonical(term) {
+  const k = foldKey(term);
+  if (!k) return null;
+  const cleaned = EN_COLOUR_CLEANUP[k];
+  if (cleaned && COLOUR_CANON.has(foldKey(cleaned))) return cleaned;
+  if (COLOUR_CANON.has(k)) return COLOUR_ROWS.find((r) => foldKey(r[0]) === k)[0];
+  if (k === 'gray') return 'Grey';
+  const foreign = foreignToCanonical(term);
+  if (foreign) {
+    const base = foldKey(foreign).replace(/^(dark|light) /, '');
+    if (COLOUR_CANON.has(base)) return foreign;
+  }
+  return null;
+}
+
+/**
+ * Two-tone / multi-colour values made only of colour words: "Black White", "Blue/Pink",
+ * "Grey & Navy" → "Schwarz-Weiß", "Blau/Rosa", "Grau & Marineblau". Null unless every word
+ * is a colour we know (garments and other words go to the model instead).
+ */
+function translateColourCombo(text, lang) {
+  const tokens = String(text || '').trim().split(/(\s*[/&+,|]\s*|\s+-\s+|\s+(?:and|und|et|en|y|e)\s+|\s+)/i);
+  const words = tokens.filter((_, i) => i % 2 === 0);
+  const seps = tokens.filter((_, i) => i % 2 === 1);
+  if (words.length < 2 || words.some((w) => !w)) return null;
+  const out = [];
+  const outSeps = [];
+  let i = 0;
+  while (i < words.length) {
+    let hit = null;
+    // Longest match first, across spaces only ("Navy Blue", "Light Grey").
+    for (let n = Math.min(3, words.length - i); n >= 1 && !hit; n -= 1) {
+      if (n > 1 && seps.slice(i, i + n - 1).some((sp) => sp.trim())) continue;
+      const canon = colourTermToCanonical(words.slice(i, i + n).join(' '));
+      if (canon) hit = { canon, n };
+    }
+    if (!hit) return null;
+    out.push(isEnLang(lang) ? hit.canon : (canonicalToLang(hit.canon, lang) || null));
+    if (!out[out.length - 1]) return null;
+    i += hit.n;
+    if (i < words.length) {
+      const sep = seps[i - 1];
+      const plain = !sep.trim();
+      outSeps.push(plain ? ((lang === 'de' || lang === 'nl') ? '-' : ' ') : (/^\s+\S+\s+$/.test(sep) && /[a-z]/i.test(sep) ? sep : sep.trim() === '/' ? '/' : ` ${sep.trim()} `));
+    }
+  }
+  if (out.length < 2) return null;
+  const joined = out.reduce((acc, w, idx) => (idx ? acc + outSeps[idx - 1] + w : w), '');
+  return joined === String(text).trim() ? null : joined;
 }
 
 function englishToLang(en, lang) {
@@ -912,6 +1028,41 @@ function setEntryName(v, name) {
   }
 }
 
+// Words that are already correct in each target language (every listed form, split into words).
+const TARGET_WORDS = (() => {
+  const sets = Object.fromEntries(LANG_COLS.map((l) => [l, new Set()]));
+  const add = (lang, form) => {
+    for (const w of foldKey(form).split(/[^\p{L}]+/u)) if (w) sets[lang].add(w);
+  };
+  for (const row of [...COLOUR_ROWS, ...SIZE_WORD_ROWS, ...MODIFIER_ROWS, ...GARMENT_ROWS]) {
+    LANG_COLS.forEach((lang, i) => { for (const form of row[i + 1] || []) add(lang, form); });
+  }
+  for (const row of LABEL_ROWS) LANG_COLS.forEach((lang, i) => add(lang, row[i + 1]));
+  for (const v of Object.values(DE_COLOUR)) add('de', v);
+  return sets;
+})();
+
+// Codes and units that read the same in every language.
+const NEUTRAL_WORD_RE = /^(?:x{0,3}s|m|x{0,4}l|\d*xl|os|cm|mm|kg|g|lb|lbs|in|us|uk|eu|cn|fr|it|au|jp|w|y|no|nr|ml|pcs)$/i;
+
+/**
+ * True when a value the dictionary left unchanged still needs the model: Chinese text, or
+ * (non-English stores) any word that is not already in the store language.
+ */
+function needsModelTranslation(raw, lang, isSize) {
+  const s = String(raw || '').trim();
+  if (!s || !/\p{L}/u.test(s) || isUniversalSizeToken(s)) return false;
+  if (/[\u3400-\u9fff]/.test(s)) return true;
+  if (isEnLang(lang)) return !isSize && !isKnownVariantWord(s);
+  if (foreignToCanonical(s)) return false; // already a target-language word ("Hellkaffee")
+  const words = foldKey(s).split(/[^\p{L}\d]+/u).filter((w) => w && /\p{L}/u.test(w));
+  const known = TARGET_WORDS[lang] || new Set();
+  const open = words.filter((w) => !known.has(w) && !NEUTRAL_WORD_RE.test(w) && !/^\d/.test(w));
+  if (!open.length) return false;
+  // Size values: only real words ("Years", "Petite") need it, not codes like "XL/2XL".
+  return isSize ? open.some((w) => w.length >= 3) : true;
+}
+
 /**
  * Translate every option label and value of an import payload into the store language,
  * keeping combos, colour renames and cleaned colours in step so thumbnails stay linked.
@@ -964,7 +1115,7 @@ export function translatePayloadOptions(payload, { lang: rawLang = 'en', storeRu
         if (isColour) colourMap.set(raw, next);
         if (typeof entry === 'string') return next;
         setEntryName(entry, next);
-      } else if (!aiTranslations?.values?.[raw] && !isSize && !isKnownVariantWord(raw)) {
+      } else if (!aiTranslations?.values?.[raw] && needsModelTranslation(raw, lang, isSize)) {
         unresolvedV.add(raw);
       }
       return entry;
