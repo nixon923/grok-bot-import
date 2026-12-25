@@ -77,7 +77,7 @@ describe('R93 DE → EN', () => {
 
   it('values', () => {
     const cases = {
-      Schwarz: 'Black', Dunkelbraun: 'Dark Brown', Weiß: 'White', Grün: 'Green', Anthrazit: 'Charcoal',
+      Schwarz: 'Black', Dunkelbraun: 'Dark Brown', Weiß: 'White', Grün: 'Green', Anthrazit: 'Dark Grey',
       Einheitsgröße: 'One Size', Kurz: 'Short', Lang: 'Long', Hellblau: 'Sky Blue', Hellbraun: 'Light Brown',
     };
     for (const [de, en] of Object.entries(cases)) {

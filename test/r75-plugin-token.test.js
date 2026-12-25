@@ -32,6 +32,6 @@ test('r75: popup save writes the mode-specific token key', () => {
   assert.match(src, /localPluginToken/);
 });
 
-test('r75: extension version is 1.9.2', () => {
-  assert.equal(manifest.version, '1.9.2');
+test('r75: extension version is 1.9.3', () => {
+  assert.equal(manifest.version, '1.9.3');
 });

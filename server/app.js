@@ -155,7 +155,7 @@ import { listPendingCopy, releaseCopyQueue, startCopyQueueSweeper } from './copy
 import { normalizeShopDomain, testShopConnection } from './shopify.js';
 import { canonicalSupplierUrl, resolveSupplier } from './supplier.js';
 import { optionalCandidateFields, validateCandidateInput, validateStoreDraft } from './validate.js';
-import { createImportV2Router, v2ImportHandler, scenesHandler } from './importv2/routes.js';
+import { createImportV2Router, createRetryHandlers, v2ImportHandler, scenesHandler } from './importv2/routes.js';
 import { createBotV2Router } from './importv2/botRoutes.js';
 import { createGeminiPool, createKiePool } from './importv2/keyPool.js';
 import { FIXED_CATEGORIES } from './importv2/categories.js';
@@ -1518,8 +1518,10 @@ export function createApp(db, opts = {}) {
       }
       try {
         let sharedGroupId = null;
+        const productCache = new Map(); // one competitor page read per product, not per store
         for (const storeSlug of storeIds) {
           const { params, warnings } = await buildSpyV2Import(db, spyProductId, String(storeSlug), {
+            productCache,
             cogsOverride: item.cogs_override || null,
             supplierUrl: item.supplier_url || null,
             generateImages: item.generate_images || false,
@@ -1689,6 +1691,8 @@ export function createApp(db, opts = {}) {
   const geminiPool = createGeminiPool();
   const kiePool = createKiePool();
   api.use(createImportV2Router(db, { vertex: resolveVertex(db), geminiPool, kiePool }));
+  // Same retries as the Retry button; server/index.js runs them on a timer (autoRetry.js).
+  app.locals.importRetryHandlers = createRetryHandlers(db, { vertex: resolveVertex(db), geminiPool, kiePool });
   // Start the import job queue — must be after pools are created.
   startImportQueue(db, { vertex: resolveVertex(db), geminiPool, kiePool });
   import('./importv2/pipeline.js').then(({ requeueSharpFailures }) => {

@@ -13,6 +13,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileReplacing } from './fileWrite.js';
 import { dHash } from './images.js';
 import { pHash, cheapFilter, clusterDedupe, sha256 } from './imageFilters.js';
 import { smartCrop, aspectToDimensions, frameStats } from './imageCrop.js';
@@ -544,7 +545,7 @@ export function writeImageFiles(gallery, offerId, title, outputDir) {
     if (!img._croppedBuf) continue;
     const filename = `${offerId}-${slug}-${i + 1}.jpg`;
     const filePath = path.join(outputDir, filename);
-    fs.writeFileSync(filePath, img._croppedBuf);
+    writeFileReplacing(filePath, img._croppedBuf);
 
     const parts = [title];
     if (img.colour) parts.push(img.colour);

@@ -14,6 +14,7 @@ import { startMetricsSyncScheduler } from './metrics/syncJobs.js';
 import { startFunnelMaintenanceJob } from './tracking/funnelMaintenance.js';
 import { initFxRates } from './fxRates.js';
 import { requoteAllUnpushed } from './storeSettings.js';
+import { startAutoRetry } from './importv2/autoRetry.js';
 
 const major = Number(process.versions.node.split('.')[0]);
 if (major < 22) {
@@ -40,6 +41,8 @@ if (getSetting(db, 'r64_recost_done') !== 'done') {
   }
 }
 
+// Failed imports on a passing error (rate limit, outage, restart) retry on their own: 5 min, 30 min, 2 h.
+const stopAutoRetry = app.locals.importRetryHandlers ? startAutoRetry(db, app.locals.importRetryHandlers) : () => {};
 const spySchedule = startSpyScheduler(db);
 const picksSchedule = startPicksScheduler(db);
 const adsSchedule = startAdsScheduler(db);
@@ -66,6 +69,7 @@ const server = app.listen(port, '0.0.0.0', () => {
 });
 
 function shutdown() {
+  stopAutoRetry();
   fxSchedule.stop();
   spySchedule.stop();
   picksSchedule.stop();

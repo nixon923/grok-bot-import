@@ -309,9 +309,9 @@ describe('R76: deriveStoreListRows', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. Manifest is 1.9.2
+// 7. Manifest is 1.9.3
 // ---------------------------------------------------------------------------
-test('r76: manifest version is 1.9.2', () => {
+test('r76: manifest version is 1.9.3', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '1.9.2');
+  assert.equal(manifest.version, '1.9.3');
 });

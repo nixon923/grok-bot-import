@@ -215,13 +215,13 @@ test('import-check: batch offerIds query returns results per id', async () => {
 
 // ── Static source file assertions ─────────────────────────────────────────────
 
-describe('static: manifest 1.9.2, no side panel', () => {
+describe('static: manifest 1.9.3, no side panel', () => {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(root, 'extension-brandr/manifest.json'), 'utf8')
   );
 
-  test('version is 1.9.2', () => {
-    assert.equal(manifest.version, '1.9.2');
+  test('version is 1.9.3', () => {
+    assert.equal(manifest.version, '1.9.3');
   });
 
   test('no side_panel key', () => {

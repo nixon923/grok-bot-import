@@ -1101,48 +1101,27 @@
     // ── Layout: sticky header · scrolling body · sticky Send footer ──────────
     optionsHost.appendChild(optionsPanel);
     dockRoot.classList.add('bx-dock');
-    const SECTIONS_KEY = 'dockSectionsCollapsed';
-    let collapsedSections = {};
-
-    function makeSection(key, title, children, defaultCollapsed) {
+    // Sections are always open: no collapse (a stray click on a heading used to fold
+    // the size chart or variants away mid-edit).
+    function makeSection(key, title, children) {
       const sec = document.createElement('div');
       sec.className = 'bx-sec is-open';
       sec.dataset.sec = key;
-      const head = document.createElement('button');
-      head.type = 'button';
+      const head = document.createElement('div');
       head.className = 'bx-sec-head';
       const t = document.createElement('span');
       t.className = 'bx-sec-title';
       t.textContent = title;
       const meta = document.createElement('span');
       meta.className = 'bx-sec-meta';
-      const chev = document.createElement('span');
-      chev.className = 'bx-chev';
-      chev.setAttribute('aria-hidden', 'true');
-      chev.textContent = '▾';
       head.appendChild(t);
       head.appendChild(meta);
-      head.appendChild(chev);
       const secBody = document.createElement('div');
       secBody.className = 'bx-sec-body';
       children.forEach((c) => c && secBody.appendChild(c));
       sec.appendChild(head);
       sec.appendChild(secBody);
-      function setOpen(open, persist) {
-        sec.classList.toggle('is-open', open);
-        secBody.hidden = !open;
-        head.setAttribute('aria-expanded', String(open));
-        if (persist) {
-          collapsedSections[key] = !open;
-          try { chrome.storage.local.set({ [SECTIONS_KEY]: collapsedSections }); } catch (_) {}
-        }
-      }
-      head.addEventListener('click', (e) => {
-        e.stopPropagation();
-        setOpen(!sec.classList.contains('is-open'), true);
-      });
-      setOpen(!defaultCollapsed, false);
-      return { el: sec, body: secBody, meta, setOpen, defaultCollapsed: !!defaultCollapsed };
+      return { el: sec, body: secBody, meta };
     }
 
     // Header
@@ -1208,18 +1187,9 @@
     const tagsSec = makeSection('tags', 'Tags', [tagsSlotHost], false);
     keywordsHeader.hidden = true;
     const keywordsSec = makeSection('keywords', 'Keywords', [keywordsSection], false);
-    // Size chart keeps its own header row; make that header collapse it.
+    // Size chart keeps its own header row (always open).
     sizeChartSection.classList.add('bx-sec', 'is-open');
     sizeChartHeaderRow.classList.add('bx-sec-head');
-    sizeChartHeaderRow.setAttribute('role', 'button');
-    sizeChartHeaderRow.addEventListener('click', (e) => {
-      if (e.target === sizeChartExpandBtn || sizeChartExpandBtn.contains(e.target)) return;
-      e.stopPropagation();
-      const open = !sizeChartSection.classList.contains('is-open');
-      sizeChartSection.classList.toggle('is-open', open);
-      collapsedSections.sizechart = !open;
-      try { chrome.storage.local.set({ [SECTIONS_KEY]: collapsedSections }); } catch (_) {}
-    });
     // Rebuild the panel: store · tags (category+style) · shape · keywords · variants · size chart
     tagsExpand.hidden = true;
     expandedSection.hidden = false;
@@ -1234,16 +1204,8 @@
     tagsExpand.appendChild(minimizeBtn);
     tagsExpand.appendChild(expandBtn);
 
-    const sectionsByKey = { store: storeSec, tags: tagsSec, keywords: keywordsSec };
-    try {
-      chrome.storage.local.get([SECTIONS_KEY], (r) => {
-        collapsedSections = { ...(r?.[SECTIONS_KEY] || {}) };
-        Object.entries(sectionsByKey).forEach(([k, sec]) => {
-          if (k in collapsedSections) sec.setOpen(!collapsedSections[k], false);
-        });
-        if (collapsedSections.sizechart) sizeChartSection.classList.remove('is-open');
-      });
-    } catch (_) {}
+    // Old builds saved collapsed sections; clear it so nothing stays folded.
+    try { chrome.storage.local.remove('dockSectionsCollapsed'); } catch (_) {}
 
     const bodyEl = document.createElement('div');
     bodyEl.className = 'bx-body';

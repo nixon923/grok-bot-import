@@ -359,3 +359,43 @@ describe('Competitor variant thumbs on shopifyOptions', () => {
     assert.equal(blueVal.imageUrl, 'https://cdn.shopify.com/blue.jpg', 'Blue should have its image URL');
   });
 });
+
+// ---- Fetch once for several stores ----
+
+describe('Spy product sent to two stores', () => {
+  it('reads the competitor page once and gives each store its own copy', async () => {
+    const { db, dir } = freshDb();
+    try {
+      const spyProductId = seedSpyProduct(db);
+      let fetches = 0;
+      const mockFetch = async () => {
+        fetches += 1;
+        const product = {
+          title: 'Test Dress',
+          handle: 'test-dress',
+          body_html: '<p>desc</p>',
+          options: [{ name: 'Color' }],
+          variants: [{ id: 1, title: 'Red', option1: 'Red', price: '49.99', available: true, image_id: 7 }],
+          images: [{ id: 7, src: 'https://cdn.shopify.com/red.jpg' }],
+        };
+        return { ok: true, json: async () => ({ product }) };
+      };
+      const productCache = new Map();
+      const a = await buildSpyV2Import(db, spyProductId, 'adler-house', { fetchImpl: mockFetch, productCache });
+      const b = await buildSpyV2Import(db, spyProductId, 'adler-bay', { fetchImpl: mockFetch, productCache });
+      assert.equal(fetches, 1);
+      assert.notEqual(a.params.scraped, b.params.scraped);
+      assert.deepEqual(a.params.scraped.images, b.params.scraped.images);
+      assert.deepEqual(
+        a.params.scraped.shopifyOptions?.[0]?.values?.map((v) => v.imageUrl),
+        b.params.scraped.shopifyOptions?.[0]?.values?.map((v) => v.imageUrl),
+        'variant thumbnails match across stores',
+      );
+      // Without a cache (single import) it still reads the page.
+      await buildSpyV2Import(db, spyProductId, 'adler-house', { fetchImpl: mockFetch });
+      assert.equal(fetches, 2);
+    } finally {
+      cleanup(db, dir);
+    }
+  });
+});

@@ -245,8 +245,8 @@
     section.className = 'agent-import-variants-section bx-sec is-open';
     section.hidden = true;
 
-    const headerRow = document.createElement('button');
-    headerRow.type = 'button';
+    // Sections stay open: a stray click on the heading used to fold them away mid-edit.
+    const headerRow = document.createElement('div');
     headerRow.className = 'agent-import-variants-header bx-sec-head';
 
     const headerLabel = document.createElement('span');
@@ -256,14 +256,8 @@
     const headerSummary = document.createElement('span');
     headerSummary.className = 'agent-import-variants-header-summary';
 
-    const headerChevron = document.createElement('span');
-    headerChevron.className = 'agent-import-variants-chevron';
-    headerChevron.setAttribute('aria-hidden', 'true');
-    headerChevron.textContent = '▾';
-
     headerRow.appendChild(headerLabel);
     headerRow.appendChild(headerSummary);
-    headerRow.appendChild(headerChevron);
 
     const body = document.createElement('div');
     body.className = 'agent-import-variants-body bx-sec-body';
@@ -276,41 +270,20 @@
     const sizeSection = document.createElement('div');
     sizeSection.className = 'agent-import-size-section bx-sec is-open';
     sizeSection.hidden = true;
-    const sizeHead = document.createElement('button');
-    sizeHead.type = 'button';
+    const sizeHead = document.createElement('div');
     sizeHead.className = 'bx-sec-head';
     const sizeHeadLabel = document.createElement('span');
     sizeHeadLabel.className = 'agent-import-variants-header-label';
     sizeHeadLabel.textContent = 'Size';
     const sizeHeadSummary = document.createElement('span');
     sizeHeadSummary.className = 'agent-import-variants-header-summary';
-    const sizeHeadChevron = document.createElement('span');
-    sizeHeadChevron.className = 'agent-import-variants-chevron';
-    sizeHeadChevron.setAttribute('aria-hidden', 'true');
-    sizeHeadChevron.textContent = '▾';
     sizeHead.appendChild(sizeHeadLabel);
     sizeHead.appendChild(sizeHeadSummary);
-    sizeHead.appendChild(sizeHeadChevron);
     const sizeBody = document.createElement('div');
     sizeBody.className = 'bx-sec-body agent-import-size-body';
     sizeSection.appendChild(sizeHead);
     sizeSection.appendChild(sizeBody);
     host.appendChild(sizeSection);
-    sizeHead.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const open = !sizeSection.classList.contains('is-open');
-      sizeSection.classList.toggle('is-open', open);
-      sizeBody.hidden = !open;
-    });
-
-    headerRow.addEventListener('click', (e) => {
-      e.stopPropagation();
-      state.expanded = !state.expanded;
-      body.hidden = !state.expanded;
-      section.classList.toggle('is-expanded', state.expanded);
-      section.classList.toggle('is-open', state.expanded);
-      if (!state.expanded) hideGallery();
-    });
 
     function includedValues(opt) {
       return opt.values.filter((v) => !state.excluded.has(v.id));
