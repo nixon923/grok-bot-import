@@ -1077,7 +1077,7 @@ input.agent-import-tag-slot {
   padding: 10px 14px;
   border: none;
   background: transparent;
-  cursor: pointer;
+  cursor: default;
   font-family: inherit;
   text-align: left;
   transition: background 160ms ease-out;
@@ -1850,7 +1850,7 @@ input.agent-import-tag-slot {
 }
 .bx-dock .agent-import-options-panel .agent-import-aspect-btn.is-active { background: #fff; color: #111; }
 
-/* Collapsible sections */
+/* Sections (always open) */
 .bx-dock .bx-sec {
   background: var(--bx-card);
   border: 0;
@@ -1874,9 +1874,8 @@ input.agent-import-tag-slot {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
-.bx-dock .bx-sec-head:hover { color: var(--bx-text); }
 .bx-dock .bx-sec-title,
 .bx-dock .bx-sec-head .agent-import-variants-header-label,
 .bx-dock .bx-sec-head .agent-import-size-chart-header {
@@ -1905,7 +1904,6 @@ input.agent-import-tag-slot {
 .bx-dock .bx-sec.is-open > .bx-sec-head .bx-chev,
 .bx-dock .bx-sec.is-open > .bx-sec-head .agent-import-variants-chevron { transform: none; }
 .bx-dock .bx-sec-body { padding: 0 10px 9px; }
-.bx-dock .bx-sec:not(.is-open) > .bx-sec-body { display: none; }
 
 /* Store */
 .bx-dock .agent-import-store-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -2109,8 +2107,6 @@ input.agent-import-tag-slot {
 .bx-dock .agent-import-size-chart-section { padding: 0 0 8px; border: 0; outline: none; }
 .bx-dock .agent-import-size-chart-section:focus-visible { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25); }
 .bx-dock .agent-import-size-chart-section.is-dragover { box-shadow: inset 0 0 0 1px rgba(48, 209, 88, 0.6); }
-.bx-dock .agent-import-size-chart-section:not(.is-open) > :not(.agent-import-size-chart-header-row) { display: none !important; }
-.bx-dock .agent-import-size-chart-section:not(.is-open) { padding-bottom: 0; }
 .bx-dock .agent-import-size-chart-header-row { margin: 0; }
 .bx-dock .agent-import-size-chart-thumbs,
 .bx-dock .agent-import-size-chart-empty,

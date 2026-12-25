@@ -58,9 +58,11 @@ async function importOne(db, row, destinations, { fetchImpl, enqueue, mock, opti
   const errors = [];
   if (row.source === 'spy') {
     let groupId = null;
+    const productCache = new Map(); // one competitor page read for all destinations
     for (const dest of destinations) {
       try {
         const { params, warnings } = await buildSpyV2Import(db, row.source_id, dest, {
+          productCache,
           fetchImpl,
           tags: pickTags.filter((t) => t !== '1688 FIND' && t !== 'BEST SELLER' && t !== 'NEW' && t !== 'OUR BEST'),
           generateImages: options.generateImages,

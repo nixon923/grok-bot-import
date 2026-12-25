@@ -299,7 +299,7 @@ export async function generateV2Images({ db, stage1, payload, kiePool, storeRule
 
     for (const colour of tasks) {
       const prompt = colour
-        ? `${promptResult.prompt} The garment is ${colour.toLowerCase()} coloured.`
+        ? `${promptResult.prompt} The garment is ${colour.replace(/\s+\d+$/, '').toLowerCase()} coloured.`
         : promptResult.prompt;
 
       // This colour's own supplier photo (the plugin's colour thumbnail), not the first image.

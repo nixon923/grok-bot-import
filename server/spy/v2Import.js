@@ -232,6 +232,7 @@ export function buildSpyScrapedPayload(productRow, shopifyProduct, targetStore, 
 
 export async function buildSpyV2Import(db, productId, storeSlug, {
   costCny, fetchImpl, supplierUrl, generateImages, sizeChartText, cogsOverride, tags: extraTags,
+  productCache = null,
 } = {}) {
   const row = db.prepare(`
     SELECT p.*, s.domain, s.currency AS spy_currency
@@ -243,7 +244,17 @@ export async function buildSpyV2Import(db, productId, storeSlug, {
   const targetStore = db.prepare('SELECT * FROM stores WHERE slug = ?').get(storeSlug);
   if (!targetStore) throw new Error('Unknown store.');
 
-  const shopifyProduct = await fetchSpyShopifyProduct(row.product_url, fetchImpl);
+  // productCache (a Map, one per request): sending one competitor product to several stores
+  // reads its page once. Each store gets its own copy, so one store's payload never edits another's.
+  let fetched = productCache?.get(row.product_url);
+  if (!fetched) {
+    fetched = fetchSpyShopifyProduct(row.product_url, fetchImpl);
+    if (productCache) {
+      productCache.set(row.product_url, fetched);
+      fetched.catch(() => productCache.delete(row.product_url));
+    }
+  }
+  const shopifyProduct = structuredClone(await fetched);
 
   // Resolve COGS: cogsOverride (with currency) > costCny > row cost
   if (cogsOverride != null) {

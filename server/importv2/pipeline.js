@@ -331,13 +331,67 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'pl
 
 const groupMediaInflight = new Map();
 const sizeChartInflight = new Map();
+const understandInflight = new Map();
 
-/** One supplier scan / crop / image generation per import group. Copy stays per store. */
+/**
+ * Stores in one import group whose Stage 1 (understand) call would be identical: same
+ * language and the exact same model input (learned rules, product text, examples, size
+ * system, photos). Empty when the job has no group.
+ */
+export function understandShareKey(job, storeRules, store, learnRules = [], { product = {}, examples = [], imageUrls = [] } = {}) {
+  if (!job?.group_id) return '';
+  const lang = String(storeRules?.language || store?.language || 'en').toLowerCase();
+  const input = [
+    buildUnderstandSystem(learnRules || []),
+    buildUnderstandUser({ product, storeRules, examples }),
+    ...(imageUrls || []),
+  ].join('\n\u0000');
+  return `${job.group_id}|${lang}|${hashString(input).toString(36)}|${input.length}`;
+}
+
+/** A sibling job's Vertex/Gemini Stage 1 with the same share key, or null. */
+function loadSharedUnderstand(db, job, shareKey) {
+  let rows = [];
+  try {
+    rows = db.prepare('SELECT payload_json FROM intake_jobs WHERE group_id = ? AND id != ?').all(job.group_id, job.id);
+  } catch { return null; }
+  for (const row of rows) {
+    let p;
+    try { p = JSON.parse(row.payload_json || '{}'); } catch { continue; }
+    const s1 = p?.stage1;
+    if (s1 && typeof s1 === 'object' && s1.share_key === shareKey && !s1._error && s1.keyword_phrase && s1.source !== 'claude') {
+      return { ...s1, tokens_used: 0, shared_from_group: true };
+    }
+  }
+  return null;
+}
+
+/** Photo step that should run again on Retry: the scan failed, or Kie errored / skipped colours. */
+function groupMediaFailed(result) {
+  if (!result || typeof result !== 'object') return false;
+  const scanFailed = (result.imageResult?.flags || []).some((f) => f?.code === 'image_pipeline_failed');
+  const kie = result.kieImages;
+  const kieFailed = !!kie && ((kie.errors?.length || 0) > 0 || (kie.skipped?.length || 0) > 0);
+  return scanFailed || kieFailed;
+}
+
+const GROUP_MEDIA_KEEP_MS = 15 * 60_000;
+
+/**
+ * One supplier scan / crop / image generation per import group. Copy stays per store.
+ * A failed result is dropped as soon as it settles, so Retry runs the photo step again
+ * (it used to stay cached until a restart). A good result is kept for siblings for a while;
+ * after that they read it from the group row.
+ */
 export function oncePerGroup(groupId, run) {
   if (!groupId) return Promise.resolve().then(run);
   if (!groupMediaInflight.has(groupId)) {
     const pending = Promise.resolve().then(run);
-    pending.catch(() => { groupMediaInflight.delete(groupId); });
+    const forget = () => { if (groupMediaInflight.get(groupId) === pending) groupMediaInflight.delete(groupId); };
+    pending.then((result) => {
+      if (groupMediaFailed(result)) forget();
+      else setTimeout(forget, GROUP_MEDIA_KEEP_MS).unref?.();
+    }, forget);
     groupMediaInflight.set(groupId, pending);
   }
   return groupMediaInflight.get(groupId);
@@ -702,15 +756,36 @@ export async function processV2Job(db, jobId, options = {}) {
     const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
 
     try {
-      stage1 = await withStageRetry(() => runUnderstand({
-        imageUrls,
-        product: payload,
-        storeRules,
-        examples,
-        learnRules,
-        vertex: options.vertex,
-        geminiPool: options.geminiPool,
-      }), { label: 'Stage 1 (understand)', delaysMs: options.retryDelaysMs });
+      // One understand call per group for stores that read the product the same way
+      // (same language, size system and learned rules). Copy stays one call per store.
+      // First run only: a reprocess asks for a fresh read, so it never borrows a sibling's.
+      const shareKey = payload.stage1 ? '' : understandShareKey(job, storeRules, store, learnRules, { product: payload, examples, imageUrls });
+      const shared = shareKey ? loadSharedUnderstand(db, job, shareKey) : null;
+      if (shared) {
+        stage1 = shared;
+      } else {
+        const run = () => withStageRetry(() => runUnderstand({
+          imageUrls,
+          product: payload,
+          storeRules,
+          examples,
+          learnRules,
+          vertex: options.vertex,
+          geminiPool: options.geminiPool,
+        }), { label: 'Stage 1 (understand)', delaysMs: options.retryDelaysMs });
+        if (shareKey && understandInflight.has(shareKey)) {
+          const fromSibling = await understandInflight.get(shareKey).catch(() => null);
+          stage1 = fromSibling ? { ...fromSibling, tokens_used: 0, shared_from_group: true } : await run();
+        } else if (shareKey) {
+          const pending = run();
+          understandInflight.set(shareKey, pending);
+          pending.finally(() => understandInflight.delete(shareKey)).catch(() => {});
+          stage1 = await pending;
+        } else {
+          stage1 = await run();
+        }
+      }
+      if (stage1 && shareKey) stage1 = { ...stage1, share_key: shareKey };
     } catch (err) {
       // Stage 1 failure — mark failed and bail out
       const safeMsg = err.message.replace(/key[^\s]*/gi, '[key]').slice(0, 200);

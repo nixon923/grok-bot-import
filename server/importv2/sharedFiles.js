@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { dataDirectory } from '../media.js';
+import { linkOrCopyFile } from './fileWrite.js';
 
 const PIPELINE_URL = /\/m\/pipeline\/([^/"\\?#]+)\//g;
 const PIPELINE_FILE = /pipeline-images[\\/]+([^\\/"]+)[\\/]+([^\\/"?#]+)/g;
@@ -175,7 +176,7 @@ export function adoptPipelineFiles(payload, pipeline, jobId, dataDir) {
         const dest = path.join(ownDir, path.basename(source));
         // Always overwrite: a later crop writes the same filename on the origin job,
         // and the sibling must receive the new cropped bytes, not the first uncropped copy.
-        fs.copyFileSync(source, dest);
+        linkOrCopyFile(source, dest);
         if (img.file) img.file = dest;
         rewritten.add(foreign);
       } catch { failed.add(foreign); }
@@ -236,7 +237,7 @@ export function adoptGeneratedImages(payload, jobId, dataDir) {
     if (!fs.existsSync(srcFile)) return '';
     const newToken = randomBytes(18).toString('hex');
     try {
-      fs.copyFileSync(srcFile, path.join(mediaRoot, `${newToken}.jpg`));
+      linkOrCopyFile(srcFile, path.join(mediaRoot, `${newToken}.jpg`));
       rewriteMap.set(oldUrl, `/m/${newToken}`);
       return `/m/${newToken}`;
     } catch { return ''; } // leave as-is; the original token still resolves
@@ -268,7 +269,7 @@ export function adoptGeneratedImages(payload, jobId, dataDir) {
     if (!newBare && srcPath.startsWith(pipeRoot + path.sep) && fs.existsSync(srcPath)) {
       try {
         fs.mkdirSync(ownPipeDir, { recursive: true });
-        fs.copyFileSync(srcPath, path.join(ownPipeDir, file)); // always overwrite
+        linkOrCopyFile(srcPath, path.join(ownPipeDir, file)); // always replace
         newBare = `/m/pipeline/${ownId}/${file}`;
         rewriteMap.set(oldBare, newBare);
       } catch { /* fall through to (c) */ }

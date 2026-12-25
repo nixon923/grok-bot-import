@@ -27,10 +27,12 @@ import { addOptionValue, applyVariantDraft, removeOptionValue, removeVariant, se
 import { upsertOffers, triageOffers, distributePicksFromTriage, listSupplierOffers, offerCounts } from './catalog.js';
 import { enqueueShopifyPush, writePushLog, updatePushLog, isPushActive, pushDeadlineMs } from './shopifyPush.js';
 import { readyCheck } from './readyCheck.js';
+import { reprocessReuse } from './autoRetry.js';
 import { getStore } from '../db.js';
 import { regenField, expandTone, chooseVersion, listVersions, shuffleBrand, recordToneChoice } from './regen.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import fs from 'node:fs';
+import { writeFileReplacing } from './fileWrite.js';
 
 /** Run `fn` over `items` with at most `limit` in flight; results keep input order. */
 async function mapLimit(items, limit, fn) {
@@ -159,9 +161,45 @@ export function scenesHandler(db) {
   };
 }
 
+/**
+ * The two retries behind the Retry button, also used by the automatic retry sweeper:
+ * reprocess (pipeline failed, reuses the steps that worked) and push (draft only).
+ */
+export function createRetryHandlers(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
+  const resolvedDataDir = dataDir || dataDirectory();
+  return {
+    reprocess(job, reuseWork) {
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+      db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', updated_at = ? WHERE id = ?").run(new Date().toISOString(), job.id);
+      enqueueImportJob(db, job.id, { mock: isMock, ...(reuseWork ? { reuseWork } : {}) });
+    },
+    retryPush(job, actor = 'auto-retry') {
+      if (actor === 'auto-retry' && isPushActive(job.id)) return;
+      const storeRow = getStore(db, job.store_slug);
+      if (!storeRow) throw new Error('Store not found');
+      const isMock = process.env.IMPORT_V2_MOCK === '1';
+      db.prepare("UPDATE intake_jobs SET lane = 'pushing', shopify_push_error = '', updated_at = ? WHERE id = ?").run(new Date().toISOString(), job.id);
+      writePushLog(db, { jobId: job.id, storeSlug: storeRow.slug, mode: 'draft', actor, status: 'started' });
+      enqueueShopifyPush(db, job.id, storeRow, {
+        mock: isMock,
+        dataDir: resolvedDataDir,
+        vertex: isMock ? null : vertex,
+        geminiPool: isMock ? null : geminiPool,
+        kiePool: isMock ? null : kiePool,
+      }).then((r) => {
+        updatePushLog(db, { jobId: job.id, status: 'done', shopifyProductId: r?.shopify_product_id || '' });
+      }).catch((err) => {
+        console.error(`[routes] retry error for ${job.id}:`, err.message);
+        updatePushLog(db, { jobId: job.id, status: 'failed', note: (err.message || '').slice(0, 200) });
+      });
+    },
+  };
+}
+
 export function createImportV2Router(db, { vertex = null, geminiPool = null, kiePool = null, dataDir = null } = {}) {
   const resolvedDataDir = dataDir || dataDirectory();
   const router = Router();
+  const handlers = createRetryHandlers(db, { vertex, geminiPool, kiePool, dataDir: resolvedDataDir });
 
   // ---- Store Rules ----
 
@@ -319,30 +357,11 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
 
   router.post('/v2/reprocess/:id', reprocessJob);
 
-  /**
-   * R87: what a reprocess of a FAILED job may reuse. AI images are always kept (handled in the pipeline).
-   * stage1/copy/gallery are reused only when the failed step came after them.
-   */
-  function reprocessReuse(job) {
-    if (job.lane !== 'failed') return null;
-    let codes = [];
-    try { codes = (JSON.parse(job.flags_json || '[]') || []).map((f) => f?.code).filter(Boolean); } catch { /* ignore */ }
-    const text = `${job.flags_json || ''} ${job.shopify_push_error || ''}`;
-    if (codes.includes('understand_failed') || codes.includes('pipeline_error')) return null;
-    if (codes.includes('write_failed')) return { stage1: true };
-    const imageFailed = /sharp is not defined|image_pipeline_failed/i.test(text);
-    return { stage1: true, copy: true, gallery: !imageFailed };
-  }
-
   function reprocessJob(req, res) {
     const job = db.prepare('SELECT * FROM intake_jobs WHERE id = ?').get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found' });
-    const isMock = process.env.IMPORT_V2_MOCK === '1';
-    const stamp = new Date().toISOString();
-    const reuseWork = reprocessReuse(job);
-    db.prepare("UPDATE intake_jobs SET stage = 'queued', lane = '', flags_json = '[]', updated_at = ? WHERE id = ?").run(stamp, job.id);
     res.json({ reprocessing: true, id: job.id });
-    enqueueImportJob(db, job.id, { mock: isMock, ...(reuseWork ? { reuseWork } : {}) });
+    handlers.reprocess(job, reprocessReuse(job));
   }
 
   // ---- Review / Approve ----
@@ -412,28 +431,8 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
       && Date.now() - Date.parse(job.updated_at || 0) > pushDeadlineMs();
     if (job.lane !== 'failed' && job.lane !== 'doubt' && !stuckPushing) return res.status(400).json({ error: 'Job must be in failed or doubt state' });
 
-    const storeRow = getStore(db, job.store_slug);
-    if (!storeRow) return res.status(404).json({ error: 'Store not found' });
-    const isMock = process.env.IMPORT_V2_MOCK === '1';
-    const stamp = new Date().toISOString();
-
-    db.prepare("UPDATE intake_jobs SET lane = 'pushing', shopify_push_error = '', updated_at = ? WHERE id = ?").run(stamp, job.id);
-
-    writePushLog(db, { jobId: job.id, storeSlug: storeRow.slug, mode: 'draft', actor: 'user', status: 'started' });
-
-    enqueueShopifyPush(db, job.id, storeRow, {
-      mock: isMock,
-      dataDir: resolvedDataDir,
-      vertex: isMock ? null : vertex,
-      geminiPool: isMock ? null : geminiPool,
-      kiePool: isMock ? null : kiePool,
-    }).then((r) => {
-      updatePushLog(db, { jobId: job.id, status: 'done', shopifyProductId: r?.shopify_product_id || '' });
-    }).catch((err) => {
-      console.error(`[routes] retry error for ${job.id}:`, err.message);
-      updatePushLog(db, { jobId: job.id, status: 'failed', note: (err.message || '').slice(0, 200) });
-    });
-
+    if (!getStore(db, job.store_slug)) return res.status(404).json({ error: 'Store not found' });
+    handlers.retryPush(job, 'user');
     res.json({ retrying: true, id: job.id });
   }
 
@@ -990,7 +989,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
               targetHeight: th,
               coverProduct: true,
             });
-            if (croppedBuf && img.file) fs.writeFileSync(img.file, croppedBuf);
+            if (croppedBuf && img.file) writeFileReplacing(img.file, croppedBuf);
           } catch (cropErr) {
             console.warn(`[routes] re-crop failed for ${img.id}: ${cropErr.message}`);
           }
@@ -1054,7 +1053,7 @@ export function createImportV2Router(db, { vertex = null, geminiPool = null, kie
         const finalBuf = srcBuf;
         const filename = `${entryId || 'tray'}-tray.jpg`;
         const filePath = pPath.join(outDir, filename);
-        pFs.writeFileSync(filePath, finalBuf);
+        writeFileReplacing(filePath, finalBuf);
         const sourceUrl = traySourceUrl(entry) || ((/^https?:\/\//i.test(entry.url)) ? entry.url : '');
         gallery.push({
           id: entryId || filename,

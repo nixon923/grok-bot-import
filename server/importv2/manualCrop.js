@@ -2,6 +2,7 @@
  * Review-panel crops: one box, or a max-size centred box for several images.
  */
 import fs from 'node:fs';
+import { writeFileReplacing } from './fileWrite.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { clampCropBox, maxFitCropBox } from './cropMath.js';
@@ -147,7 +148,7 @@ export async function writeReviewCrop(job, img, cropBox, shape, srcBuf = null, m
   if (img.file && path.resolve(img.file) === filePath && !isCropPath(img.file)) {
     return { error: 'Refusing to overwrite the original image' };
   }
-  fs.writeFileSync(filePath, rendered.buf);
+  writeFileReplacing(filePath, rendered.buf);
   const rev = Date.now();
   return {
     image: {

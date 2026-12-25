@@ -95,6 +95,29 @@ describe('vertex retry and shared images', () => {
     assert.equal(a.ok, true);
     assert.equal(b.ok, true);
   });
+
+  it('a failed photo step is not kept, so Retry runs it again', async () => {
+    let calls = 0;
+    const failed = () => { calls += 1; return Promise.resolve({ imageResult: { gallery: [], flags: [{ code: 'image_pipeline_failed' }] }, kieImages: null }); };
+    await oncePerGroup('ig_fail', failed);
+    await new Promise((r) => setImmediate(r));
+    await oncePerGroup('ig_fail', failed);
+    assert.equal(calls, 2);
+
+    let kieCalls = 0;
+    const kieErr = () => { kieCalls += 1; return Promise.resolve({ imageResult: { gallery: [{}], flags: [] }, kieImages: { urls: [], errors: ['Kie 500'] } }); };
+    await oncePerGroup('ig_kie', kieErr);
+    await new Promise((r) => setImmediate(r));
+    await oncePerGroup('ig_kie', kieErr);
+    assert.equal(kieCalls, 2);
+
+    let okCalls = 0;
+    const good = () => { okCalls += 1; return Promise.resolve({ imageResult: { gallery: [{}], flags: [] }, kieImages: { urls: ['a'], images: [{}] } }); };
+    await oncePerGroup('ig_good', good);
+    await new Promise((r) => setImmediate(r));
+    await oncePerGroup('ig_good', good);
+    assert.equal(okCalls, 1, 'a good result is shared with the sibling store');
+  });
 });
 
 describe('metafield definition already in use', () => {

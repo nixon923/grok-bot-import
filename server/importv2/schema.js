@@ -217,6 +217,11 @@ export function ensureImportV2Schema(db) {
   ensureColumn(db, 'intake_jobs', 'shopify_product_id', "TEXT DEFAULT ''");
   ensureColumn(db, 'intake_jobs', 'shopify_push_error', "TEXT DEFAULT ''");
   ensureColumn(db, 'intake_jobs', 'suggested_taxonomy_gid', "TEXT DEFAULT ''");
+  // Job lists poll by store (newest first) and every store of one product is found by group.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_intake_store_created ON intake_jobs(store_slug, created_at);
+    CREATE INDEX IF NOT EXISTS idx_intake_group ON intake_jobs(group_id);
+  `);
 
   // --- Additive columns on store_rules ---
   ensureColumn(db, 'store_rules', 'auto_gmc_collection', "TEXT NOT NULL DEFAULT ''");

@@ -132,6 +132,31 @@ describe('adoptPipelineFiles gives each store its own copy', () => {
   });
 });
 
+describe('shared files take no extra space and stay independent', () => {
+  it('links instead of copying; a crop on one store never changes the other', async () => {
+    const { writeFileReplacing } = await import('../server/importv2/fileWrite.js');
+    const shared = put('ij_H1', 'h-crop.jpg', 'first');
+    const own = adoptPipelineFiles(null, { gallery: [entry('ij_H1', 'h-crop.jpg', shared)] }, 'ij_H2', dir);
+    const mine = own.gallery[0].file;
+    assert.equal(fs.statSync(mine).ino, fs.statSync(shared).ino, 'one copy on disk');
+
+    // Store 2 crops again (same file name in its own folder): store 1 keeps its photo.
+    writeFileReplacing(mine, 'store2-crop');
+    assert.equal(fs.readFileSync(shared, 'utf8'), 'first');
+    assert.equal(fs.readFileSync(mine, 'utf8'), 'store2-crop');
+
+    // Store 1 re-crops, then store 2 takes the newer crop (sync): store 2 gets the new bytes.
+    writeFileReplacing(shared, 'store1-recrop');
+    adoptPipelineFiles(null, { gallery: [entry('ij_H1', 'h-crop.jpg', shared)] }, 'ij_H2', dir);
+    assert.equal(fs.readFileSync(mine, 'utf8'), 'store1-recrop');
+
+    // Store 1 is pushed and its folder deleted: store 2 still has the photo.
+    fs.rmSync(path.join(dir, 'pipeline-images', 'ij_H1'), { recursive: true, force: true });
+    assert.equal(fs.readFileSync(mine, 'utf8'), 'store1-recrop');
+    assert.deepEqual(fs.readdirSync(path.dirname(mine)).filter((f) => f.endsWith('.tmp')), [], 'no temp files left');
+  });
+});
+
 describe('imageFallbackUrl', () => {
   it('falls back to the proxied supplier photo when the saved file is gone', () => {
     const img = { url: '/m/pipeline/ij_A/one.jpg', source_url: SUP };

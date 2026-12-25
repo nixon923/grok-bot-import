@@ -28,11 +28,24 @@ const COLOUR_ALIASES = new Map([
   ['apricot', 'Beige'],
   ['coffee', 'Brown'],
   ['wine', 'Burgundy'],
+  ['charcoal', 'Dark Grey'],
+  ['charcoal grey', 'Dark Grey'],
+  ['charcoal gray', 'Dark Grey'],
+  ['dark gray', 'Dark Grey'],
+  ['camel', 'Khaki'],
+  ['military green', 'Green'],
+  ['army green', 'Green'],
 ]);
 
 function applyColourAlias(name) {
   const key = String(name || '').trim().toLowerCase();
   return COLOUR_ALIASES.get(key) || name;
+}
+
+// Set while cleanColourOptions re-cleans a colour whose alias would merge it into another one.
+let skipAlias = false;
+function aliasUnlessSkipped(name) {
+  return skipAlias ? name : applyColourAlias(name);
 }
 
 function isUselessDetection(raw, detected) {
@@ -88,7 +101,7 @@ export function cleanColourName(raw, opts = {}) {
   if (SUPPLIER_CODE_RE.test(name) || /^[A-Z]款$/.test(name)) {
     const replacement = geminiColour || galleryColour;
     if (replacement) {
-      return applyColourAlias(titleCase(String(replacement).trim()));
+      return aliasUnlessSkipped(titleCase(String(replacement).trim()));
     }
     if (doubts) {
       doubts.push({ code: 'variant_name_unclear', message: `Colour option "${name}" is a supplier code`, raw: name });
@@ -131,7 +144,7 @@ export function cleanColourName(raw, opts = {}) {
   // Title Case, then drop a trailing "color"/"colour" and fold Olive → Green.
   name = titleCase(name);
   name = name.replace(/\bColou?rs?\b/g, '').replace(/\s+/g, ' ').trim();
-  name = applyColourAlias(name);
+  name = aliasUnlessSkipped(name);
 
   // Render in the store language (English stores keep the English name as is).
   if (!isEnStore) name = translateVariant(name, lang);
@@ -163,10 +176,23 @@ export function cleanColourOptions(rawColours, opts = {}) {
   const seen = new Map(); // lowercase → canonical
   const cleaned = [];
 
-  for (const raw of rawColours) {
+  // A colour alias (Camel → Khaki) must not fold one colour into another the product
+  // already has: then that colour keeps its own name, so both variants survive.
+  const plainOf = (raw) => {
+    skipAlias = true;
+    try {
+      return cleanColourName(raw, { geminiColour: geminiColourMap[raw] || null, galleryColour: galleryColourMap[raw] || null, lang });
+    } finally { skipAlias = false; }
+  };
+  const plainNames = rawColours.map((raw) => plainOf(raw));
+  for (const [i, raw] of rawColours.entries()) {
     const geminiColour = geminiColourMap[raw] || null;
     const galleryColour = galleryColourMap[raw] || null;
     let name = cleanColourName(raw, { geminiColour, galleryColour, doubts, lang });
+    const plain = plainNames[i];
+    if (name !== plain && plainNames.some((p, j) => j !== i && p.toLowerCase() === name.toLowerCase() && p.toLowerCase() !== plain.toLowerCase())) {
+      name = plain;
+    }
 
     // Dedupe: "Black" and "BLACK" → keep the first
     const key = name.toLowerCase();

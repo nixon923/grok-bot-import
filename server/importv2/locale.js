@@ -31,9 +31,9 @@ export const CN_COLOUR = {
   '紫色': 'Purple', '紫': 'Purple',
   '橙色': 'Orange', '橙': 'Orange',
   '棕色': 'Brown', '棕': 'Brown', '咖啡色': 'Coffee', '咖啡': 'Coffee', '深咖': 'Espresso',
-  '灰色': 'Grey', '灰': 'Grey', '深灰': 'Charcoal', '浅灰': 'Light Grey',
+  '灰色': 'Grey', '灰': 'Grey', '深灰': 'Dark Grey', '浅灰': 'Light Grey',
   '米色': 'Beige', '杏色': 'Apricot', '卡其': 'Khaki', '卡其色': 'Khaki',
-  '驼色': 'Camel', '焦糖色': 'Caramel', '焦糖': 'Caramel',
+  '驼色': 'Khaki', '焦糖色': 'Caramel', '焦糖': 'Caramel',
   '银色': 'Silver', '金色': 'Gold', '香槟': 'Champagne', '香槟色': 'Champagne',
   '藏青': 'Navy', '藏蓝': 'Navy', '天蓝': 'Sky Blue',
   '豆沙': 'Mauve', '豆沙色': 'Mauve',
@@ -113,6 +113,7 @@ export function translateKeywords(keywords) {
 
 const EN_COLOUR_CLEANUP = {
   'army green': 'Green',
+  'military green': 'Green',
   'olive green': 'Green',
   olive: 'Green',
   'dark green': 'Forest',
@@ -130,16 +131,19 @@ const EN_COLOUR_CLEANUP = {
   'sky blue': 'Sky Blue',
   'rose red': 'Rose',
   'light pink': 'Blush',
-  'dark grey': 'Charcoal',
+  'dark grey': 'Dark Grey',
+  charcoal: 'Dark Grey',
+  'charcoal grey': 'Dark Grey',
+  'charcoal gray': 'Dark Grey',
   'light grey': 'Light Grey',
   grey: 'Grey',
   gray: 'Grey',
-  'dark gray': 'Charcoal',
+  'dark gray': 'Dark Grey',
   'light gray': 'Light Grey',
   beige: 'Beige',
   'off white': 'Cream',
   'off-white': 'Cream',
-  camel: 'Camel',
+  camel: 'Khaki',
   khaki: 'Khaki',
   apricot: 'Beige',
   coffee: 'Brown',
@@ -806,6 +810,100 @@ function isKnownVariantWord(value) {
     || /^(?:and|with|plus|in|of|the|lined|pack|set|x?\d+)$/.test(w));
 }
 
+/**
+ * Keep a translated colour name unique inside its option. When another supplier colour
+ * already holds the name, an English store keeps this value's own Latin name
+ * ("Military Green" next to "Green"); otherwise it gets a number ("Green 2").
+ */
+function uniqueColourName(next, raw, claimed, lang) {
+  const holder = claimed.get(String(next).toLowerCase());
+  if (holder == null || holder === raw) return next;
+  if (isEnLang(lang) && !/[\u3400-\u9fff]/.test(raw)) {
+    const own = titleCaseUnicode(stripColourWord(raw).replace(/\s+/g, ' ').trim());
+    const ownHolder = own ? claimed.get(own.toLowerCase()) : undefined;
+    if (own && (ownHolder == null || ownHolder === raw)) return own;
+  }
+  for (let n = 2; n < 100; n += 1) {
+    const candidate = `${next} ${n}`;
+    const h = claimed.get(candidate.toLowerCase());
+    if (h == null || h === raw) return candidate;
+  }
+  return next;
+}
+
+/**
+ * Before any translation: when two different supplier colours would translate to the same
+ * store name (军绿 and 绿色 → Green, Charcoal and 深灰 → Dark Grey), rename the later one
+ * to "<name> 2" in the option values and in its variant rows. A value that already is its
+ * own translation (a real "Green") keeps the name. Every later step translates "Green 2"
+ * to itself, so the two colours stay separate: review can delete one without the other,
+ * each keeps its own supplier photo, and Shopify gets both.
+ * @returns {Array<{ from: string, to: string }>} the renames made
+ */
+export function disambiguateColourValues(payload, rawLang = 'en') {
+  const lang = normalizeLang(rawLang);
+  const opts = Array.isArray(payload?.shopifyOptions) ? payload.shopifyOptions : [];
+  const idx = opts.findIndex((o) => isColorOptionName(String(o?.name || '')));
+  if (idx < 0) return [];
+  const values = (opts[idx].values || []).map((v) => entryName(v).trim());
+  const counts = new Map();
+  for (const n of values) if (n) counts.set(n, (counts.get(n) || 0) + 1);
+  const target = (n) => String(translateVariant(n, lang) || n).trim();
+  const claimed = new Map(); // translated name (lower) → raw
+  // Values that are already their own translation claim their names first.
+  for (const n of values) {
+    if (!n || counts.get(n) > 1) continue;
+    const t = target(n);
+    if (t.toLowerCase() === n.toLowerCase() && !claimed.has(t.toLowerCase())) claimed.set(t.toLowerCase(), n);
+  }
+  // Only rename a value whose variant rows can be found by name (else rows and value would split).
+  const combos = Array.isArray(payload.variantCombinations) ? payload.variantCombinations : [];
+  const rowNames = new Set(combos.map((c) => String((c?.optionValues || [])[idx] ?? '').trim()));
+  const renames = [];
+  for (const n of values) {
+    if (!n || counts.get(n) > 1) continue; // identical supplier names: rows can't be told apart
+    if (combos.length && !rowNames.has(n)) { claimed.set(target(n).toLowerCase(), claimed.get(target(n).toLowerCase()) ?? n); continue; }
+    const t = target(n);
+    const holder = claimed.get(t.toLowerCase());
+    if (holder == null || holder === n) { claimed.set(t.toLowerCase(), n); continue; }
+    let next = '';
+    for (let k = 2; k < 100 && !next; k += 1) {
+      const candidate = `${t} ${k}`;
+      if (!claimed.has(candidate.toLowerCase()) && !counts.has(candidate) && target(candidate) === candidate) next = candidate;
+    }
+    if (!next) continue;
+    claimed.set(next.toLowerCase(), n);
+    renames.push({ from: n, to: next });
+  }
+  if (!renames.length) return renames;
+  const byRaw = new Map(renames.map((r) => [r.from, r.to]));
+  for (const v of opts[idx].values || []) {
+    const to = byRaw.get(entryName(v).trim());
+    if (!to) continue;
+    if (v && typeof v === 'object') {
+      v.name = to;
+      v.value = to;
+      if (v.display != null) v.display = to;
+    }
+  }
+  if (typeof opts[idx].values?.[0] === 'string') opts[idx].values = opts[idx].values.map((v) => byRaw.get(String(v).trim()) || v);
+  for (const combo of payload.variantCombinations || []) {
+    const parts = Array.isArray(combo.optionValues) ? [...combo.optionValues] : null;
+    if (!parts) continue;
+    const to = byRaw.get(String(parts[idx] ?? '').trim());
+    if (!to) continue;
+    parts[idx] = to;
+    combo.optionValues = parts;
+    if (Array.isArray(combo.displayValues) && combo.displayValues.length > idx) {
+      const shown = [...combo.displayValues];
+      shown[idx] = to;
+      combo.displayValues = shown;
+    }
+    combo.label = parts.filter(Boolean).join(' / ');
+  }
+  return renames;
+}
+
 const entryName = (v) => (typeof v === 'string' ? v : String(v?.name ?? v?.value ?? ''));
 function setEntryName(v, name) {
   if (v && typeof v === 'object') {
@@ -839,12 +937,27 @@ export function translatePayloadOptions(payload, { lang: rawLang = 'en', storeRu
     if (oldLabel && !aiLabel && !isKnownOptionLabel(oldLabel) && /\p{L}/u.test(oldLabel)) unresolvedL.add(oldLabel);
 
     const map = new Map();
+    const colourAxis = isColour || isColorOptionName(label || '');
+    // Colour names a value already took (lower case → raw). Two different supplier colours
+    // must never end up with one name: review would merge them (deleting one deletes both)
+    // and the Shopify push would drop one as a duplicate.
+    const claimed = new Map();
+    if (colourAxis) {
+      for (const entry of opt.values || []) {
+        const raw = entryName(entry).trim();
+        if (raw) claimed.set(raw.toLowerCase(), raw);
+      }
+    }
     opt.values = (opt.values || []).map((entry) => {
       const raw = entryName(entry).trim();
       if (!raw) return entry;
       let next = aiTranslations?.values?.[raw];
       if (!next) next = isUniversalSizeToken(raw) ? raw : translateVariant(raw, lang, learnedAliases);
       next = next || raw;
+      if (colourAxis) {
+        next = uniqueColourName(next, raw, claimed, lang);
+        claimed.set(next.toLowerCase(), raw);
+      }
       map.set(raw, next);
       if (next !== raw) {
         result.changed = true;

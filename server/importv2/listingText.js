@@ -2,7 +2,7 @@
  * Prefer the translated page text over the Chinese JSON title, then
  * dictionary-translate anything that is still CJK before copy runs.
  */
-import { translateVariant } from './locale.js';
+import { translateVariant, disambiguateColourValues } from './locale.js';
 import { inferOptionName } from './variantOptions.js';
 
 const CJK = /[\u3400-\u9fff]/;
@@ -62,6 +62,8 @@ export function preferDisplayedOptions(payload) {
 export function englishizeListing(payload, lang = 'en') {
   if (!payload) return payload;
   preferDisplayedOptions(payload);
+  // Two supplier colours that translate to one name stay two colours ("Green", "Green 2").
+  disambiguateColourValues(payload, lang);
   if (payload.title) {
     const next = hasCjk(payload.title) ? translateVariant(payload.title, lang) : payload.title;
     if (next) payload.title = next;
