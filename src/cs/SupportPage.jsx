@@ -58,6 +58,7 @@ export function SupportPage() {
   const [error, setError] = useState('');
   const [doneToday, setDoneToday] = useState(0);
   const [lane, setLane] = useState('all');
+  const [sort, setSort] = useState(() => (readPref('sx-sort', 'newest') === 'oldest' ? 'oldest' : 'newest'));
   const [confirmBulkSend, setConfirmBulkSend] = useState(false);
   const [theme, setTheme] = useState(() => readPref('sx-theme', 'light'));
   const [inboxMin, setInboxMin] = useState(() => readPref('sx-inbox-min', '') === '1');
@@ -90,7 +91,7 @@ export function SupportPage() {
 
   const loadList = useCallback(() => {
     const id = ++seq.current;
-    const params = new URLSearchParams({ view, limit: '300' });
+    const params = new URLSearchParams({ view, limit: '300', sort });
     if (store) params.set('store', store);
     if (q) params.set('q', q);
     if (category) params.set('category', category);
@@ -102,7 +103,7 @@ export function SupportPage() {
         return body;
       })
       .catch((err) => { if (id === seq.current) setError(err.message || 'Could not load tickets.'); return null; });
-  }, [view, store, q, category]);
+  }, [view, store, q, category, sort]);
 
   useEffect(() => {
     loadHealth(); loadStores(); loadSkips();
@@ -446,6 +447,11 @@ export function SupportPage() {
                   <option value="">All types</option>
                   {categories.filter((c) => catCounts[c.key] || category === c.key).map((c) => <option key={c.key} value={c.key}>{c.label} · {catCounts[c.key] || 0}</option>)}
                 </select>
+                <button type="button" className="sx-icbtn dk-sort" title={sort === 'newest' ? 'Newest first. Tap for oldest first' : 'Oldest first. Tap for newest first'}
+                  aria-label={sort === 'newest' ? 'Sorted newest first' : 'Sorted oldest first'}
+                  onClick={() => { const next = sort === 'newest' ? 'oldest' : 'newest'; setSort(next); writePref('sx-sort', next); }}>
+                  <Icon name={sort === 'newest' ? 'sort-down' : 'sort-up'} size={15} />
+                </button>
                 <button type="button" className={`sx-icbtn ${selecting ? 'sx-on' : ''}`} onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }} title="Select several" aria-pressed={selecting}><Icon name="list" size={15} /></button>
               </div>
               {view === 'open' ? (

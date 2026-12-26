@@ -129,6 +129,23 @@ export function roasDays(db, slug, end, n = 7) {
   return out;
 }
 
+/**
+ * Average Google CPC over [from, to]: Σ Google spend ÷ Σ clicks (snapshots), store currency
+ * and USD (per-day rate). No clicks → null.
+ */
+export function avgCpc(db, slug, from, to, currency = '') {
+  let spend = 0; let usd = 0; let clicks = 0; let usdOk = true;
+  for (const r of readSnapshots(db, slug, from, to)) {
+    const sp = r.google_spend || 0;
+    spend += sp;
+    clicks += r.google_clicks || 0;
+    const rate = currency === 'USD' ? 1 : r.usd_fx_rate;
+    if (rate > 0) usd += sp * rate; else if (sp > 0) usdOk = false;
+  }
+  if (!(clicks > 0)) return { cpc: null, cpc_usd: null, clicks: 0, spend_usd: usdOk ? r2(usd) : null };
+  return { cpc: r2(spend / clicks), cpc_usd: usdOk ? r2(usd / clicks) : null, clicks, spend_usd: usdOk ? r2(usd) : null };
+}
+
 /** Days with Google spend in the 14 days to `end` (testing length for the 7d hard-cut rule). */
 function spendDays(db, slug, end) {
   try {
@@ -564,6 +581,7 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
   let allSingle = true;
   const liveUsd = { revenue: 0, profit: 0, orders: 0 };
   let shopUsd = 0;
+  const cpcAll = { usd: 0, clicks: 0, ok: true };
   for (const st of main.stores) {
     if (st.error) { stores.push({ slug: st.slug, error: st.error }); continue; }
     const tz = st.timezone || 'UTC';
@@ -607,6 +625,12 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     const nc = estimateNewCustomers(nat.orders || 0, tracked);
     if (nc != null && included) { newAll.main += nc; newAll.known = true; }
 
+    const cpc = avgCpc(db, st.slug, from, to, st.currency);
+    if (included && cpc.clicks > 0) {
+      if (cpc.spend_usd == null) cpcAll.ok = false;
+      else { cpcAll.usd += cpc.spend_usd; cpcAll.clicks += cpc.clicks; }
+    }
+
     // Moves are for the last day selected (today by default).
     const days = roasDays(db, st.slug, to, 2);
     const budget = storeBudget(db, st.slug, days, to);
@@ -632,6 +656,9 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       server_roas: r.server,
       poas: r.poas,
       cpc_usd: days[0]?.cpc_usd ?? null,
+      avg_cpc: cpc.cpc, // Google spend ÷ clicks over the selected dates (store currency)
+      avg_cpc_usd: cpc.cpc_usd,
+      google_clicks: cpc.clicks,
       budget,
       campaigns: campaigns.campaigns,
       live_orders: live ? live.orders : 0,
@@ -661,6 +688,8 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       google_roas: allGoogle,
       server_roas: allServer,
       poas: allPoas,
+      avg_cpc: cpcAll.ok && cpcAll.clicks > 0 ? r2(cpcAll.usd / cpcAll.clicks) : null,
+      google_clicks: cpcAll.clicks,
       new_customers: newAll.known ? r2(newAll.main) : null,
       moves,
       campaign_moves: campaignCounts,

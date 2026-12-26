@@ -2,6 +2,7 @@
 // Conversions between currencies happen per day with that day's stored rate, then sum.
 import { presetById } from './presets.js';
 import { getAccount, yesterdayIn } from './sync.js';
+import { TO_USD } from '../spy/fx.js';
 
 function shiftDays(date, delta) {
   const d = new Date(`${date}T00:00:00Z`);
@@ -12,8 +13,13 @@ function shiftDays(date, delta) {
 // Σ google metrics per product over [from, to], converted per day. product_id '' = Unmapped.
 function adsAgg(db, slug, from, to, adsCur, storeCur) {
   const same = adsCur && adsCur === storeCur;
+  // Spend in USD for the spend filter: per day with that day's ads→USD rate.
+  const usdSame = adsCur === 'USD';
+  const usdJoin = !usdSame && adsCur && storeCur !== 'USD';
   const rows = db.prepare(
     `SELECT a.product_id,
+            ${usdSame ? 'SUM(a.cost_micros) / 1000000.0' : usdJoin ? 'SUM(a.cost_micros / 1000000.0 * COALESCE(fxu.rate, 0))' : 'NULL'} AS cost_usd,
+            ${usdJoin ? 'SUM(CASE WHEN fxu.rate IS NULL THEN 1 ELSE 0 END)' : '0'} AS usd_missing,
             SUM(a.impressions) AS impressions,
             SUM(a.clicks) AS clicks,
             SUM(a.cost_micros) / 1000000.0 AS cost_ads,
@@ -24,9 +30,10 @@ function adsAgg(db, slug, from, to, adsCur, storeCur) {
             MAX(a.title) AS title
      FROM ads_daily a
      ${same ? '' : 'LEFT JOIN fx_daily fx ON fx.date = a.date AND fx.base = ? AND fx.quote = ?'}
+     ${usdJoin ? "LEFT JOIN fx_daily fxu ON fxu.date = a.date AND fxu.base = ? AND fxu.quote = 'USD'" : ''}
      WHERE a.store_slug = ? AND a.channel = 'google' AND a.date >= ? AND a.date <= ?
      GROUP BY a.product_id`,
-  ).all(...(same ? [] : [adsCur, storeCur]), slug, from, to);
+  ).all(...(same ? [] : [adsCur, storeCur]), ...(usdJoin ? [adsCur] : []), slug, from, to);
   const map = new Map();
   for (const row of rows) map.set(row.product_id, row);
   return map;
@@ -69,9 +76,11 @@ export function deriveMetrics(ads, shop) {
   const qty = Number(shop?.qty || 0);
   const cvStore = Number(shop?.cv_store || 0);
   const cvAds = shopFxMissing ? null : Number(shop?.cv_ads || 0);
+  const costUsd = ads?.cost_usd == null || Number(ads?.usd_missing || 0) > 0 ? null : Number(ads.cost_usd);
   return {
     cost_ads: costAds,
     cost_store: costStore,
+    cost_usd: costUsd,
     conv: Number(ads?.conv || 0),
     qty,
     cv_store: cvStore,
@@ -97,6 +106,7 @@ function windowBlock(metrics) {
     roas: metrics.roas,
     cost_ads: metrics.cost_ads,
     cost_store: metrics.cost_store,
+    cost_usd: metrics.cost_usd,
     cv_ads: metrics.cv_ads,
     cv_store: metrics.cv_store,
     impressions: metrics.impressions,
@@ -135,11 +145,15 @@ function inRange(value, { min, max }, strictMax = false) {
 }
 
 // The spend filter is always in USD (the $19 preset means $19 USD, even for GBP shops).
-// Spend is stored in the ads and store currencies, so read whichever one is USD.
-function spendUsd(block, cur) {
+// Spend is stored in the ads and store currencies: read whichever one is USD, else the
+// per-day ads→USD sum, else convert at the live rate (never compare GBP/CAD to $19).
+export function spendUsd(block, cur) {
   if (cur?.ads === 'USD') return block.cost_ads;
   if (cur?.store === 'USD') return block.cost_store;
-  return block.cost_store ?? block.cost_ads; // no USD side stored; best available
+  if (block.cost_usd != null) return block.cost_usd;
+  if (block.cost_store != null && TO_USD[cur?.store] > 0) return block.cost_store * TO_USD[cur.store];
+  if (block.cost_ads != null && TO_USD[cur?.ads] > 0) return block.cost_ads * TO_USD[cur.ads];
+  return block.cost_store ?? block.cost_ads;
 }
 
 function matchesFilters(row, filters, variantIndex, cur) {
