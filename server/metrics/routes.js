@@ -88,6 +88,33 @@ export function mountMetrics(app, db, deps = {}) {
     }
   });
 
+  // GET /metrics/v1/media-buyer — same payload as the MCP media_buyer_snapshot tool
+  // (SQLite only, zero external calls). For any AI media buyer that speaks HTTP.
+  app.get('/metrics/v1/media-buyer', async (req, res) => {
+    noStore(res);
+    try {
+      const { mediaBuyerSnapshot } = await import('../ads/mediaBuyer.js');
+      const q = req.query || {};
+      const flag = (v) => (v == null ? undefined : !(v === '0' || v === 'false'));
+      const ids = q.product_ids ? String(q.product_ids).split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+      const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
+      res.json(await mediaBuyerSnapshot(db, {
+        store: q.store || undefined,
+        days: q.days ? Number(q.days) : undefined,
+        to: /^\d{4}-\d{2}-\d{2}$/.test(String(q.to || '')) ? q.to : undefined,
+        limit: q.limit ? Number(q.limit) : undefined,
+        min_spend: q.min_spend ? Number(q.min_spend) : undefined,
+        product_ids: ids,
+        active_only: flag(q.active_only),
+        daily: flag(q.daily),
+        images: flag(q.images),
+        nowIso,
+      }));
+    } catch (err) {
+      res.status(/Unknown store/.test(err?.message || '') ? 404 : 500).json({ error: String(err?.message || err).slice(0, 200) });
+    }
+  });
+
   // GET /metrics/v1/stores
   app.get('/metrics/v1/stores', (req, res) => {
     noStore(res);

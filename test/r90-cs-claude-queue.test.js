@@ -405,7 +405,7 @@ test('MCP: tools registered, wrong token 404, tools cannot send; REST needs admi
     const list = await rpc('tools/list', {});
     const names = list.body.result.tools.map((x) => x.name);
     assert.ok(names.includes('cs_list_pending_drafts') && names.includes('cs_submit_draft'));
-    assert.equal(names.length, 64); // + R114 pnl_invoice_overview + 2 R111 P&L tools (pnl_variable_items, pnl_invoice_match) + 2 desk v4 tools (cs_summary, cs_inbox_coverage) + pnl_reconcile_orders + 3 Claude copy queue tools + R108 tracking_summary
+    assert.equal(names.length, 68); // + 4 media buyer tools (media_buyer_snapshot, ads_set_draft, desk_schema, desk_query) + R114 pnl_invoice_overview + 2 R111 P&L tools (pnl_variable_items, pnl_invoice_match) + 2 desk v4 tools (cs_summary, cs_inbox_coverage) + pnl_reconcile_orders + 3 Claude copy queue tools + R108 tracking_summary
     assert.ok(!names.some((n) => /send|approve|spam/i.test(n) && n.startsWith('cs_')));
 
     const pending = await rpc('tools/call', { name: 'cs_list_pending_drafts', arguments: { limit: 3 } });
