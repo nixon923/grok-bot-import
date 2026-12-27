@@ -30,6 +30,7 @@ export function allowedFactSet({ decision, facts, store }) {
   if (vars.tracking_number) codes.add(vars.tracking_number.toUpperCase());
   if (store?.delay_code) codes.add(String(store.delay_code).toUpperCase());
   if (facts?.order_number) codes.add(String(facts.order_number).replace('#', ''));
+  for (const o of facts?.email_orders || []) if (o?.name) codes.add(String(o.name).replace('#', '').toUpperCase());
 
   for (const pct of [decision?.action?.pct, store?.delay_code_pct, store?.ladder_first_pct, store?.ladder_label_pct, 100]) {
     if (pct != null && pct !== '') percents.add(String(pct));

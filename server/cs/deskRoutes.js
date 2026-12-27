@@ -21,6 +21,11 @@ import { returnWindow, returnWindowText } from './returnWindow.js';
 import { ORDER_CHECK_STATUS, orderCheckFor } from './orderCheck.js';
 import { cleanEmailText } from './cleanText.js';
 import { chargebackRisk, handleGuide, moodOf, story } from './approach.js';
+import { photoLinksFor } from './photoLinks.js';
+
+function safePhotoLinks(db, ticketId, now) {
+  try { return photoLinksFor(db, ticketId, { now }); } catch { return []; }
+}
 
 const iso = (ms) => new Date(ms).toISOString();
 
@@ -57,7 +62,7 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
     : [];
   const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: otherOpenCount(db, ticket) });
-  const supplier = buildSupplierMessage({ ticket, facts, store, now });
+  const supplier = buildSupplierMessage({ ticket, facts, store, now, photos: safePhotoLinks(db, ticket.id, now) });
   const lastFallbackError = db.prepare(`SELECT detail, created_at FROM cs_events WHERE ticket_id = ? AND kind IN ('claude_fallback_error', 'revise_failed') ORDER BY id DESC LIMIT 1`).get(ticket.id);
   const draftFailed = draft?.model === 'template-fallback'
     ? 'The writer failed, so this is the plain template. Retry for a proper draft.'

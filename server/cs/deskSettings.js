@@ -146,6 +146,7 @@ export const MANAGER_STORE_FIELDS = {
   supplier_contact: (v) => String(v ?? '').trim().slice(0, 200) || null,
   tone_profile: (v) => (String(v || '').trim() ? String(v).trim().slice(0, 200) : undefined),
   enabled: (v) => (v ? 1 : 0),
+  pushback_first: (v) => (v ? 1 : 0),
 };
 
 // Per-store update that logs every changed field. `fields` limits what may change.

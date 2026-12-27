@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { mock } from 'node:test';
 import express from 'express';
-import { openDatabase } from '../server/db.js';
+import { openDatabase as openDb } from '../server/db.js';
+// These tests cover the refund ladder itself, so v7 push-back-first is off here (see r115).
+const openDatabase = (opts) => { const d = openDb(opts); d.prepare('UPDATE cs_stores SET pushback_first = 0').run(); return d; };
 import { listPendingForClaude, runClaudeFallback, submitClaudeDraft } from '../server/cs/claudeQueue.js';
 import { buildSupplierMessage, deskHealth, edgeFlags, listDeskTickets, safety, waiting, whatsappLink } from '../server/cs/desk.js';
 import { computeDeskMetrics } from '../server/cs/deskMetrics.js';
@@ -518,9 +520,12 @@ test('MCP desk tools exist, update settings and playbook, and none can send, ref
   for (const name of ['cs_get_settings', 'cs_update_settings', 'cs_get_playbook', 'cs_update_playbook_rule', 'cs_list_changes', 'cs_list_tickets', 'cs_get_ticket', 'cs_revise_draft', 'cs_metrics']) {
     assert.ok(names.includes(name), name);
   }
-  assert.ok(!names.some((name) => /send|refund|cancel|approve/i.test(name)));
+  // v7: only cs_send_reviewed sends (gated, see r115); nothing refunds or cancels.
+  assert.deepEqual(names.filter((name) => /send|refund|cancel|approve/i.test(name)), ['cs_send_reviewed']);
   const src = fs.readFileSync(path.join(import.meta.dirname, '..', 'server', 'cs', 'mcpDesk.js'), 'utf8');
   assert.ok(!/sendTicket|issueRefund|send\.js|refunds\.js|approve-send/.test(src));
+  const review = fs.readFileSync(path.join(import.meta.dirname, '..', 'server', 'cs', 'review.js'), 'utf8');
+  assert.ok(!/issueRefund|cancelOrder|orderCancel|refundCreate/.test(review));
   const call = async (name, args) => {
     const out = await defs[name][2](args);
     return { error: out.isError, body: JSON.parse(out.content[0].text) };

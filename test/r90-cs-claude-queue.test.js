@@ -7,7 +7,9 @@ import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
 import { createApp } from '../server/app.js';
-import { openDatabase } from '../server/db.js';
+import { openDatabase as openDb } from '../server/db.js';
+// These tests cover the refund ladder itself, so v7 push-back-first is off here (see r115).
+const openDatabase = (opts) => { const d = openDb(opts); d.prepare('UPDATE cs_stores SET pushback_first = 0').run(); return d; };
 import { claudeQueueStatus, listPendingForClaude, queueForClaudeManually, runClaudeFallback, submitClaudeDraft } from '../server/cs/claudeQueue.js';
 import { parseTranslatedDraft } from '../server/cs/draft.js';
 import { loadPlaybook } from '../server/cs/playbook.js';
@@ -405,8 +407,9 @@ test('MCP: tools registered, wrong token 404, tools cannot send; REST needs admi
     const list = await rpc('tools/list', {});
     const names = list.body.result.tools.map((x) => x.name);
     assert.ok(names.includes('cs_list_pending_drafts') && names.includes('cs_submit_draft'));
-    assert.equal(names.length, 68); // + 4 media buyer tools (media_buyer_snapshot, ads_set_draft, desk_schema, desk_query) + R114 pnl_invoice_overview + 2 R111 P&L tools (pnl_variable_items, pnl_invoice_match) + 2 desk v4 tools (cs_summary, cs_inbox_coverage) + pnl_reconcile_orders + 3 Claude copy queue tools + R108 tracking_summary
-    assert.ok(!names.some((n) => /send|approve|spam/i.test(n) && n.startsWith('cs_')));
+    assert.equal(names.length, 74); // + 6 v7 QA tools (cs_qa_batch, cs_qa_submit, cs_review_sheet, cs_send_reviewed, cs_answer_owner, cs_mark_supplier_sent) + 4 media buyer tools (media_buyer_snapshot, ads_set_draft, desk_schema, desk_query) + R114 pnl_invoice_overview + 2 R111 P&L tools (pnl_variable_items, pnl_invoice_match) + 2 desk v4 tools (cs_summary, cs_inbox_coverage) + pnl_reconcile_orders + 3 Claude copy queue tools + R108 tracking_summary
+    // v7: the one sending tool is cs_send_reviewed (owner-approved versions, CS_MCP_SEND=1 only).
+    assert.deepEqual(names.filter((n) => /send|approve|spam/i.test(n) && n.startsWith('cs_')), ['cs_send_reviewed']);
 
     const pending = await rpc('tools/call', { name: 'cs_list_pending_drafts', arguments: { limit: 3 } });
     const payload = JSON.parse(pending.body.result.content[0].text);

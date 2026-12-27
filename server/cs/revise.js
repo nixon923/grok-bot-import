@@ -55,7 +55,7 @@ function inputs(db, ticket, store, now) {
   const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
   const facts = safeJson(ticket.order_facts_json);
-  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id) });
+  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
   const thread = threadFromRows(messages, ticket, store);
   return { facts, decision, thread };
 }

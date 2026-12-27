@@ -506,7 +506,7 @@ export function SupportPage() {
                     {selecting ? <span className={`sx-check ${picked.has(t.id) ? 'sx-check-on' : ''}`} aria-hidden="true">{picked.has(t.id) ? <Icon name="check" size={12} /> : null}</span> : null}
                     <span className="dk-row-main">
                       <span className="dk-row-top">
-                        <b>{t.intent_plain || t.subject || 'Needs a read'}</b>
+                        <b>{t.qa?.line || t.intent_plain || t.subject || 'Needs a read'}</b>
                         {csStores.length > 1 && !store ? <span className="dk-row-store">{storeName(t.store_slug)}</span> : null}
                         <time className={t.wait?.late ? 'dk-late' : ''}>{t.wait?.label || timeAgoShort(t.last_inbound_at)}</time>
                       </span>

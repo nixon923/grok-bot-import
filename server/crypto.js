@@ -1,6 +1,7 @@
 import {
   createCipheriv,
   createDecipheriv,
+  createHmac,
   randomBytes,
   scryptSync,
   timingSafeEqual,
@@ -57,6 +58,12 @@ function openSecret(secretKey, payload, onFail) {
   } catch {
     return onFail();
   }
+}
+
+// v7: short signature for public links (supplier photo links). Same key as encrypt().
+export function signValue(text) {
+  if (!key) throw new Error('Encryption is not ready.');
+  return createHmac('sha256', key).update(String(text)).digest('base64url').slice(0, 24);
 }
 
 export function encrypt(plain) {

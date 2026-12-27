@@ -107,9 +107,19 @@ export function rowMark(row, listed = {}) {
   if (row.risk === 'legal' || row.intent === 'LEGAL') return { kind: 'risk', label: 'Legal' };
   if (row.status === 'escalated' || row.manager_escalated || row.needs_manager || row.status === 'qa_hold') return { kind: 'manager', label: 'Manager' };
   if (row.draft_status === 'pending_claude' || !row.has_draft) return { kind: 'writing', label: 'Writing' };
+  // v7: the QA manager asked the owner, or could not fix the draft.
+  if (row.qa?.verdict === 'ask' && !row.qa.answered) return { kind: 'manager', label: 'Question for you' };
+  if (row.qa?.verdict === 'hold') return { kind: 'manager', label: 'QA hold' };
   if (MONEY_ACTION_RX.test(String(row.action_type || ''))) return { kind: 'money', label: 'Refund' };
   if (listed.safe) return { kind: 'ready', label: 'Ready' };
   return null;
+}
+
+// v7: "verdict|line|answered" from the newest QA review on the current draft.
+function qaOf(packed) {
+  if (!packed) return null;
+  const [verdict, line, answered] = String(packed).split('|');
+  return { verdict, line: line || null, answered: answered === 'answered' };
 }
 
 // One dot per row: what the ticket needs next.
@@ -148,7 +158,9 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       t.snoozed_until, t.scheduled_send_at, t.assigned_to, t.order_facts_json,
       (SELECT snippet FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS preview,
       (SELECT model FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_model,
-      (SELECT 1 FROM cs_drafts d WHERE d.ticket_id = t.id LIMIT 1) AS has_draft
+      (SELECT 1 FROM cs_drafts d WHERE d.ticket_id = t.id LIMIT 1) AS has_draft,
+      (SELECT q.verdict || '|' || COALESCE(q.line, '') || '|' || CASE WHEN q.answer IS NULL THEN '' ELSE 'answered' END FROM cs_qa_reviews q
+        WHERE q.ticket_id = t.id AND q.draft_id = (SELECT id FROM cs_drafts d2 WHERE d2.ticket_id = t.id ORDER BY d2.version DESC LIMIT 1) ORDER BY q.id DESC LIMIT 1) AS qa_review
     FROM cs_tickets t
     WHERE ${clauses.join(' AND ')}
     ORDER BY ${order}
@@ -177,7 +189,9 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
         && ['none', 'vip', null, ''].includes(row.risk ?? null) && !row.needs_manager
         && !hasManagerFlag(row, storeBySlug.get(row.store_slug), now),
       thumb: firstImage(row.order_facts_json),
-    })).map((t, index) => ({ ...t, mark: rowMark(rows[index], t) })),
+      qa: qaOf(row.qa_review),
+    })).map((t) => (t.qa && ['hold', 'ask'].includes(t.qa.verdict) && !t.qa.answered ? { ...t, safe: false } : t))
+      .map((t, index) => ({ ...t, mark: rowMark({ ...rows[index], qa: t.qa }, t) })),
   };
 }
 
@@ -406,7 +420,7 @@ const ACTIONS = {
 };
 
 // The existing supplier format: store, order, tracking, item/variant, action, details. English, no customer PII.
-export function buildSupplierMessage({ ticket, facts, store, now = Date.now() }) {
+export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), photos = [] }) {
   const reason = supplierNeeded({ ticket, facts, now });
   if (!reason) return null;
   const lines = [`Store: ${store ? storeDisplayName(store) : ticket.store_slug}`];
@@ -417,6 +431,7 @@ export function buildSupplierMessage({ ticket, facts, store, now = Date.now() })
   lines.push(`Action needed: ${ACTIONS[reason]}`);
   const detail = { claim: `Customer reports: ${String(ticket.intent || '').toLowerCase().replace('_', ' ')}`, urgent_cancel: 'Customer asked to cancel', urgent_address: 'Customer sent a corrected address (see desk)', stuck: 'No delivery scan' }[reason];
   lines.push(`Details: ${detail}`);
+  if (photos.length) lines.push(`Customer photos: ${photos.join(' ')}`);
   return { reason, text: lines.join('\n') };
 }
 
