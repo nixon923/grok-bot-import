@@ -44,14 +44,18 @@ export function htmlToText(html) {
 }
 
 // More than a handful of tags (or a document skeleton): this "text" is really HTML.
+// Any styled or Outlook-namespaced tag (<p style=…>, <o:p>), or two plain ones, is enough.
+const HTML_TAG = /<\/?(?:div|span|td|th|tr|tbody|thead|p|br|a|img|font|center|strong|em|b|i|u|ul|ol|li|h[1-6]|blockquote|hr|section|table)\b[^>]*>/gi;
 export function looksLikeHtml(text) {
   const t = String(text || '');
-  if (/<(?:!doctype|html|head|body|table|style)\b/i.test(t)) return true;
-  return (t.match(/<\/?(?:div|span|td|tr|p|br|a|img|font|center|strong|b|i)\b[^>]*>/gi) || []).length >= 5;
+  if (/<(?:!doctype|html|head|body|table|style|meta)\b/i.test(t)) return true;
+  if (/<[a-z][a-z0-9]*\b[^>]*\s(?:style|class|dir|lang|align|bgcolor|width)\s*=[^>]*>/i.test(t)) return true;
+  if (/<\/?[a-z]+:[a-z]+\b[^>]*>/i.test(t)) return true; // <o:p>, <v:shape>
+  return (t.match(HTML_TAG) || []).length >= 2;
 }
 
 // One CSS rule: a selector-ish run, then { prop: value; ... }. No sentences inside braces.
-const CSS_RULE = /(?:^|[\s;}])((?:@media|@font-face|@import|@supports|@page|[.#]?[a-z*][\w\s.#:,>+~*()[\]="'-]{0,200})\s*\{[^{}]*?[a-z-]+\s*:[^{}]*\})/gi;
+const CSS_RULE = /(?:^|[\s;}])((?:@media|@font-face|@import|@supports|@page|[.#]?[a-z*][\w\s.#:,>+~*()[\]="'\\-]{0,200})\s*\{[^{}]*?[a-z-]+\s*:[^{}]*\})/gi;
 const CSS_LINE = /^\s*(?:[.#@]?[\w-]+(?:\s*[,>+~]\s*[.#]?[\w-]+)*\s*\{|\}|[a-z-]+\s*:\s*[^.!?]{1,80};\s*(?:\}\s*)?)$/i;
 
 function stripCss(text) {
@@ -83,6 +87,8 @@ function tidy(text) {
 export function cleanEmailText(text) {
   let out = String(text || '');
   if (!out.trim()) return '';
+  // HTML that arrived escaped (&lt;div&gt;…) is still HTML once decoded.
+  if (!looksLikeHtml(out) && /&lt;\/?[a-z!]/i.test(out) && looksLikeHtml(decodeEntities(out))) out = decodeEntities(out);
   if (looksLikeHtml(out)) out = htmlToText(out);
   else out = decodeEntities(out);
   out = stripCss(out);

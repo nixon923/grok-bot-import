@@ -4,10 +4,11 @@ import { HistoryCard, OrderCard, TrackingCard } from './OrderCards.jsx';
 import { Thread } from './Thread.jsx';
 import { Copy, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
 
-// v6 ticket: two calm columns, nothing to scroll past.
-//   Left  = the case: chargeback risk, what happened (dated), the order, the conversation.
-//   Right = the work: how to handle this customer, the reply (always editable), Send.
-// The Send bar never leaves the screen. Narrow screens stack the two, Send sticks to the bottom.
+// v7 ticket: one reading column, the facts beside it.
+//   Main = chargeback risk, what happened, the latest email (full thread one tap away),
+//          then the reply (always editable) and Send, straight under the thread.
+//   Side = Shopify order, tracking, refunds, WhatsApp to the supplier, their other orders.
+// The Send bar never leaves the screen. Narrow screens stack main then side, Send sticks to the bottom.
 
 const CLOSED = new Set(['sent', 'closed', 'spam']);
 const MONEY = new Set(['offer_partial_refund_30', 'offer_partial_refund_50', 'issue_refund', 'cancel_order']);
@@ -163,13 +164,25 @@ function OrderStrip({ order, currency, context, returnWindow, orderCheck, open, 
   );
 }
 
+// Return window and the order check, under the Shopify block.
+function OrderFacts({ returnWindow, orderCheck }) {
+  const win = returnWindow && returnWindow.status !== 'unknown' ? returnWindow : null;
+  if (!win && !orderCheck) return null;
+  return (
+    <p className="dk-order-facts dk-side-facts">
+      {win ? <span className={`dk-win-${win.status}`}>{winLabel(win)}</span> : null}
+      {orderCheck ? <span className={`dk-check-${orderCheck.status}`}>Order check: {orderCheck.status_text}</span> : null}
+    </p>
+  );
+}
+
 function RefundLadder({ detail, order, currency, busy, canManage, onPost }) {
   const [confirm, setConfirm] = useState(null);
   const openOffer = (detail.offers || []).find((o) => o.status === 'offered');
   if (!detail.refund?.options?.length) return detail.refund?.blocked && order ? <p className="dk-dim">Refunds: {detail.refund.blocked}</p> : null;
   return (
-    <section className="dk-sect" aria-label="Refunds">
-      <h4>Money back <em>partial first</em></h4>
+    <section className="sx-block dk-sect" aria-label="Refunds">
+      <div className="sx-block-head"><h3><Icon name="money" size={14} /> Money back</h3><span className="sx-meta">partial first</span></div>
       <div className="dk-ladder">
         {detail.refund.options.map((o) => (
           <button type="button" key={`${o.kind}${o.pct}`} className={`dk-rung ${o.kind === 'partial' && o.step === 1 ? 'dk-rung-best' : ''}`}
@@ -204,8 +217,8 @@ function RefundLadder({ detail, order, currency, busy, canManage, onPost }) {
 function Supplier({ supplier, busy, onPost }) {
   if (!supplier) return null;
   return (
-    <section className="dk-sect" aria-label="Supplier">
-      <h4>Supplier <em>{supplier.contact || 'WhatsApp'}</em></h4>
+    <section className="sx-block dk-sect" aria-label="Supplier">
+      <div className="sx-block-head"><h3><Icon name="phone" size={14} /> WhatsApp the supplier</h3><span className="sx-meta">{supplier.contact || ''}</span></div>
       <pre className="dk-code">{supplier.text}</pre>
       <div className="dk-btns">
         {supplier.whatsapp_url ? <a className="sx-btn" href={supplier.whatsapp_url} target="_blank" rel="noreferrer">Open WhatsApp</a> : null}
@@ -263,12 +276,14 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
   const [custom, setCustom] = useState('');
   const [holdNote, setHoldNote] = useState('');
   const [armed, setArmed] = useState(false);
-  const [details, setDetails] = useState(false);
   const draftId = detail?.draft?.id;
   const textRef = useRef(null);
+  const sideRef = useRef(null);
+  const refundRef = useRef(null);
+  const showSide = () => sideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   useEffect(() => { setBody(detail?.draft?.body || ''); }, [draftId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPanel(null); setHoldNote(''); setArmed(false); setWritingOwn(false); setDetails(false); }, [detail?.ticket?.id]);
+  useEffect(() => { setPanel(null); setHoldNote(''); setArmed(false); setWritingOwn(false); }, [detail?.ticket?.id]);
   editorRef.current = () => { textRef.current?.focus(); };
 
   const ticket = detail?.ticket;
@@ -368,25 +383,16 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
       </header>
 
       <div className="dk-cols">
-        <div className="dk-case">
+        <div className="dk-main">
           <section className="dk-situation" aria-label="Situation">
             <RiskMeter risk={detail.risk} />
             {nextStep ? <p className={`dk-next dk-next-${safety.level}`}><Icon name={safety.level === 'red' ? 'shield' : 'alert'} size={13} />{nextStep}</p> : null}
             <Story story={detail.story} />
-            <OrderStrip order={order} currency={currency} context={context} returnWindow={detail.return_window} orderCheck={detail.order_check} open={details} onToggle={() => setDetails((v) => !v)} />
-            {details ? (
-              <div className="dk-details">
-                <OrderCard order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} />
-                {showTracking ? <TrackingCard order={order} store={store} /> : null}
-                {!done ? <RefundLadder detail={detail} order={order} currency={currency} busy={busy} canManage={canManage} onPost={onPost} /> : null}
-                <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
-                <HistoryCard history={context?.history} current={order?.order_number} currency={currency} />
-                {detail.other_open?.length ? <p className="dk-dim">Also open from them: {detail.other_open.map((o) => `#${o.id}`).join(', ')}</p> : null}
-              </div>
-            ) : null}
+            <div className="dk-narrow">
+              <OrderStrip order={order} currency={currency} context={context} returnWindow={detail.return_window} orderCheck={detail.order_check} open={false} onToggle={showSide} />
+            </div>
           </section>
           <Thread messages={detail.messages} notes={detail.notes} ticket={ticket} nonEnglish={nonEnglish} onFlash={onFlash} />
-        </div>
 
         <div className="dk-work">
           {done ? (
@@ -474,7 +480,7 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
                   <summary className="sx-icbtn" title="More"><Icon name="more" /></summary>
                   <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
                     {!held ? <button type="button" onClick={() => setPanel('later')}>Send later</button> : null}
-                    <button type="button" onClick={() => setDetails(true)}>Refund or cancel…</button>
+                    <button type="button" onClick={() => (refundRef.current || sideRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>Refund or cancel…</button>
                     <button type="button" onClick={() => setPanel('escalate')}>Ask a manager</button>
                     {ticket.needs_manager || ticket.manager_escalated || ticket.status === 'escalated' ? <button type="button" disabled={!canManage} onClick={() => onPost('/api/cs/tickets/:id/resolve-manager', {}, 'Manager review done')}>Manager review done</button> : null}
                     <button type="button" onClick={() => onPost('/api/cs/tickets/:id/queue-claude', { instruction: '' }, 'Asked Claude for a new draft')}>New draft by Claude</button>
@@ -491,6 +497,17 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
             </>
           )}
         </div>
+        </div>
+
+        <aside className="dk-side" ref={sideRef} aria-label="Order, tracking and supplier">
+          <OrderCard order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} />
+          <OrderFacts returnWindow={detail.return_window} orderCheck={detail.order_check} />
+          {showTracking ? <TrackingCard order={order} store={store} /> : null}
+          {!done ? <div ref={refundRef}><RefundLadder detail={detail} order={order} currency={currency} busy={busy} canManage={canManage} onPost={onPost} /></div> : null}
+          <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
+          <HistoryCard history={context?.history} current={order?.order_number} currency={currency} />
+          {detail.other_open?.length ? <p className="dk-dim">Also open from them: {detail.other_open.map((o) => `#${o.id}`).join(', ')}</p> : null}
+        </aside>
       </div>
     </div>
   );

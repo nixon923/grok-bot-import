@@ -273,3 +273,18 @@ test('11 home layout: four quick tiles, five metrics, no removed cards', () => {
   assert.ok(read('src/route.js').includes('home.seen.'));
   assert.ok(src.includes('sectionSeenAt'));
 });
+
+test('avg CPC: Google spend ÷ clicks for the dates, per store and USD for all stores', async () => {
+  const db = setup();
+  const home = await buildCommandHome(db, { range: '7d' }, { nowIso: NOW });
+  const house = home.stores.find((s) => s.slug === 'adler-house');
+  const bay = home.stores.find((s) => s.slug === 'adler-bay');
+  const days = dateRange(dateAdd('2026-12-17', -6), '2026-12-17');
+  const start = dateRange('2026-11-20', '2026-12-17').indexOf(days[0]);
+  const spend = days.reduce((t, _, k) => { const i = start + k; return t + (i % 3 === 0 ? 0 : 20 + i); }, 0);
+  assert.equal(house.google_clicks, 7);
+  assert.equal(house.avg_cpc, Math.round((spend / 7) * 100) / 100);
+  assert.equal(bay.avg_cpc, house.avg_cpc, 'GBP store in its own currency');
+  assert.equal(bay.avg_cpc_usd, Math.round((spend * 1.25 / 7) * 100) / 100);
+  assert.equal(home.all.avg_cpc, Math.round(((spend + spend * 1.25) / 14) * 100) / 100);
+});

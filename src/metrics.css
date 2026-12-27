@@ -88,7 +88,7 @@
 .cx-mix li .pc { color: var(--ink-3); }
 .cx-mix .m0 { background: #e8e9ec; } .cx-mix .m1 { background: #8d919c; } .cx-mix .m2 { background: #5b5f69; } .cx-mix .m3 { background: #c2a173; } .cx-mix .m4 { background: #3f434c; }
 
-.cx-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cx-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .cx-facts > div { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; background: rgb(0 0 0 / 0.18); border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
 .cx-facts small { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 .cx-facts b { font-size: 15px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -130,7 +130,7 @@
 .cx-card-hero .cx-kpi b { font-size: 24px; }
 .cx-card.quiet .cx-card-hero .cx-kpi b { color: var(--ink-3); }
 
-.cx-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r); background: rgb(0 0 0 / 0.16); }
+.cx-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r); background: rgb(0 0 0 / 0.16); }
 .cx-stats > div { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; min-width: 0; }
 .cx-stats > div + div { border-left: 1px solid var(--line); }
 .cx-stats small { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
@@ -172,7 +172,7 @@
   .mx-seg button { flex: 1; height: 30px; padding: 0 8px; }
   .cx-foot { min-height: 44px; }
 }
-@media (max-width: 420px) { .cx-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; } .cx-facts > div { padding: 8px; } .cx-facts b { font-size: 13px; } }
+@media (max-width: 420px) { .cx-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; } .cx-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cx-stats > div:nth-child(3) { border-left: 0; } .cx-stats > div:nth-child(n+3) { border-top: 1px solid var(--line); } .cx-facts > div { padding: 8px; } .cx-facts b { font-size: 13px; } }
 
 /* ── Attribution ────────────────────────────────────────────────────────── */
 .atx { gap: 12px; padding-top: 0; }

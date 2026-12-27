@@ -221,3 +221,24 @@ test('UI: dark theme colours never point at themselves, and Send stays readable 
   assert.ok(!/<Thumb /.test(page), 'no product photos in the inbox');
   assert.ok(!/storeHue|sx-store-dot/.test(page), 'no per-store colour dots');
 });
+
+test('v7: styled, escaped and Outlook HTML reads as text, not code', () => {
+  assert.equal(cleanEmailText('Hello\n<p dir="ltr" style="margin:0">My parcel is late</p>'), 'Hello\n\nMy parcel is late');
+  assert.equal(cleanEmailText('&lt;table style=&quot;width:100%&quot;&gt;&lt;tr&gt;&lt;td&gt;Order #1234&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;'), 'Order #1234');
+  assert.equal(cleanEmailText('<o:p></o:p> Hello <span lang=EN-US>world</span>'), 'Hello world');
+  assert.equal(cleanEmailText('v\\:* {behavior:url(#default#VML);}\no\\:* {behavior:url(#default#VML);}\nHello'), 'Hello');
+  assert.equal(cleanEmailText('I paid 5 < 10 and a > b, is <that> ok?'), 'I paid 5 < 10 and a > b, is <that> ok?', 'plain text with angle brackets stays');
+  assert.equal(looksLikeHtml('<b>one</b> tag pair'), true);
+  assert.equal(looksLikeHtml('a <b> lonely'), false);
+});
+
+test('v7: inbox sorts newest or oldest first by their latest email', async () => {
+  const db = tempDb();
+  await runStore(db, 'adler-house', { now: NOW - DAY });
+  const at = (list) => list.tickets.map((t) => t.last_inbound_at);
+  const newest = at(listDeskTickets(db, { view: 'open', sort: 'newest', now: NOW }));
+  const oldest = at(listDeskTickets(db, { view: 'open', sort: 'oldest', now: NOW }));
+  assert.ok(newest.length > 1);
+  assert.deepEqual(newest, [...newest].sort().reverse());
+  assert.deepEqual(oldest, [...oldest].sort());
+});

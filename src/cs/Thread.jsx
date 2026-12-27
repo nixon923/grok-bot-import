@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../api.js';
 import { Icon, stamp } from './ui.jsx';
 
-// The conversation as a chat: the customer on the left, us on the right, notes in amber.
+// The conversation: the latest email, the full thread one tap away. Notes in amber.
 // Every message shows the new part; quoted history folds away. Photos preview inline,
 // and "Formatted" shows the email as the customer's mail app rendered it (sandboxed).
 
@@ -163,14 +163,16 @@ function Bubble({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFl
 export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   const [showOriginal, setShowOriginal] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setShowAll(false); }, [ticket?.id]);
   const [lightbox, setLightbox] = useState(null);
   const items = [
     ...(messages || []).map((m) => ({ kind: 'msg', at: m.sent_at || m.created_at, m })),
     ...(notes || []).map((n) => ({ kind: 'note', at: n.created_at, n })),
   ].sort((a, b) => String(a.at).localeCompare(String(b.at)));
   const lastInId = [...(messages || [])].reverse().find((m) => m.direction === 'in')?.id;
-  // v6: the story above already says what happened; show the latest two, fold the rest.
-  const visible = showAll || items.length <= 3 ? items : items.slice(-2);
+  // v7: the latest email only (and any notes after it); the full thread is one tap away.
+  const lastMsg = items.map((x) => x.kind).lastIndexOf('msg');
+  const visible = showAll || lastMsg <= 0 ? items : items.slice(lastMsg);
   const hidden = items.length - visible.length;
   const inCount = (messages || []).filter((m) => m.direction === 'in').length;
   const outCount = (messages || []).length - inCount;
@@ -185,7 +187,12 @@ export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   return (
     <section className="dk-thread" aria-label="Conversation">
       <div className="dk-thread-head">
-        {hidden > 0 ? <button type="button" className="sx-link" onClick={() => setShowAll(true)}>{hidden} earlier message{hidden === 1 ? '' : 's'}</button> : <span>{inCount} from them · {outCount} from us</span>}
+        <span>{showAll || hidden === 0 ? `${inCount} from them · ${outCount} from us` : 'Latest email'}</span>
+        {hidden > 0 || showAll ? (
+          <button type="button" className="sx-link" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
+            <Icon name="list" size={12} />{showAll ? 'Latest only' : `Full thread · ${items.length}`}
+          </button>
+        ) : null}
         {nonEnglish ? <button type="button" className="sx-link" onClick={() => setShowOriginal((v) => !v)}><Icon name="globe" size={12} /> {showOriginal ? 'English' : 'Original'}</button> : null}
       </div>
       <div className="sx-turns">

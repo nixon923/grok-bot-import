@@ -150,3 +150,16 @@ test('saved filters: create, list with counts, rename, delete; built-ins are pro
     server.close();
   }
 });
+
+test('spend filter reads USD for a GBP shop with CAD ads (never £19 for $19)', async () => {
+  const { spendUsd } = await import('../server/ads/query.js');
+  const { TO_USD } = await import('../server/spy/fx.js');
+  const cur = { ads: 'CAD', store: 'GBP' };
+  // Per-day ads→USD sum wins.
+  assert.equal(spendUsd({ cost_ads: 30, cost_store: 16, cost_usd: 21.5 }, cur), 21.5);
+  // No stored USD rate: convert the GBP spend at the live rate.
+  assert.equal(spendUsd({ cost_ads: 30, cost_store: 16, cost_usd: null }, cur), 16 * TO_USD.GBP);
+  // USD on either side is read straight.
+  assert.equal(spendUsd({ cost_ads: 19, cost_store: 15 }, { ads: 'USD', store: 'GBP' }), 19);
+  assert.equal(spendUsd({ cost_ads: 26, cost_store: 19 }, { ads: 'CAD', store: 'USD' }), 19);
+});

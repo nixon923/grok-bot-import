@@ -115,9 +115,10 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
   api.get('/cs/desk/health', (_req, res) => res.json(deskHealth(db, { now: now(), mock: supportMockEnabled() })));
 
   api.get('/cs/desk/tickets', (req, res) => {
-    const { view = 'open', store, q, category, limit, offset } = req.query;
+    const { view = 'open', store, q, category, sort, limit, offset } = req.query;
     const storeArg = store ? String(store) : undefined;
-    const list = listDeskTickets(db, { view: String(view), store: storeArg, q: q ? String(q) : undefined, category: category ? String(category) : undefined, limit, offset, now: now() });
+    const sortArg = sort === 'newest' || sort === 'oldest' ? sort : undefined;
+    const list = listDeskTickets(db, { view: String(view), store: storeArg, q: q ? String(q) : undefined, category: category ? String(category) : undefined, sort: sortArg, limit, offset, now: now() });
     res.json({
       ...list,
       tickets: list.tickets.map((t) => ({ ...t, intent_plain: INTENT_PLAIN[String(t.intent || '').toUpperCase()] || null })),

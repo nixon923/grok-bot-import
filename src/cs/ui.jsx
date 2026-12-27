@@ -111,6 +111,8 @@ const PATHS = {
   moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
   bolt: 'M13 2L4 14h7l-1 8 9-12h-7z',
   calendar: 'M4 6h16v15H4zM4 10h16M8 3v4M16 3v4',
+  'sort-down': 'M8 4v16M4 16l4 4 4-4M14 6h7M14 11h5M14 16h3',
+  'sort-up': 'M8 20V4M4 8l4-4 4 4M14 6h3M14 11h5M14 16h7',
 };
 
 export function Icon({ name, size = 16 }) {

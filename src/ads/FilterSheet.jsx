@@ -104,7 +104,7 @@ export function FilterSheet({ store, range, q, filters, facets, saved, onApply, 
 
       <div className="ads-filter-grid">
         {pair('roas', 'ROAS', '0.1')}
-        {pair('spend', 'Spend')}
+        {pair('spend', 'Spend (USD)')}
         {pair('clicks', 'Clicks')}
         {pair('cpc', 'CPC', '0.1')}
         {pair('price', 'Price')}

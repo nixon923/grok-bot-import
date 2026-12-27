@@ -87,6 +87,10 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
 
     // 1. FX for the span (one range call; same currency makes it a no-op).
     await ensureFx(db, { from, to: end, base: account.ads_currency, quote: storeCurrency, fetchImpl: doFetch });
+    // USD rates too when neither side is USD: the spend filter ($19 preset) is in USD.
+    if (account.ads_currency && account.ads_currency !== 'USD' && storeCurrency !== 'USD') {
+      try { await ensureFx(db, { from, to: end, base: account.ads_currency, quote: 'USD', fetchImpl: doFetch }); } catch { /* live-rate fallback */ }
+    }
 
     // 2. Google. MCP: one verified range pull for every day (see composioMcp.js).
     //    REST: one GAQL call per day. A re-pulled day replaces that day's rows.

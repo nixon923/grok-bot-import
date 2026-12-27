@@ -73,6 +73,7 @@ function QuickTile({ id, label, icon, href, fresh }) {
 
 const CPA_TITLE = 'CPA = ad spend ÷ orders. Blended CAC = ad spend ÷ new customers.';
 const POAS_TITLE = 'POAS = profit before ad spend ÷ ad spend. 1.00 = break-even, above 1 = profit.';
+const CPC_TITLE = 'Average CPC = Google spend ÷ Google clicks, for the selected dates.';
 const SHOP_TITLE = 'Shop app orders cost a Shop CAC each (P&L settings), counted as ad spend.';
 const RANGE_NAME = { today: 'today', yesterday: 'yesterday', '3d': 'last 3 days', '7d': 'last 7 days', '14d': 'last 14 days', '30d': 'last 30 days', mtd: 'month to date', custom: 'custom range' };
 
@@ -188,6 +189,7 @@ function AllStores({ m, stores, range, bridge, onBridge }) {
             <div><small>Refunds</small><b className={m.refunds > 0 ? '' : 'mut'}>{money(m.refunds, cur)}</b>{m.refunds > 0 ? <span>{fmtPct(m.refund_pct)}</span> : null}</div>
             <div title={CPA_TITLE}><small>CPA</small><b>{money(m.cpa, cur)}</b></div>
             <div title={CPA_TITLE}><small>Blended CAC</small><b>{money(m.blended_cac, cur)}</b></div>
+            <div title={CPC_TITLE}><small>Avg CPC</small><b className={m.avg_cpc == null ? 'mut' : ''}>{money(m.avg_cpc, cur)}</b></div>
           </div>
         </div>
         <RoasTable m={m} />
@@ -383,6 +385,7 @@ function StoreCard({ s, onLogged }) {
         <div title={s.shop_ads > 0 ? SHOP_TITLE : undefined}><small>Ad Spend</small><b>{money(s.ad_cost, cur)}</b><span>{spendSub(s, cur) || '\u00a0'}</span></div>
         <div title={CPA_TITLE}><small>CPA</small><b>{money(s.cpa, cur)}</b><span>{s.blended_cac != null ? `CAC ${money(s.blended_cac, cur)}` : '\u00a0'}</span></div>
         <div><small>Refunds</small><b className={s.refunds > 0 ? '' : 'mut'}>{money(s.refunds, cur)}</b><span>{s.refunds > 0 ? fmtPct(s.refund_pct) : '\u00a0'}</span></div>
+        <div title={CPC_TITLE}><small>Avg CPC</small><b className={s.avg_cpc == null ? 'mut' : ''}>{money(s.avg_cpc, cur)}</b><span>{s.avg_cpc_usd != null && cur !== 'USD' ? money(s.avg_cpc_usd, 'USD') : s.google_clicks > 0 ? `${s.google_clicks.toLocaleString('en-US')} clicks` : '\u00a0'}</span></div>
       </div>
       <RoasTable m={s} />
       <button type="button" className={`cx-foot ${worst ? MOVE_TONE[worst] : 'calm'}`} aria-expanded={open} onClick={() => setOpen((v) => !v)} disabled={!camps.length}>

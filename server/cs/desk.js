@@ -122,8 +122,9 @@ export function rowDot(ticket) {
   return 'drafting';
 }
 
-// Compact list rows for the desk, oldest first for Open. Paginated.
-export function listDeskTickets(db, { view = 'open', store, q, category, limit = 100, offset = 0, now = Date.now() } = {}) {
+// Compact list rows for the desk. Paginated.
+// sort: 'newest' | 'oldest' (by their latest email); omitted = oldest first for Open/Escalated, newest elsewhere.
+export function listDeskTickets(db, { view = 'open', store, q, category, sort, limit = 100, offset = 0, now = Date.now() } = {}) {
   const stamp = new Date(now).toISOString();
   const where = viewWhere(DESK_VIEWS.includes(view) ? view : 'open', stamp);
   const clauses = [where.sql];
@@ -136,7 +137,8 @@ export function listDeskTickets(db, { view = 'open', store, q, category, limit =
     clauses.push('(t.customer_email LIKE ? OR t.customer_name LIKE ? OR t.subject LIKE ? OR t.order_number LIKE ?)');
     args.push(like, like, like, like);
   }
-  const order = view === 'open' || view === 'escalated' ? 't.last_inbound_at ASC, t.id ASC' : 't.last_inbound_at DESC, t.id DESC';
+  const oldest = sort === 'oldest' || (sort !== 'newest' && (view === 'open' || view === 'escalated'));
+  const order = oldest ? 't.last_inbound_at ASC, t.id ASC' : 't.last_inbound_at DESC, t.id DESC';
   const cap = Math.min(500, Math.max(1, Math.floor(Number(limit)) || 100));
   const skip = Math.max(0, Math.floor(Number(offset)) || 0);
   const total = db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${clauses.join(' AND ')}`).get(...args).n;
