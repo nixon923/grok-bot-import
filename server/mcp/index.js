@@ -44,6 +44,7 @@ import { listPendingForAgent, submitClaudeDraft } from '../cs/claudeQueue.js';
 import { registerCsDeskTools } from '../cs/mcpDesk.js';
 import { fetchTaskImages, getCopyTask, listPendingCopy, submitClaudeCopy } from '../copyQueue.js';
 import { registerPnlDeskTools } from '../pnl/desk/mcp.js';
+import { registerMediaBuyerTools } from './mediaBuyerTools.js';
 
 /** SHA-256 digest of a string as a Buffer. */
 function sha256(s) {
@@ -549,6 +550,9 @@ function registerTools(server, db, opts = {}) {
 
   // ── R107 PNL desk tools (month read, invoices, change log, manual cells) ──
   registerPnlDeskTools(server, db, opts);
+
+  // ── Media buyer snapshot + wide read-only desk access (any MCP client) ──
+  registerMediaBuyerTools(server, db, opts);
 
   // ── tracking_summary (R108, read-only) ─────────────────────────────────────
   server.tool(

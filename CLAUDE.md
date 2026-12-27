@@ -33,6 +33,7 @@ Do not modify the separate legacy v2 import app (its own repo).
   - `server/shopify.js` — always creates `status: "draft"`
   - `server/intake/` — plugin / bot intake
   - `server/spy/` — competitor store watches (image URLs only)
+  - `server/ads/mediaBuyer.js` — media buyer snapshot (MCP `media_buyer_snapshot`, `GET /metrics/v1/media-buyer`): per-product spend/sales by day, image, season fit, flags. `server/mcp/deskQuery.js` — wide read-only SQL for agents (`desk_schema`, `desk_query`), secrets and customer data blocked
   - `server/meta/` — Meta Launch: schema, plan builder, API routes (R35)
   - `server/pnl/desk/` — P&L desk (R107): the Google Sheets P&L per store, invoices/COGS, ad change log. R110 books bridge for the CFO routine: payouts, Bank of Canada rates, GST, QuickBooks JE proposals (`books.js`). R111 profit tracking: variable costs (`variable.js`), break-even ladder, product status/price check (`products.js`), invoice ↔ order match (`match.js`). See `docs/PNL_DESK.md`, `docs/CFO_ROUTINE.md`
 - `src/` — desk UI

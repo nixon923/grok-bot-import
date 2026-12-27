@@ -14,6 +14,8 @@ It **suggests**. It changes nothing in Google Ads on its own. To apply a suggest
 
 | Source | Tool |
 | --- | --- |
+| **Start here.** Per product: image + title, status, price, cost, season fit, spend / revenue / ROAS by day, 3- and 7-day, flags and draft hints; per store day-by-day spend and sales | MOAR Desk `media_buyer_snapshot` (one call, all stores) |
+| Anything else in the desk database (read-only SQL) | MOAR Desk `desk_schema` → `desk_query` |
 | The report block (revenue, spend, real ROAS, CPC, true profit, MTD, break-even) | MOAR Desk `pnl_media_buyer_update` (kind daily) |
 | True profit 3 / 7 days / MTD, break-even (variable and incl. fixed), refunds %, COGS %, checks | MOAR Desk `pnl_true_profit` |
 | CFO alerts and ranked actions | MOAR Desk `pnl_cfo_brief` |
@@ -64,6 +66,8 @@ Reply "do it" to apply.
 Learned: …                          (1 line)
 Want a deeper look? …               (optional, 1 line)
 ```
+
+Wrong-season or no-sales products with spend (`hint: "draft?"` in `media_buyer_snapshot`): list them as "Draft?" with title, spend and why. Drafting is `ads_set_draft` (dry run first, then `confirm=true`) only after Tony says yes; Adler House products are suggestions to Tony only.
 
 Verdicts: 🟢 HOLD, 🚀 SCALE, 🔴 CUT, ⏸ PAUSE, ⚠️ CHECK (tracking or data problem).
 

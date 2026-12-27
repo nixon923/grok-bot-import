@@ -56,7 +56,11 @@ The connector URL is a password. Anyone with it can:
 - Edit draft copy, variant names, and image order
 - Flag doubts on drafts
 
-They **cannot** change prices or access secrets. Active product pushes require `MCP_ALLOW_ACTIVE=1` on the server (off by default).
+They **cannot** change prices or access secrets. `desk_query` / `desk_schema` read the desk database on a read-only connection and refuse secret columns (`*_enc`, tokens, keys) and customer data tables (support emails and messages, pixel identities). `ads_set_draft` can set products to Draft (never Active) when called with `confirm=true`.
+
+## Other AI agents (Grok, ChatGPT, scripts)
+
+Any client that speaks MCP over Streamable HTTP can use the same URL (`https://moarbrands.com/mcp/<token>`). For plain HTTP, the snapshot is also at `GET /metrics/v1/media-buyer` with `Authorization: Bearer $METRICS_API_TOKEN` — see `docs/METRICS_API.md`. Active product pushes require `MCP_ALLOW_ACTIVE=1` on the server (off by default).
 
 **To rotate the token**: change `MCP_TOKEN` in Railway and re-add the connector in claude.ai with the new URL.
 
@@ -96,6 +100,10 @@ Confirm it returns sensible data before attaching it to an automated task.
 | `hide_from_shelf` | Reversibly hide off-profile picks (not a dismiss) |
 | `unhide_on_shelf` | Restore hidden picks |
 | `get_rules` | Return the current operating rules for this desk |
+| `media_buyer_snapshot` | One call, all stores: day-by-day spend/sales, break-even, and per product image + title, status, price, cost, season fit, spend / revenue / ROAS (window, 3d, 7d, by day), flags and "draft?" hints. Read-only, SQLite only |
+| `ads_set_draft` | Set products to Draft to stop their spend. Dry run by default; applies only with `dry_run=false` and `confirm=true` |
+| `desk_schema` | Wide read-only access: every readable table with columns and row counts |
+| `desk_query` | Wide read-only access: one SELECT on the desk database (max 500 rows). Writes, secrets and customer personal data are refused |
 
 P&L / CFO tools (`pnl_*`) are listed in `docs/PNL_DESK.md` (R107–R110). The CFO routine that uses them is in `docs/CFO_ROUTINE.md`.
 

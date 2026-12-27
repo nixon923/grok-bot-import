@@ -4,6 +4,23 @@ Read-only. Auth: `Authorization: Bearer $METRICS_API_TOKEN`. Token from owner.
 
 ## Endpoints
 
+### GET /metrics/v1/media-buyer
+Same payload as the MCP `media_buyer_snapshot` tool, for any AI media buyer (Grok, Claude, scripts). SQLite only, zero external calls.
+
+```bash
+curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
+  "https://moarbrands.com/metrics/v1/media-buyer?store=adler-house&days=14&limit=40"
+```
+
+**Query params** — all optional
+- `store` — slug; omit for every store
+- `days` — window ending on the last synced day (default 14, max 60); `to` — end day YYYY-MM-DD
+- `limit` — products per store, by spend (default 40, max 200); `min_spend`
+- `product_ids` — comma list to zoom in
+- `active_only=1`, `daily=0` (no per-product day arrays), `images=0`
+
+Per store: `dates`, `day.google` / `day.product_rev` (and `day.store`: revenue, orders, Google, Meta, net profit, ROAS from the Command Center snapshot), `be_roas`, `season_now` / `season_ahead`, `totals` (spend, ROAS, flag counts, `draft_hints`). Per product: `id, title, img, status, price, compare, cost, be, season, fit, spend, rev, qty, roas, cpa, clicks, cpc, ctr, d3, d7, flags, hint, d {sp, rv, q}`. Money in store currency. `fit` = now | ahead | all | off. `hint: "draft?"` = code suggests drafting (wrong season, or real spend and no sales).
+
 ### GET /metrics/v1/stores
 Lists all configured stores with currency, timezone, last sync dates.
 
