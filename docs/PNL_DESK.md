@@ -187,6 +187,20 @@ Monthly → card under Fixed / Variable costs. For the month shown **and the mon
 
 Code only, no AI. API `GET /api/pnl/desk/invoices/:id/overview` (`server/pnl/desk/invoiceOverview.js`). MCP `pnl_invoice_overview` (`invoice_id`, or `store` for the latest).
 
+## R115 — Orders vs invoices, invoice summary, product prices (made plain)
+
+One component (`src/pnl/CostViews.jsx`) for all three places that compare cost:
+the Monthly card *Orders vs invoices*, ••• → *Invoices & COGS* → *Orders* (replaces *Check*), and
+one invoice (*Invoices* → click a bill, or **See summary** on the drop toast).
+
+- **Summary**: Estimated (what the P&L counted before the bill: Shopify unit cost, else the COGS target %) → Actual (supplier invoice) → Difference, always in words: **$12.75 more** (red, paid more than estimated) or **$1.25 less** (green, saved). One sentence under it.
+- **Orders**: newest first. Order, date, product photos, Estimated, Actual, Difference. Orders with no bill show a tag instead (*Not billed yet*, *Not shipped*, *Cancelled, billed*, *No Shopify order*). Tap an order to see each product with its photo, variant, sold-for price and Shopify cost. Filters only appear when they have rows: *Cost more*, *Not billed*, *Check* (cancelled but billed, billed twice, invoice lines with no order). 12 rows, then *Show all*. CSV stays on the Monthly card.
+- **Product prices**: photo, units sold, Price, Cost (amber "Shopify says $x" when Shopify's cost is off, else cost as % of price), **Profit / sale**, **Break-even ROAS**, one button (*Raise to $x* / *Lower to $x* with what it does to profit per sale, or *Set cost $x*). Tabs *Raise price*, *Can lower*, *Fix cost*, *All*, most sold first. A two-line legend explains both numbers.
+- **Per-sale maths** (`unitEconomics` in `products.js`, the owner's unit-economics formula): net = price ÷ gross-up (usual discounts / VAT) − 2.9% − $0.30; **profit per sale = net − landed cost** (before ads: the most one sale can spend on ads); **break-even ROAS = net ÷ profit**. Reference: $64.99 at $20.95 → 1.50. Until R114 the product break-even also loaded refunds, the media-buyer fee and a share of VA / Shop / Meta / email spend, which is why most products read 2–3; those store-level costs stay in the month's Break-even card. Profit / sale used to be "after ads at today's ROAS"; it is now before ads.
+- **Photos**: the catalog sync reads `featuredImage` into `pnl_products.image`; the product lookup index fills gaps.
+
+API: `/match` rows gain `est_cost`, `est_source`, `diff` (+ = paid more), `created_at`, item `image`, and the summary `billed_est` / `billed_actual` / `billed_diff` / `over` / `under`; `/invoices/:id/overview` orders are newest first with item photos, sold and Shopify cost. `/products` rows gain `image`, `unit_cost`, `cost_source`, `suggested_profit`, `suggested_be_roas`, and the payload `roas_now`.
+
 ## Not done yet
 
 - PDF invoices that are scanned images: paste the text or let Claude read the PDF and call `pnl_add_invoice`.

@@ -9,7 +9,7 @@ import { getStoreConfig } from '../config.js';
 import { getSettings } from './settings.js';
 import { getInvoice } from './invoices.js';
 import { orderCogs, orderFee, orderKey } from './ledger.js';
-import { readCatalog, suggestPrice } from './products.js';
+import { readCatalog, suggestPrice, unitEconomics } from './products.js';
 
 const r2 = (n) => (n == null || !Number.isFinite(Number(n)) ? null : Math.round(Number(n) * 100) / 100);
 const r4 = (n) => (n == null || !Number.isFinite(Number(n)) ? null : Math.round(Number(n) * 10000) / 10000);
@@ -60,8 +60,11 @@ export function buildInvoiceOverview({ invoiceLines = [], orders = new Map(), li
     const status = cancelled ? 'cancelled' : refunded > 0 && refunded >= revenue * 0.99 ? 'refunded' : refunded > 0 ? 'partly_refunded' : 'paid';
     const ls = (lines.get(o.order_id) || []).filter((l) => Number(l.qty) > 0);
     rows.push({
-      order: o.name, day: o.day, status,
-      items: ls.map((l) => ({ title: l.product_title || l.sku || '', variant: l.variant_title || '', qty: Number(l.qty) })),
+      order: o.name, day: o.day, created_at: o.created_at || '', status,
+      items: ls.map((l) => ({
+        product_id: l.product_id || '', title: catalog.get(l.product_id)?.title || l.product_title || l.sku || '', variant: l.variant_title || '', qty: Number(l.qty),
+        sold: r2(Number(l.gross) || 0), unit_cost: Number(l.unit_cost) > 0 ? Number(l.unit_cost) : null, image: catalog.get(l.product_id)?.image || '',
+      })),
       revenue: r2(revenue), refunds: r2(refund), fees: r2(fee),
       est_cost: r2(est.cogs), est_source: est.kind, // shopify | est
       true_cost: r2(trueCost), diff: r2(trueCost - est.cogs),
@@ -113,23 +116,24 @@ export function buildInvoiceOverview({ invoiceLines = [], orders = new Map(), li
     const suggested = sug && priceNow && Math.abs(sug - priceNow) >= 0.5 && ((verdict === 'raise' && sug > priceNow) || (verdict === 'room' && sug < priceNow)) ? sug : null;
     const shopifyNow = cat?.unit_cost > 0 ? Number(cat.unit_cost) : p.shopify_unit;
     const gap = unitTrue != null && shopifyNow ? unitTrue - shopifyNow : null;
-    // Profit per sale at today's price before ads (fees + refunds at the store's usual share).
-    const netNow = priceNow ? priceNow / grossUp : null;
-    const keep = netNow != null && unitTrue != null ? netNow * (1 - (Number(metrics.fee_pct) || 0) - (Number(metrics.refund_pct) || 0)) - unitTrue : null;
+    // One sale at today's price, before ads (same formula as the product price check).
+    const now = unitEconomics(priceNow, unitTrue, grossUp);
     return {
-      product_id: p.product_id, title: cat?.title || p.title, status: cat?.status || '',
+      product_id: p.product_id, title: cat?.title || p.title, status: cat?.status || '', image: cat?.image || '',
       units: p.units, sold_at: r2(soldAt), price_now: r2(priceNow),
       est_unit: p.units ? r2(p.est_cost / p.units) : null, true_unit: r2(unitTrue),
       shopify_cost_now: r2(shopifyNow),
       cost_update: unitTrue && (shopifyNow == null || Math.abs(gap) >= Math.max(0.5, shopifyNow * 0.05)) ? r2(unitTrue) : null,
       cogs_pct_sold: r4(pctSold), cogs_pct_now: r4(pctNow),
-      profit_before_ads: r2(keep),
-      be_roas: keep > 0 && netNow ? r2((netNow * (1 + mb)) / keep) : null,
+      profit_before_ads: now?.profit ?? null,
+      be_roas: now?.be_roas ?? null,
       verdict, suggested_price: suggested,
       suggested_pct: suggested && unitTrue ? r4(unitTrue / (suggested / grossUp)) : null,
     };
   }).sort((a, b) => ({ raise: 0, room: 1, ok: 2, '': 3 }[a.verdict] - { raise: 0, room: 1, ok: 2, '': 3 }[b.verdict]) || b.units - a.units);
 
+  // Newest order first.
+  rows.sort((a, b) => String(b.day).localeCompare(String(a.day)) || String(b.created_at).localeCompare(String(a.created_at)) || String(b.order).localeCompare(String(a.order)));
   const live = t.revenue;
   const be = t.profit > 0 && live > 0 ? r2((live * (1 + mb)) / t.profit) : null;
   const roasNow = Number(metrics.roas) > 0 ? r2(metrics.roas) : null;
@@ -148,7 +152,9 @@ export function buildInvoiceOverview({ invoiceLines = [], orders = new Map(), li
     fees: r2(t.fees),
     est_cost: r2(t.est_cost),
     true_cost: r2(t.true_cost),
-    diff: r2(t.true_cost - t.est_cost),
+    diff: r2(t.true_cost - t.est_cost), // + = the bill is more than the P&L estimated
+    over: rows.filter((r) => r.diff >= 0.5).length,
+    under: rows.filter((r) => r.diff <= -0.5).length,
     diff_pct: t.est_cost > 0 ? r4((t.true_cost - t.est_cost) / t.est_cost) : null,
     cogs_pct_est: live > 0 ? r4(t.est_cost / live) : null,
     cogs_pct_true: live > 0 ? r4(t.true_cost / live) : null,
