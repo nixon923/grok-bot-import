@@ -7,6 +7,7 @@ export const SUGGESTION_SHIPPING = 7.99;
 export const FX_DEFAULT = 6.858;
 export const PLATFORM_RMB = 5.5;
 export const VALUE_ADDED_RMB = 1.5;
+export const DE_TAX_EUR = 5;
 
 // Real processing fee from the CFO's audit of Shopify fee records
 // (3.5% card + 1.5% international card + $0.21 fixed).
@@ -271,7 +272,7 @@ export function landedFromSupplier(costCny, store = {}, extras = {}) {
   if (currency === 'GBP') {
     raw = usdWithFee / fxRate;
   } else if (currency === 'EUR') {
-    raw = usdWithFee / fxRate + 3; // DE: flat €3 duty added after fee conversion
+    raw = usdWithFee / fxRate + DE_TAX_EUR; // DE: flat €5 tax per product (supplier charges €5 per parcel; priced into every product)
   } else {
     raw = usdWithFee; // USD/CA/others: already in USD after fee
   }

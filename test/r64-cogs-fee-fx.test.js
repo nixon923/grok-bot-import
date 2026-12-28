@@ -93,7 +93,7 @@ describe('R64 Part 1: processing fee on all markets', () => {
     assert.notEqual(actual, oldNoFee);
   });
 
-  it('DE store: fee + €3 duty', () => {
+  it('DE store: fee + €5 tax', () => {
     setLiveFxRates(MOCK_GBP_AVG, MOCK_EUR_AVG);
     const store = deStore();
     const tags = [];
@@ -103,7 +103,7 @@ describe('R64 Part 1: processing fee on all markets', () => {
     const totalRmb = 50 + freight + PLATFORM_RMB + VALUE_ADDED_RMB;
     const usd = totalRmb / FX_DEFAULT;
     const usdWithFee = usd * 1.05 + 0.21;
-    const eur = usdWithFee / TO_USD.EUR + 3;
+    const eur = usdWithFee / TO_USD.EUR + 5;
     const expectedEur = Math.round(eur * 100) / 100;
     const actual = landedFromSupplier(50, store, { weightG, tags });
     assert.equal(actual, expectedEur);
@@ -125,7 +125,7 @@ describe('R64 Part 1: processing fee on all markets', () => {
     const deStoreDe = deStore();
     const freightDe = yunexpressCny(weightG, 'DE', 'air_cargo');
     const totalRmbDe = 50 + freightDe + PLATFORM_RMB + VALUE_ADDED_RMB;
-    const noFeeDe = Math.round((totalRmbDe / FX_DEFAULT / TO_USD.EUR + 3) * 100) / 100;
+    const noFeeDe = Math.round((totalRmbDe / FX_DEFAULT / TO_USD.EUR + 5) * 100) / 100;
     const withFeeDe = landedFromSupplier(50, deStoreDe, { weightG, tags: [] });
     assert.ok(withFeeDe > noFeeDe, `DE landed (${withFeeDe}) must exceed no-fee version (${noFeeDe})`);
   });
