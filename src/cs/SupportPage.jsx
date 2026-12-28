@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, csAgentId, setCsAgentId } from '../api.js';
+import { ReviewBoard } from './ReviewBoard.jsx';
 import { SupportSummary } from './SupportSummary.jsx';
 import { TicketView } from './TicketView.jsx';
 import { Icon, minutesLabel, moneyMap, timeAgoShort } from './ui.jsx';
 import './support.css';
 import './desk.css';
 
-// Support desk v6. Two tabs: Inbox and Summary. Light by default; the moon button switches to dark.
+// Support desk v6. Three tabs: Inbox, Review all (bulk review and send, ReviewBoard.jsx) and Summary. Light by default; the moon button switches to dark.
 // Inbox = a quiet list: what they want, their last words, how long they waited, and at most one
 // marker (Chargeback risk, Manager, Refund, Ready, Writing). Three lanes: All, Ready, Needs you.
 // The open ticket shows the case on the left and the reply on the right; Send never scrolls away.
@@ -33,7 +34,8 @@ function writePref(key, value) {
 const WRITER_NAME = { claude: 'Claude', grok: 'Grok Bot', claude_api: 'Claude (API)', api: 'Vertex', auto: 'Claude' };
 
 export function SupportPage() {
-  const [tab, setTab] = useState('inbox');
+  const [tab, setTabState] = useState(() => (['inbox', 'review', 'summary'].includes(readPref('sx-tab', 'inbox')) ? readPref('sx-tab', 'inbox') : 'inbox'));
+  const setTab = useCallback((next) => { setTabState(next); writePref('sx-tab', next); }, []);
   const [health, setHealth] = useState(null);
   const [metrics, setMetrics] = useState(null);
   const [view, setView] = useState('open');
@@ -391,6 +393,7 @@ export function SupportPage() {
         </div>
         <div className="sx-seg sx-tabs" role="tablist" aria-label="Support views">
           <button type="button" role="tab" aria-selected={tab === 'inbox'} className={tab === 'inbox' ? 'sx-on' : ''} onClick={() => setTab('inbox')}>Inbox{counts.open ? <em>{counts.open}</em> : null}</button>
+          <button type="button" role="tab" aria-selected={tab === 'review'} className={tab === 'review' ? 'sx-on' : ''} onClick={() => setTab('review')}>Review all</button>
           <button type="button" role="tab" aria-selected={tab === 'summary'} className={tab === 'summary' ? 'sx-on' : ''} onClick={() => setTab('summary')}>Summary</button>
         </div>
         <Kpis metrics={metrics} doneToday={doneToday} />
@@ -425,7 +428,15 @@ export function SupportPage() {
         </p>
       ) : null}
 
-      {tab === 'summary' ? <SupportSummary stores={csStores} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} /> : (
+      {tab === 'review' ? (
+        <ReviewBoard
+          store={store}
+          mock={Boolean(health?.mock)}
+          onFlash={flash}
+          onOpen={(id) => { setTab('inbox'); setView('open'); setLane('all'); openTicket(id); }}
+          onSent={(n) => { setDoneToday((d) => d + (n || 0)); loadList(); loadMetrics(); }}
+        />
+      ) : tab === 'summary' ? <SupportSummary stores={csStores} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} /> : (
         <div className="sx-grid">
           <section className="sx-inbox dk-list" aria-label="Inbox">
             <div className="dk-list-head">

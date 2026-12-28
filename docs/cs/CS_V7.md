@@ -71,6 +71,7 @@ For a teammate, the flow is the same. Nothing goes out unless a person says "sen
   - a cancel or address change still waiting for its Shopify click
 - **Chat never moves money.** Refunds and cancellations stay desk clicks. "7: offer 50%" only allows the store's other ladder step, and code works out the amount. Any other amount is a desk decision.
 - **Logged.** Every send from chat is recorded as `mcp_sent` with the draft version.
+- **In the desk, without chat:** Support → **Review all** shows the same lanes as tick boxes, with the whole story per email and one Send button. See `REVIEW_ALL.md`.
 - **The desk's own Send all** also skips QA holds and open questions. The inbox row shows Claude's one-line summary, with "Question for you" or "QA hold".
 
 ## Supplier photos

@@ -78,7 +78,7 @@ function FileAttachment({ message, index, att, onFlash }) {
   );
 }
 
-function Attachments({ message, onOpen, onFlash }) {
+export function Attachments({ message, onOpen, onFlash }) {
   const list = (message.attachments || []).map((att, index) => ({ att, index }));
   // Inline logos and signature images are noise; real photos are what matter.
   const shown = list.filter(({ att }) => !att.content_id || (att.size || 0) > 30000 || !isImage(att));

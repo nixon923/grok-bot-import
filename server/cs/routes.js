@@ -8,6 +8,7 @@ import { maybeAutoSend } from './autoSend.js';
 import { hasManagerFlag } from './desk.js';
 import { ClaudeQueueError, claudeQueueStatus, listPendingForAgent, queueForClaudeManually, submitClaudeDraft } from './claudeQueue.js';
 import { exchangeCode, checkSendAs, gmailAccount, gmailAuthUrl, gmailClientConfigured, openOauthState, realGmailAdapter, saveGmailTokens } from './gmail.js';
+import { mountBoard } from './boardRoutes.js';
 import { mountContext } from './context.js';
 import { DRAFTING_SOURCES, logStoreDiff } from './deskSettings.js';
 import { mountDesk } from './deskRoutes.js';
@@ -132,6 +133,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   mountDesk(api, db, { now, lookupFor, refundClient, reviseModel });
   mountDeskV4(api, db, { now, gmailFactory, lookupFor });
   mountDeskV5(api, db, { now, gmailFactory, ordersFor: riskOrdersFor });
+  mountBoard(api, db, { now, gmailFactory, random });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {

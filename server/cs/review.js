@@ -28,11 +28,11 @@ import { customerTrust } from './trust.js';
 import { clearSchedule, logEvent } from './workflow.js';
 
 export const VERDICTS = ['ok', 'fixed', 'hold', 'ask'];
-const REVIEWABLE = ['drafted', 'needs_info', 'escalated', 'qa_hold', 'approved', 'qa_approved'];
+export const REVIEWABLE = ['drafted', 'needs_info', 'escalated', 'qa_hold', 'approved', 'qa_approved'];
 const SENDABLE_FROM = new Set(REVIEWABLE);
-const MONEY_RX = /offer_partial_refund|issue_refund/;
+export const MONEY_RX = /offer_partial_refund|issue_refund/;
 const SHOPIFY_FIRST = new Set(['cancel_order', 'change_address']);
-const PLACEHOLDER = /\{\{[^}]*\}\}|\[(?:Name|First Name|Order Number|ESCALATE|HIGH RISK|SUPPLIER WHATSAPP|SKIP)\]/i;
+export const PLACEHOLDER = /\{\{[^}]*\}\}|\[(?:Name|First Name|Order Number|ESCALATE|HIGH RISK|SUPPLIER WHATSAPP|SKIP)\]/i;
 const DAY = 86400000;
 
 export class ReviewError extends Error {
@@ -75,7 +75,7 @@ function storeTag(store) {
   return name.split(/\s+/).map((w) => w[0]).join('').toUpperCase() || '?';
 }
 
-function latestDraft(db, ticketId) {
+export function latestDraft(db, ticketId) {
   const row = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 1').get(ticketId);
   return row ? { ...row } : null;
 }
@@ -87,7 +87,7 @@ export function reviewFor(db, ticketId, draftId) {
   return row ? { ...row } : null;
 }
 
-function openTickets(db, { store, limit = 50, ids = null } = {}) {
+export function openTickets(db, { store, limit = 50, ids = null } = {}) {
   const args = [];
   let where = `t.status IN (${REVIEWABLE.map(() => '?').join(',')})`;
   args.push(...REVIEWABLE);
@@ -100,7 +100,7 @@ function openTickets(db, { store, limit = 50, ids = null } = {}) {
 }
 
 // Everything a reviewer or the sheet needs about one ticket, from the desk's own data.
-function inputs(db, ticket, now) {
+export function inputs(db, ticket, now) {
   const store = getCsStore(db, ticket.store_slug);
   const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m }));
   const facts = safeJson(ticket.order_facts_json);
@@ -300,7 +300,7 @@ export function qaSubmit(db, { reviews = [], reviewer = 'claude', now = Date.now
 }
 
 // Why the owner cannot send this one from chat (or null when they can).
-function blockerFor(db, ticket, { draft, decision, facts, messages }) {
+export function blockerFor(db, ticket, { draft, decision, facts, messages }) {
   if (ticket.draft_status === 'pending_claude') return 'still writing';
   if (!draft) return 'no draft yet';
   if (facts?.has_open_dispute) return 'chargeback filed: answer in the desk';
@@ -314,7 +314,7 @@ function blockerFor(db, ticket, { draft, decision, facts, messages }) {
 }
 
 // One row of the sheet.
-function sheetRow(db, ticket, now) {
+export function sheetRow(db, ticket, now) {
   const { store, messages, facts, decision, draft } = inputs(db, ticket, now);
   const review = draft ? reviewFor(db, ticket.id, draft.id) : null;
   const blocked = blockerFor(db, ticket, { draft, decision, facts, messages });
