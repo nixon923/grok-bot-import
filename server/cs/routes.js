@@ -21,6 +21,7 @@ import { redraftTicket, runAllStores, runStore, runningRun } from './run.js';
 import { insertDraft } from './revise.js';
 import { getCsStore, listCsStores, mailboxSlugFor, shipsFrom, storeDisplayName } from './schema.js';
 import { SENDABLE, sendBody, sendTicket } from './send.js';
+import { reviewFor } from './review.js';
 import { clearSchedule, denyVa, isManagerActor, logEvent, MANAGER_ERROR, MONEY_ACTIONS, mountWorkflow, needsManagerSql, resolveActor } from './workflow.js';
 
 const EDITABLE_STORE_FIELDS = [
@@ -31,7 +32,7 @@ const EDITABLE_STORE_FIELDS = [
   'ai_disclosure_mode', 'qa_sample_rate', 'tone_profile',
   'display_name', 'locale', 'mailbox_slug', 'sla_hours', 'aliases', 'claude_drafting', 'auto_send_low_risk',
   'drafting_source', 'va_refund_max_pct', 'supplier_whatsapp', 'supplier_contact',
-  'order_check_enabled', 'order_check_high',
+  'order_check_enabled', 'order_check_high', 'pushback_first',
 ];
 
 const LOCALES = new Set(['en-US', 'en-GB', 'de-DE', 'fr-FR', 'es-ES', 'nl-NL', 'it-IT']);
@@ -482,6 +483,11 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
         results.push({ id, skipped: 'needs a look (money or risk)' });
         continue;
       }
+      const qaReview = reviewFor(db, id, latestDraft(db, id)?.id);
+      if (qaReview && (qaReview.verdict === 'hold' || (qaReview.verdict === 'ask' && !qaReview.answer))) {
+        results.push({ id, skipped: `QA ${qaReview.verdict}: needs a look` });
+        continue;
+      }
       const result = approveTicket(db, ticket, { reviewer: req.body?.reviewer, random });
       if (result.error) { results.push({ id, error: result.error }); continue; }
       if (result.status === 'qa_hold') {
@@ -630,7 +636,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       if (body[field] === undefined) continue; // unknown / missing keys are ignored
       sets.push(`${field} = ?`);
       let value = body[field];
-      if (['enabled', 'claude_drafting', 'auto_send_low_risk', 'order_check_enabled', 'order_check_high'].includes(field)) value = value ? 1 : 0;
+      if (['enabled', 'claude_drafting', 'auto_send_low_risk', 'order_check_enabled', 'order_check_high', 'pushback_first'].includes(field)) value = value ? 1 : 0;
       else if (field === 'mailbox_slug' || field === 'drafting_source' || field === 'supplier_contact') value = value ? String(value) : null;
       else if (field === 'supplier_whatsapp') value = String(value || '').replace(/[^\d+]/g, '').slice(0, 20) || null;
       else if (field === 'va_refund_max_pct') value = Math.min(100, Math.max(0, Math.round(Number(value) || 0)));

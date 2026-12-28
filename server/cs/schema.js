@@ -257,6 +257,30 @@ function migrateR99(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_cs_events_ticket ON cs_events(ticket_id)');
   migrateV4(db);
   migrateV5(db);
+  migrateV7(db);
+}
+
+// v7: the QA manager. One review per draft version (Claude or Grok), questions for the owner,
+// and push back first on returns (per store, on by default).
+function migrateV7(db) {
+  addColumnIfMissing(db, 'cs_stores', 'pushback_first', 'INTEGER NOT NULL DEFAULT 1');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS cs_qa_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id INTEGER NOT NULL,
+      draft_id INTEGER,
+      draft_version INTEGER,
+      verdict TEXT NOT NULL,
+      line TEXT,
+      issues TEXT,
+      question TEXT,
+      answer TEXT,
+      answered_at TEXT,
+      reviewer TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cs_qa_reviews_ticket ON cs_qa_reviews(ticket_id, id);
+  `);
 }
 
 export const WARM_TONE = 'warm, kind and genuinely caring; friendly first, then helpful; short and clear; no corporate filler';

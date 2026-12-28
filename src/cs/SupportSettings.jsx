@@ -161,6 +161,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   const [enabled, setEnabled] = useState(Boolean(store.enabled));
   const [claudeDrafting, setClaudeDrafting] = useState(store.claude_drafting !== 0);
   const [autoSend, setAutoSend] = useState(Boolean(store.auto_send_low_risk));
+  const [pushback, setPushback] = useState(store.pushback_first !== 0);
   const [source, setSource] = useState(store.drafting_source || '');
   const [saving, setSaving] = useState(false);
 
@@ -169,7 +170,7 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
   async function save() {
     setSaving(true);
     try {
-      const body = { ...form, enabled, claude_drafting: claudeDrafting, auto_send_low_risk: autoSend, locale, mailbox_slug: mailbox || null, drafting_source: source || null };
+      const body = { ...form, enabled, claude_drafting: claudeDrafting, auto_send_low_risk: autoSend, pushback_first: pushback, locale, mailbox_slug: mailbox || null, drafting_source: source || null };
       for (const [key, , type] of FIELDS) {
         if (type === 'number') body[key] = Number(form[key]);
       }
@@ -218,6 +219,10 @@ function StoreCard({ store, owners, nameOf, gmailClientSet, onSaved, onError }) 
         <label className="cs-kill" title="Only simple WISMO replies with a tracking number and clean QA. Never refunds, cancellations, disputes or anything flagged. Manager only.">
           <input type="checkbox" checked={autoSend} onChange={(event) => setAutoSend(event.target.checked)} />
           Auto-send low-risk tracking replies — Off by default
+        </label>
+        <label className="cs-kill" title="The first reply to a return or size ask offers no money: it asks what is wrong and for photos. The refund ladder starts on their answer.">
+          <input type="checkbox" checked={pushback} onChange={(event) => setPushback(event.target.checked)} />
+          Push back first on returns
         </label>
       </header>
 

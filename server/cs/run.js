@@ -16,6 +16,7 @@ import { classifyNoise } from './spam.js';
 import { onCustomerReply } from './workflow.js';
 import { noteOfferReply } from './refunds.js';
 import { activeOrderCheck, recordOrderCheckReply } from './orderCheck.js';
+import { customerTrust, trustInstruction } from './trust.js';
 
 const locks = new Map(); // mailbox slug -> owner run id
 const ignoredMessages = new Set(); // own-only threads we already looked at (in-memory, bounded)
@@ -394,9 +395,10 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   }
 
   const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
-  const threadText = threadFromRows(db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY sent_at, id').all(ticket.id), ticket, store);
+  const threadRows = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY sent_at, id').all(ticket.id);
+  const threadText = threadFromRows(threadRows, ticket, store);
   if (orderCheck && !orderCheck.answered_at) recordOrderCheckReply(db, orderCheck, latest.bodyText || text, { now });
-  const decision = decide({ text, facts, store, now, orderCheck });
+  const decision = decide({ text, facts, store, now, orderCheck, messages: threadRows });
   const draft = await writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, queue: shouldQueueForClaude(store, { mock, claudeQueue, db, now }) });
   if (!mock && !draft.queued && draft.model !== 'template-fallback') stats.vertex_calls += 1;
   stats.drafted += 1;
@@ -434,7 +436,10 @@ function recordMessages(db, ticket, messages, isOwn, nowIso) {
 async function writeDraft(db, { ticket, store, decision, facts, threadText, parsed, latest, nowIso, instruction = '', queue = false }) {
   let draft = { queued: true };
   if (!queue) {
-    draft = await draftReply(db, { store, decision, facts, thread: threadText, instruction });
+    // v7: repeat refunders and stories that do not match the carrier get a firmer reply.
+    let trustNote = '';
+    try { trustNote = trustInstruction(customerTrust(db, ticket, { facts })); } catch { trustNote = ''; }
+    draft = await draftReply(db, { store, decision, facts, thread: threadText, instruction: [instruction, trustNote].filter(Boolean).join('\n') });
     const version = (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticket.id)?.v || 0) + 1;
     db.prepare(`INSERT INTO cs_drafts (ticket_id, version, body, model, prompt_version, qa_ok, qa_reasons, is_mock, draft_source, draft_translation_en, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -503,7 +508,7 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
     facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id }).catch(() => null);
   }
   const text = `${ticket.subject || ''}\n${body}`;
-  const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id) });
+  const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
   const threadText = threadFromRows(messages, ticket, targetStore);
   const draft = await writeDraft(db, {
     ticket, store: targetStore, decision, facts, threadText,

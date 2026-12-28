@@ -25,7 +25,7 @@ export function sanitizeEmailHtml(html) {
   return out;
 }
 
-function adapterFor(db, ticket, gmailFactory) {
+export function adapterFor(db, ticket, gmailFactory) {
   const store = getCsStore(db, ticket.store_slug);
   const mailbox = store ? mailboxSlugFor(store) : ticket.store_slug;
   if (supportMockEnabled()) return mockGmailAdapter(listCsStores(db).filter((s) => mailboxSlugFor(s) === mailbox).map((s) => s.store_slug));
@@ -40,7 +40,7 @@ function messageRow(db, id) {
 }
 
 // Fills attachment ids / HTML for messages stored before v4 (one Gmail read, then cached).
-async function hydrate(db, message, adapter) {
+export async function hydrate(db, message, adapter) {
   const list = attachmentsOf(message);
   const needIds = list.some((a) => !a.attachment_id);
   if ((!needIds && message.body_html !== null && message.body_html !== undefined) || !message.gmail_message_id || !adapter.getMessage) return { list, html: message.body_html || '' };

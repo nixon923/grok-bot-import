@@ -177,7 +177,13 @@ export function realOrderLookup(db, storeSlug, { fetchImpl = fetch, graphqlFacto
           const byTracking = trackingNumber ? nodes.find((o) => (o.fulfillments || []).some((f) => (f?.trackingInfo || []).some((t) => t?.number === trackingNumber))) : null;
           const pick = byTracking || nodes[0];
           remember(pick);
-          return toFacts(pick, { matchedBy: byTracking ? 'tracking' : 'email', warnings: [...warnings] });
+          const facts = toFacts(pick, { matchedBy: byTracking ? 'tracking' : 'email', warnings: [...warnings] });
+          // v7: several recent orders on one email: keep the list so the reply asks which one.
+          const recent = nodes.filter((o) => Date.now() - Date.parse(o.createdAt || '') < 120 * 86400000);
+          if (!byTracking && recent.length > 1) {
+            facts.email_orders = recent.map((o) => ({ name: o.name, created_at: o.createdAt, items: (o.lineItems?.nodes || []).map((i) => i?.title).filter(Boolean).slice(0, 3) }));
+          }
+          return facts;
         }
       } catch (error) { lastError = error; }
     }

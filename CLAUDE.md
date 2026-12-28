@@ -127,6 +127,7 @@ Sidebar:
 ## Hard rules
 
 - Never publish to Shopify via the desk or legacy intake. Drafts only.
+  - **Support exception (v7):** the MCP `cs_send_reviewed` tool sends support replies the owner approved in chat (exact draft versions from `cs_review_sheet`), only when `CS_MCP_SEND=1` is set. It never refunds or cancels. See `docs/cs/CS_V7.md`.
   - **Exception (R50):** The MCP `push_to_shopify` tool may push Active when `MCP_ALLOW_ACTIVE=1` is set in the environment, all `ready_check` errors pass, and the per-store `daily_active_cap` is not reached. This requires explicit opt-in from Tony.
 - Never commit secrets: `.env`, API keys, Shopify tokens, `ENCRYPTION_KEY`, Vertex JSON, plugin Bearer tokens, Railway tokens.
 - Never force-push `main`.

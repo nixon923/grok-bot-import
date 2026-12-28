@@ -37,6 +37,10 @@ export const TEMPLATES = {
   'order_check.confirmed': 'Thank you so much for confirming! Your order {{order_number}} is all cleared now and will be on its way soon. You\'ll get a tracking email as soon as it ships.',
   'order_check.denied': 'Thank you for letting us know straight away. We\'re cancelling order {{order_number}} so you won\'t be charged, and you\'ll get a cancellation confirmation by email shortly. If you notice any other charges you don\'t recognise, please also let your bank or card provider know.',
   'order_check.unclear': 'Thank you for getting back to us! Just so I get this right: did you place order {{order_number}} yourself? A quick "yes" or "no" is all I need, and then I\'ll take care of the rest.',
+  // v7
+  'track.which_order': 'Thanks so much for reaching out! I can see a few orders on your email ({{order_list}}). Could you tell me which order this is about (the order number starts with # and is in your confirmation email)? Then I\'ll sort it out for you right away.',
+  'return.pushback': 'I\'m sorry it isn\'t quite right, and I\'d love to help. Could you tell me a little more about what\'s wrong, and reply with a couple of photos of the item (including the size label and tags)? As soon as I have them, I\'ll come back with the best options for you.',
+  'exchange.pushback': 'Sorry the fit isn\'t right! To find the best fix, could you send a photo of the size label and tell me how it fits (too tight, too long…) and the size you usually wear? Then I\'ll come straight back with your options.',
   'unique.failed_delivery': 'The carrier couldn\'t complete delivery, so your parcel is waiting at the local depot. Please contact the carrier with tracking {{tracking_number}} ({{tracking_url}}) and collect it soon so it isn\'t returned to sender.',
 };
 
@@ -157,6 +161,10 @@ export function buildUserPrompt({ decision, facts, store, thread, instruction = 
 
 // How the order was found decides whether the reply confirms it or asks for it.
 export function matchNote(facts) {
+  if (facts?.found && facts.matched_by === 'email' && (facts.email_orders || []).length > 1) {
+    const list = facts.email_orders.map((o) => `${o.name} (${String(o.created_at || '').slice(0, 10)}: ${(o.items || []).slice(0, 2).join(', ')})`).join('; ');
+    return `ORDER MATCH: no order number given and their email has ${facts.email_orders.length} orders: ${list}. ORDER below is the newest. If their message does not make clear which order they mean, name the orders and ask which one. Never guess for a refund, return, cancel or address change.`;
+  }
   if (facts?.found && (facts.matched_by === 'email' || facts.matched_by === 'tracking')) {
     return `ORDER MATCH: the customer did not give an order number; we found order ${facts.order_number} from their ${facts.matched_by === 'email' ? 'email address' : 'tracking number'}. Do NOT ask for the order number. Name the order number and the item(s) so they can confirm it is the right one ("I found your order ${facts.order_number} for the …"), and invite them to tell us if they meant a different order.`;
   }
@@ -232,6 +240,7 @@ export function templateVars({ decision, facts, store }) {
   const win = facts?.found ? returnWindow(facts, store) : null;
   return {
     order_number: facts?.order_number || '',
+    order_list: (facts?.email_orders || []).map((o) => o.name).join(', '),
     tracking_number: tracking.number || '',
     tracking_url: trackingUrl,
     delivered_at: facts?.delivered_at ? String(facts.delivered_at).slice(0, 10) : (decision?.return_window?.delivered_on || ''),

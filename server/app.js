@@ -121,6 +121,7 @@ import { CURRENCIES, LANGUAGES, MARKET_CODES, MARKETS } from './markets.js';
 import { openapi } from './openapi.js';
 import { mountAds } from './ads/routes.js';
 import { csGmailCallback, mountCs } from './cs/routes.js';
+import { csPhotoHandler } from './cs/photoLinks.js';
 import { mountTracking, mountTrackingWebhooks } from './tracking/routes.js';
 import { mountPulse } from './pulse/pulse.js';
 import { ensureTrackingForStore } from './tracking/schema.js';
@@ -1818,6 +1819,8 @@ export function createApp(db, opts = {}) {
   mountMetrics(app, db, buildMetricsDeps(opts.metricsDeps ?? {}));
   // Google redirects a plain browser here; the signed state is the auth.
   app.get('/api/cs/gmail/callback', csGmailCallback(db));
+  // v7: signed customer-photo links for the supplier (the signature is the auth).
+  app.get('/cs/photo/:token', csPhotoHandler(db));
   app.use('/api', api);
 
   // R43 MCP server — mount before SPA fallback and /api 404 handler

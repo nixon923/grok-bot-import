@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
-import { createStore, openDatabase, updateStore } from '../server/db.js';
+import { createStore, openDatabase as openDb, updateStore } from '../server/db.js';
+// These tests cover the refund ladder itself, so v7 push-back-first is off here (see r115).
+const openDatabase = (opts) => { const d = openDb(opts); d.prepare('UPDATE cs_stores SET pushback_first = 0').run(); return d; };
 import { checkSendAs, realGmailAdapter, saveGmailTokens, buildMime } from '../server/cs/gmail.js';
 import { computeSla, isOwnAddress, parseAddresses, routeStore, unwrapContactForm } from '../server/cs/inbox.js';
 import { buildSupplierNote, renderMacro } from '../server/cs/macros.js';

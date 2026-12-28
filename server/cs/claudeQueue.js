@@ -13,6 +13,7 @@ import { activeOrderCheck } from './orderCheck.js';
 import { STYLE_RULES } from './prompts.js';
 import { cleanEmailText } from './cleanText.js';
 import { chargebackRisk, handleGuide } from './approach.js';
+import { customerTrust, trustInstruction } from './trust.js';
 import { offersFor } from './refunds.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 
@@ -33,7 +34,7 @@ export const WORKER_INSTRUCTIONS = [
   'Follow style_guide exactly: greeting, warm opener that names how they feel, what we found (order number + item + status), the answer (numbered options with amounts when there are 2+), the next step, a warm close, the two-line sign-off. Usually 90-180 words; complete and well structured, never curt.',
   'Use order_summary (live from Shopify). If match_note says the order was found by email, name the order number and item(s) so they can confirm it; do NOT ask for the order number. If order_summary shows a refund or cancellation, confirm it with the date and amount and offer nothing new. return_window says whether returns are still open (30 days after delivery).',
   'Never say a chargeback is open unless order_summary.open_chargeback is true; a threat gets a fast, kind fix of their real problem.',
-  'When how_to_handle is given, follow it: it is the playbook for this kind of customer (angry, threatening, said no to an offer, waited too long).',
+  'When how_to_handle is given, follow it: it is the playbook for this kind of customer (angry, threatening, said no to an offer, waited too long). When customer_trust is given, push back as it says and never mention it.',
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
   'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note.',
@@ -47,7 +48,9 @@ function handling(ticket, facts, messages, store, db, now) {
   const offers = offersFor(db, ticket.id);
   const risk = chargebackRisk({ ticket, facts, messages, offers, store, now });
   const guide = handleGuide({ ticket, facts, messages, offers, risk, flags: edgeFlags({ ticket, facts, messages, store, now }) });
+  const trust = customerTrust(db, ticket, { facts, messages, now });
   return {
+    ...(trust.level !== 'normal' ? { customer_trust: trustInstruction(trust) } : {}),
     chargeback_risk: `${risk.level}${risk.reasons.length ? `: ${risk.reasons.join('; ')}` : ''}`,
     ...(guide ? { how_to_handle: `${guide.title}. ${guide.tips.join(' ')}` } : {}),
   };
@@ -136,7 +139,7 @@ function draftInputs(db, ticket, store, now) {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
   const facts = safeJson(ticket.order_facts_json);
   const text = `${ticket.subject || ''}\n${lastIn?.body_text || ''}`;
-  const decision = decide({ text, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id) });
+  const decision = decide({ text, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
   const threadText = threadFromRows(messages, ticket, store);
   return { messages, facts, decision, threadText };
 }

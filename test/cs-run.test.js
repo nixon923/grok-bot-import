@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { openDatabase } from '../server/db.js';
+import { openDatabase as openDb } from '../server/db.js';
+// These tests cover the refund ladder itself, so v7 push-back-first is off here (see r115).
+const openDatabase = (opts) => { const d = openDb(opts); d.prepare('UPDATE cs_stores SET pushback_first = 0').run(); return d; };
 import { runAllStores, runStore } from '../server/cs/run.js';
 
 process.env.SUPPORT_MOCK = '1';

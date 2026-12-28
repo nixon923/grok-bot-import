@@ -55,6 +55,10 @@ Suggested weekly Grok prompt: *"Use the MOAR Desk connector. Run cs_summary for 
 
 Change one setting (Settings → Who writes replies). Every writer gets the same input: the whole thread (customer / us labelled, quotes stripped, attachments listed), the live Shopify order, the decision and the playbook, and every draft passes the same QA (amounts, codes, percentages must match the facts).
 
+## v7
+
+Claude or Grok is now also the **QA manager**: `cs_qa_batch` → `cs_qa_submit` → `cs_review_sheet` (one line per ticket for the owner) → `cs_send_reviewed` (only what the owner approved, only with `CS_MCP_SEND=1`). Drafting packets carry `customer_trust` when the customer is a repeat refunder or their story does not match the carrier: push back as it says, never mention it. See `docs/cs/CS_V7.md`.
+
 ## v6
 
 Each ticket in `cs_list_pending_drafts` now carries `chargeback_risk` ("high: Threatened a chargeback Dec 16; In transit 27 days") and, when it applies, `how_to_handle` (the playbook tips for angry customers, threats, a declined offer, and so on). Follow `how_to_handle`. Message bodies arrive cleaned: no HTML, CSS or long tracking links. `cs_get_ticket` also returns `story` (a dated timeline). See `docs/cs/CS_V6.md`.

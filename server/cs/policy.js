@@ -72,6 +72,28 @@ function isFulfilled(facts) {
 }
 
 const NOT_RECEIVED_RX = RULES.find(([k]) => k === 'NOT_RECEIVED')[1];
+
+// v7: what the thread itself tells the policy. Shopify facts never knew a photo had come
+// in (photo_provided was always false, so a customer with a photo was asked for one again).
+//   photo_provided  the customer attached a file (photo) in any message
+//   we_replied      we already answered once (push back happens on the first reply only)
+export function threadFacts(facts, messages = []) {
+  if (!facts) return facts;
+  const attached = (m) => { try { return (JSON.parse(m.attachments_json || '[]') || []).length > 0; } catch { return false; } };
+  const list = Array.isArray(messages) ? messages : [];
+  return {
+    ...facts,
+    photo_provided: Boolean(facts.photo_provided) || list.some((m) => m.direction === 'in' && attached(m)),
+    we_replied: Boolean(facts.we_replied) || list.some((m) => m.direction === 'out'),
+  };
+}
+
+// v7: the order was found only by their email and they have more than one recent order.
+// Never guess which one before an offer, a cancel or an address change: ask.
+export function ambiguousOrder(facts) {
+  if (!facts?.found || facts.matched_by !== 'email') return false;
+  return (facts.email_orders || []).length > 1;
+}
 const WANTS_REFUND_RX = /\brefund|money back|reimburse|charge ?back|dispute/i;
 
 /** The customer cannot have the item: Shopify shows no fulfilment, no tracking and no delivery. */
@@ -112,7 +134,8 @@ export function classifyOrderCheckReply(text) {
   return 'unclear';
 }
 
-export function decide({ text = '', intent = '', labelRequested = false, facts = null, store, now = Date.now(), orderCheck = null }) {
+export function decide({ text = '', intent = '', labelRequested = false, facts: rawFacts = null, store, now = Date.now(), orderCheck = null, messages = null }) {
+  const facts = messages ? threadFacts(rawFacts, messages) : rawFacts;
   const found = Boolean(facts?.found);
   const classified = intent ? { intent, label_requested: labelRequested, confidence: 1 } : classifyIntent(text);
   let code = classified.intent;
@@ -170,6 +193,12 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
   const needOrder = ['WISMO', 'DELAY', 'CUSTOMS', 'FAILDEL', 'CANCEL', 'MODIFY', 'RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'REFUND_STATUS', 'SIZE_LABEL'];
   if (!found && needOrder.includes(code)) {
     return { ...decision, action_type: 'ask_order_number', action: { type: 'ask_order_number' }, template_key: 'track.no_order', reason: 'No order matched; ask for the order number.' };
+  }
+
+  const pickIntents = ['CANCEL', 'MODIFY', 'RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'SIZE_LABEL'];
+  if (pickIntents.includes(code) && ambiguousOrder(facts)) {
+    const list = facts.email_orders.map((o) => o.name).join(', ');
+    return { ...decision, action_type: 'ask_order_number', action: { type: 'ask_order_number', orders: facts.email_orders.map((o) => o.name) }, template_key: 'track.which_order', reason: `${facts.email_orders.length} orders on this email (${list}); ask which one before any offer.`, ambiguous_order: true };
   }
 
   // v5: an order that is already fully refunded or cancelled gets no new offer, return or
@@ -282,6 +311,19 @@ export function decide({ text = '', intent = '', labelRequested = false, facts =
       const includeFullReturn = ['UK', 'EU'].includes(String(store?.jurisdiction || '').toUpperCase());
       if (win.status === 'closed' && (!win.estimated || win.days_over >= 7)) {
         return { ...decision, template_key: 'return.outside_window', reason: `Delivered ${win.delivered_on}${win.estimated ? ' (estimated)' : ''}; the ${win.window_days}-day return window closed ${win.days_over} days ago. Decline politely, no offer.`, return_window: win };
+      }
+      // v7: push back first. The first reply to a return or size ask gets no money yet: we ask
+      // what is wrong and for photos (item, size label, tags). The ladder starts on their answer.
+      if (Number(store?.pushback_first ?? 0) === 1 && !facts.we_replied && !facts.photo_provided) {
+        return {
+          ...decision,
+          action_type: 'ask_photo',
+          action: { type: 'ask_photo', pushback: true },
+          template_key: code === 'SIZE' ? 'exchange.pushback' : 'return.pushback',
+          reason: 'First reply: ask what is wrong and for photos before any offer (push back first).',
+          pushback: true,
+          include_full_return: includeFullReturn,
+        };
       }
       if (code === 'SIZE' && !facts.photo_provided) {
         const pct = Number(store?.ladder_first_pct ?? 30);
