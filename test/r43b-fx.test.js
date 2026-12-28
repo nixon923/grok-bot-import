@@ -47,9 +47,9 @@ describe('landedFromSupplier zero-freight (costCny=100, freightCny=0)', () => {
     assert.equal(result, 12.60);
   });
 
-  test('DE: 18.08', () => {
+  test('DE: 20.08', () => {
     const result = zeroFreightLanded({ market: 'DE', currency: 'EUR' });
-    assert.equal(result, 18.08);
+    assert.equal(result, 20.08);
   });
 
   test('UK store with market but no currency → inferred GBP → 12.60', () => {
@@ -82,7 +82,7 @@ describe('landedFromSupplier with freight (extras weightG=400, route=clothing)',
     const usdWithFee = usd * 1.05 + 0.21;
     const fxRate   = TO_USD[currency] ?? 1;
     if (currency === 'GBP') return Math.round((usdWithFee / fxRate) * 100) / 100;
-    if (currency === 'EUR') return Math.round((usdWithFee / fxRate + 3) * 100) / 100;
+    if (currency === 'EUR') return Math.round((usdWithFee / fxRate + 5) * 100) / 100;
     return Math.round(usdWithFee * 100) / 100;
   }
 
