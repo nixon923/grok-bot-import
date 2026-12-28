@@ -15,6 +15,27 @@ import { invoiceCostByOrder, orderKey } from './ledger.js';
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10000) / 10000);
 
+// Payment processing per sale (CLAUDE.md pricing rules, unit-economics skill).
+export const FEE_RATE = 0.029;
+export const FEE_FIXED = 0.3;
+
+/**
+ * One sale at a price, before ads (the owner's unit-economics formula):
+ *   net    = what the sale brings in (price ÷ gross-up for discounts / VAT) − 2.9% − $0.30
+ *   profit = net − landed cost  → also the most one sale can spend on ads
+ *   BEROAS = net ÷ profit       → the ROAS at which ads eat the whole profit
+ * Reference: $64.99, cost $20.95 → net 62.81, profit 41.86, BEROAS 1.50.
+ * Refunds, the media-buyer fee and overhead stay out: the month's Break-even card has those.
+ */
+export function unitEconomics(price, cost, grossUp = 1) {
+  const p = Number(price);
+  const c = Number(cost);
+  if (!(p > 0) || cost == null || !Number.isFinite(c)) return null;
+  const net = p / (grossUp > 0 ? grossUp : 1) - (p * FEE_RATE + FEE_FIXED);
+  const profit = net - c;
+  return { net: r2(net), profit: r2(profit), cogs_pct: r4(c / (p / (grossUp > 0 ? grossUp : 1))), be_roas: profit > 0 ? r2(net / profit) : null, margin: net > 0 ? r4(profit / net) : null };
+}
+
 /** Charm price for a unit cost at a COGS target (gross-up = customer price ÷ net revenue, VAT). */
 export function suggestPrice(unitCost, targetPct, grossUp = 1) {
   if (!(unitCost > 0) || !(targetPct > 0)) return null;
@@ -70,13 +91,6 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
       }
     }
   }
-  // Store metrics (R111): Google ROAS now, cost shares of revenue, media buyer fee.
-  const roas = Number(metrics.roas) > 0 ? Number(metrics.roas) : null;
-  const feeP = Number(metrics.fee_pct) || 0;
-  const refP = Number(metrics.refund_pct) || 0;
-  const mbP = Number(metrics.mb_pct) || 0;
-  const ovP = Number(metrics.overhead_pct) || 0;
-  const revShare = Number(metrics.rev_share) > 0 && Number(metrics.rev_share) <= 1 ? Number(metrics.rev_share) : 1;
   const out = [];
   for (const p of products.values()) {
     const cat = catalog.get(p.product_id) || null;
@@ -96,26 +110,27 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
     const suggested = unitActual ? suggestPrice(unitActual, target, grossUp) : null;
     // Money at stake this period: COGS above target on the units sold.
     const impact = pctActual != null ? r2((target - pctActual) * p.revenue) : null;
-    // Per sale at today's price and the store's ROAS: after fees, refunds, Google + MB,
-    // and its share of variable, other-ads and fixed costs.
-    const netUnit = priceNow ? priceNow / grossUp : null;
+    // One sale at today's price, before ads (billed cost, else Shopify's).
     const costUnit = unitActual ?? shopifyCostNow ?? null;
-    const base = pctCheck != null ? 1 - pctCheck - feeP - refP - ovP : null;
-    const beRoas = base != null && base > 0 ? r2((revShare * (1 + mbP)) / base) : null;
-    const profitUnit = netUnit && costUnit != null && roas
-      ? r2(netUnit * (1 - feeP - refP - ovP) - costUnit - ((netUnit * revShare) / roas) * (1 + mbP))
-      : null;
+    const now = unitEconomics(priceNow, costUnit, grossUp);
     const gap = unitActual && shopifyCostNow ? unitActual - shopifyCostNow : null;
     const costUpdate = unitActual && (shopifyCostNow == null || Math.abs(gap) >= Math.max(0.5, shopifyCostNow * 0.05)) ? r2(unitActual) : null;
+    const sugPrice = suggested && priceNow && Math.abs(suggested - priceNow) >= 0.5 && (flag === 'high' ? suggested > priceNow : flag === 'low' ? suggested < priceNow : false) ? suggested : null;
+    const atSug = sugPrice ? unitEconomics(sugPrice, costUnit, grossUp) : null;
     out.push({
       product_id: p.product_id,
       title: cat?.title || p.title,
       status: cat?.status || '',
       handle: cat?.handle || '',
+      image: cat?.image || '',
       price_now: r2(priceNow),
       cogs_pct_now: r4(pctNow),
-      be_roas: beRoas,
-      profit_unit: profitUnit,
+      unit_cost: r2(costUnit),
+      cost_source: unitActual != null ? 'invoice' : costUnit != null ? 'shopify' : '',
+      be_roas: now?.be_roas ?? null,
+      profit_unit: now?.profit ?? null, // per sale, before ads
+      suggested_profit: atSug?.profit ?? null,
+      suggested_be_roas: atSug?.be_roas ?? null,
       unit_cost_now: r2(shopifyCostNow),
       cost_update: costUpdate,
       units: p.units,
@@ -129,7 +144,7 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
       cost_gap: r2(gap),
       flag,
       verdict: flag === 'high' ? 'under' : flag === 'low' ? 'over' : (pctCheck != null ? 'ok' : ''),
-      suggested_price: suggested && priceNow && Math.abs(suggested - priceNow) >= 0.5 && (flag === 'high' ? suggested > priceNow : flag === 'low' ? suggested < priceNow : false) ? suggested : null,
+      suggested_price: sugPrice,
       suggested_pct: suggested && unitActual ? r4(unitActual / (suggested / grossUp)) : null,
       impact,
       variants: p.variants.size,
@@ -211,10 +226,20 @@ export function metricsFromMonth(m) {
   };
 }
 
-/** Saved Shopify catalog rows: Map(product_id → { status, price_max, unit_cost, … }). */
+/**
+ * Saved Shopify catalog rows: Map(product_id → { status, price_max, unit_cost, image, … }).
+ * The photo comes from the catalog sync, else the product lookup index.
+ */
 export function readCatalog(db, slug) {
   const out = new Map();
   try { for (const r of db.prepare('SELECT * FROM pnl_products WHERE store_slug = ?').all(slug)) out.set(r.product_id, r); } catch { /* none */ }
+  try {
+    for (const r of db.prepare("SELECT shopify_product_id id, title, image_url FROM product_link_index WHERE store_slug = ? AND image_url != ''").all(slug)) {
+      const id = `gid://shopify/Product/${String(r.id).replace(/\D/g, '')}`;
+      const row = out.get(id);
+      if (row) { if (!row.image) out.set(id, { ...row, image: r.image_url }); } else out.set(id, { product_id: id, title: r.title || '', status: '', image: r.image_url, photo_only: true });
+    }
+  } catch { /* lookup index not set up */ }
   return out;
 }
 
@@ -242,7 +267,8 @@ export function productCogs(db, slug, from, to, settings = getSettings(db, slug)
     settings: pick(settings),
     metrics,
     lines_ready: lines.length > 0,
-    catalog_ready: catalog.size > 0,
+    catalog_ready: [...catalog.values()].some((c) => !c.photo_only),
+    roas_now: Number(metrics.roas) > 0 ? r2(Number(metrics.roas)) : null,
     catalog_synced_at: syncedAt,
     products,
     high: active.filter((p) => p.flag === 'high'),
@@ -260,6 +286,7 @@ const CATALOG = `query PnlCatalog($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on Product {
       id title status handle totalInventory
+      featuredImage { url }
       priceRangeV2 { minVariantPrice { amount } maxVariantPrice { amount } }
       compareAtPriceRange { maxVariantCompareAtPrice { amount } }
       variantsCount { count }
@@ -282,8 +309,8 @@ export async function syncProductCatalog(db, slug, { graphql, nowIso = new Date(
   if (!force && state.last_run && Date.parse(nowIso) - Date.parse(state.last_run) < CATALOG_MAX_AGE_MS) return { status: 'fresh', calls: 0 };
   let ids = [];
   try { ids = db.prepare("SELECT DISTINCT product_id FROM pnl_order_lines WHERE store_slug = ? AND product_id LIKE 'gid://shopify/Product/%'").all(slug).map((r) => r.product_id); } catch { ids = []; }
-  const up = db.prepare(`INSERT OR REPLACE INTO pnl_products (store_slug, product_id, title, status, handle, price_min, price_max, compare_at, unit_cost, variants, inventory, synced_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const up = db.prepare(`INSERT OR REPLACE INTO pnl_products (store_slug, product_id, title, status, handle, price_min, price_max, compare_at, unit_cost, variants, inventory, synced_at, image)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const keepTitle = db.prepare('SELECT product_title FROM pnl_order_lines WHERE store_slug = ? AND product_id = ? LIMIT 1');
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   let calls = 0;
@@ -299,12 +326,12 @@ export async function syncProductCatalog(db, slug, { graphql, nowIso = new Date(
         const p = nodes[j];
         if (!p || p.id !== id) {
           // Deleted on Shopify: keep the title from the orders.
-          up.run(slug, id, keepTitle.get(slug, id)?.product_title || '', 'DELETED', '', null, null, null, null, 0, null, nowIso);
+          up.run(slug, id, keepTitle.get(slug, id)?.product_title || '', 'DELETED', '', null, null, null, null, 0, null, nowIso, '');
           return;
         }
         up.run(slug, id, p.title || '', String(p.status || '').toUpperCase(), p.handle || '',
           n(p.priceRangeV2?.minVariantPrice?.amount), n(p.priceRangeV2?.maxVariantPrice?.amount), n(p.compareAtPriceRange?.maxVariantCompareAtPrice?.amount),
-          n(p.variants?.nodes?.[0]?.inventoryItem?.unitCost?.amount), Number(p.variantsCount?.count) || 0, n(p.totalInventory), nowIso);
+          n(p.variants?.nodes?.[0]?.inventoryItem?.unitCost?.amount), Number(p.variantsCount?.count) || 0, n(p.totalInventory), nowIso, String(p.featuredImage?.url || ''));
         read += 1;
       });
       db.exec('COMMIT');

@@ -117,8 +117,13 @@ test('5 products: verdict at today\'s Shopify price, active-only suggestions, co
   assert.equal(shirt.flag, 'low');
   assert.equal(shirt.suggested_price, 49.99); // room to lower: the charm price at 33% COGS
   assert.equal(shirt.cost_update, 16); // Shopify still says 10
-  assert.equal(shirt.be_roas, 1.78); // 1.1 / (1 − .291 − .04 − .05)
-  assert.equal(shirt.profit_unit, 13.88); // 54.99 × .91 − 16 − 54.99 / 3 × 1.1
+  // One sale at 54.99, billed cost 16: net 54.99 × .971 − .30 = 53.10, profit 37.10, BEROAS 53.10 / 37.10.
+  assert.equal(shirt.unit_cost, 16);
+  assert.equal(shirt.cost_source, 'invoice');
+  assert.equal(shirt.profit_unit, 37.1);
+  assert.equal(shirt.be_roas, 1.43);
+  assert.equal(shirt.suggested_profit, 32.24); // at 49.99
+  assert.equal(shirt.suggested_be_roas, 1.5);
   const scarf = ps.find((p) => p.product_id === 'P2');
   assert.equal(scarf.status, 'DRAFT');
   assert.equal(isActive(scarf), false);

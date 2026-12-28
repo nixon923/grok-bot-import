@@ -15,6 +15,7 @@ import { Seg, Sheet } from '../Sheet.jsx';
 import { ChannelMark } from '../brand.jsx';
 import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
 import { CogsPanel, ChangesPanel, FixedPanel, ImportPanel, SettingsPanel, VariablePanel } from './PnlPanels.jsx';
+import { OrdersVsInvoices, ProductPrices } from './CostViews.jsx';
 
 const LS = 'pnl.desk.';
 const ls = {
@@ -545,183 +546,6 @@ function VariableCard({ data, onPanel }) {
   );
 }
 
-// ── Product prices: one decision per tab ────────────────────────────────
-function ProductRow({ p, cur, store, onApplied, tab }) {
-  const [busy, setBusy] = useState('');
-  const [done, setDone] = useState('');
-  const apply = async (kind) => {
-    const isPrice = kind === 'price';
-    const msg = isPrice
-      ? `${p.title}\n\nPrice ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on Shopify (all variants). Compare-at goes up to keep the same % off.`
-      : `${p.title}\n\nShopify unit cost ${money(p.unit_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (the invoiced landed cost), so new orders estimate COGS right.`;
-    if (!window.confirm(msg)) return;
-    setBusy(kind);
-    try {
-      await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, price: isPrice ? p.suggested_price : null, unit_cost: isPrice ? null : p.cost_update } });
-      setDone(isPrice ? `Price set ${money(p.suggested_price, cur)}` : `Cost set ${money(p.cost_update, cur)}`); onApplied?.();
-    } catch (e) { setDone(e.message); } finally { setBusy(''); }
-  };
-  const showPrice = p.suggested_price && tab !== 'cost';
-  const showCost = p.cost_update != null && (tab === 'cost' || tab === 'all');
-  const c = p.cogs_pct_now ?? p.cogs_pct_actual;
-  const cTone = p.flag === 'high' ? 'neg' : p.flag === 'low' ? 'pos' : '';
-  return (
-    <div className="pv-prod">
-      <div className="pv-prod-name" title={p.title}>
-        <b>{p.title}</b>
-        <small>{int(p.units)} sold{p.be_roas ? ` · break-even ROAS ${x2(p.be_roas)}` : ''}</small>
-      </div>
-      <div data-l="Price">{money(p.price_now, cur)}</div>
-      <div data-l="Cost" title={p.units_invoiced ? `${p.units_invoiced} of ${p.units} units invoiced` : 'Not invoiced yet — Shopify cost'}>
-        {p.unit_cost_actual != null ? money(p.unit_cost_actual, cur) : <span className="pv-dim">—</span>}
-        {p.cost_update != null ? <small className="warn">Shopify {money(p.unit_cost_now, cur) || '—'}</small> : null}
-      </div>
-      <div data-l="COGS" className={cTone}>{pct(c, 1)}</div>
-      <div data-l="Profit / sale" className={tone(p.profit_unit)}>{p.profit_unit != null ? money(p.profit_unit, cur, { sign: true }) : '—'}</div>
-      <div className="pv-prod-act">
-        {done ? <span className="pv-dim">{done}</span> : (
-          <>
-            {showPrice ? <button type="button" className="pv-btn" disabled={Boolean(busy)} onClick={() => apply('price')}>{busy === 'price' ? '…' : `Price → ${money(p.suggested_price, cur)}`}</button> : null}
-            {showCost ? <button type="button" className="pv-btn ghost" disabled={Boolean(busy)} onClick={() => apply('cost')}>{busy === 'cost' ? '…' : `Cost → ${money(p.cost_update, cur)}`}</button> : null}
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function ProductsCard({ data, store }) {
-  const [r, setR] = useState(null);
-  const [err, setErr] = useState('');
-  const [days, setDays] = useState(0);
-  const [tab, setTab] = useState('');
-  const [showOff, setShowOff] = useState(false);
-  const cur = data.store.currency;
-  const load = useCallback(() => {
-    setErr('');
-    api(`/api/pnl/desk/products?store=${encodeURIComponent(store)}&month=${data.month}${days ? `&days=${days}` : ''}`).then(setR).catch((e) => setErr(e.message));
-  }, [store, data.month, days]);
-  useEffect(() => { load(); }, [load]);
-  const st = r?.settings || {};
-  const active = (r?.products || []).filter((p) => !['DRAFT', 'ARCHIVED', 'DELETED'].includes(p.status));
-  const lists = { under: r?.high || [], over: r?.low || [], cost: r?.cost_updates || [], all: active };
-  const t = tab || (lists.under.length ? 'under' : lists.cost.length ? 'cost' : 'all');
-  const rows = lists[t] || [];
-  const HINT = {
-    under: `Product cost is over ${pct(st.cogs_high_pct)} of what a sale brings in at today's price. Raise the price to protect margin.`,
-    over: `Product cost is under ${pct(st.cogs_low_pct)}. There's room to lower the price and win more sales.`,
-    cost: "Shopify's unit cost doesn't match the supplier invoices. Update it so new orders show the right profit.",
-    all: 'Every active product that sold in the period.',
-  };
-  return (
-    <section className="pv-card pv-prods">
-      <header>
-        <h3>Product prices</h3>
-        <span>Target {pct(st.price_target_pct)} COGS · prices end in 4.99 / 9.99</span>
-        <Seg value={String(days)} options={[['0', 'Month'], ['60', '60 days']]} onChange={(v) => setDays(Number(v))} label="Period" />
-      </header>
-      {err ? <div className="pnl-err">{err}</div> : null}
-      {!r ? <p className="pv-empty">Loading…</p> : !r.lines_ready ? (
-        <p className="pv-empty">Products appear after the next Refresh.</p>
-      ) : (
-        <>
-          <Seg value={t} onChange={setTab} label="Products" options={[
-            ['under', 'Underpriced', lists.under.length], ['over', 'Room to lower', lists.over.length],
-            ['cost', 'Cost off', lists.cost.length], ['all', 'All active', lists.all.length],
-          ]} />
-          <p className="pv-hint">{HINT[t]}</p>
-          {rows.length ? (
-            <div className="pv-prod-list">
-              <div className="pv-prod pv-prod-head">
-                <div>Product</div>
-                <div title="Price on Shopify now, before discounts">Price</div>
-                <div title="Landed cost per unit from supplier invoices">Cost</div>
-                <div title="Cost ÷ what a sale really brings in at today's price">COGS</div>
-                <div title="Profit per sale at the store's ROAS now, after every cost">Profit / sale</div>
-                <div />
-              </div>
-              {rows.slice(0, 40).map((p) => <ProductRow key={p.product_id} p={p} cur={cur} store={store} onApplied={load} tab={t} />)}
-            </div>
-          ) : <p className="pv-empty">{t === 'under' ? 'Nothing underpriced. Every active product is under the COGS ceiling.' : 'Nothing here.'}</p>}
-          <div className="pv-foot-row">
-            {!r.catalog_ready ? <span>Active / draft status loads on the next Refresh.</span> : null}
-            {r.no_invoice ? <span>{r.no_invoice} not invoiced yet (Shopify cost used)</span> : null}
-            {r.inactive?.length ? <button type="button" className="pv-edit" onClick={() => setShowOff(!showOff)}>{r.inactive.length} sold but not active</button> : null}
-          </div>
-          {showOff ? <p className="pv-foot">{r.inactive.map((p) => `${p.title} (${(p.status || '').toLowerCase()})`).join(' · ')}</p> : null}
-        </>
-      )}
-    </section>
-  );
-}
-
-const CHECK_SHORT = {
-  shipped_no_invoice: 'no invoice', invoice_on_cancelled: 'billed, cancelled', double_invoice: '2 invoices',
-  cost_gap: 'cost gap', loss: 'loss',
-};
-const SRC_SHORT = { invoice: 'invoice', shopify: 'Shopify cost', est: 'estimate', none: '—' };
-
-// Orders vs supplier invoices: Shopify numbers come by API, supplier cost from the dropped PDFs.
-function ReconcileBox({ data, store }) {
-  const [r, setR] = useState(null);
-  const [err, setErr] = useState('');
-  const [open, setOpen] = useState(false);
-  const cur = data.store.currency;
-  useEffect(() => {
-    setErr(''); setR(null);
-    api(`/api/pnl/desk/reconcile?store=${encodeURIComponent(store)}&month=${data.month}&csv=1`).then(setR).catch((e) => setErr(e.message));
-  }, [store, data.month]);
-  const csv = () => {
-    const url = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv' }));
-    const a = document.createElement('a');
-    a.href = url; a.download = `reconcile-${store}-${data.month}.csv`; a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-  const t = r?.totals || {};
-  const list = r ? (open ? r.exceptions : r.exceptions.slice(0, 8)) : [];
-  return (
-    <section className="pv-card">
-      <header>
-        <h3>Orders vs invoices</h3>
-        <span className="pnl-k">Shopify by API · supplier cost from dropped PDFs</span>
-        {r?.rows?.length ? <button type="button" className="pnl-btn pnl-sm" onClick={csv}>CSV</button> : null}
-      </header>
-      {err ? <div className="pnl-err">{err}</div> : null}
-      {!r ? <div className="pnl-meta">Loading…</div> : !t.orders ? <p className="pnl-meta">No orders in the ledger for this month yet.</p> : (
-        <>
-          <div className="pnl-shares">
-            <span>Orders <b>{t.orders}</b></span>
-            <span>Invoiced <b>{t.invoiced}</b> ({pct(t.invoiced_share)})</span>
-            <span>Fees exact <b>{pct(t.fees_exact_share)}</b></span>
-            <span>COGS <b>{money0(t.cogs, cur)}</b>{t.cogs_est || t.cogs_shopify ? <small className="pnl-dim"> ({money0(t.cogs_est + t.cogs_shopify, cur)} not invoiced)</small> : null}</span>
-            <span>Profit before ads <b>{money0(t.profit, cur)}</b></span>
-          </div>
-          {r.checks.length ? (
-            <ul className="pnl-recon-checks">
-              {r.checks.map((c) => <li key={c.code}><b>{c.n}</b> {c.text}</li>)}
-            </ul>
-          ) : <p className="pnl-meta">Every order matches. Nothing to check.</p>}
-          {list.length ? (
-            <div className="pnl-prods">
-              {list.map((o) => (
-                <div key={o.order} className="pnl-recon-row">
-                  <span>{o.order}<small className="pnl-dim"> {o.day.slice(5)}{o.status !== 'paid' ? ` · ${o.status.replace('_', ' ')}` : ''}</small></span>
-                  <span>{money(o.revenue, cur)}</span>
-                  <span className="pnl-dim">{SRC_SHORT[o.cogs_source] || ''} {money(o.cogs, cur)}{o.shopify_cost != null && o.cogs_source === 'invoice' ? ` (Shopify ${money(o.shopify_cost, cur)})` : ''}</span>
-                  <span className={tone(o.profit)}>{money(o.profit, cur, { sign: true })}</span>
-                  <span className="pnl-dim">{o.checks.map((c) => CHECK_SHORT[c] || c).join(' · ')}</span>
-                </div>
-              ))}
-              {r.exceptions.length > 8 ? <button type="button" className="pnl-link" onClick={() => setOpen(!open)}>{open ? 'Less' : `All ${r.exceptions.length}`}</button> : null}
-            </div>
-          ) : null}
-          {r.unmatched.length ? <p className="pnl-meta">Invoice lines with no Shopify order: {r.unmatched.slice(0, 10).map((u) => `${u.order} ${money(u.amount, cur)}`).join(', ')}{r.unmatched.length > 10 ? '…' : ''}</p> : null}
-        </>
-      )}
-    </section>
-  );
-}
-
 // R113: what Shopify's medium-risk orders turned into, this month and the month before.
 const OUTCOME = { chargeback: 'Chargeback', returned: 'Returned', cancelled: 'Cancelled', clean: 'OK' };
 const CHECK_ANSWER = { confirmed: 'said it was them', denied: 'said not them', no_reply: 'no reply', sent: 'asked', unclear: 'answered' };
@@ -787,8 +611,8 @@ function MonthBoxes({ data, store, onPanel }) {
         <VariableCard data={data} onPanel={onPanel} />
       </div>
       {!data.all_stores ? <RiskCard data={data} store={store} /> : null}
-      {!data.all_stores ? <ProductsCard data={data} store={store} /> : null}
-      {!data.all_stores ? <ReconcileBox data={data} store={store} /> : null}
+      {!data.all_stores ? <ProductPrices store={store} month={data.month} currency={data.store.currency} /> : null}
+      {!data.all_stores ? <OrdersVsInvoices store={store} month={data.month} currency={data.store.currency} card csv /> : null}
     </div>
   );
 }
@@ -903,8 +727,8 @@ function DropResults({ results, busy, cur, onClose, onReview, onMatch, onOpen })
         <div className="pnl-toast-sub">
           {orders} orders · {money(total, added[0]?.currency || cur)}
           {added.some((r) => r.unmatched) ? <em className="pnl-warn"> · {added.reduce((n, r) => n + (r.unmatched || 0), 0)} without an order</em> : null}
-          {onOpen && !busy && added.length === 1 && added[0].id ? <button type="button" className="pnl-link" onClick={() => onOpen(added[0].id)}>Overview</button> : null}
-          {onMatch && !busy ? <button type="button" className="pnl-link" onClick={onMatch}>Check match</button> : null}
+          {onOpen && !busy && added.length === 1 && added[0].id ? <button type="button" className="pnl-link" onClick={() => onOpen(added[0].id)}>See summary</button>
+            : onMatch && !busy ? <button type="button" className="pnl-link" onClick={onMatch}>See orders</button> : null}
         </div>
       ) : null}
       {other.length ? (

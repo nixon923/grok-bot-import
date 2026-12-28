@@ -260,6 +260,8 @@ export function ensurePnlDeskSchema(db) {
       PRIMARY KEY (store_slug, product_id)
     );
   `);
+  // R115: product photo for the price check and the order rows.
+  add('pnl_products', 'image', "TEXT NOT NULL DEFAULT ''");
   // R110 books bridge: Shopify Payments payouts (cash that lands in Airwallex),
   // Bank of Canada daily rates (the books are in CAD), and what is already in QuickBooks.
   db.exec(`
