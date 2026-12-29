@@ -189,7 +189,7 @@ test('5 scheduler source: no 15-minute or hourly metrics timers', () => {
 test('6 UI: one shared Refresh button; Attribution has a column picker and channel drill-down', () => {
   const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   const btn = read('src/RefreshButton.jsx');
-  assert.ok(btn.includes('/api/metrics/refresh?wait=1'));
+  assert.ok(btn.includes("'/api/metrics/refresh'") && btn.includes('/api/metrics/refresh-status'));
   assert.ok(btn.includes('Synced'));
   assert.ok(btn.includes('60_000'));
   for (const f of ['src/CommandCenter.jsx', 'src/AttributionPage.jsx']) {

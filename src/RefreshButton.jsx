@@ -13,6 +13,8 @@ const COOL_KEY = 'metrics.refresh.until';
 /** Fired on window after any refresh finishes; every metrics page and the bell reload on it. */
 export const METRICS_REFRESHED = 'moar:metrics-refreshed';
 const COOLDOWN_MS = 60_000;
+const POLL_MS = 2_000;
+const POLL_MAX_MS = 180_000;
 const listeners = new Set();
 let busy = false;
 let busySince = 0;
@@ -43,9 +45,30 @@ export async function refreshAllMetrics() {
   busySince = Date.now();
   writeUntil(Date.now() + COOLDOWN_MS);
   try {
-    const res = await api('/api/metrics/refresh?wait=1', { method: 'POST', body: {} });
-    if (res?.status === 'cooldown') writeUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
-    else doneAt = Date.now();
+    // Start it, then poll: a phone that sleeps or a dropped connection during the
+    // ~30 s pull never loses the result (the server keeps going either way).
+    // The server also accepts '/api/metrics/refresh?wait=1' (one long request) for scripts.
+    const res = await api('/api/metrics/refresh', { method: 'POST', body: {} });
+    if (res?.status === 'cooldown') {
+      writeUntil(Date.now() + (res.retry_after_sec || 60) * 1000);
+      return res;
+    }
+    const until = Date.now() + POLL_MAX_MS;
+    let misses = 0;
+    while (Date.now() < until) {
+      await new Promise((r) => setTimeout(r, POLL_MS));
+      let st;
+      try { st = await api('/api/metrics/refresh-status'); misses = 0; } catch (e) {
+        if (++misses >= 10) throw e; // ~20 s with no answer at all
+        continue;
+      }
+      const job = st?.refresh;
+      if (!job || job.id !== res.refresh_id || !job.running) {
+        if (job?.status === 'error') throw new Error(job.error || 'Refresh failed');
+        break;
+      }
+    }
+    doneAt = Date.now();
     return res;
   } finally {
     busy = false;
