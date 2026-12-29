@@ -120,7 +120,9 @@ export async function mediaBuyerSnapshot(db, opts = {}) {
     const slug = cfg.slug;
     const account = getAccount(db, slug) || {};
     const bounds = db.prepare('SELECT MAX(date) AS max FROM ads_daily WHERE store_slug = ?').get(slug);
-    const to = opts.to || bounds?.max || yesterdayIn(account.ads_time_zone || 'America/Vancouver');
+    // Complete days only: a Refresh can store today so far, which would read as a weak day.
+    const yday = yesterdayIn(account.ads_time_zone || 'America/Vancouver');
+    const to = opts.to || (bounds?.max && bounds.max < yday ? bounds.max : yday);
     const from = shiftDays(to, -(days - 1));
     const dates = dateList(from, to);
     const idx = new Map(dates.map((d, i) => [d, i]));

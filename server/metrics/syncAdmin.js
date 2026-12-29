@@ -99,26 +99,27 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
       searchGaqlImpl: deps.searchGaqlImpl || deps.searchGaql,
       fetchImpl: deps.fetchImpl, fxFetchImpl: deps.fxFetchImpl, adsMock: deps.adsMock,
     });
-    // Performance (product) data: only when a store is not yet synced through yesterday,
-    // so a refresh never repeats the hourly product sync's work. Fire-and-forget.
-    const topUpProducts = () => {
-      if (deps.adsMock || deps.skipProductTopUp || deps.fetchImpl || deps.searchGaql || deps.searchGaqlImpl || process.env.NODE_ENV === 'test') return;
-      import('../ads/sync.js').then(({ syncStore, yesterdayIn }) => {
+    // Performance (product) data: yesterday + today so far, every store, side by side.
+    // Yesterday is re-pulled because late conversions and orders still land on it; the
+    // 7-day re-pull stays with the hourly product job. Resolves when every store is done.
+    const productRefresh = () => {
+      if (deps.skipProductTopUp) return Promise.resolve([]);
+      if (!deps.productSync && (deps.adsMock || deps.fetchImpl || deps.searchGaql || deps.searchGaqlImpl || process.env.NODE_ENV === 'test')) return Promise.resolve([]);
+      const load = deps.productSync ? Promise.resolve({ syncStore: deps.productSync }) : import('../ads/sync.js');
+      return load.then(({ syncStore }) => {
         let accounts = [];
-        try { accounts = db.prepare('SELECT store_slug, ads_time_zone, last_synced_through, customer_id FROM ads_accounts WHERE enabled = 1').all(); } catch { accounts = []; }
-        for (const a of accounts) {
-          if (!a.customer_id || (slugs && !slugs.includes(a.store_slug))) continue;
-          if (a.last_synced_through && a.last_synced_through >= yesterdayIn(a.ads_time_zone)) continue;
-          syncStore(db, a.store_slug, { days: 1, kind: 'refresh' }).catch(() => {});
-        }
-      }).catch(() => {});
+        try { accounts = db.prepare("SELECT store_slug, customer_id FROM ads_accounts WHERE enabled = 1 AND channel = 'google'").all(); } catch { accounts = []; }
+        const todo = accounts.filter((a) => a.customer_id && (!slugs || slugs.includes(a.store_slug)));
+        return Promise.all(todo.map((a) => syncStore(db, a.store_slug, { days: 2, includeToday: true, kind: 'refresh' })
+          .then(() => ({ slug: a.store_slug, status: 'ok' }))
+          .catch((err) => ({ slug: a.store_slug, status: 'error', reason: String(err?.message || err).slice(0, 200) }))));
+      }).catch(() => []);
     };
     if (req.query?.wait === '1') {
-      topUpProducts();
-      const results = await run();
-      return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results });
+      const [results, products] = await Promise.all([run(), productRefresh()]);
+      return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results, products });
     }
-    topUpProducts();
+    productRefresh();
     run().catch((err) => console.warn(`[metrics-refresh] ${String(err?.message || err).slice(0, 200)}`));
     return res.status(202).json({ ok: true, status: 'started', synced_at: latestSyncedAt(db, slugs) });
   }));

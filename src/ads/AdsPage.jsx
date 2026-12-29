@@ -86,7 +86,7 @@ export function AdsPage() {
   }, [store, sort, dir, range.from, range.to, q, filters]);
 
   useEffect(() => { load(0); }, [load]);
-  // Any shared Refresh reloads this page (product data itself syncs hourly / on refresh when behind).
+  // Any shared Refresh reloads this page; Refresh also pulls product data for yesterday + today.
   useEffect(() => {
     const on = () => { load(0); loadChips(); api('/api/ads/accounts').then(setInfo).catch(() => {}); };
     window.addEventListener(METRICS_REFRESHED, on);
