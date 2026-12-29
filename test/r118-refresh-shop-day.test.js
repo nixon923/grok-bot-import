@@ -95,3 +95,32 @@ test('Refresh waits for the Performance pull (yesterday + today) for every conne
     assert.deepEqual(res.products.map((p) => p.status), slugs.map(() => 'ok'), 'answered only after every pull finished');
   } finally { server.close(); }
 });
+
+test('Refresh without wait answers at once; refresh-status says when it is done', async () => {
+  const db = setup();
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const productSync = async () => { await gate; return { run: { status: 'ok' } }; };
+  const router = express.Router();
+  router.use(express.json());
+  mountMetricsSyncAdmin(router, db, { ...deps, nowIso: NOW, productSync, snapshotDeps: { makeGraphql: deps.makeGraphql } });
+  const app = express(); app.use('/api', router);
+  const server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  try {
+    const start = await fetch(`${base}/metrics/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(start.status, 202);
+    const { refresh_id: id } = await start.json();
+    let st = await fetch(`${base}/metrics/refresh-status`).then((x) => x.json());
+    assert.equal(st.refresh.id, id);
+    assert.equal(st.refresh.running, true);
+    release();
+    for (let i = 0; i < 50 && st.refresh.running; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      st = await fetch(`${base}/metrics/refresh-status`).then((x) => x.json());
+    }
+    assert.equal(st.refresh.running, false);
+    assert.equal(st.refresh.status, 'done');
+    assert.ok(st.refresh.finished_at);
+  } finally { server.close(); }
+});

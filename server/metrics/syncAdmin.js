@@ -7,6 +7,9 @@ import { latestSyncedAt } from './snapshots.js';
 
 export const REFRESH_COOLDOWN_MS = 60_000;
 const lastRefresh = new WeakMap();
+// R118: the refresh in flight (or the last one), so the button can poll instead of holding
+// one long request open (a phone that sleeps or a dropped connection lost the answer).
+const activeRefresh = new WeakMap();
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_DAYS = 31;
@@ -115,13 +118,22 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
           .catch((err) => ({ slug: a.store_slug, status: 'error', reason: String(err?.message || err).slice(0, 200) }))));
       }).catch(() => []);
     };
+    const job = { id: nowMs, started_at: new Date(nowMs).toISOString(), finished_at: null, status: 'running', error: '' };
+    activeRefresh.set(db, job);
+    const all = Promise.all([run(), productRefresh()])
+      .then((out) => { job.status = 'done'; return out; })
+      .catch((err) => {
+        job.status = 'error';
+        job.error = String(err?.message || err).slice(0, 200);
+        console.warn(`[metrics-refresh] ${job.error}`);
+        return [[], []];
+      })
+      .finally(() => { job.finished_at = new Date().toISOString(); });
     if (req.query?.wait === '1') {
-      const [results, products] = await Promise.all([run(), productRefresh()]);
+      const [results, products] = await all;
       return res.json({ ok: true, status: 'refreshed', synced_at: latestSyncedAt(db, slugs), results, products });
     }
-    productRefresh();
-    run().catch((err) => console.warn(`[metrics-refresh] ${String(err?.message || err).slice(0, 200)}`));
-    return res.status(202).json({ ok: true, status: 'started', synced_at: latestSyncedAt(db, slugs) });
+    return res.status(202).json({ ok: true, status: 'started', refresh_id: job.id, synced_at: latestSyncedAt(db, slugs) });
   }));
 
   // R101: DB-only status for the shared Refresh button.
@@ -134,6 +146,7 @@ export function mountMetricsSyncAdmin(api, db, deps = {}) {
       synced_at: latestSyncedAt(db),
       daily_sync_date: lastDailySyncDate(db),
       retry_after_sec: left > 0 ? Math.ceil(left / 1000) : 0,
+      refresh: activeRefresh.get(db) ? { ...activeRefresh.get(db), running: activeRefresh.get(db).status === 'running' } : null,
     });
   }));
 
