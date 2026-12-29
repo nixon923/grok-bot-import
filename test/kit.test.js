@@ -19,6 +19,7 @@ const images = await import('../server/kit/images.js');
 const snippets = await import('../server/kit/snippets.js');
 const { createApp } = await import('../server/app.js');
 const { cleanCountries, spellingFor } = await import('../server/kit/countries.js');
+const { listStudioStores, studioStore } = await import('../server/kit/stores.js');
 
 const db = openDatabase({ dataDir: dir });
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -66,8 +67,31 @@ describe('facts', () => {
   });
 
   it('lists missing must-have facts', () => {
-    assert.deepEqual(missingFacts(cleanFacts({})).map((m) => m.key), ['entity_name', 'registered_address', 'email', 'phone', 'city_country', 'domain']);
+    assert.deepEqual(missingFacts(cleanFacts({})).map((m) => m.key), ['entity_name', 'registered_address', 'returns_address', 'email', 'phone', 'city_country', 'domain']);
     assert.equal(missingFacts(cleanFacts(FACTS)).length, 0);
+  });
+});
+
+describe('addresses', () => {
+  it('builds addresses from parts, derives "based in", and can reuse the registered address for returns', () => {
+    const f = cleanFacts({
+      entity_name: 'Adler Bay LLC',
+      registered_in: 'Wyoming, USA',
+      registered: { street: '30 N Gould St', street2: 'Ste R', city: 'Sheridan', region: 'WY', postcode: '82801', country: 'USA', junk: 'x' },
+      returns_same: true,
+    });
+    assert.equal(f.registered_address, '30 N Gould St, Ste R, Sheridan, WY 82801, USA');
+    assert.equal(f.registered.junk, undefined);
+    assert.equal(f.returns_address, f.registered_address);
+    const lines = canonicalFacts({ name: 'Adler Bay', countries: ['US'], facts: f });
+    assert.match(lines.operator, /operated by Adler Bay LLC, registered in Wyoming, USA\./);
+    assert.match(lines.based, /^We're a Sheridan company/);
+    assert.match(lines.returns_address, /registered business address above/);
+    assert.ok(!missingFacts(f).some((m) => m.key === 'city_country' || m.key === 'returns_address'));
+
+    const g = cleanFacts({ returns_same: false, returns: { street: '5 Return Way', city: 'Leeds', postcode: 'LS1 1AA', country: 'UK' } }, f);
+    assert.equal(g.returns_address, '5 Return Way, Leeds, LS1 1AA, UK');
+    assert.match(canonicalFacts({ name: 'Adler Bay', countries: ['US'], facts: g }).returns_address, /^Returns address \(returns only\): 5 Return Way/);
   });
 });
 
@@ -197,16 +221,19 @@ describe('images', () => {
         return { bytes, cost: { credits: 4 } };
       },
     }));
-    const brand = createBrand(db, { name: 'Img', countries: ['US', 'GB'], facts: FACTS });
-    assert.throws(() => images.requestImages(db, brand.id, { preset: 'ugc-mirror' }), /product/);
-    const out = images.requestImages(db, brand.id, {
+    assert.throws(() => images.requestImages(db, 'adler-bay', { preset: 'ugc-mirror' }), /product/);
+    assert.throws(() => images.requestImages(db, 'no-such-store', { preset: 'ugc-mirror' }), /Store not found/);
+    const out = images.requestImages(db, 'adler-bay', {
       preset: 'ugc-mirror',
       count: 2,
+      countries: ['US', 'GB'],
       products: [{ id: '1', title: 'Linen Dress', image_url: 'https://cdn.shopify.com/a.jpg' }],
     });
     assert.equal(out.queued, 2);
     await images.drainImages();
-    const list = images.listImages(db, brand.id);
+    const list = images.listImages(db, 'adler-bay');
+    assert.equal(images.listImages(db, 'adler-house').length, 0);
+    assert.ok(list.every((i) => i.store === 'adler-bay'));
     assert.equal(calls, 2);
     assert.deepEqual(list.map((i) => i.status), ['done', 'done']);
     assert.deepEqual(new Set(list.map((i) => i.country)), new Set(['US', 'GB']));
@@ -214,6 +241,18 @@ describe('images', () => {
     assert.ok(list[0].url.startsWith('/m/'));
     assert.ok(images.deleteImage(db, list[0].id));
     images.setKitImageClient(null);
+  });
+
+  it('defaults markets to the store, and uses a linked brand for the niche', () => {
+    let store = studioStore(db, 'adler-bay');
+    assert.deepEqual(store.countries, ['GB']);
+    assert.equal(store.connected, false);
+    createBrand(db, { name: 'Adler Bay', countries: ['GB', 'IE'], store_slug: 'adler-bay', facts: { niche: 'linen dresses' } });
+    store = studioStore(db, 'adler-bay');
+    assert.deepEqual(store.countries, ['GB', 'IE']);
+    assert.equal(store.niche, 'linen dresses');
+    assert.ok(store.brand_id);
+    assert.deepEqual(listStudioStores(db).map((s) => s.slug).sort(), ['adler-bay', 'adler-house']);
   });
 });
 
@@ -262,6 +301,12 @@ describe('routes', () => {
       assert.ok(saved.audit.issues.some((i) => i.doc === 'about' && /handmade/i.test(i.message)));
       const missing = await fetch(`${base}/kit/brands/kb_missing`);
       assert.equal(missing.status, 404);
+      const stores = await (await fetch(`${base}/kit/stores`)).json();
+      assert.ok(stores.stores.some((s) => s.slug === 'adler-house' && 'connected' in s && 'products' in s));
+      const imgs = await (await fetch(`${base}/kit/stores/adler-house/images`)).json();
+      assert.equal(imgs.store.slug, 'adler-house');
+      assert.deepEqual(imgs.images, []);
+      assert.equal((await fetch(`${base}/kit/stores/nope/images`)).status, 404);
     } finally {
       server.close();
     }

@@ -1,10 +1,9 @@
 // Store Kit API — mounted under /api (admin-authed).
 //
 // Approval:  brands, facts, pages (Claude writes), audit, appeal pack
-// Studio:    photo styles, Kie image runs, product picker (from Lookup index)
+// Studio:    photos for a connected Shopify store (Kie), product picker (Lookup index)
 // Library:   snippets
 // Prompts:   every page and photo prompt, editable, reset to default
-import { listStores } from '../db.js';
 import { buildAppeal } from './appeal.js';
 import { auditBrand } from './audit.js';
 import { COUNTRIES } from './countries.js';
@@ -16,6 +15,7 @@ import {
 } from './prompts.js';
 import { createBrand, deleteBrand, getBrand, listBrands, listDocs, requireBrand, updateBrand, upsertDoc } from './repo.js';
 import { ensureKitSchema } from './schema.js';
+import { listStudioStores, studioStore } from './stores.js';
 import { CATEGORIES, createSnippet, deleteSnippet, listSnippets, tokenValues, TOKENS, updateSnippet } from './snippets.js';
 import { cancelTask, cleanHtml, requestWrite, setWriterMode, writerStatus } from './writer.js';
 
@@ -73,7 +73,7 @@ export function mountKit(api, db) {
       placeholders: { page: PAGE_PLACEHOLDERS, image: IMAGE_PLACEHOLDERS },
       snippet_categories: CATEGORIES,
       tokens: TOKENS,
-      stores: listStores(db).map((s) => ({ slug: s.slug, name: s.name })),
+      stores: listStudioStores(db),
       images_ready: imagesReady(db),
       images_mock: imageMock(),
       writer: writerStatus(db),
@@ -136,13 +136,15 @@ export function mountKit(api, db) {
   }));
 
   // ── Studio ─────────────────────────────────────────────────────────────────
-  api.get('/kit/brands/:id/images', route((req, res) => {
-    const brand = requireBrand(db, req.params.id);
-    res.json({ images: listImages(db, brand.id, { kind: req.query.kind ? String(req.query.kind) : undefined }) });
+  api.get('/kit/stores', route((_req, res) => res.json({ stores: listStudioStores(db) })));
+
+  api.get('/kit/stores/:slug/images', route((req, res) => {
+    const store = studioStore(db, req.params.slug);
+    res.json({ store, images: listImages(db, store.slug, { kind: req.query.kind ? String(req.query.kind) : undefined }) });
   }));
 
-  api.post('/kit/brands/:id/images', route((req, res) => {
-    res.json(requestImages(db, req.params.id, req.body || {}));
+  api.post('/kit/stores/:slug/images', route((req, res) => {
+    res.json(requestImages(db, req.params.slug, req.body || {}));
   }));
 
   api.post('/kit/images/:id/retry', route((req, res) => res.json(retryImage(db, req.params.id))));

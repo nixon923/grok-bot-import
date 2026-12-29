@@ -4,7 +4,11 @@ Sidebar group **Store Kit** with three apps for new stores. Code lives in `serve
 
 ## Approval (GMC)
 
-1. **Facts.** Fill in the business facts once (entity, addresses, email, phone, shipping, returns, payments, up to 5 hero products). Code turns them into fixed sentences ("How every page will say it"). Every page reuses these sentences word for word.
+1. **Facts.** Fill in the business facts once:
+   - **Business identity**: legal business name (e.g. "Adler Bay LLC"), where it is registered, registration no., registered business address and returns address (returns only, or "same as registered"), each entered in parts (street, suite, city, state, postcode, country). There is also a virtual mailbox / registered agent switch.
+   - **Customer service** (email, phone, hours), shipping, returns, payments and up to 5 hero products.
+
+   Code turns the facts into fixed sentences ("How every page will say it"). Every page reuses these sentences word for word.
 2. **Pages.** About, Contact, Shipping, Returns, Privacy, Terms, Payments, FAQ, Home and Product copy. Each page has its own prompt (pencil icon); House rules apply to all pages.
 3. **Check.** A code-only consistency audit. It flags contradicting day ranges, return windows, emails, phones and payment methods, plus risky claims (handmade, own warehouse, waterproof, urgency, ratings…) and missing identity blocks.
 4. **Appeal.** Summary (≤ 1000 characters), appeal email and follow-up, filled in from the facts and the audit.
@@ -20,7 +24,9 @@ Text only. No pricing, no images.
 
 ## Studio (Kie)
 
-Hero banners, seasonal banners, scenes, collection thumbnails and UGC-style photos. Each style card has a reference preview (`public/kit/refs/`) and an editable prompt. Pick products from the connected store (lookup index; Sync refreshes it). Kie `nano-banana-2-1` with the product photo as reference. Needs `KIE_API_KEY`. `MOAR_MODEL_MOCK=1` makes labelled mock images.
+For a store you already run. Pick a connected Shopify store at the top (stores that aren't connected are listed but greyed out), then pick its products. Photos belong to the store (`kit_images.store_slug`). Markets default to the store's market, or to the markets of the Approval brand linked to that store.
+
+Hero banners, seasonal banners, scenes, collection thumbnails and UGC-style photos. Each style card has a reference preview (`public/kit/refs/`) and an editable prompt. Products come from the store's lookup index; Sync pulls the latest from Shopify. Seasonal sale words are written by Claude when the store is linked to an Approval brand. Kie `nano-banana-2-1` with the product photo as reference. Needs `KIE_API_KEY`. `MOAR_MODEL_MOCK=1` makes labelled mock images.
 
 There is no review-text generator: invented customer reviews break the FTC fake-review rule and the UK DMCC Act, and get GMC accounts suspended. UGC photos are for galleries and ads, not as fake reviews.
 
@@ -30,4 +36,4 @@ Library of pasteable Shopify sections and blocks. `[[brand]]`, `[[email]]` and t
 
 ## API
 
-`/api/kit/*`: `config`, `brands`, `brands/:id/write`, `brands/:id/docs/:key`, `tasks/:id/cancel`, `writer`, `prompts`, `brands/:id/images`, `images/:id`, `products`, `snippets`. Tests: `test/kit.test.js`.
+`/api/kit/*`: `config`, `brands`, `brands/:id/write`, `brands/:id/docs/:key`, `tasks/:id/cancel`, `writer`, `prompts`, `stores`, `stores/:slug/images`, `images/:id`, `products`, `snippets`. Tests: `test/kit.test.js`.

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { Btn, Popover, toast } from './parts.jsx';
-import { selectBrand } from './useKit.js';
+import { selectBrand, timeAgo } from './useKit.js';
 
 export function CountryPicker({ config, value, onChange, compact = false }) {
   const [open, setOpen] = useState(false);
@@ -59,7 +59,7 @@ export function NewBrandForm({ config, onCreate, first = false }) {
         <div className="kit-newbrand-hero">
           <span className="kit-mark"><Icon name="spark" size={18} /></span>
           <h2>Start a brand</h2>
-          <p>One place for every page, photo and snippet a new store needs.</p>
+          <p>Enter the facts once. Every policy page says them the same way, ready for the GMC appeal.</p>
         </div>
       ) : null}
       <div className="kit-newbrand-row">
@@ -72,7 +72,7 @@ export function NewBrandForm({ config, onCreate, first = false }) {
   );
 }
 
-/** Brand switcher + markets. Shared by Approval, Studio and Snippets. */
+/** Brand switcher + markets. Approval and Snippets. */
 export function KitHeader({ kit, config, children }) {
   const [menu, setMenu] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -131,6 +131,53 @@ export function KitFrame({ kit, config, actions, optional = false, children }) {
       <KitHeader kit={kit} config={config}>{actions}</KitHeader>
       {kit.error && !kit.state ? <div className="kit-banner bad">{kit.error}</div> : null}
       {kit.state || optional ? children : <div className="kit-loading"><span className="kit-skel w70" /><span className="kit-skel w55" /></div>}
+    </div>
+  );
+}
+
+/** Studio header: which connected Shopify store, its markets, its catalog. */
+export function StoreHeader({ studio, config, markets, onMarkets, onSync, syncing }) {
+  const [menu, setMenu] = useState(false);
+  const store = studio.store;
+  const others = (studio.stores || []).filter((s) => !s.connected);
+  return (
+    <div className="kit-head">
+      <div className="kit-anchor">
+        <button type="button" className="kit-brand" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
+          <span className="kit-brand-mark shop"><Icon name="store" size={12} /></span>
+          <span className="kit-brand-name">{store.name}</span>
+          {store.domain ? <span className="kit-brand-domain">{store.domain}</span> : null}
+          <Icon name="chevron-down" size={11} />
+        </button>
+        <Popover open={menu} onClose={() => setMenu(false)} className="kit-brand-pop">
+          <p className="kit-pop-title">Shopify stores</p>
+          <div className="kit-menu">
+            {studio.connected.map((s) => (
+              <button key={s.slug} type="button" className={s.slug === store.slug ? 'on' : ''} onClick={() => { studio.select(s.slug); setMenu(false); }}>
+                <span className="kit-brand-mark sm shop"><Icon name="store" size={10} /></span>
+                <span>{s.name}</span>
+                <small>{s.domain}</small>
+                {s.slug === store.slug ? <Icon name="check" size={12} /> : null}
+              </button>
+            ))}
+            {others.map((s) => (
+              <button key={s.slug} type="button" disabled title="Connect it in Store Settings">
+                <span className="kit-brand-mark sm"><Icon name="store" size={10} /></span>
+                <span>{s.name}</span>
+                <small>Not connected</small>
+              </button>
+            ))}
+          </div>
+          <a className="kit-menu-add" href="#settings" onClick={() => setMenu(false)}><Icon name="plus" size={12} />Connect a store</a>
+        </Popover>
+      </div>
+      <CountryPicker config={config} value={markets} onChange={onMarkets} />
+      <span className="kit-head-spacer" />
+      <span className="kit-catalog">
+        {store.products ? `${store.products} products` : 'No products synced'}
+        {store.last_sync_at ? <em>{` · synced ${timeAgo(store.last_sync_at)}`}</em> : null}
+      </span>
+      <Btn icon="sync" busy={syncing} onClick={onSync} title="Pull the latest products from Shopify">Sync</Btn>
     </div>
   );
 }

@@ -1,5 +1,6 @@
-// Store Kit tables. One brand row per store being built; every page, image and
-// task hangs off it. Prompts and snippets are shared across brands.
+// Store Kit tables. Approval: one brand row per store being built; pages and
+// tasks hang off it. Studio images hang off a connected Shopify store.
+// Prompts and snippets are shared.
 
 export function ensureKitSchema(db) {
   db.exec(`
@@ -78,4 +79,8 @@ export function ensureKitSchema(db) {
       updated_at   TEXT NOT NULL
     );
   `);
+  // Studio works on a connected Shopify store, not on a kit brand.
+  const cols = db.prepare('PRAGMA table_info(kit_images)').all().map((c) => c.name);
+  if (!cols.includes('store_slug')) db.exec("ALTER TABLE kit_images ADD COLUMN store_slug TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE INDEX IF NOT EXISTS idx_kit_images_store ON kit_images(store_slug, kind, created_at)');
 }

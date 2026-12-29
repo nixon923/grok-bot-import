@@ -73,7 +73,7 @@ ${POLICY_TAIL}`,
     group: 'approval',
     hint: 'Orders, pricing, liability, law',
     prompt: `Write the Terms of Service for {{brand}} ({{domain}}), operated by the entity in FACTS.
-Cover: overview, eligibility (FACTS age sentence), orders and acceptance, prices and currency, payment (FACTS sentence), shipping and returns (refer to the policies, repeat the FACTS sentences), product information and colours, intellectual property, limitation of liability, governing law (the country in FACTS city_country), changes, contact.
+Cover: overview, eligibility (FACTS age sentence), orders and acceptance, prices and currency, payment (FACTS sentence), shipping and returns (refer to the policies, repeat the FACTS sentences), product information and colours, intellectual property, limitation of liability, governing law (the country where the business is registered, from FACTS), changes, contact.
 ${POLICY_TAIL}`,
   },
   {
