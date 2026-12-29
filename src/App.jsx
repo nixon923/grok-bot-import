@@ -22,6 +22,9 @@ import { PnlDesk } from './pnl/PnlDesk.jsx';
 import { CommandCenter } from './CommandCenter.jsx';
 import { AttributionPage } from './AttributionPage.jsx';
 import { PulsePage } from './pulse/PulsePage.jsx';
+import { ApprovePage } from './kit/ApprovePage.jsx';
+import { StudioPage } from './kit/StudioPage.jsx';
+import { SnippetsPage } from './kit/SnippetsPage.jsx';
 
 import { hashParts, markSectionSeen, resolveSection } from './route.js';
 
@@ -82,6 +85,9 @@ export function App() {
       prompts: 'Prompts',
       copy: 'Copy',
       settings: 'Store Settings',
+      approve: 'Approval',
+      studio: 'Studio',
+      snippets: 'Snippets',
     };
     document.title = `${titles[shown]} · MOAR Import`;
     markSectionSeen(shown);
@@ -174,6 +180,9 @@ export function App() {
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
       {section === 'settings' && <SettingsPage route={route.parts} />}
+      {section === 'approve' && <ApprovePage />}
+      {section === 'studio' && <StudioPage />}
+      {section === 'snippets' && <SnippetsPage />}
     </Shell>
   );
 }

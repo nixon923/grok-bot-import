@@ -37,8 +37,10 @@ Do not modify the separate legacy v2 import app (its own repo).
   - `server/cs/returnCases.js`, `server/cs/returnsRoutes.js` — Returns & claims (R116): who pays (supplier mistake vs customer choice), proof checklist, supplier WhatsApp text, keep-it money options. Page: Support → Returns. See `docs/cs/RETURNS.md`
   - `server/meta/` — Meta Launch: schema, plan builder, API routes (R35)
   - `server/pnl/desk/` — P&L desk (R107): the Google Sheets P&L per store, invoices/COGS, ad change log. R110 books bridge for the CFO routine: payouts, Bank of Canada rates, GST, QuickBooks JE proposals (`books.js`). R111 profit tracking: variable costs (`variable.js`), break-even ladder, product status/price check (`products.js`), invoice ↔ order match (`match.js`). See `docs/PNL_DESK.md`, `docs/CFO_ROUTINE.md`
+  - `server/kit/` — Store Kit (Approval / Studio / Snippets): brand facts → fixed sentences, GMC pages written by Claude (MCP `kit_*` session queue or API), code-only consistency audit, appeal pack, Kie images, snippet library. See `docs/STORE_KIT.md`
 - `src/` — desk UI
   - `src/Shell.jsx` — sidebar. On mobile it is the same sidebar, behind a menu button. No bottom tab bar.
+  - `src/kit/` — Store Kit pages
 - `test/` — `node --test`
 - `scripts/` — `dev.mjs`, smokes, screenshots
 - `extension/` — MOAR Send Chrome extension
@@ -123,6 +125,7 @@ Compact dark macOS. Less is more. Minimal text. Mobile-friendly. Same sidebar on
 Sidebar:
 
 - **Products:** Imports, My Feeds, 1688 Finds, Spy
+- **Store Kit:** Approval, Studio, Snippets
 - **Settings:** Prompts, Copy, Brand, Store Settings
 
 ## Hard rules

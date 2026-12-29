@@ -137,6 +137,7 @@ import { mountLabelizer } from './labelizer/routes.js';
 import { mountLookup } from './lookup/routes.js';
 import { mountMetaLaunch } from './meta/routes.js';
 import { mountPnl } from './pnl/routes.js';
+import { mountKit } from './kit/routes.js';
 import { storeProgress } from './progress.js';
 import { mountMcp } from './mcp/index.js';
 import { generateCopy } from './copy.js';
@@ -1685,6 +1686,7 @@ export function createApp(db, opts = {}) {
   mountLookup(api, db);
   mountMetaLaunch(api, db);
   mountPnl(api, db);
+  mountKit(api, db);
   mountMetricsAdmin(api, db);
   mountMetricsSyncAdmin(api, db);
   mountCommandCenter(api, db, buildMetricsDeps(opts.metricsDeps ?? {}));
