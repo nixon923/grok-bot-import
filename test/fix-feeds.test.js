@@ -36,3 +36,51 @@ test('own shop feed crawls Adler House through the Admin API and Adler Bay via i
   assert.equal(feed.products[0].image_url !== '', true);
   assert.equal(feed.shops.find((s) => s.slug === 'adler-house').products, 1);
 });
+
+test('My Feeds: newest uses shop publish date; best-selling and top 10% use 30-day units sold with Google count', async () => {
+  const { ensurePnlDeskSchema } = await import('../server/pnl/desk/schema.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'moar-feedtop-'));
+  const db = openDatabase({ dataDir: dir });
+  ensurePnlDeskSchema(db);
+  db.prepare("UPDATE stores SET shopify_domain = 'demo-house.myshopify.com', access_token_enc = ? WHERE slug = 'adler-house'").run(encrypt('t'));
+  const house = setOwnStores(db, true).find((s) => s.own_slug === 'adler-house');
+  const raw = Array.from({ length: 20 }, (_, i) => ({
+    id: 100 + i,
+    handle: `item-${i}`,
+    title: `Item ${i}`,
+    product_type: i < 10 ? 'Sweaters' : 'Coats',
+    status: 'active',
+    created_at: `2026-11-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+    published_at: `2026-11-${String(i + 1).padStart(2, '0')}T00:00:00Z`,
+    variants: [{ price: '59.99' }],
+    images: [{ src: `https://cdn.shopify.com/${i}.jpg` }],
+  }));
+  const adminFetch = async () => ({ ok: true, status: 200, headers: new Map(), json: async () => ({ products: raw }) });
+  await refreshSpyStore(db, house.id, { adminFetch });
+
+  const today = new Date().toISOString().slice(0, 10);
+  const old = new Date(Date.now() - 45 * 86400000).toISOString().slice(0, 10);
+  const order = db.prepare("INSERT INTO pnl_orders (store_slug, order_id, name, name_key, day) VALUES ('adler-house', ?, ?, ?, ?)");
+  const line = db.prepare("INSERT INTO pnl_order_lines (store_slug, order_id, idx, product_id, product_title, qty, gross) VALUES ('adler-house', ?, 0, ?, ?, ?, ?)");
+  db.prepare("INSERT INTO pnl_products (store_slug, product_id, handle) VALUES ('adler-house', 'gid://shopify/Product/103', 'item-3')").run();
+  order.run('o1', '#1001', '1001', today); line.run('o1', 'gid://shopify/Product/103', 'Item 3', 5, 300);
+  order.run('o2', '#1002', '1002', today); line.run('o2', 'gid://shopify/Product/999', 'Item 7', 2, 120); // matched by title
+  order.run('o3', '#1003', '1003', old); line.run('o3', 'gid://shopify/Product/112', 'Item 12', 50, 3000); // too old
+  db.prepare("INSERT INTO tracking_order_attribution (store_slug, order_id, order_name, last_paid_channel) VALUES ('adler-house', 'o1', '#1001', 'google')").run();
+
+  const feed = listOwnFeed(db, '');
+  const byHandle = (h) => feed.products.find((p) => p.title === `Item ${h}`);
+  assert.equal(byHandle(19).published_at.slice(0, 10), '2026-11-20');
+  assert.equal(byHandle(3).sold_30d, 5);
+  assert.equal(byHandle(3).google_30d, 5);
+  assert.equal(byHandle(3).best_rank, 1);
+  assert.equal(byHandle(7).sold_30d, 2);
+  assert.equal(byHandle(12).sold_30d, 0);
+  assert.equal(byHandle(12).best_rank, null);
+  // 20 products → top 10% is 2 products.
+  assert.deepEqual(feed.products.filter((p) => p.top10).map((p) => p.title).sort(), ['Item 3', 'Item 7']);
+  const shop = feed.shops.find((s) => s.slug === 'adler-house');
+  assert.equal(shop.sales_ready, true);
+  assert.equal(shop.top10_sold, 7);
+  assert.equal(shop.top10_google, 5);
+});

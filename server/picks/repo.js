@@ -4,6 +4,7 @@ import { quoteOffer } from '../pricing.js';
 import { allocate, familyKey, isoWeek, rankCandidates, SCORER_VERSION } from './engine.js';
 import { isInSeason, seasonWindow, hemisphereOf, seasonFit } from './season.js';
 import { storeCategories, productCategory, isJunkProduct } from './categories.js';
+import { feedSales, titleKey, topShare } from './feedSales.js';
 
 function rows(db, sql, ...params) {
   return db.prepare(sql).all(...params).map((row) => ({ ...row }));
@@ -995,11 +996,20 @@ export function listOwnFeed(db, slug) {
   if (productIds.length) {
     const ph = productIds.map(() => '?').join(',');
     const rankRows = db.prepare(
-      `SELECT r.product_id, r.rank FROM spy_ranks r
+      `SELECT r.product_id, r.rank, r.run_id FROM spy_ranks r
        WHERE r.product_id IN (${ph}) AND r.list = 'best'
        ORDER BY r.id DESC`
     ).all(...productIds);
+    // Only the latest best-seller run per store counts: a product that dropped off
+    // the list must not keep an old rank.
+    const storeOf = new Map(rawProducts.map((r) => [r.id, r.store_id]));
+    const latestRun = new Map();
     for (const r of rankRows) {
+      const sid = storeOf.get(r.product_id);
+      if ((latestRun.get(sid) || 0) < r.run_id) latestRun.set(sid, r.run_id);
+    }
+    for (const r of rankRows) {
+      if (r.run_id !== latestRun.get(storeOf.get(r.product_id))) continue;
       if (!rankMap.has(r.product_id)) rankMap.set(r.product_id, r.rank);
     }
   }
@@ -1035,6 +1045,14 @@ export function listOwnFeed(db, slug) {
     } catch { /* feed_clone_log may not exist */ }
   }
 
+  // Sales over the last 30 days from the order ledger (units, Google units, revenue).
+  const sales = feedSales(db, [...new Set(rawProducts.map((r) => r.own_slug).filter(Boolean))]);
+  const salesOf = (row) => {
+    const entry = sales.get(row.own_slug);
+    if (!entry?.ready) return null;
+    return entry.byHandle.get(row.handle) || entry.byTitle.get(titleKey(row.title)) || { units: 0, google: 0, revenue: 0, orders: 0 };
+  };
+
   const products = rawProducts.map((row) => ({
     id: row.id,
     title: row.title,
@@ -1046,9 +1064,37 @@ export function listOwnFeed(db, slug) {
     store: row.own_slug,
     store_name: row.store_name,
     best_rank: rankMap.has(row.id) ? rankMap.get(row.id) : null,
+    published_at: row.published_at || row.created_at_shop || row.first_seen_at || '',
+    first_seen_at: row.first_seen_at || '',
+    product_type: row.product_type || '',
+    department: row.class_department || '',
+    ...(() => {
+      const s = salesOf(row);
+      return { sold_30d: s ? s.units : null, google_30d: s ? s.google : null, revenue_30d: s ? s.revenue : null, orders_30d: s ? s.orders : null };
+    })(),
     has_1688: pliMap.has(`${row.own_slug}|${row.handle}`) ? pliMap.get(`${row.own_slug}|${row.handle}`) : false,
     cloned_to: clonedToMap.get(row.id) || [],
   }));
+
+  // Best-selling rank per store: real units sold (30 days) when the ledger has orders,
+  // else the storefront best-seller rank. Top 10% = best-selling tenth of the catalog.
+  for (const shop of shops) {
+    const mine = products.filter((p) => p.store === shop.slug);
+    const ready = Boolean(sales.get(shop.slug)?.ready);
+    shop.sales_ready = ready;
+    if (!ready) continue;
+    const ranked = mine.filter((p) => p.sold_30d > 0).sort((a, b) => b.sold_30d - a.sold_30d || b.revenue_30d - a.revenue_30d);
+    for (const p of mine) p.best_rank = null;
+    ranked.forEach((p, i) => { p.best_rank = i + 1; });
+    const n = topShare(mine.length);
+    ranked.slice(0, n).forEach((p) => { p.top10 = true; });
+    const top = ranked.slice(0, n);
+    shop.top10_count = top.length;
+    shop.top10_size = n;
+    shop.sold_30d = ranked.reduce((sum, p) => sum + p.sold_30d, 0);
+    shop.top10_sold = top.reduce((sum, p) => sum + p.sold_30d, 0);
+    shop.top10_google = top.reduce((sum, p) => sum + (p.google_30d || 0), 0);
+  }
 
   return {
     products,
