@@ -78,6 +78,9 @@ Ticket ID: ${ticket}`;
   if (audit && audit.unwritten?.length) warnings.push(`${audit.unwritten.length} policy page${audit.unwritten.length === 1 ? '' : 's'} not written yet.`);
   const blanks = [!f.gmc_id && 'GMC ID', !basedIn(f) && 'City, country', !f.domain && 'Domain', !f.owner_name && 'Your name', !f.email && 'Support email'].filter(Boolean);
   if (blanks.length) warnings.push(`Fill in Facts: ${blanks.join(', ')}.`);
+  if ((docs || []).some((d) => String(d.key).startsWith('reviews:') && d.html)) {
+    warnings.push('Sample reviews exist for this brand. Make sure none are on the live store before you request review.');
+  }
 
   return {
     summary,

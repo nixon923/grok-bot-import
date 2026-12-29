@@ -28,7 +28,11 @@ For a store you already run. Pick a connected Shopify store at the top (stores t
 
 Hero banners, seasonal banners, scenes, collection thumbnails and UGC-style photos. Each style card has a reference preview (`public/kit/refs/`) and an editable prompt. Products come from the store's lookup index; Sync pulls the latest from Shopify. Seasonal sale words are written by Claude when the store is linked to an Approval brand. Kie `nano-banana-2-1` with the product photo as reference. Needs `KIE_API_KEY`. `MOAR_MODEL_MOCK=1` makes labelled mock images.
 
-There is no review-text generator: invented customer reviews break the FTC fake-review rule and the UK DMCC Act, and get GMC accounts suspended. UGC photos are for galleries and ads, not as fake reviews.
+### Sample reviews (design placeholders)
+
+In the UGC tab, under the photos. Pick a product, choose how many, then Write. Claude writes realistic review text for that product from the brand facts (store must be linked to an Approval brand). The product's UGC photos are attached to the first reviews. **Copy section** gives a Shopify section (`Sample reviews (placeholder)`) for designers' mockups.
+
+They are placeholders, not reviews. The section carries a Liquid comment, `data-kit-placeholder="reviews"` and a "Sample reviews" label that is on by default. The Approval check flags any page that contains them, and the Appeal tab warns while any exist. Swap in your review app with real reviews before the store goes live or you request a GMC review.
 
 ## Snippets
 

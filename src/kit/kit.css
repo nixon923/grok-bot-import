@@ -472,3 +472,24 @@ a.kit-menu-add { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) {
   .kit *, .kit-drawer, .kit-drawer * { animation: none !important; transition: none !important; }
 }
+
+/* ── Sample reviews (design placeholders) ────────────── */
+.kit-tag-sample { font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--k-warn, #e5a95c); border: 1px solid rgba(229, 169, 92, 0.4); border-radius: 99px; padding: 1px 8px; }
+.kit-reviews-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.kit-reviews-bar select.kit-input { flex: 0 0 auto; max-width: 280px; }
+.kit-reviews-bar .grow { flex: 1; min-width: 180px; }
+.kit-reviews-product { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--k-ink); }
+.kit-reviews-product img { width: 26px; height: 26px; border-radius: 4px; object-fit: cover; }
+.kit-reviews-sum { display: flex; align-items: center; gap: 10px; padding-top: 4px; }
+.kit-reviews-sum strong { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+.kit-stars { display: inline-flex; gap: 1px; color: #f2c66d; }
+.kit-reviews-grid { columns: 3 240px; column-gap: 12px; }
+.kit-review { break-inside: avoid; margin: 0 0 12px; padding: 14px; border: 1px solid var(--k-line); border-radius: 5px; background: rgba(255,255,255,0.02); display: grid; gap: 6px; }
+.kit-review-top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--k-ink-3); }
+.kit-review-name { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--k-ink); }
+.kit-review-name span { font-weight: 400; color: var(--k-ink-3); }
+.kit-review h4 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--k-ink); }
+.kit-review-body { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--k-ink-2); white-space: pre-line; }
+.kit-review-size { margin: 0; font-size: 11px; color: var(--k-ink-3); }
+.kit-review img { width: 100%; border-radius: 4px; margin-top: 4px; }
+.kit-reviews-bar select.slim-select { width: 120px; }

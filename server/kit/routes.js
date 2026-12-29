@@ -17,7 +17,7 @@ import { createBrand, deleteBrand, getBrand, listBrands, listDocs, requireBrand,
 import { ensureKitSchema } from './schema.js';
 import { listStudioStores, studioStore } from './stores.js';
 import { CATEGORIES, createSnippet, deleteSnippet, listSnippets, tokenValues, TOKENS, updateSnippet } from './snippets.js';
-import { cancelTask, cleanHtml, requestWrite, setWriterMode, writerStatus } from './writer.js';
+import { cancelTask, cleanHtml, requestReviews, requestWrite, reviewsKey, setWriterMode, writerStatus } from './writer.js';
 
 function route(fn) {
   return (req, res) => {
@@ -109,6 +109,13 @@ export function mountKit(api, db) {
     const { keys, note, extra } = req.body || {};
     const task = requestWrite(db, req.params.id, keys, { params: { note }, extra });
     res.json({ task, ...brandState(db, requireBrand(db, req.params.id)) });
+  }));
+
+  // Sample reviews: design placeholders for one product.
+  api.post('/kit/brands/:id/reviews', route((req, res) => {
+    const { product, count, note } = req.body || {};
+    const task = requestReviews(db, req.params.id, { product, count, note });
+    res.json({ task, key: reviewsKey(product), ...brandState(db, requireBrand(db, req.params.id)) });
   }));
 
   api.put('/kit/brands/:id/docs/:key', route((req, res) => {
