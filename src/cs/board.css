@@ -123,3 +123,7 @@
   .rb-bar{ bottom: 6px; }
   .rb .rb-send{ flex: 1; justify-content: center; }
 }
+
+/* Supplier message strip under a card (copy without opening it). */
+.rb-supplier{ padding: 0 12px 10px 48px; }
+@media (max-width: 700px) { .rb-supplier{ padding-left: 12px; } }

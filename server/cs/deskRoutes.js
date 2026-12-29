@@ -62,7 +62,7 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
     : [];
   const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: otherOpenCount(db, ticket) });
-  const supplier = buildSupplierMessage({ ticket, facts, store, now, photos: safePhotoLinks(db, ticket.id, now) });
+  const supplier = buildSupplierMessage({ ticket, facts, store, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
   const lastFallbackError = db.prepare(`SELECT detail, created_at FROM cs_events WHERE ticket_id = ? AND kind IN ('claude_fallback_error', 'revise_failed') ORDER BY id DESC LIMIT 1`).get(ticket.id);
   const draftFailed = draft?.model === 'template-fallback'
     ? 'The writer failed, so this is the plain template. Retry for a proper draft.'
@@ -108,6 +108,29 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     draft_failed: draftFailed,
     gmail_url: ticket.gmail_thread_id && !String(ticket.gmail_thread_id).startsWith('mock') ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
   };
+}
+
+export function supplierMessages(db, { store, now = Date.now() } = {}) {
+  const rows = db.prepare(`SELECT * FROM cs_tickets WHERE status NOT IN ('sent', 'closed', 'spam') AND supplier_sent_at IS NULL ${store ? 'AND store_slug = ?' : ''} ORDER BY last_inbound_at DESC LIMIT 100`).all(...(store ? [store] : []));
+  const out = [];
+  for (const row of rows) {
+    const ticket = { ...row };
+    const storeRow = getCsStore(db, ticket.store_slug);
+    const facts = safeJson(ticket.order_facts_json);
+    const messages = db.prepare('SELECT direction, body_text FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m }));
+    const msg = buildSupplierMessage({ ticket, facts, store: storeRow, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
+    const text = msg?.text || ticket.claude_supplier_note || '';
+    if (!text) continue;
+    out.push({
+      ticket_id: ticket.id,
+      order: facts?.order_number || ticket.order_number || '',
+      store_name: storeRow ? storeDisplayName(storeRow) : ticket.store_slug,
+      problem: msg?.problem || 'Supplier note',
+      text,
+      whatsapp_url: whatsappLink(storeRow?.supplier_whatsapp, text),
+    });
+  }
+  return { messages: out, all_text: out.map((m) => m.text).join('\n\n') };
 }
 
 export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundClient, reviseModel } = {}) {
@@ -198,6 +221,11 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
   });
 
   // ---- Supplier: tracked by hand; the desk never messages the supplier itself ----
+  // Every open order that needs the supplier, one ready message each (Summary + Review all).
+  api.get('/cs/desk/supplier-messages', (req, res) => {
+    res.json(supplierMessages(db, { store: req.query.store ? String(req.query.store) : undefined, now: now() }));
+  });
+
   api.post('/cs/tickets/:id/supplier', (req, res) => {
     const ticket = ticketOr404(req, res);
     if (!ticket) return;

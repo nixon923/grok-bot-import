@@ -5,6 +5,7 @@
 // All computed from the thread, Shopify facts, offers and refunds. No model call, no cost.
 import { cleanEmailText } from './cleanText.js';
 import { stripQuoted } from './prompts.js';
+import { customerText, hasItem } from './supplierText.js';
 
 const DAY = 86400000;
 
@@ -180,7 +181,7 @@ export function chargebackRisk({ ticket = {}, facts = null, messages = [], offer
     const maxDays = Number(store?.processing_days_max ?? 5) + 4;
     const shipped = Boolean(facts.tracking?.number) || ['fulfilled', 'partial'].includes(String(facts.fulfillment_status || '').toLowerCase());
     if (!shipped && !facts.cancelled_at && orderedAt !== null && now - orderedAt > maxDays * DAY) add(25, `Not shipped after ${Math.floor((now - orderedAt) / DAY)} days`);
-    if (shippedAt !== null && !facts.delivered_at && now - shippedAt > 21 * DAY) add(18, `In transit ${Math.floor((now - shippedAt) / DAY)} days`);
+    if (shippedAt !== null && !facts.delivered_at && now - shippedAt > 21 * DAY && !hasItem({ intent: ticket.intent, texts: [ticket.subject || '', ...customerText(messages)] })) add(18, `In transit ${Math.floor((now - shippedAt) / DAY)} days`);
     if (facts.delivered_at && texts.some((x) => RX.notArrived.test(x.text) && /(?:not|never)\b/i.test(x.text))) add(25, 'Shows delivered, they say it is not');
     if (Number(facts.paid_total) >= Number(store?.vip_order_value ?? 250)) add(8, 'High-value order');
     const refunded = (facts.refunds || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);

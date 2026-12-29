@@ -1,0 +1,24 @@
+/* Supplier WhatsApp box: a hint of WhatsApp green, nothing else. */
+.wa-box { --wa: #128c4a; --wa-tint: color-mix(in srgb, #25d366 9%, var(--sx-panel)); --wa-line: color-mix(in srgb, #25d366 28%, transparent);
+  border-radius: 10px; background: var(--wa-tint); box-shadow: inset 0 0 0 1px var(--wa-line); padding: 6px 6px 6px 8px; min-width: 0; }
+.sx-dark .wa-box { --wa: #1f9d5a; --wa-tint: color-mix(in srgb, #25d366 10%, var(--sx-panel)); }
+.wa-box + .wa-box { margin-top: 6px; }
+.wa-sent { opacity: 0.6; }
+.wa-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wa-ic { flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--wa, #128c4a); color: #fff; }
+.wa-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; color: var(--sx-ink); }
+.wa-title b { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wa-title .sx-ic { flex: none; color: var(--sx-ink-3); }
+.wa-copy { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--wa, #128c4a); color: #fff; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.wa-copy:hover { filter: brightness(1.08); }
+.wa-copy.wa-done { filter: brightness(0.92); }
+.wa-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; min-width: 28px; justify-content: center; padding: 0 7px; border: 0; border-radius: 8px; background: var(--sx-panel); color: var(--sx-ink-2) !important; font: inherit; font-size: 12px; cursor: pointer; text-decoration: none !important; }
+.wa-btn:hover:not(:disabled) { color: var(--sx-ink) !important; background: var(--sx-raise); }
+.wa-btn:disabled { color: var(--sx-green) !important; opacity: 1 !important; }
+.wa-text { margin: 6px 2px 2px; padding: 8px 10px; border-radius: 8px; background: var(--sx-panel); font-size: 12.5px !important; line-height: 1.5; color: var(--sx-ink); white-space: pre-wrap; word-break: break-word; }
+
+.wa-list { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--sx-r, 12px); background: var(--sx-panel); box-shadow: var(--sx-shadow); }
+.wa-list-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+.wa-list-head h3 { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.wa-list-head em { font-style: normal; color: var(--sx-ink-3); font-weight: 500; font-variant-numeric: tabular-nums; }
+.wa-list .wa-box + .wa-box { margin-top: 0; }

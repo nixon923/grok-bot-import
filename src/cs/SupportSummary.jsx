@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { CAT, Icon, minutesLabel, moneyMap, pct, Thumb } from './ui.jsx';
+import { SupplierList } from './SupplierBox.jsx';
 
 // Summary v5, built like the My Feeds overview: one line of totals, one tile per store
 // (big number, a small trend you can hover), then only what needs a person:
@@ -154,6 +155,7 @@ export function SupportSummary({ stores }) {
           </select>
         ) : null}
       </div>
+      <SupplierList store={store} />
       {error ? <p className="sx-empty sx-error" role="alert">{error}</p> : null}
       {!data && !error ? <p className="sx-empty">Loading…</p> : null}
       {data ? (

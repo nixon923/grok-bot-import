@@ -3,7 +3,7 @@ import { inDays, inHours, localInputToIso, tomorrowAt, whenLabel } from './time.
 import { HistoryCard, OrderCard, TrackingCard } from './OrderCards.jsx';
 import { Thread } from './Thread.jsx';
 import { Copy, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
-import { CASE_BY_KEY, caseForIntent } from '../../server/cs/returnCases.js';
+import { SupplierBox } from './SupplierBox.jsx';
 
 // v7 ticket: one reading column, the facts beside it.
 //   Main = chargeback risk, what happened, the latest email (full thread one tap away),
@@ -215,33 +215,11 @@ function RefundLadder({ detail, order, currency, busy, canManage, onPost }) {
   );
 }
 
-// R116: return / damaged / wrong-item tickets open the returns helper, filled from this ticket.
-function ReturnsLink({ ticket }) {
-  const key = caseForIntent(ticket?.intent);
-  if (!key || !ticket?.id) return null;
-  const c = CASE_BY_KEY[key];
-  return (
-    <a className="dk-returns" href={`#returns/t/${ticket.id}`}>
-      <Icon name="return" size={14} />
-      <span><b>{c.group === 'supplier' ? 'Claim from the supplier' : 'Return options'}</b><small>{c.label} · {c.group === 'supplier' ? 'supplier pays' : 'you pay'}</small></span>
-      <Icon name="next" size={12} />
-    </a>
-  );
-}
-
 function Supplier({ supplier, busy, onPost }) {
-  if (!supplier) return null;
+  if (!supplier?.text) return null;
   return (
-    <section className="sx-block dk-sect" aria-label="Supplier">
-      <div className="sx-block-head"><h3><Icon name="phone" size={14} /> WhatsApp the supplier</h3><span className="sx-meta">{supplier.contact || ''}</span></div>
-      <pre className="dk-code">{supplier.text}</pre>
-      <div className="dk-btns">
-        {supplier.whatsapp_url ? <a className="sx-btn" href={supplier.whatsapp_url} target="_blank" rel="noreferrer">Open WhatsApp</a> : null}
-        <Copy text={supplier.text} />
-        <button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/supplier', { sent: !supplier.sent_at }, null)}>{supplier.sent_at ? `Sent ${timeAgoShort(supplier.sent_at)} ago` : 'Mark sent'}</button>
-        {supplier.sent_at ? <button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/supplier', { replied: !supplier.replied_at }, null)}>{supplier.replied_at ? 'Replied' : 'They replied'}</button> : null}
-      </div>
-    </section>
+    <SupplierBox text={supplier.text} problem={supplier.problem || 'Message for the supplier'} whatsappUrl={supplier.whatsapp_url}
+      sentAt={supplier.sent_at} onSent={busy ? undefined : () => onPost('/api/cs/tickets/:id/supplier', { sent: true }, 'Marked sent')} />
   );
 }
 
@@ -515,12 +493,11 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
         </div>
 
         <aside className="dk-side" ref={sideRef} aria-label="Order, tracking and supplier">
+          <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
           <OrderCard order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} />
           <OrderFacts returnWindow={detail.return_window} orderCheck={detail.order_check} />
           {showTracking ? <TrackingCard order={order} store={store} /> : null}
           {!done ? <div ref={refundRef}><RefundLadder detail={detail} order={order} currency={currency} busy={busy} canManage={canManage} onPost={onPost} /></div> : null}
-          <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
-          <ReturnsLink ticket={ticket} />
           <HistoryCard history={context?.history} current={order?.order_number} currency={currency} />
           {detail.other_open?.length ? <p className="dk-dim">Also open from them: {detail.other_open.map((o) => `#${o.id}`).join(', ')}</p> : null}
         </aside>

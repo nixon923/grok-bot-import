@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import { chargebackRisk } from './approach.js';
 import { cleanEmailText } from './cleanText.js';
-import { attachmentsOf, buildSupplierMessage, edgeFlags, waiting } from './desk.js';
+import { attachmentsOf, buildSupplierMessage, edgeFlags, waiting, whatsappLink } from './desk.js';
 import { photoLinksFor } from './photoLinks.js';
 import { stripQuoted } from './prompts.js';
 import { qaDraft } from './qa.js';
@@ -199,7 +199,11 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
   const wants = INTENT_PLAIN[String(t.intent || decision.intent || '').toUpperCase()] || 'Needs a read';
   const supplier = (() => {
     if (t.supplier_sent_at) return false;
-    try { return Boolean(buildSupplierMessage({ ticket: t, facts, store, now, photos: photoLinksFor(db, t.id, { now }) }) || t.claude_supplier_note); } catch { return false; }
+    try {
+      const msg = buildSupplierMessage({ ticket: t, facts, store, now, messages, photos: photoLinksFor(db, t.id, { now }) });
+      const text = msg?.text || t.claude_supplier_note || '';
+      return text ? { text, problem: msg?.problem || 'Supplier', whatsapp_url: whatsappLink(store?.supplier_whatsapp, text) } : false;
+    } catch { return false; }
   })();
   return {
     id: t.id,

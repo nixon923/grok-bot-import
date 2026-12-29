@@ -351,7 +351,7 @@ export function sheetRow(db, ticket, now) {
     supplier: (() => {
       if (ticket.supplier_sent_at) return null;
       const photos = (() => { try { return photoLinksFor(db, ticket.id, { now }); } catch { return []; } })();
-      const msg = buildSupplierMessage({ ticket, facts, store, now, photos });
+      const msg = buildSupplierMessage({ ticket, facts, store, now, photos, messages });
       if (!msg && !ticket.claude_supplier_note) return null;
       return { text: msg?.text || ticket.claude_supplier_note, whatsapp: store?.supplier_whatsapp || null, contact: store?.supplier_contact || null };
     })(),
@@ -398,7 +398,7 @@ export function reviewSheet(db, { store, limit = 50, now = Date.now() } = {}) {
     }
     out.push('', `SUPPLIER (${supplierRows.length}): tap the link, WhatsApp opens with the message, press send`);
     for (const [key, group] of byNumber) {
-      const text = group.map((r, i) => `${i + 1})\n${r.supplier.text}`).join('\n\n');
+      const text = group.map((r) => r.supplier.text).join('\n\n');
       const link = whatsappLink(group[0].supplier.whatsapp, text);
       suppliers.push({ to: key, ticket_ids: group.map((r) => r.id), text, whatsapp_url: link });
       out.push(`  ${group.map((r) => r.order).join(', ')} → ${link || `no WhatsApp number set (Settings → supplier WhatsApp); message: see suppliers[].text`}`);

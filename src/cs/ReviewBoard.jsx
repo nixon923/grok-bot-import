@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Attachments } from './Thread.jsx';
 import { Icon, stamp } from './ui.jsx';
+import { SupplierBox } from './SupplierBox.jsx';
 import './board.css';
 
 // Support → Review all. Every open reply on one page, so 20-50 emails can be checked and sent at once.
@@ -175,6 +176,7 @@ export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onF
               {stores.map((s) => <option key={s.store_slug} value={s.store_slug}>{s.name}</option>)}
             </select>
           ) : null}
+          <CopyAllSupplier cards={cards} />
           <button type="button" className="sx-btn" disabled={loading || sending} onClick={load}><Icon name="refresh" size={14} /> Reload</button>
         </div>
       </div>
@@ -275,8 +277,27 @@ export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onF
   );
 }
 
+// One tap: every supplier message on this page, ready to paste into WhatsApp.
+function CopyAllSupplier({ cards }) {
+  const [done, setDone] = useState(false);
+  const texts = cards.map((c) => c.supplier?.text).filter(Boolean);
+  if (!texts.length) return null;
+  async function copy() {
+    try { await navigator.clipboard.writeText(texts.join('\n\n')); setDone(true); setTimeout(() => setDone(false), 1600); } catch { /* ignore */ }
+  }
+  return (
+    <button type="button" className="wa-copy" onClick={copy} title="Copy every supplier message on this page">
+      <Icon name={done ? 'check' : 'phone'} size={13} />{done ? 'Copied' : `Supplier messages (${texts.length})`}
+    </button>
+  );
+}
+
 function Card({ card: c, ticked, open, manyStores, onTick, onToggle, onDecide, onReplace, onRefresh, onDrop, onOpenInbox, onFlash }) {
   const red = (c.warnings || []).filter((w) => w.level === 'red');
+  const [sentAt, setSentAt] = useState(null);
+  async function markSent() {
+    try { await api(`/api/cs/tickets/${c.id}/supplier`, { method: 'POST', body: { sent: true } }); setSentAt(new Date().toISOString()); } catch { /* stays */ }
+  }
   return (
     <div className={`rb-card rb-kind-${c.kind} ${open ? 'rb-open' : ''} ${ticked ? 'rb-ticked' : ''}`}>
       <div className="rb-row">
@@ -299,11 +320,11 @@ function Card({ card: c, ticked, open, manyStores, onTick, onToggle, onDecide, o
             {c.money ? <span className="rb-chip rb-chip-money"><Icon name="money" size={12} />{c.money.text}</span> : null}
             {red.map((w) => <span key={w.text} className="rb-chip rb-chip-red"><Icon name="alert" size={12} />{w.text}</span>)}
             {c.checked_by ? <span className="rb-chip rb-chip-ok"><Icon name="check" size={11} />{CHECKED[c.checked_by] || 'Checked'}</span> : null}
-            {c.supplier ? <span className="rb-chip"><Icon name="truck" size={12} />Supplier message waiting</span> : null}
           </span>
         </button>
         <Icon name={open ? 'prev' : 'next'} size={14} />
       </div>
+      {c.supplier?.text ? <div className="rb-supplier"><SupplierBox text={c.supplier.text} problem={c.supplier.problem} whatsappUrl={c.supplier.whatsapp_url} sentAt={sentAt} onSent={markSent} compact /></div> : null}
       {open ? <Detail card={c} ticked={ticked} onDecide={onDecide} onReplace={onReplace} onRefresh={onRefresh} onDrop={onDrop} onOpenInbox={onOpenInbox} onFlash={onFlash} /> : null}
     </div>
   );
