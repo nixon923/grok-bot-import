@@ -9,38 +9,14 @@
 // cost is at or under the price target % (incl. VAT where prices include tax).
 // Pure maths + SQLite reads; applying a price is a separate, explicit Shopify write.
 import { snapUpToCharmPrice } from '../../charmPricing.js';
+import { compareFor, suggestPrice, unitEconomics } from './priceMath.js';
+
+export { FEE_FIXED, FEE_RATE, compareFor, stepCharm, suggestPrice, unitEconomics } from './priceMath.js';
 import { getSettings } from './settings.js';
 import { invoiceCostByOrder, orderKey } from './ledger.js';
 
 const r2 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 100) / 100);
 const r4 = (n) => (n == null || !Number.isFinite(n) ? null : Math.round(n * 10000) / 10000);
-
-// Payment processing per sale (CLAUDE.md pricing rules, unit-economics skill).
-export const FEE_RATE = 0.029;
-export const FEE_FIXED = 0.3;
-
-/**
- * One sale at a price, before ads (the owner's unit-economics formula):
- *   net    = what the sale brings in (price ÷ gross-up for discounts / VAT) − 2.9% − $0.30
- *   profit = net − landed cost  → also the most one sale can spend on ads
- *   BEROAS = net ÷ profit       → the ROAS at which ads eat the whole profit
- * Reference: $64.99, cost $20.95 → net 62.81, profit 41.86, BEROAS 1.50.
- * Refunds, the media-buyer fee and overhead stay out: the month's Break-even card has those.
- */
-export function unitEconomics(price, cost, grossUp = 1) {
-  const p = Number(price);
-  const c = Number(cost);
-  if (!(p > 0) || cost == null || !Number.isFinite(c)) return null;
-  const net = p / (grossUp > 0 ? grossUp : 1) - (p * FEE_RATE + FEE_FIXED);
-  const profit = net - c;
-  return { net: r2(net), profit: r2(profit), cogs_pct: r4(c / (p / (grossUp > 0 ? grossUp : 1))), be_roas: profit > 0 ? r2(net / profit) : null, margin: net > 0 ? r4(profit / net) : null };
-}
-
-/** Charm price for a unit cost at a COGS target (gross-up = customer price ÷ net revenue, VAT). */
-export function suggestPrice(unitCost, targetPct, grossUp = 1) {
-  if (!(unitCost > 0) || !(targetPct > 0)) return null;
-  return snapUpToCharmPrice((unitCost / targetPct) * (grossUp || 1));
-}
 
 /**
  * Pure. orders: ledger rows; lines: pnl_order_lines rows; invoiceCost: Map(orderKey → cost).
@@ -124,6 +100,8 @@ export function analyzeProducts({ orders = [], lines = [], invoiceCost = new Map
       handle: cat?.handle || '',
       image: cat?.image || '',
       price_now: r2(priceNow),
+      compare_at_now: cat?.compare_at > 0 ? r2(Number(cat.compare_at)) : null,
+      gross_up: r4(grossUp), // customer price ÷ net revenue: the desk recomputes profit at any price with it
       cogs_pct_now: r4(pctNow),
       unit_cost: r2(costUnit),
       cost_source: unitActual != null ? 'invoice' : costUnit != null ? 'shopify' : '',
@@ -355,21 +333,6 @@ const VARIANTS_UPDATE = `mutation PnlPriceUpdate($productId: ID!, $variants: [Pr
     userErrors { field message }
   }
 }`;
-
-/**
- * Compare-at that keeps the old % off (rounded up to the next $5) and only ever goes up:
- * a lower price keeps the old compare-at. Never more than 50% off (Merchant Center).
- */
-export function compareFor(newPrice, oldPrice, oldCompare) {
-  const op = Number(oldPrice); const oc = Number(oldCompare);
-  if (!(oc > op) || !(op > 0)) return null;
-  let c = Math.max(oc, Math.ceil(((newPrice * oc) / op) / 5) * 5);
-  if (c > newPrice * 2) {
-    const cap = Math.floor(newPrice * 2); // largest whole dollar ending in 9 (e.g. $44.99 → $89)
-    c = cap - ((((cap - 9) % 10) + 10) % 10);
-  }
-  return c > newPrice ? c : null;
-}
 
 /** New price per variant: one price → that price; mixed sizes keep their spread, charm-snapped. */
 export function variantPrices(variants, price) {

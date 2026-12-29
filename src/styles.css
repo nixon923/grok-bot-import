@@ -4038,9 +4038,33 @@ button.pv-row:hover > :first-child { color: #fff; }
 
 /* Product prices */
 .cx-prods { display: flex; flex-direction: column; }
-.cx-prod { display: grid; grid-template-columns: 48px minmax(160px, 1fr) 84px 108px 96px 112px 168px; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--cx-line); font-size: 13px; }
-.cx-prod-head { border-top: 0; padding: 0 0 6px; font-size: 11px; color: var(--cx-ink-3); }
-.cx-prod-head > :nth-child(n+3):not(:last-child) { text-align: right; }
+.cx-prod { display: grid; grid-template-columns: 16px 44px minmax(150px, 1fr) 148px 60px 90px 96px 84px 84px; align-items: center; gap: 12px; padding: 10px 6px; margin: 0 -6px; border-top: 1px solid var(--cx-line); border-radius: 8px; font-size: 13px; transition: background 0.12s ease; }
+.cx-prod.is-changed { background: rgba(255, 255, 255, 0.025); }
+.cx-prod.is-on { background: rgba(232, 180, 101, 0.07); }
+.cx-prod-head { border-top: 0; padding: 0 6px 6px; font-size: 11px; color: var(--cx-ink-3); background: none !important; }
+.cx-prod-head > :nth-child(n+4):not(:last-child) { text-align: right; }
+.cx-check { width: 15px; height: 15px; margin: 0; accent-color: var(--cx-warn); cursor: pointer; }
+.cx-check:disabled { opacity: 0.25; cursor: default; }
+/* Price stepper: − [ $64.99 ] + */
+.cx-price { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.cx-step { display: inline-flex; align-items: center; height: 30px; border-radius: 8px; background: var(--cx-raise); box-shadow: inset 0 0 0 1px var(--cx-line); }
+.cx-step:focus-within { box-shadow: inset 0 0 0 1px var(--cx-warn); }
+.cx-step > button { width: 28px; height: 30px; border: 0; background: transparent; color: var(--cx-ink-2); font-size: 15px; line-height: 1; cursor: pointer; border-radius: 8px; }
+.cx-step > button:hover { color: var(--cx-ink); background: rgba(255, 255, 255, 0.05); }
+.cx-step label { display: inline-flex; align-items: center; gap: 1px; color: var(--cx-ink-3); font-size: 13px; }
+.cx-step input { width: 58px; height: 28px; border: 0; padding: 0; background: transparent; color: var(--cx-ink); font: inherit; font-size: 13.5px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; outline: none; }
+.cx-step input.is-bad { color: var(--cx-neg); }
+.cx-link { border: 0; background: none; padding: 0; color: var(--cx-warn); font-size: 11px; cursor: pointer; }
+.cx-link:hover { text-decoration: underline; }
+.cx-prod .cx-num > span.is-up { color: var(--cx-warn); font-weight: 600; }
+.cx-target { justify-content: flex-start; gap: 10px; }
+.cx-target-l { font-size: 12px; color: var(--cx-ink-3); }
+.cx-note { color: var(--cx-pos); }
+/* Bulk bar: sticks to the bottom of the screen while rows are ticked */
+.cx-bulk { position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 12px; background: #2a2c33; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 13px; }
+.cx-bulk > span { flex: 1; min-width: 0; }
+.cx-bulk small { font-size: 12px; margin-left: 6px; }
+.cx-bulk .cx-ghost { margin-right: 0; }
 .cx-prod-name { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .cx-prod-name b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cx-prod-name small { font-size: 11.5px; color: var(--cx-ink-3); }
@@ -4064,7 +4088,7 @@ button.pv-row:hover > :first-child { color: #fff; }
 .cx-foot:empty { display: none; }
 
 @media (max-width: 980px) {
-  .cx-prod { grid-template-columns: 44px minmax(140px, 1fr) 76px 96px 88px 96px 150px; gap: 10px; }
+  .cx-prod { grid-template-columns: 16px 40px minmax(120px, 1fr) 140px 52px 80px 84px 72px 72px; gap: 8px; }
 }
 @media (max-width: 760px) {
   .cx-sum-row { grid-template-columns: 1fr 1fr; row-gap: 14px; padding: 12px 14px; }
@@ -4083,13 +4107,21 @@ button.pv-row:hover > :first-child { color: #fff; }
   .cx-order-row > .cx-num:not(.cx-num-diff)::before { content: attr(data-l); display: block; font-size: 10.5px; color: var(--cx-ink-3); margin-bottom: 1px; }
   .cx-items { padding: 4px 6px 10px; }
   .cx-item { grid-template-columns: 44px minmax(0, 1fr) auto auto; gap: 10px; }
-  .cx-prod { grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "img name name" "img price cost" "img profit be" "img act act"; gap: 10px 12px; padding: 14px 0; }
+  .cx-prod { grid-template-columns: 16px 44px repeat(3, minmax(0, 1fr)); grid-template-areas: "chk img name name name" "chk img price price act" ". . cogs profit be" ". . cmp cmp cmp"; gap: 10px 12px; padding: 14px 6px; }
+  .cx-prod > .cx-check { grid-area: chk; align-self: start; margin-top: 2px; }
   .cx-prod > .cx-thumb { grid-area: img; align-self: start; }
   .cx-prod-name { grid-area: name; }
-  .cx-prod > .cx-num:nth-child(3) { grid-area: price; } .cx-prod > .cx-num:nth-child(4) { grid-area: cost; }
-  .cx-prod > .cx-num:nth-child(5) { grid-area: profit; } .cx-prod > .cx-num:nth-child(6) { grid-area: be; }
-  .cx-prod-act { grid-area: act; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; }
+  .cx-prod > .cx-num:nth-child(4) { grid-area: price; } .cx-prod > .cx-num:nth-child(5) { grid-area: cogs; }
+  .cx-prod > .cx-num:nth-child(6) { grid-area: profit; } .cx-prod > .cx-num:nth-child(7) { grid-area: be; }
+  .cx-prod > .cx-num:nth-child(8) { grid-area: cmp; flex-direction: row; align-items: baseline; gap: 6px; }
+  .cx-prod > .cx-num:nth-child(8)::before { margin-right: 4px; }
+  .cx-prod > .cx-num:nth-child(4)::before { display: none !important; }
+  .cx-prod > .cx-num:nth-child(4), .cx-prod > .cx-num:nth-child(4) .cx-price { align-items: flex-start; }
+  .cx-prod-act { grid-area: act; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; }
   .cx-prod-act:empty { display: none; }
+  .cx-prod-head { display: none !important; }
+  .cx-step { height: 36px; } .cx-step > button { width: 36px; height: 36px; font-size: 17px; } .cx-step input { width: 70px; font-size: 15px; }
+  .cx-bulk { bottom: 8px; padding: 10px 10px 10px 14px; }
   .cx-prod .cx-num { align-items: flex-start; }
   .cx-prod .cx-num::before { content: attr(data-l); display: block; font-size: 10.5px; color: var(--cx-ink-3); }
   .cx-legend { grid-template-columns: 1fr; }

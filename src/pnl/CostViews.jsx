@@ -2,12 +2,14 @@
 //   OrdersVsInvoices — the month's orders: estimated (Shopify) vs actual (supplier
 //                      invoice) cost, newest first. Tap an order to see its products.
 //   InvoiceSummary   — the same view for one dropped invoice PDF.
-//   ProductPrices    — per product: price, real cost, profit per sale, break-even
-//                      ROAS, and the one price (or cost) change to make.
+//   ProductPrices    — per product: an editable new price (charm steps, cost-target
+//                      picker), live cost %, profit, break-even ROAS and compare-at,
+//                      saved one by one or in bulk.
 // Words carry the sign: "$12.75 more" (red, paid more) / "$1.25 less" (green, saved).
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { Seg } from '../Sheet.jsx';
+import { compareFor, stepCharm, suggestPrice, unitEconomics } from '../../server/pnl/desk/priceMath.js';
 
 const SYM = { USD: '$', GBP: '£', CAD: '$', EUR: '€', AUD: '$', CNY: '¥' };
 const SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -233,71 +235,107 @@ export function InvoiceSummary({ id, currency }) {
 }
 
 // ── Product prices ───────────────────────────────────────────────────────
+// Every row is editable: the new price starts at the charm price for the chosen
+// cost target, − / + step to the next x4.99 / x9.99, or type any price. Profit,
+// break-even ROAS and compare-at update as you type (same maths as the server).
+// Tick rows (or edit one) and apply them together.
 const VIEWS = {
-  under: { label: 'Raise price', hint: (st) => `Product cost is over ${pct(st.cogs_high_pct)} of the price. Raising it protects your profit.`, empty: 'Nothing to raise. Every product is under the cost ceiling.' },
-  over: { label: 'Can lower', hint: (st) => `Product cost is under ${pct(st.cogs_low_pct)} of the price. A lower price can sell more and still hit target.`, empty: 'Nothing to lower.' },
-  cost: { label: 'Fix cost', hint: () => "Shopify's cost doesn't match the supplier invoices. Fix it so new orders show the right profit.", empty: 'Every Shopify cost matches the invoices.' },
-  all: { label: 'All', hint: () => 'Every active product that sold, most sold first.', empty: 'No products sold in this period.' },
+  under: { label: 'Raise price', dir: 1, hint: (st) => `Cost is over ${pct(st.cogs_high_pct)} of the price.`, empty: 'Nothing to raise. Every product is under the cost ceiling.' },
+  over: { label: 'Can lower', dir: -1, hint: (st) => `Cost is under ${pct(st.cogs_low_pct)} of the price. Room to sell for less.`, empty: 'Nothing to lower.' },
+  cost: { label: 'Fix cost', dir: 0, hint: () => "Shopify's cost doesn't match the supplier invoices.", empty: 'Every Shopify cost matches the invoices.' },
+  all: { label: 'All', dir: 0, hint: () => 'Every active product that sold, most sold first.', empty: 'No products sold in this period.' },
 };
+const TARGETS = [0.3, 0.33, 0.35, 0.38, 0.4];
+const same = (a, b) => a != null && b != null && Math.abs(a - b) < 0.005;
+const parsePrice = (v) => { const n = Number(String(v ?? '').replace(/[^\d.]/g, '')); return n > 0 && n < 100000 ? Math.round(n * 100) / 100 : null; };
+const offPct = (price, compare) => (compare > price ? Math.round((1 - price / compare) * 100) : null);
 
-function ProductItem({ p, cur, store, view, roasNow, onApplied }) {
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState('');
-  const [err, setErr] = useState('');
-  const showPrice = p.suggested_price && view !== 'cost';
-  const showCost = p.cost_update != null && (view === 'cost' || (view === 'all' && !p.suggested_price));
-  const raise = showPrice && p.suggested_price > p.price_now;
-  const gain = showPrice && p.suggested_profit != null && p.profit_unit != null ? p.suggested_profit - p.profit_unit : null;
-  const c = p.cogs_pct_now ?? p.cogs_pct_actual;
-  const cTone = p.flag === 'high' ? 'neg' : p.flag === 'low' ? 'pos' : '';
-  const beTone = p.be_roas == null ? (p.profit_unit != null && p.profit_unit <= 0 ? 'neg' : '') : roasNow == null ? '' : roasNow >= p.be_roas ? 'pos' : 'neg';
-  const apply = async (kind) => {
-    const isPrice = kind === 'price';
-    const lines = isPrice
-      ? [`Price ${money(p.price_now, cur)} → ${money(p.suggested_price, cur)} on every variant.`,
-        p.suggested_profit != null ? `Profit per sale ${money(p.profit_unit, cur)} → ${money(p.suggested_profit, cur)}` : '',
-        p.suggested_be_roas != null ? `Break-even ROAS ${roas(p.be_roas)} → ${roas(p.suggested_be_roas)}` : '',
-        'Compare-at keeps the same % off.']
-      : [`Shopify cost ${money(p.unit_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (what the supplier charges now).`, 'New orders then show the right profit.'];
-    if (!window.confirm(`${p.title}\n\n${lines.filter(Boolean).join('\n')}`)) return;
-    setBusy(true); setErr('');
-    try {
-      await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, price: isPrice ? p.suggested_price : null, unit_cost: isPrice ? null : p.cost_update, reason: isPrice ? 'Price check' : 'Invoice cost' } });
-      setDone(isPrice ? `Now ${money(p.suggested_price, cur)}` : `Cost ${money(p.cost_update, cur)}`);
-      onApplied?.();
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
+/** Charm price for the cost target, only in the direction the tab is about. */
+function suggestFor(p, target, dir) {
+  if (!(p.unit_cost_actual > 0) || !(p.price_now > 0)) return null;
+  const s = suggestPrice(p.unit_cost_actual, target, p.gross_up || 1);
+  if (s == null || Math.abs(s - p.price_now) < 0.5) return null;
+  if (dir > 0 && s < p.price_now) return null;
+  if (dir < 0 && s > p.price_now) return null;
+  return s;
+}
+
+/** "was …" under a number, when it changed. */
+function Was({ now, was, fmt }) {
+  if (was == null || now == null || fmt(now) === fmt(was)) return null;
+  return <small>was {fmt(was)}</small>;
+}
+
+function PriceInput({ value, edited, suggested, cur, onChange, onReset }) {
+  const n = parsePrice(value);
+  const step = (dir) => onChange(String(stepCharm(n ?? 0, dir)));
   return (
-    <div className="cx-prod">
-      <Thumb src={p.image} title={p.title} size={48} />
+    <div className="cx-price">
+      <div className="cx-step">
+        <button type="button" aria-label="Lower price" onClick={() => step(-1)}>−</button>
+        <label><span>{SYM[cur] ?? ''}</span>
+          <input inputMode="decimal" value={value} aria-label="New price" className={n == null ? 'is-bad' : ''}
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); step(e.key === 'ArrowUp' ? 1 : -1); } }}
+            onFocus={(e) => e.target.select()} />
+        </label>
+        <button type="button" aria-label="Raise price" onClick={() => step(1)}>+</button>
+      </div>
+      {edited && suggested != null ? <button type="button" className="cx-link" onClick={onReset}>Use {money(suggested, cur)}</button> : null}
+    </div>
+  );
+}
+
+function ProductItem({ p, cur, view, roasNow, price, edited, suggested, checked, state, st, onPrice, onReset, onCheck, onApply, onCost }) {
+  const next = parsePrice(price);
+  const changed = next != null && !same(next, p.price_now);
+  const cost = p.unit_cost;
+  const now = unitEconomics(p.price_now, cost, p.gross_up || 1);
+  const at = next != null ? unitEconomics(next, cost, p.gross_up || 1) : null;
+  const cmpNext = changed ? compareFor(next, p.price_now, p.compare_at_now) : p.compare_at_now;
+  const c = at?.cogs_pct;
+  const cTone = c == null ? '' : c > (st.cogs_high_pct ?? 0.33) ? 'neg' : c < (st.cogs_low_pct ?? 0.3) ? 'pos' : '';
+  const be = at?.be_roas;
+  const beTone = be == null ? (at && at.profit <= 0 ? 'neg' : '') : roasNow == null ? '' : roasNow >= be ? 'pos' : 'neg';
+  const showCost = p.cost_update != null && (view === 'cost' || view === 'all');
+  return (
+    <div className={`cx-prod${checked ? ' is-on' : ''}${changed ? ' is-changed' : ''}`}>
+      <input type="checkbox" className="cx-check" checked={checked} disabled={!changed || state.busy} onChange={(e) => onCheck(e.target.checked)} aria-label={`Select ${p.title}`} />
+      <Thumb src={p.image} title={p.title} size={44} />
       <div className="cx-prod-name">
         <b title={p.title}>{p.title}</b>
-        <small>{plural(p.units, 'sold', 'sold')}{p.status && p.status !== 'ACTIVE' ? ` · ${p.status.toLowerCase()}` : ''}</small>
+        <small>{plural(p.units, 'sold', 'sold')} · cost {cost != null ? money(cost, cur) : '—'}{p.cost_source === 'shopify' ? ' est.' : ''}{p.status && p.status !== 'ACTIVE' ? ` · ${p.status.toLowerCase()}` : ''}</small>
+        {p.cost_update != null ? <small className="warn">Shopify cost {money(p.unit_cost_now, cur) || 'none'}</small> : null}
       </div>
-      <div className="cx-num" data-l="Price">{money(p.price_now, cur)}</div>
-      <div className="cx-num" data-l="Cost">
-        {p.unit_cost != null ? money(p.unit_cost, cur) : <span className="cx-dim">—</span>}
-        {p.cost_update != null ? <small className="warn">Shopify says {money(p.unit_cost_now, cur) || 'none'}</small>
-          : c != null ? <small className={cTone}>{pct(c)} of price</small> : null}
+      <div className="cx-num" data-l="Price">
+        <PriceInput value={price} edited={edited} suggested={suggested} cur={cur} onChange={onPrice} onReset={onReset} />
+        {changed ? <small>was {money(p.price_now, cur)}</small> : null}
+      </div>
+      <div className="cx-num" data-l="Cost %">
+        <span className={cTone}>{c != null ? pct(c) : '—'}</span>
+        <Was now={c} was={now?.cogs_pct} fmt={pct} />
       </div>
       <div className="cx-num" data-l="Profit / sale">
-        <span className={p.profit_unit != null && p.profit_unit <= 0 ? 'neg' : ''}>{p.profit_unit != null ? money(p.profit_unit, cur) : '—'}</span>
-        {p.cost_source === 'shopify' ? <small className="cx-dim" title="No supplier invoice for this product yet">est.</small> : null}
+        <span className={at && at.profit <= 0 ? 'neg' : ''}>{at ? money(at.profit, cur) : '—'}</span>
+        <Was now={at?.profit} was={now?.profit} fmt={(v) => money(v, cur)} />
       </div>
-      <div className="cx-num" data-l="Break-even ROAS"><span className={beTone}>{p.be_roas != null ? roas(p.be_roas) : p.profit_unit != null && p.profit_unit <= 0 ? 'Loss' : '—'}</span></div>
+      <div className="cx-num" data-l="Break-even ROAS">
+        <span className={beTone}>{be != null ? roas(be) : at && at.profit <= 0 ? 'Loss' : '—'}</span>
+        <Was now={be} was={now?.be_roas} fmt={roas} />
+      </div>
+      <div className="cx-num" data-l="Compare-at">
+        <span className={changed && !same(cmpNext, p.compare_at_now) ? 'is-up' : ''}>{cmpNext ? money(cmpNext, cur, 0) : <span className="cx-dim">None</span>}</span>
+        {changed && !same(cmpNext, p.compare_at_now) && p.compare_at_now ? <small>was {money(p.compare_at_now, cur, 0)}</small>
+          : cmpNext && next ? <small>{offPct(next, cmpNext)}% off</small> : null}
+      </div>
       <div className="cx-prod-act">
-        {done ? <span className="cx-done">{done}</span> : (
+        {state.done ? <span className="cx-done">{state.done}</span> : (
           <>
-            {showPrice ? (
-              <button type="button" className={`cx-btn${raise ? ' is-raise' : ''}`} disabled={busy} onClick={() => apply('price')}>
-                {busy ? '…' : `${raise ? 'Raise' : 'Lower'} to ${money(p.suggested_price, cur)}`}
-              </button>
-            ) : null}
-            {showPrice && gain != null ? <small className={gain > 0 ? 'pos' : 'cx-dim'}>{gain > 0 ? `+${money(gain, cur)}` : `−${money(Math.abs(gain), cur)}`} a sale</small> : null}
-            {showCost ? <button type="button" className="cx-btn is-ghost" disabled={busy} onClick={() => apply('cost')}>{busy ? '…' : `Set cost ${money(p.cost_update, cur)}`}</button> : null}
+            {changed ? <button type="button" className="cx-btn" disabled={state.busy} onClick={onApply}>{state.busy ? '…' : 'Save'}</button> : null}
+            {showCost ? <button type="button" className="cx-btn is-ghost" disabled={state.busy} onClick={onCost}>{`Cost ${money(p.cost_update, cur)}`}</button> : null}
           </>
         )}
-        {err ? <small className="neg">{err}</small> : null}
+        {state.err ? <small className="neg">{state.err}</small> : null}
       </div>
     </div>
   );
@@ -310,47 +348,152 @@ export function ProductPrices({ store, month, currency }) {
   const [tab, setTab] = useState('');
   const [all, setAll] = useState(false);
   const [showOff, setShowOff] = useState(false);
+  const [target, setTarget] = useState(null);
+  const [edits, setEdits] = useState({}); // product_id → typed price
+  const [sel, setSel] = useState(() => new Set());
+  const [rowState, setRowState] = useState({}); // product_id → { busy, done, err }
+  const [bulk, setBulk] = useState(null); // { done, total } while applying
+  const [note, setNote] = useState('');
   const load = useCallback(() => {
     setErr('');
-    api(`/api/pnl/desk/products?store=${encodeURIComponent(store)}&month=${month}${days ? `&days=${days}` : ''}`).then(setR).catch((e) => setErr(e.message));
+    return api(`/api/pnl/desk/products?store=${encodeURIComponent(store)}&month=${month}${days ? `&days=${days}` : ''}`).then(setR).catch((e) => setErr(e.message));
   }, [store, month, days]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setEdits({}); setSel(new Set()); setRowState({}); setNote(''); }, [store]);
   const st = r?.settings || {};
+  const tgt = target ?? st.price_target_pct ?? 0.33;
+  const targets = useMemo(() => [...new Set([...TARGETS, Number(st.price_target_pct) || 0.33].map((v) => Math.round(v * 1000) / 1000))].sort((a, b) => a - b), [st.price_target_pct]);
   const byUnits = (list) => [...list].sort((a, b) => b.units - a.units || String(a.title).localeCompare(String(b.title)));
   const lists = useMemo(() => {
     const active = (r?.products || []).filter((p) => !['DRAFT', 'ARCHIVED', 'DELETED'].includes(p.status));
     return { under: byUnits(r?.high || []), over: byUnits(r?.low || []), cost: byUnits(r?.cost_updates || []), all: byUnits(active) };
   }, [r]);
   const t = tab || (lists.under.length ? 'under' : lists.cost.length ? 'cost' : 'all');
+  const dir = VIEWS[t].dir;
   const rows = lists[t] || [];
   const list = all ? rows : rows.slice(0, PAGE);
   const roasNow = r?.roas_now ?? null;
+  const cur = currency;
+
+  // New price per row: what you typed, else the target's charm price, else today's price.
+  const plan = useMemo(() => {
+    const out = new Map();
+    for (const p of rows) {
+      const suggested = t === 'cost' ? null : suggestFor(p, tgt, dir);
+      const edited = edits[p.product_id] != null;
+      const price = edited ? edits[p.product_id] : (suggested ?? p.price_now ?? '').toString();
+      const n = parsePrice(price);
+      out.set(p.product_id, { suggested, edited, price: edited ? price : n != null ? n.toFixed(2) : '', next: n, changed: n != null && !same(n, p.price_now) });
+    }
+    return out;
+  }, [rows, edits, tgt, dir, t]);
+  const changedIds = rows.filter((p) => plan.get(p.product_id)?.changed && !rowState[p.product_id]?.done).map((p) => p.product_id);
+  const picked = changedIds.filter((id) => sel.has(id));
+  const allOn = changedIds.length > 0 && picked.length === changedIds.length;
+  const setOne = (id, on) => setSel((s) => { const n = new Set(s); if (on) n.add(id); else n.delete(id); return n; });
+  const setRow = (id, v) => setRowState((m) => ({ ...m, [id]: { ...m[id], ...v } }));
+
+  const send = async (p, body) => {
+    setRow(p.product_id, { busy: true, err: '' });
+    try {
+      await api('/api/pnl/desk/products/apply', { method: 'POST', body: { store, product_id: p.product_id, price: null, unit_cost: null, ...body } });
+      setRow(p.product_id, { busy: false, done: body.price != null ? `Now ${money(body.price, cur)}` : `Cost ${money(body.unit_cost, cur)}` });
+      return true;
+    } catch (e) { setRow(p.product_id, { busy: false, err: e.message }); return false; }
+  };
+  const describe = (p) => {
+    const x = plan.get(p.product_id);
+    const a = unitEconomics(p.price_now, p.unit_cost, p.gross_up || 1);
+    const b = unitEconomics(x.next, p.unit_cost, p.gross_up || 1);
+    const cmp = compareFor(x.next, p.price_now, p.compare_at_now);
+    return `${p.title}\n  ${money(p.price_now, cur)} → ${money(x.next, cur)}`
+      + (a?.be_roas != null || b?.be_roas != null ? ` · BE ROAS ${roas(a?.be_roas)} → ${roas(b?.be_roas)}` : '')
+      + (p.compare_at_now && cmp && !same(cmp, p.compare_at_now) ? ` · compare-at ${money(p.compare_at_now, cur, 0)} → ${money(cmp, cur, 0)}` : '');
+  };
+  const applyPrices = async (items) => {
+    if (!items.length) return;
+    const head = items.length === 1 ? 'Save this price on Shopify (every variant)?' : `Save ${items.length} prices on Shopify (every variant)?`;
+    if (!window.confirm(`${head}\n\n${items.slice(0, 12).map(describe).join('\n')}${items.length > 12 ? `\n…and ${items.length - 12} more` : ''}`)) return;
+    setNote('');
+    setBulk({ done: 0, total: items.length });
+    let ok = 0;
+    for (const p of items) {
+      if (await send(p, { price: plan.get(p.product_id).next, reason: `Price check (${pct(tgt)} target)` })) ok += 1;
+      setBulk((b) => ({ ...b, done: b.done + 1 }));
+    }
+    setBulk(null);
+    setSel(new Set());
+    setNote(ok === items.length ? `Saved ${plural(ok, 'price')}.` : `Saved ${ok} of ${items.length}. See the red rows.`);
+    load();
+  };
+  const applyCost = async (p) => {
+    if (!window.confirm(`${p.title}\n\nShopify cost ${money(p.unit_cost_now, cur) || '—'} → ${money(p.cost_update, cur)} (what the supplier charges now).`)) return;
+    if (await send(p, { unit_cost: p.cost_update, reason: 'Invoice cost' })) load();
+  };
+  const pickedRows = rows.filter((p) => picked.includes(p.product_id));
+  const gain = pickedRows.reduce((s, p) => {
+    const a = unitEconomics(p.price_now, p.unit_cost, p.gross_up || 1);
+    const b = unitEconomics(plan.get(p.product_id).next, p.unit_cost, p.gross_up || 1);
+    return a && b ? s + (b.profit - a.profit) * (p.units || 0) : s;
+  }, 0);
+
   return (
     <section className="pv-card cx cx-card pv-prods">
       <header>
         <h3>Product prices</h3>
-        <span>{roasNow != null ? <>ROAS now <b>{roas(roasNow)}</b> · </> : null}target cost {pct(st.price_target_pct)} of price</span>
+        <span>{roasNow != null ? <>ROAS now <b>{roas(roasNow)}</b></> : null}</span>
       </header>
       {err ? <div className="pnl-err">{err}</div> : null}
       {!r ? <p className="cx-empty">Loading…</p> : !r.lines_ready ? <p className="cx-empty">Products appear after the next Refresh.</p> : (
         <>
           <div className="cx-bar">
-            <Seg value={t} onChange={(v) => { setTab(v); setAll(false); }} label="Products" options={Object.keys(VIEWS).map((k) => [k, VIEWS[k].label, lists[k].length])} />
+            <Seg value={t} onChange={(v) => { setTab(v); setAll(false); setSel(new Set()); }} label="Products" options={Object.keys(VIEWS).map((k) => [k, VIEWS[k].label, lists[k].length])} />
             <Seg value={String(days)} options={[['0', 'Month'], ['60', '60 days']]} onChange={(v) => setDays(Number(v))} label="Period" />
           </div>
-          <p className="cx-hint">{VIEWS[t].hint(st)}</p>
+          {t !== 'cost' ? (
+            <div className="cx-bar cx-target">
+              <span className="cx-target-l">Price for cost at</span>
+              <Seg value={String(tgt)} onChange={(v) => setTarget(Number(v))} label="Cost target" options={targets.map((v) => [String(v), pct(v)])} />
+              {Object.keys(edits).length ? <button type="button" className="cx-ghost" onClick={() => setEdits({})}>Reset edits</button> : null}
+            </div>
+          ) : null}
+          <p className="cx-hint">{VIEWS[t].hint(st)}{t !== 'cost' ? ' Use − / + (or ↑ ↓) to step charm prices, or type any price.' : ''}</p>
+          {note ? <p className="cx-hint cx-note">{note}</p> : null}
           {rows.length ? (
             <div className="cx-prods">
-              <div className="cx-prod cx-prod-head" aria-hidden="true">
-                <span /><span>Product</span><span>Price</span><span>Cost</span><span>Profit / sale</span><span>Break-even ROAS</span><span />
+              <div className="cx-prod cx-prod-head">
+                <input type="checkbox" className="cx-check" checked={allOn} disabled={!changedIds.length || !!bulk}
+                  onChange={(e) => setSel(e.target.checked ? new Set(changedIds) : new Set())} aria-label="Select all changed prices" title="Select every changed price" />
+                <span /><span>Product</span><span>New price</span><span>Cost %</span><span>Profit / sale</span><span>Break-even ROAS</span><span>Compare-at</span><span />
               </div>
-              {list.map((p) => <ProductItem key={p.product_id} p={p} cur={currency} store={store} view={t} roasNow={roasNow} onApplied={load} />)}
+              {list.map((p) => {
+                const x = plan.get(p.product_id);
+                return (
+                  <ProductItem key={p.product_id} p={p} cur={cur} view={t} roasNow={roasNow} st={st}
+                    price={x.price} edited={x.edited} suggested={x.suggested}
+                    checked={sel.has(p.product_id) && x.changed} state={rowState[p.product_id] || {}}
+                    onPrice={(v) => { setEdits((m) => ({ ...m, [p.product_id]: v })); setOne(p.product_id, true); setRow(p.product_id, { done: '', err: '' }); }}
+                    onReset={() => setEdits((m) => { const n = { ...m }; delete n[p.product_id]; return n; })}
+                    onCheck={(on) => setOne(p.product_id, on)}
+                    onApply={() => applyPrices([p])}
+                    onCost={() => applyCost(p)} />
+                );
+              })}
               {rows.length > PAGE ? <button type="button" className="cx-more" onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${rows.length}`}</button> : null}
             </div>
           ) : <p className="cx-empty">{VIEWS[t].empty}</p>}
+          {picked.length || bulk ? (
+            <div className="cx-bulk" role="region" aria-label="Selected prices">
+              <span title="Extra profit on the units sold this period, at the new prices"><b>{bulk ? `Saving ${bulk.done}/${bulk.total}…` : `${picked.length} selected`}</b>
+                {!bulk && Math.abs(gain) >= 1 ? <small className={gain > 0 ? 'pos' : 'neg'}> {gain > 0 ? '+' : '−'}{money(Math.abs(gain), cur, 0)} profit</small> : null}</span>
+              {!bulk ? <button type="button" className="cx-ghost" onClick={() => setSel(new Set())}>Clear</button> : null}
+              <button type="button" className="cx-btn" disabled={!!bulk} onClick={() => applyPrices(pickedRows)}>Save {plural(picked.length, 'price')}</button>
+            </div>
+          ) : null}
           <dl className="cx-legend">
             <div><dt>Profit / sale</dt><dd>Price minus payment fees and product cost, before ads. The most you can spend on ads to get one sale.</dd></div>
             <div><dt>Break-even ROAS</dt><dd>Below this, ads cost more than the product earns. {roasNow != null ? <><span className="pos">Green</span>: your ROAS now covers it. <span className="neg">Red</span>: it doesn&rsquo;t.</> : null}</dd></div>
+            <div><dt>Compare-at</dt><dd>Keeps the same % off, rounded up to $5, never over 50% off. A lower price keeps the old compare-at.</dd></div>
           </dl>
           <div className="cx-foot">
             {!r.catalog_ready ? <span>Photos, prices and status load on the next Refresh.</span> : null}
