@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { Icon } from '../ui.jsx';
-import { CountryPicker, KitFrame } from './KitHeader.jsx';
+import { StoreHeader } from './KitHeader.jsx';
 import { Btn, CopyBtn, Drawer, Empty, Segments, Toaster, toast } from './parts.jsx';
 import { PromptSheet, usePromptIndex } from './PromptSheet.jsx';
 import { ProductPicker } from './ProductPicker.jsx';
-import { timeAgo, useBrand, useKitConfig } from './useKit.js';
+import { timeAgo, useBrandDocs, useKitConfig, useStudioStores } from './useKit.js';
 import './kit.css';
 
 const KIND_NOTE = {
@@ -35,7 +35,7 @@ function Stepper({ value, onChange, min = 1, max = 8 }) {
 
 function CampaignCopy({ kit, config, season }) {
   const key = `campaign:${season}`;
-  const doc = kit.state.docs.find((d) => d.key === key);
+  const doc = kit.state?.docs?.find((d) => d.key === key);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const working = doc && ['queued', 'writing'].includes(doc.status);
@@ -58,6 +58,14 @@ function CampaignCopy({ kit, config, season }) {
     }
     return out;
   }, [doc?.html]);
+  if (!kit.id) {
+    return (
+      <section className="kit-card kit-campaign">
+        <header className="kit-card-head"><h3>{name} words</h3></header>
+        <p className="kit-muted small">To have Claude write headlines and buttons, link this store to a brand in <a href="#approve">Approval</a> (Store → Shopify store).</p>
+      </section>
+    );
+  }
   return (
     <section className="kit-card kit-campaign">
       <header className="kit-card-head">
@@ -111,7 +119,9 @@ function ImageTile({ image, onOpen, onRetry, onDelete }) {
 
 export function StudioPage() {
   const config = useKitConfig();
-  const kit = useBrand();
+  const studio = useStudioStores();
+  const store = studio.store;
+  const kit = useBrandDocs(store?.brand_id || '');
   const prompts = usePromptIndex();
   const [kind, setKind] = useState(() => sessionStorage.getItem('kit.studio.kind') || 'hero');
   const [presetId, setPresetId] = useState('');
@@ -133,16 +143,17 @@ export function StudioPage() {
   const preset = presets.find((p) => p.id === presetId) || presets[0];
   useEffect(() => { if (preset) { setAspect(preset.aspect); setPerson(preset.person || ''); } }, [preset?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPresetId(''); }, [kind]);
-  useEffect(() => { setCountries(null); }, [kit.id]);
-  const markets = countries || kit.state?.brand?.countries || ['US'];
+  const [syncing, setSyncing] = useState(false);
+  useEffect(() => { setCountries(null); setProducts([]); }, [store?.slug]);
+  const markets = countries || store?.countries || ['US'];
 
   const load = useCallback(async () => {
-    if (!kit.id) return;
+    if (!store) return;
     try {
-      const out = await api(`/api/kit/brands/${kit.id}/images?kind=${kind}`);
+      const out = await api(`/api/kit/stores/${store.slug}/images?kind=${kind}`);
       setImages(out.images);
     } catch { setImages([]); }
-  }, [kit.id, kind]);
+  }, [store?.slug, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setImages(null); load(); }, [load]);
   const running = images?.some((i) => i.status === 'queued' || i.status === 'working');
   useEffect(() => {
@@ -158,13 +169,25 @@ export function StudioPage() {
   const generate = async () => {
     setBusy(true);
     try {
-      const out = await api(`/api/kit/brands/${kit.id}/images`, {
+      const out = await api(`/api/kit/stores/${store.slug}/images`, {
         method: 'POST',
         body: { preset: preset.id, products, count, aspect, person, season, note, countries: markets },
       });
       toast(`${out.queued} image${out.queued > 1 ? 's' : ''} on the way`);
       load();
     } catch (e) { toast(e.message, 'bad'); } finally { setBusy(false); }
+  };
+  const sync = async () => {
+    setSyncing(true);
+    try {
+      const out = await api(`/api/lookup/sync/${encodeURIComponent(store.slug)}`, { method: 'POST' });
+      if (out?.status === 'not_connected') throw new Error('This store isn\u2019t connected to Shopify yet.');
+      toast('Syncing products from Shopify');
+      for (const wait of [3000, 6000, 10000, 20000]) {
+        await new Promise((r) => setTimeout(r, wait));
+        await studio.reload();
+      }
+    } catch (e) { toast(e.message, 'bad'); } finally { setSyncing(false); }
   };
   const retry = async (img) => { try { await api(`/api/kit/images/${img.id}/retry`, { method: 'POST' }); load(); } catch (e) { toast(e.message, 'bad'); } };
   const remove = async (img) => {
@@ -173,9 +196,16 @@ export function StudioPage() {
 
   return (
     <>
-      <KitFrame kit={kit} config={config}>
-        {config && kit.state ? (
+      <div className="kit">
+        {!config || studio.stores === null ? (
+          <div className="kit-loading"><span className="kit-skel w40" /><span className="kit-skel w70" /><span className="kit-skel w55" /></div>
+        ) : !store ? (
+          <Empty icon="store" title="Connect a Shopify store" action={<a className="kit-btn primary" href="#settings">Store Settings</a>}>
+            Studio makes photos for a store you already run. Connect one, sync its products, then pick them here.
+          </Empty>
+        ) : (
           <>
+            <StoreHeader studio={studio} config={config} markets={markets} onMarkets={setCountries} onSync={sync} syncing={syncing} />
             <Segments value={kind} onChange={setKind} label="What to make" options={config.image_kinds.map(([id, label]) => [id, label])} />
             <p className="kit-kind-note">{KIND_NOTE[kind]}</p>
 
@@ -237,10 +267,6 @@ export function StudioPage() {
                     <span className="kit-label">{products.length > 1 ? 'Each' : 'Count'}</span>
                     <Stepper value={count} onChange={setCount} />
                   </div>
-                  <div className="kit-opt">
-                    <span className="kit-label">Markets</span>
-                    <CountryPicker config={config} value={markets} onChange={setCountries} compact />
-                  </div>
                 </div>
                 <div className="kit-composer-go">
                   <input className="kit-input grow" placeholder="Anything else? (optional)" value={note} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && canRun) generate(); }} />
@@ -255,7 +281,7 @@ export function StudioPage() {
             {kind === 'seasonal' ? <CampaignCopy kit={kit} config={config} season={season} /> : null}
 
             <div className="kit-gallery-head">
-              <h3>Made for {kit.state.brand.name}</h3>
+              <h3>Made for {store.name}</h3>
               <span className="kit-muted">{images ? `${images.filter((i) => i.status === 'done').length} photos` : ''}</span>
             </div>
             {images === null ? (
@@ -268,7 +294,7 @@ export function StudioPage() {
               <Empty icon="image" title="Nothing yet">Pick a style above and generate. Photos land here.</Empty>
             )}
 
-            <ProductPicker open={picker} onClose={() => setPicker(false)} config={config} brand={kit.state.brand} initial={products} max={12} onDone={setProducts} />
+            <ProductPicker open={picker} onClose={() => setPicker(false)} config={config} store={store} onSynced={studio.reload} initial={products} max={12} onDone={setProducts} />
             <PromptSheet
               open={Boolean(prompt)}
               id={prompt ? `image:${prompt.id}` : ''}
@@ -302,8 +328,8 @@ export function StudioPage() {
               ) : null}
             </Drawer>
           </>
-        ) : null}
-      </KitFrame>
+        )}
+      </div>
       <Toaster />
     </>
   );

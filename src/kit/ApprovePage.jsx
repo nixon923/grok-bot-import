@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Icon } from '../ui.jsx';
 import { KitFrame } from './KitHeader.jsx';
@@ -33,7 +33,9 @@ function dotFor(doc, issues) {
 
 function FactInput({ facts, name, onSave, placeholder, type = 'text', multiline = false }) {
   const [value, setValue] = useState(facts[name] ?? '');
-  useEffect(() => { setValue(facts[name] ?? ''); }, [facts, name]);
+  const ref = useRef(null);
+  // A save elsewhere refreshes facts; never overwrite a field being typed in.
+  useEffect(() => { if (document.activeElement !== ref.current) setValue(facts[name] ?? ''); }, [facts, name]);
   const commit = () => {
     const next = type === 'number' ? Number(value) : value;
     if (String(next) !== String(facts[name] ?? '')) onSave({ [name]: next });
@@ -46,7 +48,7 @@ function FactInput({ facts, name, onSave, placeholder, type = 'text', multiline 
     onBlur: commit,
     onKeyDown: (e) => { if (!multiline && e.key === 'Enter') e.currentTarget.blur(); },
   };
-  return multiline ? <textarea rows={4} {...props} /> : <input type={type} {...props} />;
+  return multiline ? <textarea ref={ref} rows={4} {...props} /> : <input ref={ref} type={type} {...props} />;
 }
 
 function Choice({ value, options, onChange }) {
@@ -54,6 +56,45 @@ function Choice({ value, options, onChange }) {
     <div className="kit-choice" role="radiogroup">
       {options.map(([id, label]) => (
         <button key={id} type="button" role="radio" aria-checked={value === id} className={value === id ? 'on' : ''} onClick={() => onChange(id)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+const ADDRESS = [
+  ['street', 'Street address', 'street'],
+  ['street2', 'Suite, unit (optional)', 'street2'],
+  ['city', 'City', 'city'],
+  ['region', 'State / province', 'region'],
+  ['postcode', 'ZIP / postcode', 'postcode'],
+  ['country', 'Country', 'country'],
+];
+
+/** One address, in parts. Saves the whole address when a part changes. */
+function AddressFields({ value, legacy, onSave }) {
+  const initial = () => (value && Object.keys(value).length ? value : legacy ? { street: legacy } : {});
+  const [a, setA] = useState(initial);
+  const box = useRef(null);
+  useEffect(() => { if (!box.current?.contains(document.activeElement)) setA(initial()); }, [value, legacy]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Save once focus leaves the whole address, not on every part.
+  const commit = (e) => {
+    if (box.current?.contains(e.relatedTarget)) return;
+    const before = initial();
+    if (ADDRESS.some(([k]) => String(a[k] || '').trim() !== String(before[k] || '').trim())) onSave(a);
+  };
+  return (
+    <div className="kit-addr" ref={box}>
+      {ADDRESS.map(([key, placeholder, cls]) => (
+        <input
+          key={key}
+          className={`kit-input ${cls}`}
+          aria-label={placeholder}
+          placeholder={placeholder}
+          value={a[key] || ''}
+          onChange={(e) => setA((x) => ({ ...x, [key]: e.target.value }))}
+          onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+        />
       ))}
     </div>
   );
@@ -83,13 +124,10 @@ function FactsTab({ kit, config }) {
     <div className="kit-facts">
       <div className="kit-facts-form">
         <section className="kit-card">
-          <header className="kit-card-head"><h3>Business</h3><span className="kit-save">{saving}</span></header>
-          <div className="kit-grid2">
+          <header className="kit-card-head"><h3>Store</h3><span className="kit-save">{saving}</span></header>
+          <div className="kit-grid3">
             <Field label="Brand name"><input className="kit-input" defaultValue={brand.name} onBlur={(e) => e.target.value.trim() && e.target.value !== brand.name && kit.patch({ name: e.target.value })} /></Field>
             <Field label="Domain" hint={need('domain') && 'needed'}>{I('domain', 'adlerbay.com')}</Field>
-            <Field label="Legal entity" hint={need('entity_name') && 'needed'}>{I('entity_name', 'MOAR Brands Corp.')}</Field>
-            <Field label="Registration no.">{I('reg_number', 'Optional')}</Field>
-            <Field label="Based in" hint={need('city_country') && 'needed'}>{I('city_country', 'Toronto, Canada')}</Field>
             <Field label="Shopify store">
               <select className="kit-input" value={brand.store_slug} onChange={(e) => kit.patch({ store_slug: e.target.value })}>
                 <option value="">Not connected</option>
@@ -100,19 +138,44 @@ function FactsTab({ kit, config }) {
         </section>
 
         <section className="kit-card">
-          <header className="kit-card-head"><h3>Contact</h3></header>
+          <header className="kit-card-head">
+            <h3>Business identity</h3>
+            <span className="kit-muted">must match Merchant Center, your footer and every policy</span>
+          </header>
+          <div className="kit-grid3">
+            <Field label="Legal business name" hint={need('entity_name') && 'needed'}>{I('entity_name', 'Adler Bay LLC')}</Field>
+            <Field label="Registered in">{I('registered_in', 'Wyoming, USA')}</Field>
+            <Field label="Registration no.">{I('reg_number', 'Optional')}</Field>
+          </div>
+
+          <div className="kit-addr-block">
+            <span className="kit-label">Registered business address{need('registered_address') ? <em>needed</em> : null}</span>
+            <AddressFields value={f.registered} legacy={f.registered_address} onSave={(a) => save({ registered: a })} />
+            <Toggle checked={f.address_is_mailbox} onChange={(v) => save({ address_is_mailbox: v })} label="This is a virtual mailbox or registered agent" />
+          </div>
+
+          <div className="kit-addr-block">
+            <span className="kit-label">Returns address <span className="kit-quiet">returns only</span>{need('returns_address') ? <em>needed</em> : null}</span>
+            <Toggle checked={f.returns_same} onChange={(v) => save({ returns_same: v })} label="Same as registered address" />
+            {!f.returns_same ? <AddressFields value={f.returns} legacy={f.returns_address} onSave={(a) => save({ returns: a })} /> : null}
+          </div>
+
           <div className="kit-grid2">
-            <Field label="Support email" hint={need('email') && 'needed'}>{I('email', 'hello@brand.com')}</Field>
+            <Field label="Based in" hint={need('city_country') && 'needed'}>
+              {I('city_country', f.registered?.city && f.registered?.country ? `${f.registered.city}, ${f.registered.country}` : 'Toronto, Canada')}
+            </Field>
+          </div>
+        </section>
+
+        <section className="kit-card">
+          <header className="kit-card-head"><h3>Customer service</h3></header>
+          <div className="kit-grid2">
+            <Field label="Support email" hint={need('email') && 'needed'}>{I('email', 'hello@yourdomain.com')}</Field>
             <Field label="Phone" hint={need('phone') && 'needed'}>{I('phone', '+1 416 555 0100')}</Field>
             <Field label="Hours">{I('hours', 'Monday to Friday, 9:00 AM to 5:00 PM')}</Field>
             <Field label="Timezone">{I('timezone', 'Eastern Time')}</Field>
             <Field label="Reply within (hours)">{I('response_hours', '24 to 48')}</Field>
           </div>
-          <div className="kit-grid2">
-            <Field label="Registered address" hint={need('registered_address') && 'needed'} wide>{I('registered_address', 'Street, city, postcode, country')}</Field>
-            <Field label="Returns address" wide>{I('returns_address', 'Returns only')}</Field>
-          </div>
-          <Toggle checked={f.address_is_mailbox} onChange={(v) => save({ address_is_mailbox: v })} label="Registered address is a mailbox / virtual office" />
         </section>
 
         <section className="kit-card">

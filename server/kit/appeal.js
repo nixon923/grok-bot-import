@@ -1,11 +1,11 @@
 // GMC appeal pack, filled from the brand facts in code (templates from the
 // gmc-misrep-audit-appeal playbook). Only fixes the pages back up are listed.
-import { cleanFacts } from './facts.js';
+import { basedIn, cleanFacts } from './facts.js';
 
 const SUMMARY_MAX = 1000;
 
 function cityCountry(f) {
-  return f.city_country || '[City, Country]';
+  return basedIn(f) || '[City, Country]';
 }
 
 export function buildAppeal(brand, { docs = [], audit = null } = {}) {
@@ -76,7 +76,7 @@ Ticket ID: ${ticket}`;
   const warnings = [];
   if (audit && audit.counts.must) warnings.push(`${audit.counts.must} must-fix issue${audit.counts.must === 1 ? '' : 's'} still open. The appeal says everything is fixed.`);
   if (audit && audit.unwritten?.length) warnings.push(`${audit.unwritten.length} policy page${audit.unwritten.length === 1 ? '' : 's'} not written yet.`);
-  const blanks = [!f.gmc_id && 'GMC ID', !f.city_country && 'City, country', !f.domain && 'Domain', !f.owner_name && 'Your name', !f.email && 'Support email'].filter(Boolean);
+  const blanks = [!f.gmc_id && 'GMC ID', !basedIn(f) && 'City, country', !f.domain && 'Domain', !f.owner_name && 'Your name', !f.email && 'Support email'].filter(Boolean);
   if (blanks.length) warnings.push(`Fill in Facts: ${blanks.join(', ')}.`);
 
   return {

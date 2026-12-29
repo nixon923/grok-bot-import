@@ -3,9 +3,13 @@ import { api } from '../api.js';
 import { Icon } from '../ui.jsx';
 import { Btn, Drawer, Empty, toast } from './parts.jsx';
 
-/** Pick products from a connected Shopify store (Lookup index), or add one by image URL. */
-export function ProductPicker({ open, onClose, config, brand, initial = [], max = 12, onDone }) {
-  const [store, setStore] = useState(brand?.store_slug || config?.stores?.[0]?.slug || '');
+/**
+ * Pick products from a connected Shopify store (Lookup index), or add one by image link.
+ * `store` (Studio) locks the picker to that store; otherwise a store menu shows.
+ */
+export function ProductPicker({ open, onClose, config, brand, store: fixed, onSynced, initial = [], max = 12, onDone }) {
+  const startStore = () => fixed?.slug || brand?.store_slug || config?.stores?.find((s) => s.connected)?.slug || config?.stores?.[0]?.slug || '';
+  const [store, setStore] = useState(startStore);
   const [q, setQ] = useState('');
   const [products, setProducts] = useState(null);
   const [picked, setPicked] = useState(initial);
@@ -13,7 +17,7 @@ export function ProductPicker({ open, onClose, config, brand, initial = [], max 
   const [url, setUrl] = useState('');
   const [urlTitle, setUrlTitle] = useState('');
 
-  useEffect(() => { if (open) { setPicked(initial); setStore(brand?.store_slug || config?.stores?.[0]?.slug || ''); } }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open) { setPicked(initial); setStore(startStore()); } }, [open, fixed?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!open || !store) { setProducts([]); return undefined; }
@@ -37,9 +41,10 @@ export function ProductPicker({ open, onClose, config, brand, initial = [], max 
   const sync = async () => {
     setSyncing(true);
     try {
-      await api(`/api/lookup/sync/${encodeURIComponent(store)}`, { method: 'POST' });
+      const out = await api(`/api/lookup/sync/${encodeURIComponent(store)}`, { method: 'POST' });
+      if (out?.status === 'not_connected') throw new Error('This store isn\u2019t connected to Shopify yet.');
       toast('Syncing products — this takes a minute');
-      setTimeout(() => setSyncing(false), 8000);
+      setTimeout(() => { setSyncing(false); onSynced?.(); }, 8000);
     } catch (e) {
       toast(e.message, 'bad');
       setSyncing(false);
@@ -59,12 +64,12 @@ export function ProductPicker({ open, onClose, config, brand, initial = [], max 
       open={open}
       onClose={onClose}
       wide
-      title="Pick products"
+      title={fixed ? `Pick from ${fixed.name}` : 'Pick products'}
       sub={`${picked.length} picked${max < 50 ? ` · up to ${max}` : ''}`}
       actions={<Btn kind="primary" onClick={() => { onDone(picked); onClose(); }}>Done</Btn>}
     >
       <div className="kit-picker-bar">
-        {config?.stores?.length ? (
+        {!fixed && config?.stores?.length ? (
           <select className="kit-input" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store">
             {config.stores.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
           </select>

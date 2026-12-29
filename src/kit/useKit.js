@@ -145,3 +145,46 @@ export function timeAgo(isoText) {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+
+const STORE_KEY = 'kit.studio.store';
+
+/** Studio works on a connected Shopify store. Fresh list, remembered pick. */
+export function useStudioStores() {
+  const [stores, setStores] = useState(null);
+  const [slug, setSlug] = useState(() => { try { return localStorage.getItem(STORE_KEY) || ''; } catch { return ''; } });
+  const reload = useCallback(async () => {
+    try {
+      const out = await api('/api/kit/stores');
+      setStores(out.stores);
+      return out.stores;
+    } catch {
+      setStores((list) => list || []);
+      return [];
+    }
+  }, []);
+  useEffect(() => { reload(); }, [reload]);
+  const select = useCallback((next) => {
+    setSlug(next);
+    try { localStorage.setItem(STORE_KEY, next); } catch { /* private mode */ }
+  }, []);
+  const connected = (stores || []).filter((s) => s.connected);
+  const store = connected.find((s) => s.slug === slug) || connected[0] || null;
+  return { stores, connected, store, select, reload };
+}
+
+/** A kit brand's pages, read-only, polled while Claude writes (Studio sale words). */
+export function useBrandDocs(brandId) {
+  const [state, setState] = useState(null);
+  const load = useCallback(async () => {
+    if (!brandId) { setState(null); return; }
+    try { setState(await api(`/api/kit/brands/${brandId}`)); } catch { setState(null); }
+  }, [brandId]);
+  useEffect(() => { load(); }, [load]);
+  const busy = Boolean(state?.docs?.some((d) => d.status === 'queued' || d.status === 'writing'));
+  useEffect(() => {
+    if (!busy) return undefined;
+    const t = setInterval(load, 4000);
+    return () => clearInterval(t);
+  }, [busy, load]);
+  return { id: brandId, state, apply: setState, load };
+}

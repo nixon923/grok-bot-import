@@ -1,7 +1,7 @@
 // Store Kit photos — Kie only (same client as the import pipeline).
 // Hero banners, seasonal banners, scenes, collection thumbnails and UGC-style
-// photos. Each request fans out into one row per image and runs in the
-// background, three at a time. Files land in the media folder (/m/<token>).
+// photos for a connected Shopify store. Each request fans out into one row per
+// image and runs in the background, three at a time. Files land in the media folder (/m/<token>).
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,10 +10,10 @@ import { createKieClient } from '../kie.js';
 import { dataDirectory, mediaDir } from '../media.js';
 import { resolveKieKey, resolveKieModel } from '../settings.js';
 import { cleanCountries, settingFor } from './countries.js';
-import { cleanFacts } from './facts.js';
 import { fill, getPrompt, presetById, seasonLook } from './prompts.js';
-import { iso, newId, requireBrand } from './repo.js';
+import { iso, newId } from './repo.js';
 import { ensureKitSchema } from './schema.js';
+import { studioStore } from './stores.js';
 
 const CONCURRENCY = 3;
 const MAX_PER_REQUEST = 24;
@@ -46,6 +46,7 @@ function present(row) {
   try { product = JSON.parse(row.product_json); } catch { product = {}; }
   return {
     id: row.id,
+    store: row.store_slug,
     kind: row.kind,
     preset: row.preset,
     product,
@@ -63,11 +64,11 @@ function present(row) {
   };
 }
 
-export function listImages(db, brandId, { kind, limit = 120 } = {}) {
+export function listImages(db, storeSlug, { kind, limit = 120 } = {}) {
   ensureKitSchema(db);
   const rows = kind
-    ? db.prepare('SELECT * FROM kit_images WHERE brand_id = ? AND kind = ? ORDER BY created_at DESC LIMIT ?').all(brandId, kind, limit)
-    : db.prepare('SELECT * FROM kit_images WHERE brand_id = ? ORDER BY created_at DESC LIMIT ?').all(brandId, limit);
+    ? db.prepare('SELECT * FROM kit_images WHERE store_slug = ? AND kind = ? ORDER BY created_at DESC LIMIT ?').all(storeSlug, kind, limit)
+    : db.prepare('SELECT * FROM kit_images WHERE store_slug = ? ORDER BY created_at DESC LIMIT ?').all(storeSlug, limit);
   return rows.map(present);
 }
 
@@ -77,12 +78,11 @@ function productPhrase(product, preset) {
   return 'stylish, understated outfits in neutral tones';
 }
 
-/** Build the final Kie prompt for one image. */
-export function imagePrompt(db, brand, preset, { product, country, person, season, note } = {}) {
-  const facts = cleanFacts(brand.facts || {});
+/** Build the final Kie prompt for one image. `store` is { name, niche }. */
+export function imagePrompt(db, store, preset, { product, country, person, season, note } = {}) {
   const body = fill(getPrompt(db, `image:${preset.id}`), {
-    brand: brand.name,
-    niche: facts.niche || 'fashion',
+    brand: store.name,
+    niche: store.niche || 'fashion',
     product: productPhrase(product, preset),
     person: person || preset.person || 'a person',
     setting: settingFor(country),
@@ -91,9 +91,9 @@ export function imagePrompt(db, brand, preset, { product, country, person, seaso
   return note ? `${body}\n${String(note).slice(0, 600)}` : body;
 }
 
-/** Queue images. products × count, spread across the chosen countries. */
-export function requestImages(db, brandId, body = {}) {
-  const brand = requireBrand(db, brandId);
+/** Queue images for a store. products × count, spread across the chosen countries. */
+export function requestImages(db, storeSlug, body = {}) {
+  const store = studioStore(db, storeSlug);
   const preset = presetById(body.preset);
   if (!preset) throw new Error('Pick a style.');
   if (!imagesReady(db)) throw new Error('Kie is not connected. Add KIE_API_KEY to the server.');
@@ -103,22 +103,22 @@ export function requestImages(db, brandId, body = {}) {
     .slice(0, 12);
   if (preset.product === 'required' && !products.length) throw new Error('Pick at least one product.');
   const count = Math.min(8, Math.max(1, Math.round(Number(body.count) || 1)));
-  const countries = cleanCountries(body.countries?.length ? body.countries : brand.countries);
+  const countries = cleanCountries(body.countries?.length ? body.countries : store.countries);
   const aspect = ASPECTS.has(body.aspect) ? body.aspect : preset.aspect;
   const targets = products.length ? products : [null];
   const total = targets.length * count;
   if (total > MAX_PER_REQUEST) throw new Error(`That's ${total} images. Keep it to ${MAX_PER_REQUEST} per run.`);
-  const insert = db.prepare(`INSERT INTO kit_images (id, brand_id, kind, preset, product_json, country, prompt, aspect, status, mock, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`);
+  const insert = db.prepare(`INSERT INTO kit_images (id, brand_id, store_slug, kind, preset, product_json, country, prompt, aspect, status, mock, created_at)
+    VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`);
   const ids = [];
   let n = 0;
   for (const product of targets) {
     for (let i = 0; i < count; i += 1) {
       const country = countries[n % countries.length];
       n += 1;
-      const prompt = imagePrompt(db, brand, preset, { product, country, person: body.person, season: body.season, note: body.note });
+      const prompt = imagePrompt(db, store, preset, { product, country, person: body.person, season: body.season, note: body.note });
       const id = newId('ki');
-      insert.run(id, brand.id, preset.kind, preset.id, JSON.stringify(product || {}), country, prompt, aspect, imageMock() && !clientFactory ? 1 : 0, iso());
+      insert.run(id, store.slug, preset.kind, preset.id, JSON.stringify(product || {}), country, prompt, aspect, imageMock() && !clientFactory ? 1 : 0, iso());
       ids.push(id);
     }
   }
