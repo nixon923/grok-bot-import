@@ -439,10 +439,11 @@ export function mountPnlDesk(api, db, deps = {}) {
     const to = mTo;
     if (from <= to) {
       const sd = deps.snapshotDeps || {};
-      try { out.snapshots = await (deps.refreshDailySnapshots || refreshDailySnapshots)(db, slug, { from, to, deps: sd, nowIso: nowIso() }); }
-      catch (e) { out.snapshots = err(e); }
+      // Shop-day Google spend first: the snapshot reads it (R118).
       try { out.ads_shopday = await refreshAdsShopDays(db, slug, from, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl, nowIso: nowIso() }); out.calls += out.ads_shopday.queries || 0; }
       catch (e) { out.ads_shopday = err(e); }
+      try { out.snapshots = await (deps.refreshDailySnapshots || refreshDailySnapshots)(db, slug, { from, to, deps: sd, nowIso: nowIso() }); }
+      catch (e) { out.snapshots = err(e); }
     }
     const cFrom = mFrom > addDays(today, -29) ? mFrom : addDays(today, -29);
     if (b.changes !== false && cFrom <= mTo) {

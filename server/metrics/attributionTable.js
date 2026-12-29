@@ -162,7 +162,10 @@ function reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor) {
     for (const r of snaps) {
       const rate = rateFor(r.date);
       if (rate == null) continue;
-      target += (r[field] || 0) * rate;
+      // Campaign rows keep Google's own day; the snapshot's google_spend can be the shop's
+      // day (R118), so compare against the Ads-day spend when the snapshot has it.
+      const adsDay = field === 'google_spend' && r.google_spend_ads != null && r.ads_fx_rate > 0 ? r.google_spend_ads * r.ads_fx_rate : null;
+      target += (adsDay ?? (r[field] || 0)) * rate;
     }
     const ch = ctx.channels.get(channel);
     const have = ch?.acc.spend || 0;

@@ -635,7 +635,10 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     const days = roasDays(db, st.slug, to, 2);
     const budget = storeBudget(db, st.slug, days, to);
     moves[budget.id] = (moves[budget.id] || 0) + 1;
-    const campaigns = campaignMoves(db, st.slug, to, tz);
+    // R118: campaign rows are Google Ads days. When the shop's day runs ahead of the Ads
+    // account (Adler Bay: London vs Vancouver), read the campaigns on Google's today.
+    const adsToday = dayInZone(nowIso, getStoreInfo(db, st.slug).timezone || tz);
+    const campaigns = campaignMoves(db, st.slug, to > adsToday ? adsToday : to, tz);
     for (const [k, v] of Object.entries(campaigns.counts)) campaignCounts[k] = (campaignCounts[k] || 0) + v;
 
     stores.push({

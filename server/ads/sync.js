@@ -37,7 +37,24 @@ export function yesterdayIn(timeZone) {
   return d.toISOString().slice(0, 10);
 }
 
-export async function syncStore(db, slug, { days, backfill = false, kind, fetchImpl } = {}) {
+// Today in the account's time zone (partial day; only the Refresh button pulls it).
+export function todayIn(timeZone) {
+  return dayInZone(new Date().toISOString(), timeZone || 'UTC');
+}
+
+/** Last day a full re-pull (daily / manual / backfill, not a Refresh) covered, or ''. */
+export function lastFullSyncThrough(db, slug) {
+  try {
+    const row = db.prepare(`SELECT days FROM ads_sync_runs WHERE store_slug = ? AND channel = 'google' AND status = 'ok' AND kind != 'refresh' ORDER BY id DESC LIMIT 1`).get(slug);
+    return String(row?.days || '').split('..')[1] || '';
+  } catch { return ''; }
+}
+
+/**
+ * includeToday: also pull today so far (the Refresh button). Today is partial, so
+ * last_synced_through still only moves to yesterday (the last complete day).
+ */
+export async function syncStore(db, slug, { days, backfill = false, kind, fetchImpl, includeToday = false } = {}) {
   const account = getAccount(db, slug);
   if (!account || !account.enabled) throw new Error(`No enabled ads account for ${slug}.`);
   if (!String(account.composio_googleads_account || '').trim()) {
@@ -81,7 +98,8 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
 
     const shop = await fetchShop(graphql);
     const storeCurrency = shop.currencyCode || '';
-    const end = yesterdayIn(account.ads_time_zone);
+    const complete = yesterdayIn(account.ads_time_zone);
+    const end = includeToday ? todayIn(account.ads_time_zone) : complete;
     const dates = listDays(end, span);
     const from = dates[0];
 
@@ -193,7 +211,7 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
     db.prepare(`UPDATE ads_sync_runs SET finished_at = ?, status = 'ok', days = ?, rows_ads = ?, rows_shop = ?, composio_calls = ?, detail = ? WHERE id = ?`)
       .run(finished, `${from}..${end}`, rowsAds, rowsShop, stats.mcp_calls + stats.rest_calls, `${transport}: ${stats.mcp_calls + stats.rest_calls} Composio calls, ${stats.tool_calls} GAQL runs`, runId);
     db.prepare(`UPDATE ads_accounts SET last_synced_at = ?, last_synced_through = ?, last_error = '', updated_at = ? WHERE store_slug = ? AND channel = 'google'`)
-      .run(finished, end, finished, slug);
+      .run(finished, end > complete ? complete : end, finished, slug);
     return { run: db.prepare('SELECT * FROM ads_sync_runs WHERE id = ?').get(runId) };
   } catch (error) {
     const message = mapPermissionError(error, account.customer_id);
@@ -213,7 +231,9 @@ export async function scheduledTick(db) {
   for (const account of accounts) {
     if (!account.customer_id) continue;
     const end = yesterdayIn(account.ads_time_zone);
-    if (account.last_synced_through >= end) continue;
+    // A Refresh pulls only today + yesterday, so it never stands in for the 7-day re-pull.
+    const full = account.last_synced_at ? lastFullSyncThrough(db, account.store_slug) : '';
+    if (account.last_synced_through >= end && full >= end) continue;
     const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: account.ads_time_zone || 'UTC', hour: '2-digit', hour12: false }).format(new Date()));
     const never = !account.last_synced_at;
     if (!never && hour < 6) continue;
