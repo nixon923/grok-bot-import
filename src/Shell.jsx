@@ -24,6 +24,13 @@ const PRODUCTS = [
 
 const ADS = [['command', 'Command Center', 'radar'], ['attribution', 'Attribution', 'chart'], ['ads', 'Performance', 'chart'], ['tracking', 'Tracking', 'pin'], ['labels', 'Labels', 'tag'], ['lookup', 'Lookup', 'search'], ['pnl', 'P&L', 'chart']];
 
+// Store Kit: new-store approval pages, store photos, paste-ready snippets.
+const KIT = [
+  ['approve', 'Approval', 'shield'],
+  ['studio', 'Studio', 'image'],
+  ['snippets', 'Snippets', 'code'],
+];
+
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
   ['support-settings', 'Settings', 'gear'],
@@ -35,8 +42,8 @@ const SETTINGS = [
   ['settings', 'Store Settings', 'gear'],
 ];
 
-const GROUPS = [['products', 'Products', PRODUCTS], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
-const LINKS = [PULSE, ...PRODUCTS, ...ADS, ...SUPPORT, ...SETTINGS];
+const GROUPS = [['products', 'Products', PRODUCTS], ['kit', 'Store Kit', KIT], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
+const LINKS = [PULSE, ...PRODUCTS, ...KIT, ...ADS, ...SUPPORT, ...SETTINGS];
 // Support role (VA login): the queue only. No home, no Products/Ads/Settings.
 const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines']]]];
 const SUPPORT_LINKS = SUPPORT_GROUPS[0][2];
