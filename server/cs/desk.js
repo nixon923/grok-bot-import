@@ -413,10 +413,20 @@ export function supplierNeeded({ ticket, facts, now = Date.now() }) {
 }
 
 const ACTIONS = {
-  claim: 'Photo proof of what was packed, quality check, replacement ETA',
+  claim: 'Please reship, or refund the product cost (your mistake: damaged / wrong / missing)',
   urgent_cancel: 'URGENT: stop this order before it ships',
   urgent_address: 'URGENT: update the shipping address before it ships',
-  stuck: 'Parcel stuck over 21 days: check with the carrier, resend if lost',
+  stuck: 'Parcel stuck over 21 days: please reship, and claim with the carrier',
+};
+// R116: one short Chinese line so the supplier sees the issue at a glance.
+const ZH = {
+  DEFECT: '【商品到货损坏】请重新发货或退款，谢谢！',
+  WRONG_ITEM: '【发错货】请重新发货或退款，谢谢！',
+  MISSING_ITEM: '【少发/漏发商品】请补发或退款，谢谢！',
+  NAD: '【质量问题】请重新发货或退款，谢谢！',
+  stuck: '【包裹丢失】请重新发货，谢谢！',
+  urgent_cancel: '【紧急】请取消订单，不要发货，谢谢！',
+  urgent_address: '【紧急】请在发货前修改地址，谢谢！',
 };
 
 // The existing supplier format: store, order, tracking, item/variant, action, details. English, no customer PII.
@@ -432,6 +442,9 @@ export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), p
   const detail = { claim: `Customer reports: ${String(ticket.intent || '').toLowerCase().replace('_', ' ')}`, urgent_cancel: 'Customer asked to cancel', urgent_address: 'Customer sent a corrected address (see desk)', stuck: 'No delivery scan' }[reason];
   lines.push(`Details: ${detail}`);
   if (photos.length) lines.push(`Customer photos: ${photos.join(' ')}`);
+  else if (reason === 'claim') lines.push('Customer photos: attached in this chat');
+  const zh = reason === 'claim' ? ZH[ticket.intent] : ZH[reason];
+  if (zh) lines.push(zh);
   return { reason, text: lines.join('\n') };
 }
 

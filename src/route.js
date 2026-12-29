@@ -1,6 +1,6 @@
 // R95: hash → section. Empty and unknown hashes open the Command Center home.
 
-export const SECTIONS = ['imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'command', 'pulse', 'attribution', 'support', 'support-settings', 'prompts', 'copy', 'settings'];
+export const SECTIONS = ['imports', 'picks', 'catalog', 'mine', 'spy', 'finds', 'meta', 'ads', 'tracking', 'labels', 'lookup', 'pnl', 'command', 'pulse', 'attribution', 'support', 'returns', 'support-settings', 'prompts', 'copy', 'settings'];
 export const HOME_SECTION = 'command';
 
 export function hashParts(hash) {

@@ -12,6 +12,7 @@ import { TrackingPage } from './tracking/TrackingPage.jsx';
 import { LabelsPage } from './labels/LabelsPage.jsx';
 import { SupportPage } from './cs/SupportPage.jsx';
 import { SupportSettings } from './cs/SupportSettings.jsx';
+import { ReturnsPage } from './cs/ReturnsPage.jsx';
 import { ImportsPage } from './importv2/ImportsPage.jsx';
 import { AiPicksPage } from './importv2/AiPicksPage.jsx';
 import { ShelfPage } from './ShelfPage.jsx';
@@ -44,10 +45,12 @@ export function App() {
   // 'owner' | 'support' | null (unknown). Support role sees only the Support queue.
   const [role, setRole] = useState(null);
   const restricted = role ? role === 'support' : SUPPORT_HOST;
-  const shown = restricted && section !== 'support' ? 'support' : section;
+  // Support role: the queue and the returns helper only.
+  const supportSection = section === 'returns' ? 'returns' : 'support';
+  const shown = restricted ? supportSection : section;
 
   useEffect(() => {
-    if (restricted && section !== 'support') window.location.hash = '#support';
+    if (restricted && section !== 'support' && section !== 'returns') window.location.hash = '#support';
   }, [restricted, section]);
 
   useEffect(() => {
@@ -74,6 +77,7 @@ export function App() {
       pulse: 'Live Pulse',
       attribution: 'Attribution',
       support: 'Support',
+      returns: 'Returns & claims',
       'support-settings': 'Support Settings',
       prompts: 'Prompts',
       copy: 'Copy',
@@ -141,8 +145,8 @@ export function App() {
 
   if (restricted) {
     return (
-      <Shell section="support" role="support">
-        <SupportPage />
+      <Shell section={supportSection} role="support">
+        {supportSection === 'returns' ? <ReturnsPage /> : <SupportPage />}
       </Shell>
     );
   }
@@ -165,6 +169,7 @@ export function App() {
       {section === 'attribution' && <AttributionPage />}
       {section === 'labels' && <LabelsPage route={route.parts} />}
       {section === 'support' && <SupportPage />}
+      {section === 'returns' && <ReturnsPage />}
       {section === 'support-settings' && <SupportSettings />}
       {section === 'prompts' && <PromptsPage />}
       {section === 'copy' && <CopyPage />}
