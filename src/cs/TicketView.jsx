@@ -3,6 +3,7 @@ import { inDays, inHours, localInputToIso, tomorrowAt, whenLabel } from './time.
 import { HistoryCard, OrderCard, TrackingCard } from './OrderCards.jsx';
 import { Thread } from './Thread.jsx';
 import { Copy, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
+import { CASE_BY_KEY, caseForIntent } from '../../server/cs/returnCases.js';
 
 // v7 ticket: one reading column, the facts beside it.
 //   Main = chargeback risk, what happened, the latest email (full thread one tap away),
@@ -211,6 +212,20 @@ function RefundLadder({ detail, order, currency, busy, canManage, onPost }) {
         </div>
       ) : null}
     </section>
+  );
+}
+
+// R116: return / damaged / wrong-item tickets open the returns helper, filled from this ticket.
+function ReturnsLink({ ticket }) {
+  const key = caseForIntent(ticket?.intent);
+  if (!key || !ticket?.id) return null;
+  const c = CASE_BY_KEY[key];
+  return (
+    <a className="dk-returns" href={`#returns/t/${ticket.id}`}>
+      <Icon name="return" size={14} />
+      <span><b>{c.group === 'supplier' ? 'Claim from the supplier' : 'Return options'}</b><small>{c.label} · {c.group === 'supplier' ? 'supplier pays' : 'you pay'}</small></span>
+      <Icon name="next" size={12} />
+    </a>
   );
 }
 
@@ -505,6 +520,7 @@ export function TicketView({ detail, context, macros, busy, mock, onFlash, canMa
           {showTracking ? <TrackingCard order={order} store={store} /> : null}
           {!done ? <div ref={refundRef}><RefundLadder detail={detail} order={order} currency={currency} busy={busy} canManage={canManage} onPost={onPost} /></div> : null}
           <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
+          <ReturnsLink ticket={ticket} />
           <HistoryCard history={context?.history} current={order?.order_number} currency={currency} />
           {detail.other_open?.length ? <p className="dk-dim">Also open from them: {detail.other_open.map((o) => `#${o.id}`).join(', ')}</p> : null}
         </aside>

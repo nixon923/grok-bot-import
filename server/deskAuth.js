@@ -63,6 +63,8 @@ const OWNER_ONLY = [
   ['POST', /^\/cs\/macros(\/|$)/],
   ['PUT', /^\/cs\/macros(\/|$)/],
   ['DELETE', /^\/cs\/macros(\/|$)/],
+  // Store refund totals and product cost are the owner's numbers.
+  ['GET', /^\/cs\/returns\/summary$/],
 ];
 
 function normalPath(path) {

@@ -16,6 +16,7 @@ import { mountDeskV4 } from './deskV4Routes.js';
 import { mountDeskV5 } from './deskV5Routes.js';
 import { computeSla } from './inbox.js';
 import { mountMacros } from './macros.js';
+import { mountReturns } from './returnsRoutes.js';
 import { pickAgentName, defaultSignature } from './names.js';
 import { supportMockEnabled } from './mock.js';
 import { redraftTicket, runAllStores, runStore, runningRun } from './run.js';
@@ -134,6 +135,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
   mountDeskV4(api, db, { now, gmailFactory, lookupFor });
   mountDeskV5(api, db, { now, gmailFactory, ordersFor: riskOrdersFor });
   mountBoard(api, db, { now, gmailFactory, random });
+  mountReturns(api, db, { now, lookupFor });
 
   const storeOf = (slug) => getCsStore(db, slug);
   const publicStore = (store) => (store ? {
