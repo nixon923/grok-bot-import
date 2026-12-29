@@ -7,6 +7,7 @@ import { gmailAccount, gmailClientConfigured } from './gmail.js';
 import { pollMinutes } from './deskSettings.js';
 import { needsManagerSql } from './workflow.js';
 import { listCsStores, mailboxSlugFor, storeDisplayName } from './schema.js';
+import { buildSupplierMessage as buildSupplierText, customerText, hasItem, supplierNeeded as supplierNeededText } from './supplierText.js';
 
 const DAY = 86400000;
 const CLOSED = ['sent', 'closed', 'spam'];
@@ -320,7 +321,8 @@ export function edgeFlags({ ticket, facts = null, messages = [], store = null, n
     add('fault', { DEFECT: 'Damaged item', WRONG_ITEM: 'Wrong item', MISSING_ITEM: 'Missing item', NAD: 'Not as described' }[intent] + ': photo first', false);
   }
   const shippedAt = Date.parse(facts?.tracking?.shipped_at || '');
-  if (found && Number.isFinite(shippedAt) && !facts.delivered_at && now - shippedAt > 21 * DAY) add('stuck', `In transit ${Math.floor((now - shippedAt) / DAY)} days: ask supplier`, true);
+  // A customer who describes the item (too small, faulty...) has it: never "stuck".
+  if (found && Number.isFinite(shippedAt) && !facts.delivered_at && now - shippedAt > 21 * DAY && !hasItem({ intent, texts: [ticket.subject || '', ...customerText(messages)] })) add('stuck', `In transit ${Math.floor((now - shippedAt) / DAY)} days: ask supplier`, true);
   const orderedAt = Date.parse(facts?.created_at || '');
   const lateDays = Number(store?.processing_days_max ?? 5) + 4;
   if (found && !shipped(facts) && !facts.delivered_at && Number.isFinite(orderedAt) && now - orderedAt > lateDays * DAY) add('late_unshipped', `Not shipped ${Math.floor((now - orderedAt) / DAY)} days: ship with tracking or cancel + full refund`, true);
@@ -402,50 +404,14 @@ export function safety({ ticket, draft, flags = [] }) {
 
 // ---- Supplier message ----------------------------------------------------------
 
-export function supplierNeeded({ ticket, facts, now = Date.now() }) {
-  const intent = ticket.intent || '';
-  if (['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD'].includes(intent)) return 'claim';
-  if (intent === 'CANCEL' && facts?.found && !shipped(facts)) return 'urgent_cancel';
-  if (intent === 'MODIFY' && facts?.found && !shipped(facts)) return 'urgent_address';
-  const shippedAt = Date.parse(facts?.tracking?.shipped_at || '');
-  if (facts?.found && Number.isFinite(shippedAt) && !facts.delivered_at && now - shippedAt > 21 * DAY) return 'stuck';
-  return null;
+// The supplier WhatsApp message lives in supplierText.js (reads what the customer wrote).
+export function supplierNeeded(args) {
+  return supplierNeededText(args);
 }
 
-const ACTIONS = {
-  claim: 'Please reship, or refund the product cost (your mistake: damaged / wrong / missing)',
-  urgent_cancel: 'URGENT: stop this order before it ships',
-  urgent_address: 'URGENT: update the shipping address before it ships',
-  stuck: 'Parcel stuck over 21 days: please reship, and claim with the carrier',
-};
-// R116: one short Chinese line so the supplier sees the issue at a glance.
-const ZH = {
-  DEFECT: '【商品到货损坏】请重新发货或退款，谢谢！',
-  WRONG_ITEM: '【发错货】请重新发货或退款，谢谢！',
-  MISSING_ITEM: '【少发/漏发商品】请补发或退款，谢谢！',
-  NAD: '【质量问题】请重新发货或退款，谢谢！',
-  stuck: '【包裹丢失】请重新发货，谢谢！',
-  urgent_cancel: '【紧急】请取消订单，不要发货，谢谢！',
-  urgent_address: '【紧急】请在发货前修改地址，谢谢！',
-};
-
-// The existing supplier format: store, order, tracking, item/variant, action, details. English, no customer PII.
-export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), photos = [] }) {
-  const reason = supplierNeeded({ ticket, facts, now });
-  if (!reason) return null;
-  const lines = [`Store: ${store ? storeDisplayName(store) : ticket.store_slug}`];
-  lines.push(`Order: ${facts?.order_number || ticket.order_number || '(not matched)'}`);
-  if (facts?.tracking?.number) lines.push(`Tracking: ${facts.tracking.number}${facts.tracking.shipped_at ? ` (shipped ${String(facts.tracking.shipped_at).slice(0, 10)})` : ''}`);
-  const items = (facts?.line_items || []).map((item) => `${item.qty || 1}x ${item.title}`);
-  if (items.length) lines.push(`Item: ${items.join(', ')}`);
-  lines.push(`Action needed: ${ACTIONS[reason]}`);
-  const detail = { claim: `Customer reports: ${String(ticket.intent || '').toLowerCase().replace('_', ' ')}`, urgent_cancel: 'Customer asked to cancel', urgent_address: 'Customer sent a corrected address (see desk)', stuck: 'No delivery scan' }[reason];
-  lines.push(`Details: ${detail}`);
-  if (photos.length) lines.push(`Customer photos: ${photos.join(' ')}`);
-  else if (reason === 'claim') lines.push('Customer photos: attached in this chat');
-  const zh = reason === 'claim' ? ZH[ticket.intent] : ZH[reason];
-  if (zh) lines.push(zh);
-  return { reason, text: lines.join('\n') };
+// { reason, problem, text } or null. Pass the thread so the message quotes the customer.
+export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), photos = [], messages = [] }) {
+  return buildSupplierText({ ticket, facts, storeName: store ? storeDisplayName(store) : (ticket?.store_slug || ''), messages, now, photos, returnWindowDays: store?.return_window_days ?? 30 });
 }
 
 export function whatsappLink(number, text) {

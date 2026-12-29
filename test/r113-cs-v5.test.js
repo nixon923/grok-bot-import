@@ -256,10 +256,14 @@ test('bulk send: only safe replies go, the rest are reported', async () => {
     const row = list.body.tickets.find((t) => t.id === ids[0]);
     assert.equal(row.safe, true);
     assert.equal(list.body.tickets.find((t) => t.id === ids[1]).safe, false);
+    // A size question has the item in hand: 30 days with no delivery scan is not "stuck".
     db.prepare('UPDATE cs_tickets SET order_facts_json = ? WHERE id = ?').run(JSON.stringify({ found: true, paid_total: 40, tracking: { number: 'YT1', shipped_at: iso(NOW - 30 * DAY) } }), ids[0]);
-    const stuck = await call('GET', '/api/cs/desk/tickets?view=open&limit=300');
+    let stuck = await call('GET', '/api/cs/desk/tickets?view=open&limit=300');
+    assert.equal(stuck.body.tickets.find((t) => t.id === ids[0]).safe, true, 'size question: the customer has the item, not stuck');
+    db.prepare(`UPDATE cs_tickets SET intent = 'WISMO', subject = 'Where is my parcel' WHERE id = ?`).run(ids[0]);
+    stuck = await call('GET', '/api/cs/desk/tickets?view=open&limit=300');
     assert.equal(stuck.body.tickets.find((t) => t.id === ids[0]).safe, false, 'a parcel stuck 21+ days needs a person');
-    db.prepare('UPDATE cs_tickets SET order_facts_json = ? WHERE id = ?').run(JSON.stringify({ found: true, paid_total: 40, tracking: { number: 'YT1', shipped_at: iso(NOW - 3 * DAY) } }), ids[0]);
+    db.prepare(`UPDATE cs_tickets SET intent = 'SIZE_LABEL', subject = 'Size question', order_facts_json = ? WHERE id = ?`).run(JSON.stringify({ found: true, paid_total: 40, tracking: { number: 'YT1', shipped_at: iso(NOW - 3 * DAY) } }), ids[0]);
     const out = await call('POST', '/api/cs/tickets/bulk-approve-send', { ids });
     assert.equal(out.status, 200);
     assert.equal(out.body.sent, 1);

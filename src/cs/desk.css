@@ -269,11 +269,3 @@
   .dk-send kbd { display: none; }
   .dk-thread .sx-bub-out { margin-left: 12px; }
 }
-
-/* R116: link from a ticket to the returns helper. */
-.dk-returns { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--sx-r); background: color-mix(in srgb, var(--sx-green) 8%, var(--sx-panel)); color: var(--sx-ink) !important; text-decoration: none !important; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sx-green) 20%, transparent); }
-.dk-returns > .sx-ic:first-child { color: var(--sx-green); }
-.dk-returns span { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.dk-returns b { font-size: 13px; }
-.dk-returns small { font-size: 11.5px; color: var(--sx-ink-3); }
-.dk-returns:hover { background: color-mix(in srgb, var(--sx-green) 13%, var(--sx-panel)); }

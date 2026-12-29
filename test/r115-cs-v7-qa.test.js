@@ -199,7 +199,7 @@ test('sheet: Shopify-first tickets stay in the desk; supplier messages are group
   assert.match(sheet.text, /IN THE DESK.*\n.*not their order: cancel \+ refund in Shopify first/);
   assert.equal(sheet.suppliers.length, 1);
   assert.deepEqual(sheet.suppliers[0].ticket_ids, [damaged]);
-  assert.match(sheet.suppliers[0].text, /Customer photos: https:\/\/moarbrands\.com\/cs\/photo\//);
+  assert.match(sheet.suppliers[0].text, /Photos: https:\/\/moarbrands\.com\/cs\/photo\//);
   assert.match(sheet.suppliers[0].whatsapp_url, /^https:\/\/wa\.me\/8613800000000\?text=/);
   assert.ok(!/sam@example\.com|Sam\b/.test(sheet.suppliers[0].text), 'no customer details to the supplier');
 });

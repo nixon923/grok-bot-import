@@ -33,7 +33,6 @@ const KIT = [
 
 const SUPPORT = [
   ['support', 'Queue', 'lines'],
-  ['returns', 'Returns', 'return'],
   ['support-settings', 'Settings', 'gear'],
 ];
 
@@ -46,7 +45,7 @@ const SETTINGS = [
 const GROUPS = [['products', 'Products', PRODUCTS], ['kit', 'Store Kit', KIT], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
 const LINKS = [PULSE, ...PRODUCTS, ...KIT, ...ADS, ...SUPPORT, ...SETTINGS];
 // Support role (VA login): the queue only. No home, no Products/Ads/Settings.
-const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines'], ['returns', 'Returns', 'return']]]];
+const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines']]]];
 const SUPPORT_LINKS = SUPPORT_GROUPS[0][2];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([gid, name, list]) => list.map(([id]) => [id, [gid, name]])));
 

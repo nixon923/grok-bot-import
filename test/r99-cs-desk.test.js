@@ -393,7 +393,7 @@ test('supplier message: format, wa.me only with a number, tracked by hand, never
     const before = n(db, `SELECT COUNT(*) AS n FROM cs_messages WHERE direction = 'out'`);
     let desk = (await call('GET', `/api/cs/desk/tickets/${t.id}`)).body;
     assert.equal(desk.supplier.reason, 'urgent_cancel');
-    for (const line of ['Store: Adler House', 'Order: #1099', 'Action needed: URGENT', 'Details:']) assert.ok(desk.supplier.text.includes(line), line);
+    for (const line of ['Order #1099 · Adler House', 'Problem: URGENT: cancel this order', 'Please: stop it before it ships.', '【紧急】']) assert.ok(desk.supplier.text.includes(line), line);
     assert.ok(!desk.supplier.text.includes('@'), 'no customer email');
     assert.equal(desk.supplier.whatsapp_url, null);
     await call('PUT', '/api/cs/stores/adler-house', { supplier_whatsapp: '+86 138-0000-1234' });
