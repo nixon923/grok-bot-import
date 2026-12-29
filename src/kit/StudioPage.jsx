@@ -5,6 +5,7 @@ import { StoreHeader } from './KitHeader.jsx';
 import { Btn, CopyBtn, Drawer, Empty, Segments, Toaster, toast } from './parts.jsx';
 import { PromptSheet, usePromptIndex } from './PromptSheet.jsx';
 import { ProductPicker } from './ProductPicker.jsx';
+import { SampleReviews } from './SampleReviews.jsx';
 import { timeAgo, useBrandDocs, useKitConfig, useStudioStores } from './useKit.js';
 import './kit.css';
 
@@ -279,6 +280,7 @@ export function StudioPage() {
             ) : null}
 
             {kind === 'seasonal' ? <CampaignCopy kit={kit} config={config} season={season} /> : null}
+            {kind === 'ugc' ? <SampleReviews kit={kit} products={products} images={images} /> : null}
 
             <div className="kit-gallery-head">
               <h3>Made for {store.name}</h3>

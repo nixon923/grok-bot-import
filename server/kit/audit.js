@@ -75,7 +75,8 @@ function rangesOf(value) {
 export function auditBrand(brand, docs) {
   const facts = cleanFacts(brand.facts || {});
   const countries = cleanCountries(brand.countries);
-  const written = docs.filter((d) => d.html && d.html.trim());
+  // Sample reviews are design placeholders, not pages: not checked as pages.
+  const written = docs.filter((d) => d.html && d.html.trim() && !String(d.key).startsWith('reviews:'));
   const issues = [];
   const add = (severity, key, message, quote = '', fix = '') => issues.push({ severity, doc: key, message, quote, fix });
   const title = (key) => (SECTIONS.find((s) => s.key === key.split(':')[0])?.title || key);
@@ -106,6 +107,10 @@ export function auditBrand(brand, docs) {
   for (const doc of written) {
     const text = htmlToText(doc.html);
     const key = doc.key;
+
+    if (/data-kit-placeholder|Store Kit sample reviews/i.test(doc.html)) {
+      add('must', key, 'Sample reviews are on this page.', '', 'Remove the placeholder reviews before launch.');
+    }
 
     for (const [re, severity, message, fix] of RISKY) {
       const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);

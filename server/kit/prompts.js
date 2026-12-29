@@ -125,6 +125,26 @@ Return HTML: <h2>Headlines</h2><ul> 6 options, max 6 words </ul> <h2>Subheadline
 Only mention a discount if this note gives one: {{note}}`,
 };
 
+// Design placeholders only: written so designers can lay out the review
+// section before launch. Exports are marked; the Check flags them on pages.
+export const REVIEWS_SECTION = {
+  key: 'reviews',
+  title: 'Sample reviews',
+  group: 'studio',
+  hint: 'Placeholder reviews for design mockups',
+  prompt: `Write {{count}} sample customer reviews for the product page of {{product}} on {{brand}} ({{niche}}, {{audience}}), customers in {{countries}}.
+These are design placeholders for our designers' mockups before launch. Make them read like real reviews on a busy store:
+- Mixed lengths: some one line, some 3–4 sentences. Natural, specific, a little imperfect. No marketing words.
+- Ratings mostly 5, some 4, at most one 3 that mentions a small, honest gripe (fit, colour on screen, wanted another colour).
+- Talk about fit and sizing, how it looks on, comfort, the material ({{product_notes}}), compliments, the occasion they wore it to.
+- Delivery and returns only as stated in FACTS. No claims about quality, origin or materials beyond FACTS.
+- Names: first name and last initial, matching the markets. Location: a real town in one of the markets. Dates within the last 4 months before {{today}}.
+- Size bought, if it makes sense for the product.
+Return HTML only, one element per review, nothing else:
+<article data-rating="5" data-name="Sarah M." data-location="Leeds, UK" data-date="2026-10-14" data-size="M"><h4>Short title</h4><p>Review text.</p></article>
+Owner note: {{note}}`,
+};
+
 export const SEASONS = [
   ['spring', 'Spring'],
   ['summer', 'Summer'],
@@ -249,6 +269,7 @@ export const IMAGE_PRESETS = [
 export function sectionByKey(key) {
   const base = String(key || '').split(':')[0];
   if (base === CAMPAIGN_SECTION.key) return CAMPAIGN_SECTION;
+  if (base === REVIEWS_SECTION.key) return REVIEWS_SECTION;
   return SECTIONS.find((s) => s.key === base) || null;
 }
 
@@ -294,6 +315,7 @@ export function listPrompts(db) {
     item(RULES_ID, 'House rules', 'rules'),
     ...SECTIONS.map((s) => item(promptId('page', s.key), s.title, 'page')),
     item(promptId('page', CAMPAIGN_SECTION.key), CAMPAIGN_SECTION.title, 'page'),
+    item(promptId('page', REVIEWS_SECTION.key), REVIEWS_SECTION.title, 'page'),
     ...IMAGE_PRESETS.map((p) => item(promptId('image', p.id), p.name, `image:${p.kind}`)),
   ];
 }

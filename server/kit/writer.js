@@ -44,6 +44,7 @@ export function validKey(key) {
   const section = sectionByKey(k);
   if (!section) return false;
   if (section.key === 'campaign') return /^campaign:[a-z0-9-]{2,30}$/.test(k);
+  if (section.key === 'reviews') return /^reviews:[a-z0-9-]{1,40}$/.test(k);
   return k === section.key;
 }
 
@@ -57,17 +58,43 @@ export function pagePrompt(db, brand, key, params = {}) {
     today: new Date().toISOString().slice(0, 10),
     season: params.season ? seasonName(params.season) : '',
     note: params.note || '(none)',
+    product: params.product?.title || 'the product',
+    product_notes: params.product?.material || 'as described on the product page',
+    count: String(params.count || 8),
   };
-  const system = fill(getPrompt(db, RULES_ID), values);
+  let system = fill(getPrompt(db, RULES_ID), values);
+  if (section.key === 'reviews') {
+    system += '\n\nThis task is the exception to the ratings and reviews rule: write sample reviews as design placeholders, exactly in the HTML format asked.';
+  }
   const body = fill(getPrompt(db, `page:${section.key}`), values);
   const user = `FACTS (authoritative — reuse word for word):\n${ctx.facts}\n\n${body}${params.extra ? `\n\nOwner note for this rewrite: ${params.extra}` : ''}`;
-  return { title: section.title + (params.season ? ` — ${seasonName(params.season)}` : ''), system, user };
+  const suffix = params.season ? ` — ${seasonName(params.season)}` : params.product?.title ? ` — ${params.product.title}` : '';
+  return { title: section.title + suffix, system, user };
 }
 
 function otherPages(db, brand, exclude) {
   return listDocs(db, brand.id)
     .filter((d) => d.status === 'written' && !exclude.includes(d.key) && d.html)
     .map((d) => ({ key: d.key, excerpt: htmlToText(d.html).slice(0, 600) }));
+}
+
+/** reviews:<id> for one product. Same in the desk. */
+export function reviewsKey(product) {
+  const raw = String(product?.id || product?.title || 'product').toLowerCase();
+  const slug = raw.replace(/^gid:\/\/shopify\/product\//, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  return `reviews:${slug || 'product'}`;
+}
+
+/** Queue sample reviews for one product (design placeholders). */
+export function requestReviews(db, brandId, { product, count = 8, note = '' } = {}) {
+  const clean = {
+    id: String(product?.id || '').slice(0, 80),
+    title: String(product?.title || '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    material: String(product?.material || '').slice(0, 200),
+  };
+  if (!clean.title) throw new Error('Pick a product.');
+  const n = Math.min(20, Math.max(3, Math.round(Number(count) || 8)));
+  return requestWrite(db, brandId, [reviewsKey(clean)], { params: { product: clean, count: n, note: String(note || '').slice(0, 400) } });
 }
 
 /** Queue pages to write. Returns the task. */
@@ -88,7 +115,9 @@ export function requestWrite(db, brandId, keys, { params = {}, extra = '' } = {}
     .run(id, brand.id, JSON.stringify(list), mode, 'pending', String(extra || '').slice(0, 800), iso());
   for (const key of list) {
     const prev = getDoc(db, brand.id, key);
-    const keyParams = key.startsWith('campaign:') ? { season: key.split(':')[1], note: params.note || '' } : (prev?.params || {});
+    const keyParams = key.startsWith('campaign:') ? { season: key.split(':')[1], note: params.note || '' }
+      : key.startsWith('reviews:') && params.product ? { product: params.product, count: params.count, note: params.note || '' }
+        : (prev?.params || {});
     upsertDoc(db, brand.id, key, { status: 'queued', task_id: id, error: '', params: keyParams });
   }
   if (mode === 'api') runApiTask(db, id).catch(() => {});
@@ -196,6 +225,7 @@ export function submitTask(db, id, pages = {}, { source = 'claude-session' } = {
     if (!task.keys.includes(key)) { problems.push(`${key} is not part of this task.`); continue; }
     const html = cleanHtml(raw);
     if (htmlToText(html).length < 40) { problems.push(`${key} is too short.`); continue; }
+    if (key.startsWith('reviews:') && !/<article[^>]*data-rating=/i.test(html)) { problems.push(`${key}: return <article data-rating=… data-name=…> elements.`); continue; }
     upsertDoc(db, brand.id, key, { html, status: 'written', source, task_id: '', error: '' });
     saved.push(key);
   }

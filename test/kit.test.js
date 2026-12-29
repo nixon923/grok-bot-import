@@ -256,6 +256,28 @@ describe('images', () => {
   });
 });
 
+describe('sample reviews', () => {
+  it('queues per product, needs the review markup, stays out of the page check, and is flagged on pages', () => {
+    const brand = createBrand(db, { name: 'Rev', countries: ['US'], facts: FACTS });
+    assert.throws(() => writer.requestReviews(db, brand.id, { product: {} }), /Pick a product/);
+    const task = writer.requestReviews(db, brand.id, { product: { id: 'gid://shopify/Product/123', title: 'Linen Dress', material: 'Linen blend' }, count: 6 });
+    assert.deepEqual(task.keys, ['reviews:123']);
+    const brief = writer.taskBrief(db, task.id);
+    assert.match(brief.pages[0].prompt, /6 sample customer reviews for the product page of Linen Dress/);
+    assert.match(brief.pages[0].prompt, /Linen blend/);
+    assert.match(brief.system, /exception to the ratings and reviews rule/);
+    const bad = writer.submitTask(db, task.id, { 'reviews:123': '<p>Lovely dress, fits well and the colour is great in person.</p>' });
+    assert.ok(JSON.stringify(bad).includes('data-rating'));
+    writer.submitTask(db, task.id, { 'reviews:123': '<article data-rating="5" data-name="Sarah M." data-date="2026-10-14"><h4>Great</h4><p>Fits true to size and the linen is soft. Wore it to a wedding.</p></article>' });
+    const docs = listDocs(db, brand.id);
+    const audit = auditBrand(brand, docs);
+    assert.ok(!audit.issues.some((i) => i.doc === 'reviews:123'));
+    const flagged = auditBrand(brand, [{ key: 'faq', html: '<section data-kit-placeholder="reviews"><p>Five stars, love it, fits great.</p></section>' }]);
+    assert.ok(flagged.issues.some((i) => i.severity === 'must' && /Sample reviews/.test(i.message)));
+    assert.ok(buildAppeal(brand, { docs, audit }).warnings.some((w) => /Sample reviews/.test(w)));
+  });
+});
+
 describe('snippets', () => {
   it('seeds starters once and supports CRUD', () => {
     const first = snippets.listSnippets(db);
