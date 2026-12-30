@@ -292,8 +292,8 @@ export async function callV2Model({ vertex, geminiPool, model, systemText, parts
 /**
  * Listing copy calls (understand, write, SEO, tone, option translation).
  * Claude first when the Settings toggle is on; otherwise, or if Claude fails,
- * the normal Vertex → Gemini path in callV2Model. Size-chart and image-vision
- * calls keep using callV2Model directly.
+ * the normal Vertex → Gemini path in callV2Model. The size chart read uses this too;
+ * image-vision calls keep using callV2Model directly.
  */
 export async function callCopyModel(args) {
   const claude = activeClaude();
