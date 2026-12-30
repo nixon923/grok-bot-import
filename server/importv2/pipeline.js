@@ -26,12 +26,12 @@ import { filterPayloadToSelectedVariants } from './selectedVariants.js';
 import { productSku, variantSku, v2Metafields, isColorOptionName, isSizeOptionName } from './locale.js';
 import { deriveProductType, resolveTaxonomyGid } from './categories.js';
 import { generateBrandName, listingAudience, loadRecentBrands, recordBrandUsage } from './brandName.js';
-import { isClothingProduct, GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT, applySizeChartAdditionalInstructions, normalizeSizeChartHtml } from './sizeChart.js';
+import { isClothingProduct, isBagProduct, addDimensionsBullet, parseSizeChartReply, SIZE_CHART_JSON_FORMAT } from './sizeChart.js';
 import { runImagePipeline2 } from './imagePipeline2.js';
 import { applyPipelineEconomics } from './pipelineEconomics.js';
 import { charmPrice, effectiveEnding } from '../pricing.js';
 import { buildVariantPricing } from './variantPricing.js';
-import { mergeSizeChartCandidates } from './sizeChartApi.js';
+import { mergeSizeChartCandidates, extractSizeChartFromImage } from './sizeChartApi.js';
 import { postProcessCopy } from '../copyPostProcess.js';
 import { normColour, colourMatches } from './colourMatch.js';
 import { adoptPipelineFiles, adoptGeneratedImages, removePipelineFolder, sweepBorrowedFolders, unreferencedTokens } from './sharedFiles.js';
@@ -331,6 +331,8 @@ function buildJobPayload({ scraped = {}, settings = {}, tags, note, source = 'pl
 
 const groupMediaInflight = new Map();
 const sizeChartInflight = new Map();
+// Bag dimensions read from a size chart image, per source + image (one call for all stores).
+const bagDimensionsCache = new Map();
 const understandInflight = new Map();
 
 /**
@@ -483,8 +485,16 @@ export function buildClaudeV2Brief(db, { job, payload, store, storeRules, storeS
   const images = payload.images || [];
   const galleryUrls = images.filter((img) => img.type === 'gallery' || !img.type).map((img) => img.url).filter(Boolean);
   const refUrls = (payload._competitor_reference_images || []).map((img) => img?.url).filter(Boolean);
-  const sizeChartImg = images.find((img) => img.type === 'description' && (img.url || '').toLowerCase().includes('size'))?.url
-    || payload.size_chart_image_url || '';
+  const sizeChartImg = payload.size_chart_image_url || payload.sizeChartImageUrl
+    || images.find((img) => img.type === 'description' && (img.url || '').toLowerCase().includes('size'))?.url || '';
+  // Claude reads the size chart too (same compact JSON as the Vertex call), so no extra model call.
+  const chartTags = payload.tags || [];
+  const chartKind = isClothingProduct(chartTags) && !detectShoeListing(chartTags) ? 'clothing'
+    : isBagProduct(chartTags, [payload.category, payload.category_path].filter(Boolean).join(' ')) ? 'bag' : '';
+  const chartDone = chartKind === 'clothing' ? Boolean(payload.ai_size_chart_html) : Boolean(payload.ai_dimensions);
+  const sizeChartTask = sizeChartImg && chartKind && !chartDone
+    ? { image_url: sizeChartImg, kind: chartKind, format: SIZE_CHART_JSON_FORMAT }
+    : null;
   const examples = db.prepare('SELECT title, seo_title, keyword_phrase FROM example_listings WHERE store_slug = ? ORDER BY created_at DESC LIMIT 3').all(storeSlug);
   const learnRules = listActiveLearnRulesForPrompt(db, storeSlug);
   const productType = deriveProductType(payload.tags, '');
@@ -524,7 +534,8 @@ export function buildClaudeV2Brief(db, { job, payload, store, storeRules, storeS
     store: { slug: storeSlug, name: store?.name || storeSlug, market: store?.market || 'US', language: storeRules?.language || store?.language || 'en' },
     brand_name: brandName,
     product_type: productType,
-    image_urls: [...galleryUrls.slice(0, 3), ...refUrls.slice(0, 2), sizeChartImg].filter(Boolean).slice(0, 5),
+    image_urls: [...galleryUrls.slice(0, 3), ...refUrls.slice(0, 2), sizeChartTask ? '' : sizeChartImg].filter(Boolean).slice(0, 4),
+    size_chart: sizeChartTask,
     understand: { system: buildUnderstandSystem(learnRules), user: buildUnderstandUser({ product: payload, storeRules, examples }) },
     listing,
     instructions: [
@@ -532,6 +543,9 @@ export function buildClaudeV2Brief(db, { job, payload, store, storeRules, storeS
       'Step 1: write the "understand" JSON exactly as understand.system describes.',
       'Step 2: write the "listing" JSON exactly as listing.system describes, using listing.user and your step 1 (your keyword_phrase, features and variants replace the provisional ones).',
       `The title starts with the brand name "${brandName}". The description is 650-950 characters of plain text.`,
+      ...(sizeChartTask ? [sizeChartTask.kind === 'bag'
+        ? 'A size chart photo is attached: add "size_chart" to the listing JSON as {"dimensions":{...}} in brief.size_chart.format. Leave it out if the photo shows no dimensions.'
+        : 'A size chart photo is attached: add "size_chart" to the listing JSON in brief.size_chart.format. Keep every size row exactly as printed; do not shift sizes. Leave it out if you cannot read it.'] : []),
       'Call copy_submit with { job_id, understand, listing }. Prices are set in code; never write a price.',
     ],
   };
@@ -589,6 +603,20 @@ export function acceptClaudeV2Copy(db, jobId, body = {}, brief = {}) {
   result.tokens_used = 0;
   result.product_type = brief.product_type || result.product_type;
   result.description_chars = chars;
+  // Optional size chart Claude read from the chart photo. Unreadable → left for the Vertex call.
+  const chartReply = listing.size_chart ?? body.size_chart;
+  if (chartReply && brief.size_chart) {
+    const read = parseSizeChartReply(chartReply);
+    if (brief.size_chart.kind === 'clothing' && read.html) {
+      payload.ai_size_chart_html = read.html;
+      payload.ai_size_chart_shift_applied = 0;
+      saveSharedSizeChart(db, job, { html: read.html, imageUrl: brief.size_chart.image_url || '', shiftApplied: 0 });
+    } else if (brief.size_chart.kind === 'bag' && read.dimensions) {
+      payload.ai_dimensions = read.dimensions;
+    } else {
+      warnings.push('size_chart could not be read; the desk will read the chart photo itself.');
+    }
+  }
   payload.stage1 = { ...stage1, source: 'claude', tokens_used: 0 };
   payload.copy = result;
   if (brandName) payload.brand_name = brandName;
@@ -817,10 +845,12 @@ export async function processV2Job(db, jobId, options = {}) {
     };
   }
 
-  // §14.1 — Clothing size chart from image (one call per source, shared across stores)
+  // §14.1 — Size chart from image (one call per source, shared across stores).
+  // Clothing → size table; bags → a "Dimensions" bullet. Claude's copy may already have filled it.
   const clothingTags = payload.tags || stage1?.tags || [];
   const sizeChartImageUrl = payload.size_chart_image_url || payload.sizeChartImageUrl || null;
   const isClothing = isClothingProduct(clothingTags) && !detectShoeListing(clothingTags);
+  const isBag = !isClothing && isBagProduct(clothingTags, [payload.category, payload.category_path, stage1?.category].filter(Boolean).join(' '));
   if (isClothing && sizeChartImageUrl && !payload.ai_size_chart_html) {
     // Check shared chart first (may have been extracted by sibling store).
     const shared = loadSharedSizeChart(db, job);
@@ -835,47 +865,10 @@ export async function processV2Job(db, jobId, options = {}) {
       const srcKey = listingSourceKey(job);
       if (!sizeChartInflight.has(srcKey)) {
         const inflightPromise = (async () => {
-          try {
-            const chartPrompt = applySizeChartAdditionalInstructions(
-              GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-              {},
-            ) + '\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.';
-            const imgParts = [];
-            // Fetch the size chart image — retry once on failure.
-            for (let attempt = 0; attempt < 2; attempt++) {
-              try {
-                const imgResp = await fetch(sizeChartImageUrl, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-                if (imgResp.ok) {
-                  const buf = Buffer.from(await imgResp.arrayBuffer());
-                  const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-                  imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
-                  break;
-                }
-              } catch { /* retry */ }
-            }
-            if (imgParts.length) {
-              const chartData = await callV2Model({
-                vertex: options.vertex, geminiPool: options.geminiPool,
-                model: 'gemini-2.5-flash', systemText: chartPrompt,
-                parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
-                temperature: 0,
-              });
-              const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-              const rawTrimmedUp = rawHtml.trim().toUpperCase();
-              if (rawTrimmedUp === 'NO_CHART' || rawTrimmedUp.startsWith('NO_CHART')) return null;
-              const cleanHtml = normalizeSizeChartHtml(rawHtml);
-              const bodyRows = (cleanHtml?.match(/<tr[\s>]/gi) || []).length;
-              const hasDigits = /\d/.test(cleanHtml || '');
-              if (cleanHtml && cleanHtml.includes('<t') && bodyRows >= 2 && hasDigits) {
-                saveSharedSizeChart(db, job, { html: cleanHtml, imageUrl: sizeChartImageUrl, shiftApplied: 0 });
-                payload.ai_size_chart_shift_applied = 0;
-                return cleanHtml;
-              }
-            }
-          } catch (err) {
-            console.warn(`[pipeline] size chart AI extraction failed: ${err.message}`);
-          }
-          return null;
+          const read = await extractSizeChartFromImage(sizeChartImageUrl, { vertex: options.vertex, geminiPool: options.geminiPool, kind: 'clothing' });
+          if (!read.html) return null;
+          saveSharedSizeChart(db, job, { html: read.html, imageUrl: sizeChartImageUrl, shiftApplied: 0 });
+          return read.html;
         })();
         inflightPromise.finally(() => sizeChartInflight.delete(srcKey));
         sizeChartInflight.set(srcKey, inflightPromise);
@@ -883,8 +876,19 @@ export async function processV2Job(db, jobId, options = {}) {
       const extractedHtml = await sizeChartInflight.get(srcKey);
       if (extractedHtml) {
         payload.ai_size_chart_html = extractedHtml;
+        payload.ai_size_chart_shift_applied = 0;
       }
     }
+  } else if (isBag && sizeChartImageUrl && !payload.ai_dimensions && hasRealKeys) {
+    const dimsKey = `${listingSourceKey(job)}|${sizeChartImageUrl}`;
+    if (!bagDimensionsCache.has(dimsKey)) {
+      const pending = extractSizeChartFromImage(sizeChartImageUrl, { vertex: options.vertex, geminiPool: options.geminiPool, kind: 'bag' })
+        .then((read) => read.dimensions || '');
+      bagDimensionsCache.set(dimsKey, pending);
+      if (bagDimensionsCache.size > 500) bagDimensionsCache.delete(bagDimensionsCache.keys().next().value);
+    }
+    const dims = await bagDimensionsCache.get(dimsKey);
+    if (dims) payload.ai_dimensions = dims;
   }
 
   // Derive product type and suggested taxonomy GID
@@ -1079,6 +1083,10 @@ export async function processV2Job(db, jobId, options = {}) {
     // Strip any <table> the AI placed in the description when no size chart exists.
     if (copyResult.description_html && !hasSizeChart && !payload.ai_size_chart_html) {
       copyResult.description_html = copyResult.description_html.replace(/<table[\s\S]*?<\/table>/gi, '').trim();
+    }
+    // Bags: "Dimensions: 20x12x15cm (Width x Depth x Height)" as the last bullet (from the size chart).
+    if (copyResult.description_html && payload.ai_dimensions && !isClothing) {
+      copyResult.description_html = addDimensionsBullet(copyResult.description_html, payload.ai_dimensions, { lang: targetLang });
     }
   }
 

@@ -525,6 +525,13 @@ function registerTools(server, db, opts = {}) {
           if (!photos.length && (task.brief?.image_urls || []).length) {
             content.push({ type: 'text', text: 'Photos could not be fetched. Work from the text and image_urls.' });
           }
+          const chartUrl = task.brief?.size_chart?.image_url;
+          if (chartUrl) {
+            // Larger edge so the numbers stay readable on tall chart images.
+            const [chart] = await fetchTaskImages([chartUrl], { max: 1, maxEdge: 1600 });
+            content.push({ type: 'text', text: chart ? 'Size chart photo (for listing.size_chart):' : 'The size chart photo could not be fetched; leave size_chart out.' });
+            if (chart) content.push({ type: 'image', data: chart.data, mimeType: chart.mimeType });
+          }
         }
         return { content };
       } catch (e) { return err(e.message); }

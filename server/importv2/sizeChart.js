@@ -125,7 +125,11 @@ function cellText(inner) {
   return decodeEntities(String(inner ?? '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
 }
 
-/** "Bust (cm)" -> { name: 'BUST', unit: 'cm' }; "BUST (in / cm)" -> unit 'both'. */
+// Columns that hold a size system or an age, not a measurement: shown as printed, no unit.
+const RAW_COLUMN_RE = /^(US|UK|EU|AU|CN|JP|IT|FR|DE|INTL|ASIA)\b|\bSIZE\b|\bAGE\b/;
+const KG_PER_LB = 0.45359237;
+
+/** "Bust (cm)" -> { name: 'BUST', unit: 'cm' }; "BUST (in / cm)" -> unit 'both'; "WEIGHT (kg)" -> 'kg'. */
 function parseChartHeader(raw) {
   const text = cellText(raw);
   const match = text.match(/^(.*?)\s*[(（]([^)）]*)[)）]\s*$/);
@@ -133,10 +137,23 @@ function parseChartHeader(raw) {
   const unitText = (match ? match[2] : '').toLowerCase();
   let unit = '';
   const inch = /\bin\b|inch|zoll|pouces?|\bpo\b|pulg|pollici|"|″/;
-  if (inch.test(unitText) && /cm|厘米/.test(unitText)) unit = 'both';
+  const kg = /kg|公斤/;
+  const lb = /\blbs?\b/;
+  if (RAW_COLUMN_RE.test(name) && !unitText) unit = 'raw';
+  else if (kg.test(unitText) && lb.test(unitText)) unit = 'lbkg';
+  else if (kg.test(unitText)) unit = 'kg';
+  else if (lb.test(unitText)) unit = 'lb';
+  else if (inch.test(unitText) && /cm|厘米/.test(unitText)) unit = 'both';
   else if (/cm|厘米/.test(unitText)) unit = 'cm';
   else if (inch.test(unitText)) unit = 'in';
+  else if (/WEIGHT|GEWICHT|POIDS|PESO|体重/.test(name)) unit = 'kg';
   return { name, unit };
+}
+
+function headerUnitText(unit, inchWord) {
+  if (unit === 'raw') return '';
+  if (unit === 'kg' || unit === 'lb' || unit === 'lbkg') return '(lb / kg)';
+  return `(${inchWord} / cm)`;
 }
 
 function trimNumber(n) {
@@ -147,10 +164,20 @@ function trimNumber(n) {
 function formatChartValue(raw, unit) {
   const value = cellText(raw);
   if (!value) return '';
-  if (unit === 'both') return value.replace(/\s*\/\s*/g, ' / ');
+  if (unit === 'raw') return value;
+  if (unit === 'both' || unit === 'lbkg') return value.replace(/\s*\/\s*/g, ' / ');
   const num = '(\\d+(?:\\.\\d+)?)';
-  const single = value.match(new RegExp(`^${num}$`));
-  const range = value.match(new RegExp(`^${num}\\s*[-~–]\\s*${num}$`));
+  const bare = value.replace(/\s*(cm|kg|lbs?|in|厘米|公斤)$/i, '');
+  const single = bare.match(new RegExp(`^${num}$`));
+  const range = bare.match(new RegExp(`^${num}\\s*[-~–]\\s*${num}$`));
+  if (unit === 'kg' || unit === 'lb') {
+    // Shown as "lb / kg".
+    const lbOf = (n) => (unit === 'kg' ? Math.round(Number(n) / KG_PER_LB) : trimNumber(n));
+    const kgOf = (n) => (unit === 'kg' ? trimNumber(n) : Math.round(Number(n) * KG_PER_LB));
+    if (single) return `${lbOf(single[1])} / ${kgOf(single[1])}`;
+    if (range) return `${lbOf(range[1])}-${lbOf(range[2])} / ${kgOf(range[1])}-${kgOf(range[2])}`;
+    return value;
+  }
   const toIn = (n) => Math.round(Number(n) / CM_PER_IN);
   const toCm = (n) => Math.round(Number(n) * CM_PER_IN);
   if (unit === 'in') {
@@ -269,16 +296,34 @@ function chartSizeLabel(label, lang) {
   return translateVariant(label, l) || label;
 }
 
-export function renderSizeChartHtml(chart, { lang = 'en' } = {}) {
+// Names of the extra tables in a multi-table chart (top + pants, fit guide).
+const SECTION_NAMES = {
+  TOP: { de: 'Oberteil', fr: 'Haut', nl: 'Top', es: 'Parte superior', it: 'Top' },
+  PANTS: { de: 'Hose', fr: 'Pantalon', nl: 'Broek', es: 'Pantalón', it: 'Pantaloni' },
+  SHORTS: { de: 'Shorts', fr: 'Short', nl: 'Short', es: 'Shorts', it: 'Shorts' },
+  SKIRT: { de: 'Rock', fr: 'Jupe', nl: 'Rok', es: 'Falda', it: 'Gonna' },
+  'FIT GUIDE': { de: 'Passform', fr: 'Guide de taille', nl: 'Pasvorm', es: 'Guía de ajuste', it: 'Guida alla vestibilità' },
+};
+
+function sectionName(name, lang) {
+  const l = chartLang(lang);
+  const key = String(name || '').trim().toUpperCase();
+  if (l === 'en' || !SECTION_NAMES[key]) return String(name || '').trim();
+  return SECTION_NAMES[key][l];
+}
+
+/** One `<table class="size-chart">`, or '' when the chart is missing or has no rows. */
+function renderChartTable(chart, l) {
   if (!chart || !Array.isArray(chart.headers) || !Array.isArray(chart.rows)) return '';
   if (!chart.headers.length || !chart.rows.length) return '';
-  const l = chartLang(lang);
   const text = CHART_TEXT[l] || { title: 'Size Chart', size: 'SIZE', inch: 'in' };
   const cols = chart.headers.map(parseChartHeader);
   const head = cols
-    .map((col, i) => (i === 0
-      ? `<th class="header">${escHtml(text.size)}</th>`
-      : `<th class="header">${escHtml(translateChartHeader(col.name, l))}<br><span>(${escHtml(text.inch)} / cm)</span></th>`))
+    .map((col, i) => {
+      if (i === 0) return `<th class="header">${escHtml(text.size)}</th>`;
+      const unit = headerUnitText(col.unit, text.inch);
+      return `<th class="header">${escHtml(translateChartHeader(col.name, l))}${unit ? `<br><span>${escHtml(unit)}</span>` : ''}</th>`;
+    })
     .join('');
   const body = chart.rows
     .filter((row) => Array.isArray(row) && row.some((c) => cellText(c)))
@@ -289,7 +334,56 @@ export function renderSizeChartHtml(chart, { lang = 'en' } = {}) {
       return `<tr>${cells.join('')}</tr>`;
     });
   if (!body.length) return '';
-  return `<h3>${escHtml(text.title)}</h3>\n<table class="size-chart"><thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody></table>`;
+  return `<table class="size-chart"><thead><tr>${head}</tr></thead>\n<tbody>${body.join('\n')}</tbody></table>`;
+}
+
+export function renderSizeChartHtml(chart, { lang = 'en' } = {}) {
+  return renderSizeChartsHtml([chart], { lang });
+}
+
+/**
+ * Several tables under one "Size Chart" title (e.g. top + pants + fit guide).
+ * Each table is { name?, headers, rows }. Names are shown only when there is more than one table.
+ */
+export function renderSizeChartsHtml(tables, { lang = 'en' } = {}) {
+  const l = chartLang(lang);
+  const text = CHART_TEXT[l] || { title: 'Size Chart' };
+  const parts = (tables || [])
+    .map((t) => ({ name: t?.name || '', html: renderChartTable(t, l) }))
+    .filter((t) => t.html);
+  if (!parts.length) return '';
+  const named = parts.length > 1;
+  const body = parts
+    .map((t) => (named && t.name ? `<p><strong>${escHtml(sectionName(t.name, l))}</strong></p>\n${t.html}` : t.html))
+    .join('\n');
+  return `<h3>${escHtml(text.title)}</h3>\n${body}`;
+}
+
+const CHART_TITLE_RE = /^(size\s*(chart|guide)|größentabelle|guide des tailles|maattabel|guía de tallas|tabella taglie)$/i;
+
+/**
+ * Every table in pasted / AI html as [{ name, headers, rows }]. The name is the bold text
+ * just before a table ("Pants"). Empty when no table can be read.
+ */
+function parseChartTables(html) {
+  const src = String(html || '');
+  const blocks = [...src.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/gi)];
+  if (!blocks.length) {
+    const one = parseChartTable(src);
+    return one ? [{ name: '', ...one }] : [];
+  }
+  const out = [];
+  let prevEnd = 0;
+  for (const m of blocks) {
+    const gap = src.slice(prevEnd, m.index);
+    prevEnd = m.index + m[0].length;
+    const parsed = parseChartTable(m[0]);
+    if (!parsed) continue;
+    const labels = [...gap.matchAll(/<(strong|h3|h4|p)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((x) => cellText(x[2])).filter(Boolean);
+    const last = labels[labels.length - 1] || '';
+    out.push({ name: CHART_TITLE_RE.test(last) ? '' : last.slice(0, 40), ...parsed });
+  }
+  return out;
 }
 
 /** Read the first table out of pasted / AI html as { headers, rows }, or null. */
@@ -336,9 +430,9 @@ export function textToSizeTableHtml(text) {
 export function normalizeSizeChartHtml(html) {
   const clean = sanitizeSizeChartHtml(textToSizeTableHtml(html));
   if (!clean) return '';
-  const parsed = parseChartTable(clean);
-  if (!parsed) return clean;
-  return renderSizeChartHtml(parsed) || clean;
+  const tables = parseChartTables(clean);
+  if (!tables.length) return clean;
+  return renderSizeChartsHtml(tables) || clean;
 }
 
 /**
@@ -359,8 +453,9 @@ function splitSizeToken(label) {
   const upper = s.toUpperCase();
   const canon = SIZE_ALIASES[upper] || upper;
   if (SIZE_ORDER.includes(canon)) return { token: canon, suffix: '', original: s };
-  // Try leading token with suffix: "S (US 4)", "XL/2XL"
-  const m = s.match(/^([A-Za-z0-9]+)([\s(\/].*)$/);
+  // Leading token with a bracketed note: "S (US 4)". Combined labels ("M/L", "XL/2XL") are
+  // left as printed, like the plugin leaves those variant names.
+  const m = s.match(/^([A-Za-z0-9]+)(\s*[(（].*)$/);
   if (m) {
     const tUpper = m[1].toUpperCase();
     const tCanon = SIZE_ALIASES[tUpper] || tUpper;
@@ -379,10 +474,10 @@ export function relabelChartSizes(chartOrHtml, steps) {
   // If given HTML, parse it first
   if (typeof chartOrHtml === 'string') {
     const clean = sanitizeSizeChartHtml(chartOrHtml);
-    const parsed = parseChartTable(clean || chartOrHtml);
-    if (!parsed) return chartOrHtml;
-    const relabelled = relabelParsedChart(parsed, steps);
-    return renderSizeChartHtml(relabelled) || chartOrHtml;
+    const tables = parseChartTables(clean || chartOrHtml);
+    if (!tables.length) return chartOrHtml;
+    const relabelled = tables.map((t) => ({ name: t.name, ...relabelParsedChart(t, steps) }));
+    return renderSizeChartsHtml(relabelled) || chartOrHtml;
   }
   if (!chartOrHtml || !Array.isArray(chartOrHtml.rows)) return chartOrHtml;
   return relabelParsedChart(chartOrHtml, steps);
@@ -407,9 +502,9 @@ function relabelParsedChart(chart, steps) {
  */
 export function localizeSizeChartHtml(html, lang = 'en') {
   if (!html || chartLang(lang) === 'en') return html || '';
-  const parsed = parseChartTable(sanitizeSizeChartHtml(html));
-  if (!parsed) return html;
-  return renderSizeChartHtml(parsed, { lang }) || html;
+  const tables = parseChartTables(sanitizeSizeChartHtml(html));
+  if (!tables.length) return html;
+  return renderSizeChartsHtml(tables, { lang }) || html;
 }
 
 /** The size chart for a listing, in the store language (opts.lang). */
@@ -456,7 +551,7 @@ function computeAppliedSteps(payload, requestedSteps) {
 }
 
 // Western clothing size order (small → large)
-export const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL', '6XL', '7XL', '8XL'];
+export const SIZE_ORDER = ['XXXS', 'XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL', '6XL', '7XL', '8XL'];
 const SIZE_ALIASES = { '2XL': 'XXL', XXXL: '3XL', '4X': '4XL', '5X': '5XL', '6X': '6XL', '7X': '7XL', '8X': '8XL' };
 
 /**
@@ -480,7 +575,9 @@ export function shiftSizeDown(label, steps) {
   const upper = String(label).toUpperCase().trim();
   const idx = SIZE_ORDER.indexOf(SIZE_ALIASES[upper] || upper);
   if (idx < 0) return label;
-  const newIdx = Math.max(idx - steps, 0);
+  // Same rule as the plugin: a size with no room below keeps its label (never merged into another).
+  const newIdx = idx - steps;
+  if (newIdx < 0) return label;
   const shifted = SIZE_ORDER[newIdx];
   return label === upper ? shifted : shifted.toLowerCase();
 }
@@ -589,4 +686,142 @@ export function applySizeChartAdditionalInstructions(promptText, { sizeShiftDown
     return text.replace(/\{\{ADDITIONAL_INSTRUCTIONS\}\}/g, extra).trim();
   }
   return extra ? `${text}\n\n${extra}`.trim() : text.trim();
+}
+
+// ---------------------------------------------------------------------------
+// Smart size chart (Vertex/Gemini image call and Claude copy queue share this).
+//
+// The model returns small JSON with the numbers exactly as printed. Code does the
+// rest: in/cm and lb/kg, the store markup, size up/down relabels and the bag
+// "Dimensions" bullet. Fewer output tokens than HTML, and the model never shifts
+// or drops a size.
+// ---------------------------------------------------------------------------
+
+/** The size chart answer format, sent to Gemini and given to Claude in the copy brief. */
+export const SIZE_CHART_JSON_FORMAT = `SIZE CHART JSON (numbers exactly as printed; code converts units and sizes):
+Clothing: {"tables":[{"name":"Top","unit":"cm","headers":["SIZE","BUST","LENGTH","SHOULDER","SLEEVE"],"rows":[["S","84","57","38","59"]]}],"fit":[["S","155-165","40-50"]]}
+Bag or object: {"dimensions":{"width":20,"depth":12,"height":15,"unit":"cm"}}
+No readable size table: {"none":true}
+Rules:
+- Keep every size row in the chart, in order. Never drop, merge, rename, shift or invent a size.
+- Copy size labels and numbers exactly. Do not convert units. Unsure about a cell: copy it as printed.
+- headers[0] is SIZE. Other headers in English: BUST, CHEST, WAIST, HIP, LENGTH, SHOULDER, SLEEVE, INSEAM, THIGH, etc. Up to 5 measurements a shopper needs most; skip tolerance notes.
+- One table per garment when the chart has several (e.g. "Top" and "Pants"); otherwise one table.
+- "unit" is "cm" or "in", as printed.
+- "fit" only when the chart has a height/weight guide: one row per size [size, height cm range, weight kg range].
+- Bags and objects: only "dimensions" (leave out any it does not show).`;
+
+/** System text for the Gemini size chart image call. */
+export const SIZE_CHART_JSON_PROMPT = `Read the size chart image. Reply with ONLY JSON, no markdown.\n\n${SIZE_CHART_JSON_FORMAT}`;
+
+/** "20x12x15cm (Width x Depth x Height)" from { width, depth, height, unit }, or ''. */
+export function formatDimensions(dims) {
+  if (!dims || typeof dims !== 'object') return '';
+  const unit = /^in/i.test(String(dims.unit || '')) ? 'in' : 'cm';
+  const parts = [['width', 'Width'], ['depth', 'Depth'], ['height', 'Height']]
+    .map(([key, label]) => ({ label, value: String(dims[key] ?? '').replace(/\s*(cm|in(ch(es)?)?)$/i, '').trim() }))
+    .filter((p) => /^\d+(\.\d+)?$/.test(p.value));
+  if (parts.length < 2) return '';
+  return `${parts.map((p) => p.value).join('x')}${unit} (${parts.map((p) => p.label).join(' x ')})`;
+}
+
+function jsonFromReply(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  const text = String(raw || '').replace(/```json|```/gi, '').trim();
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+  try { return JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+}
+
+function chartTablesFromJson(obj) {
+  const tables = [];
+  for (const t of Array.isArray(obj.tables) ? obj.tables : []) {
+    const headers = (Array.isArray(t?.headers) ? t.headers : []).map((h) => String(h ?? '').trim());
+    if (headers.length < 2) continue;
+    const unit = /^in/i.test(String(t.unit || '')) ? 'in' : 'cm';
+    const withUnits = headers.map((h, i) => {
+      if (i === 0 || /[(（]/.test(h) || RAW_COLUMN_RE.test(h.toUpperCase())) return i === 0 ? 'SIZE' : h;
+      return `${h} (${unit})`;
+    });
+    const rows = (Array.isArray(t.rows) ? t.rows : [])
+      .filter((r) => Array.isArray(r) && String(r[0] ?? '').trim())
+      .map((r) => withUnits.map((_, i) => String(r[i] ?? '').trim()));
+    if (rows.length) tables.push({ name: String(t.name || '').trim(), headers: withUnits, rows });
+  }
+  const fitRows = (Array.isArray(obj.fit) ? obj.fit : [])
+    .filter((r) => Array.isArray(r) && String(r[0] ?? '').trim() && (r[1] || r[2]))
+    .map((r) => [String(r[0]).trim(), String(r[1] ?? '').trim(), String(r[2] ?? '').trim()]);
+  if (fitRows.length && tables.length) {
+    tables.push({ name: 'Fit guide', headers: ['SIZE', 'HEIGHT (cm)', 'WEIGHT (kg)'], rows: fitRows });
+  }
+  return tables;
+}
+
+/** A chart worth showing: a table with at least two rows and some numbers. */
+export function sizeChartLooksReal(html) {
+  const s = String(html || '');
+  return s.includes('<t') && (s.match(/<tr[\s>]/gi) || []).length >= 2 && /\d/.test(s);
+}
+
+/**
+ * Read a size chart answer (the JSON above, or legacy HTML) into
+ * { html, dimensions, none }. html is the store markup; dimensions the bag bullet text.
+ * Anything unreadable gives { html: '', dimensions: '', none: true }: never a guess.
+ */
+export function parseSizeChartReply(raw) {
+  const empty = { html: '', dimensions: '', none: true };
+  if (raw == null || raw === '') return empty;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (/^NO_CHART/i.test(text)) return empty;
+  const obj = jsonFromReply(raw);
+  if (obj && !Array.isArray(obj)) {
+    if (obj.none === true) return empty;
+    const dimensions = formatDimensions(obj.dimensions);
+    const tables = chartTablesFromJson(obj);
+    const html = tables.length ? renderSizeChartsHtml(tables) : '';
+    const ok = sizeChartLooksReal(html) ? html : '';
+    return { html: ok, dimensions, none: !ok && !dimensions };
+  }
+  // Legacy: the model (or a person) gave HTML.
+  if (/<t(able|r|d|h)\b/i.test(text)) {
+    const html = normalizeSizeChartHtml(text);
+    return sizeChartLooksReal(html) ? { html, dimensions: '', none: false } : empty;
+  }
+  return empty;
+}
+
+const DIMENSIONS_WORD = {
+  en: ['Dimensions', 'Width', 'Depth', 'Height'],
+  de: ['Abmessungen', 'Breite', 'Tiefe', 'Höhe'],
+  fr: ['Dimensions', 'Largeur', 'Profondeur', 'Hauteur'],
+  nl: ['Afmetingen', 'Breedte', 'Diepte', 'Hoogte'],
+  es: ['Dimensiones', 'Ancho', 'Fondo', 'Alto'],
+  it: ['Dimensioni', 'Larghezza', 'Profondità', 'Altezza'],
+};
+
+/**
+ * Add "Dimensions: 20x12x15cm (Width x Depth x Height)" as the last bullet of a description.
+ * A bullet that already starts with "Dimensions" is replaced, so it is never listed twice.
+ */
+export function addDimensionsBullet(html, dimensions, { lang = 'en' } = {}) {
+  const text = String(dimensions || '').trim();
+  const desc = String(html || '');
+  if (!text) return desc;
+  const words = DIMENSIONS_WORD[chartLang(lang)] || DIMENSIONS_WORD.en;
+  const local = text.replace(/\(([^)]*)\)/, (_m, inner) => `(${inner
+    .replace(/Width/, words[1]).replace(/Depth/, words[2]).replace(/Height/, words[3])})`);
+  const li = `<li><strong>${escHtml(words[0])}:</strong> ${escHtml(local)}</li>`;
+  const labels = [...new Set(Object.values(DIMENSIONS_WORD).map((w) => w[0]))].join('|');
+  const existing = new RegExp(`<li\\b[^>]*>\\s*(?:<strong>)?\\s*(?:${labels})\\b[\\s\\S]*?<\\/li>`, 'i');
+  if (existing.test(desc)) return desc.replace(existing, li);
+  const lastUl = desc.lastIndexOf('</ul>');
+  if (lastUl !== -1) return `${desc.slice(0, lastUl)}${li}${desc.slice(lastUl)}`;
+  return `${desc}<ul>${li}</ul>`;
+}
+
+/** Bags, wallets, luggage: products whose size is a dimension, not a size table. */
+export function isBagProduct(tags = [], category = '') {
+  const blob = [...(Array.isArray(tags) ? tags : []), category].join(' ').toUpperCase();
+  return /\bBAGS?\b|HANDBAG|TOTE|BACKPACK|CLUTCH|WALLET|PURSE|LUGGAGE|CROSSBODY/.test(blob);
 }

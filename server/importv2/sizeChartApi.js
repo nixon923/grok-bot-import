@@ -3,12 +3,15 @@
  */
 import { cropToFile, dataDirectory } from '../media.js';
 import {
-  GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-  applySizeChartAdditionalInstructions,
+  SIZE_CHART_JSON_PROMPT,
+  addDimensionsBullet,
+  isBagProduct,
+  isClothingProduct,
   normalizeSizeChartHtml,
+  parseSizeChartReply,
   shiftStepsFromPayload,
 } from './sizeChart.js';
-import { callV2Model } from './copyV2.js';
+import { callCopyModel } from './copyV2.js';
 
 export function mergeSizeChartCandidates(payload, pipe) {
   const byUrl = new Map();
@@ -54,49 +57,66 @@ export async function regenerateSizeChartHtml(payload, imageUrl, opts = {}) {
   }
   const url = imageUrl || payload.size_chart_image_url || payload.sizeChartImageUrl;
   if (!url) throw new Error('No size chart image');
-  const basePrompt = applySizeChartAdditionalInstructions(
-    GEMINI_SIZE_CHART_FROM_IMAGE_PROMPT,
-    {},
-  );
-  const chartPrompt = `${basePrompt}\n\nIf the image does not contain a size table, respond with exactly NO_CHART. Never estimate measurements.`;
-  const imgParts = [];
-  try {
-    const fetchImpl = opts.fetchImpl || fetch;
-    const imgResp = await fetchImpl(url, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-    if (imgResp.ok) {
-      const buf = Buffer.from(await imgResp.arrayBuffer());
-      const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
-      imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
+  const bag = !isClothingProduct(payload.tags || []) && isBagProduct(payload.tags || [], payload.category || '');
+  const read = await extractSizeChartFromImage(url, { ...opts, kind: bag ? 'bag' : 'clothing' });
+  if (read.fetchFailed && !opts.vertex && !opts.geminiPool) throw new Error('Could not load size chart image');
+  if (bag && read.dimensions) {
+    payload.ai_dimensions = read.dimensions;
+    if (payload.copy?.description_html) {
+      payload.copy.description_html = addDimensionsBullet(payload.copy.description_html, read.dimensions, { lang: opts.lang || 'en' });
     }
-  } catch { /* fetch failed */ }
-  if (!imgParts.length && !opts.vertex && !opts.geminiPool) {
-    throw new Error('Could not load size chart image');
   }
-  const chartData = await callV2Model({
-    vertex: opts.vertex,
-    geminiPool: opts.geminiPool,
-    model: 'gemini-2.5-flash',
-    systemText: chartPrompt,
-    parts: [...imgParts, { text: 'Extract the size chart from this image.' }],
-    temperature: 0,
-  });
-  const rawHtml = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-  // Treat NO_CHART sentinel (or empty/no-table/no-digits) as "no chart" — store nothing
-  const rawTrimmed = rawHtml.trim().toUpperCase();
-  if (rawTrimmed === 'NO_CHART' || rawTrimmed.startsWith('NO_CHART')) {
+  if (!read.html) {
     payload.ai_size_chart_html = '';
     return null;
   }
-  const cleanHtml = normalizeSizeChartHtml(rawHtml);
-  const bodyRows = (cleanHtml?.match(/<tr[\s>]/gi) || []).length;
-  const hasDigits = /\d/.test(cleanHtml || '');
-  if (!cleanHtml?.includes('<t') || bodyRows < 2 || !hasDigits) {
-    payload.ai_size_chart_html = '';
-    return null;
-  }
-  payload.ai_size_chart_html = cleanHtml;
+  payload.ai_size_chart_html = read.html;
   payload.ai_size_chart_shift_applied = 0;
-  return cleanHtml;
+  return read.html;
+}
+
+/**
+ * One Vertex/Gemini call: size chart image → { html, dimensions }. The model returns compact
+ * JSON with the numbers as printed; code builds the table (every size row kept, sizes not shifted).
+ * Never throws: a failed fetch or call gives empty results.
+ */
+export async function extractSizeChartFromImage(url, opts = {}) {
+  const out = { html: '', dimensions: '', fetchFailed: false };
+  const imgParts = [];
+  const fetchImpl = opts.fetchImpl || fetch;
+  for (let attempt = 0; attempt < (opts.retries ?? 1) + 1 && !imgParts.length; attempt++) {
+    try {
+      const imgResp = await fetchImpl(url, { signal: AbortSignal.timeout(10_000), headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (imgResp.ok) {
+        const buf = Buffer.from(await imgResp.arrayBuffer());
+        const mime = (imgResp.headers.get('content-type') || 'image/jpeg').split(';')[0].trim();
+        imgParts.push({ inlineData: { data: buf.toString('base64'), mimeType: mime } });
+      }
+    } catch { /* retry */ }
+  }
+  if (!imgParts.length) {
+    out.fetchFailed = true;
+    return out; // no image, no call
+  }
+  try {
+    const hint = opts.kind === 'bag' ? 'This product is a bag: return dimensions.' : 'This product is clothing.';
+    // Claude first when the Claude copy toggle is on, then Vertex → Gemini (same as listing copy).
+    const chartData = await (opts.callModel || callCopyModel)({
+      vertex: opts.vertex,
+      geminiPool: opts.geminiPool,
+      model: 'gemini-2.5-flash',
+      systemText: SIZE_CHART_JSON_PROMPT,
+      parts: [...imgParts, { text: `Read this size chart. ${hint}` }],
+      temperature: 0,
+    });
+    const raw = (chartData?.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+    const read = parseSizeChartReply(raw);
+    out.html = opts.kind === 'bag' ? '' : read.html;
+    out.dimensions = read.dimensions;
+  } catch (err) {
+    console.warn(`[size chart] extraction failed: ${err.message}`);
+  }
+  return out;
 }
 
 /**

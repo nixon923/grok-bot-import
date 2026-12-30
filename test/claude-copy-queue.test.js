@@ -258,3 +258,73 @@ test('MCP: copy_list_pending, copy_get_task and copy_submit round trip', async (
     db.close();
   }
 });
+
+async function parkV2(db, { offer, title, tags, chartUrl }) {
+  // An earlier test's app started the job queue on its own (closed) db; run the steps directly here.
+  const { _resetQueueForTest } = await import('../server/importv2/jobQueue.js');
+  _resetQueueForTest();
+  applySettings(db, { claude_copy_queue: true });
+  const group = createImportGroup(db, {
+    url: `https://detail.1688.com/offer/${offer}.html`,
+    offer_id: offer,
+    source: 'plugin',
+    stores: ['adler-house'],
+    scraped: {
+      title, title_en: title, cost_cny: 35, gender: 'women', tags,
+      variants: [{ name: 'Black / S' }, { name: 'Black / M' }],
+      images: [{ url: 'https://cdn.test/p.jpg', type: 'gallery' }],
+      sizeChartImageUrl: chartUrl,
+    },
+  });
+  const jobId = group.jobs[0].id;
+  await processV2Job(db, jobId, {});
+  return jobId;
+}
+
+function v2Body(brand, extra = {}) {
+  return {
+    understand: { gender: 'women', department: 'clothing', category: 'women-tops', features: [], keyword_phrase: "Women's Item", variants: [{ color: 'Black', size: 'S' }], confidence: 0.9, doubts: [] },
+    listing: {
+      product_titles: [`${brand} Soft Everyday Piece`],
+      description: `${'A soft everyday piece that keeps its shape through every wash and layers under anything. '.repeat(8)}`.trim(),
+      bullets: ['Soft feel', 'Relaxed fit', 'Machine wash cold', 'Everyday wear'],
+      seo_titles: ["Women's Soft Everyday Piece, Relaxed Fit, Machine Washable"],
+      seo_best_index: 0,
+      ...extra,
+    },
+  };
+}
+
+test('import v2: Claude reads the size chart in the same submit (every size kept, no extra call)', async () => {
+  const { db } = tempDb();
+  const jobId = await parkV2(db, { offer: '7002', title: 'Sport Set', tags: ['WOMEN', 'CLOTHING'], chartUrl: 'https://cdn.test/size.jpg' });
+  const task = getCopyTask(db, jobId);
+  assert.equal(task.brief.size_chart.kind, 'clothing');
+  assert.equal(task.brief.size_chart.image_url, 'https://cdn.test/size.jpg');
+  assert.match(task.brief.size_chart.format, /Never drop/);
+  assert.ok(!task.brief.image_urls.includes('https://cdn.test/size.jpg'), 'chart is sent on its own, larger');
+  const rows = ['S', 'M', 'L', 'XL', '2XL'].map((s, i) => [s, String(84 + 4 * i), String(57 + 2 * i)]);
+  const saved = await submitClaudeCopy(db, jobId, v2Body(task.brief.brand_name, {
+    size_chart: { tables: [{ unit: 'cm', headers: ['SIZE', 'BUST', 'LENGTH'], rows }] },
+  }));
+  assert.deepEqual(saved.warnings.filter((w) => /size_chart/.test(w)), []);
+  const payload = JSON.parse(db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(jobId).payload_json);
+  assert.equal((payload.ai_size_chart_html.match(/class="label"/g) || []).length, 5);
+  assert.equal(payload.ai_size_chart_shift_applied, 0);
+  db.close();
+});
+
+test('import v2: a bag size chart becomes a Dimensions bullet', async () => {
+  const { db } = tempDb();
+  const jobId = await parkV2(db, { offer: '7003', title: 'Shoulder Bag', tags: ['WOMEN', 'BAGS'], chartUrl: 'https://cdn.test/bag-size.jpg' });
+  const task = getCopyTask(db, jobId);
+  assert.equal(task.brief.size_chart.kind, 'bag');
+  await submitClaudeCopy(db, jobId, v2Body(task.brief.brand_name, {
+    size_chart: { dimensions: { width: 20, depth: 12, height: 15, unit: 'cm' } },
+  }));
+  await processV2Job(db, jobId, { mock: true, reuseWork: { stage1: true, copy: true } });
+  const after = JSON.parse(db.prepare('SELECT payload_json FROM intake_jobs WHERE id = ?').get(jobId).payload_json);
+  assert.equal(after.ai_dimensions, '20x12x15cm (Width x Depth x Height)');
+  assert.match(after.copy.description_html, /<li><strong>Dimensions:<\/strong> 20x12x15cm \(Width x Depth x Height\)<\/li><\/ul>/);
+  db.close();
+});

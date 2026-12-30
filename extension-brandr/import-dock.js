@@ -74,6 +74,11 @@
     return (tags || []).some((t) => set.has(String(t).toUpperCase()));
   }
 
+  /** Bags: the size chart is optional and becomes a "Dimensions" bullet. */
+  function isBagTags(tags) {
+    return (tags || []).some((t) => /\bBAGS?\b|HANDBAG|TOTE|BACKPACK|CLUTCH|WALLET|PURSE|CROSSBODY/i.test(String(t)));
+  }
+
   function normalizeImageUrl(url) {
     return String(url || '')
       .trim()
@@ -1818,7 +1823,8 @@
       } else if (
         state.autoIndex != null &&
         dockState.sizeChartImageIndex == null &&
-        dockState.sizeChartMode !== 'none'
+        dockState.sizeChartMode !== 'none' &&
+        isClothingTags(resolveEffectiveTags())
       ) {
         dockState.sizeChartImageIndex = state.autoIndex;
         const match = state.options.find((o) => o.index === state.autoIndex);
@@ -1914,7 +1920,8 @@
       }
 
       const clothing = isClothingTags(effectiveTags);
-      if (!clothing) {
+      // Bags show the picker too, but nothing is picked for them unless the person picks it.
+      if (!clothing && !isBagTags(effectiveTags)) {
         sizeChartSection.hidden = true;
         hideSizeChartPicker();
         return;
@@ -2149,7 +2156,7 @@
           await initTagEditor(c.tags);
         }
       }
-      if (c.sizeChartImageIndex != null && dockState.sizeChartImageIndex == null) {
+      if (c.sizeChartImageIndex != null && dockState.sizeChartImageIndex == null && isClothingTags(resolveEffectiveTags())) {
         dockState.sizeChartImageIndex = c.sizeChartImageIndex;
         const match = (c.sizeChartOptions || dockState.sizeChartOptions || []).find(
           (o) => o.index === c.sizeChartImageIndex
