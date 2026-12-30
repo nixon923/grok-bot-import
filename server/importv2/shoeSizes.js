@@ -1,4 +1,5 @@
 import { isSizeOptionName } from './locale.js';
+import { parseSupplierLabelToEuSizes } from './pluginShoeEuParse.js';
 /**
  * Shoe size expansion for Import v2.
  * Ports the SHOE_SIZE_CHART verbatim from FIX_IMPORT_QUALITY.md §4.
@@ -51,6 +52,88 @@ export function detectShoeListing(tags) {
     }
   }
   return false;
+}
+
+const EU_RANGE_LABEL = /\d{2}(?:\.\d)?\s*[-–—~/～至]\s*\d{2}(?:\.\d)?/;
+
+function selectedEuSet(payload) {
+  const srcs = [payload, payload.scraped, payload.variantEdits].filter(Boolean);
+  for (const src of srcs) {
+    if (!Array.isArray(src.shoeEuSizes) || !src.shoeEuSizes.length) continue;
+    const nums = new Set(src.shoeEuSizes.map(Number).filter(Number.isFinite));
+    if (nums.size) return (eu) => nums.has(eu);
+  }
+  for (const src of srcs) {
+    if (src.shoeEuMin == null || src.shoeEuMax == null) continue;
+    const min = Number(src.shoeEuMin);
+    const max = Number(src.shoeEuMax);
+    if (Number.isFinite(min) && Number.isFinite(max)) return (eu) => eu >= min && eu <= max;
+  }
+  return null;
+}
+
+/**
+ * Split range supplier sizes ("35-36", "37~38码") into one EU size each, keeping only the
+ * EU sizes the person picked in the plugin (shoeEuSizes, else shoeEuMin..shoeEuMax).
+ * Run before custom-size injection and applyMarketShoeSizes. Safe to call twice.
+ */
+export function expandShoeSizeRanges(payload) {
+  if (!payload || payload._shoe_ranges_split || payload._shoe_market) return { applied: false };
+  const tags = payload.tags || payload.stage1?.tags || [];
+  const category = [payload.category, payload.category_path, payload.stage1?.category].filter(Boolean).join(' ');
+  if (!detectShoeListing(tags) && !/SHOES|FOOTWEAR/i.test(category)) return { applied: false };
+  const opts = payload.shopifyOptions || [];
+  const sizeIdx = opts.findIndex((o) => isSizeOptionName(o.name || ''));
+  if (sizeIdx < 0 || !Array.isArray(payload.variantCombinations) || !payload.variantCombinations.length) {
+    return { applied: false };
+  }
+  const keep = selectedEuSet(payload);
+  const fmt = (n) => String(n);
+  const out = [];
+  const seen = new Set();
+  let any = false;
+  for (const combo of payload.variantCombinations) {
+    const parts = [...(combo.optionValues || [])];
+    const label = String(parts[sizeIdx] ?? '');
+    const eus = EU_RANGE_LABEL.test(label) ? parseSupplierLabelToEuSizes(label) : [];
+    if (eus.length < 2) {
+      const key = parts.join('\0');
+      if (!seen.has(key)) { seen.add(key); out.push(combo); }
+      continue;
+    }
+    any = true;
+    for (const eu of eus) {
+      if (keep && !keep(eu)) continue;
+      const next = parts.slice();
+      next[sizeIdx] = fmt(eu);
+      const key = next.join('\0');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ...combo,
+        optionValues: next,
+        label: next.filter(Boolean).join(' / '),
+        skuId: combo.skuId ? `${combo.skuId}-eu${fmt(eu)}` : `eu${fmt(eu)}`,
+        ...(combo.id ? { id: `${combo.id}-eu${fmt(eu)}` } : {}),
+        _range_from: label,
+      });
+    }
+  }
+  if (!any) return { applied: false };
+  const values = [];
+  const seenVal = new Set();
+  for (const c of out) {
+    const v = String((c.optionValues || [])[sizeIdx] ?? '');
+    if (!v || seenVal.has(v)) continue;
+    seenVal.add(v);
+    values.push({ name: v, value: v });
+  }
+  values.sort((a, b) => (parseFloat(a.value) || 0) - (parseFloat(b.value) || 0));
+  opts[sizeIdx] = { ...opts[sizeIdx], values };
+  payload.shopifyOptions = opts;
+  payload.variantCombinations = out;
+  payload._shoe_ranges_split = true;
+  return { applied: true, count: out.length };
 }
 
 /**

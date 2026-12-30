@@ -367,6 +367,7 @@
     if (shoeEu && Number.isFinite(shoeEu.min) && Number.isFinite(shoeEu.max)) {
       extras.shoeEuMin = shoeEu.min;
       extras.shoeEuMax = shoeEu.max;
+      if (Array.isArray(shoeEu.sizes)) extras.shoeEuSizes = shoeEu.sizes;
     }
     extras.extensionPrepared = true;
     const titleSource = productData || lastPreviewProductData || bgExtract.productData || {};

@@ -478,6 +478,7 @@
       sizeShiftDown3: !!(ds.sizeShiftDown3 || pd.sizeShiftDown3),
       shoeEuMin: ds.shoeEuMin ?? pd.shoeEuMin ?? ds.variantEdits?.shoeEuMin ?? null,
       shoeEuMax: ds.shoeEuMax ?? pd.shoeEuMax ?? ds.variantEdits?.shoeEuMax ?? null,
+      shoeEuSizes: ds.shoeEuSizes ?? pd.shoeEuSizes ?? ds.variantEdits?.shoeEuSizes ?? null,
       customShoeSizes: Array.isArray(ds.customShoeSizes) && ds.customShoeSizes.length
         ? ds.customShoeSizes
         : (Array.isArray(ds.variantEdits?.customShoeSizes) ? ds.variantEdits.customShoeSizes : []),

@@ -1518,6 +1518,7 @@
         const nums = [...state.shoeEuSelected].sort((a, b) => a - b);
         out.shoeEuMin = nums[0];
         out.shoeEuMax = nums[nums.length - 1];
+        out.shoeEuSizes = nums;
       }
       if (state.customShoeSizes?.size) {
         out.customShoeSizes = [...state.customShoeSizes].sort((a, b) => a - b);
@@ -1528,7 +1529,7 @@
     function getShoeEuRange() {
       if (!state.shoeEuSelected?.size) return null;
       const nums = [...state.shoeEuSelected].sort((a, b) => a - b);
-      return { min: nums[0], max: nums[nums.length - 1] };
+      return { min: nums[0], max: nums[nums.length - 1], sizes: nums };
     }
 
     function renderVariants() {

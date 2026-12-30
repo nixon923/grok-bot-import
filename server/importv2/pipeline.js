@@ -1,4 +1,4 @@
-import { detectShoeListing, shoeSizeRangeSummary, applyMarketShoeSizes, SHOE_SIZE_CHART_WOMEN, SHOE_SIZE_CHART_MEN, parseCnSize } from './shoeSizes.js';
+import { detectShoeListing, shoeSizeRangeSummary, applyMarketShoeSizes, expandShoeSizeRanges, SHOE_SIZE_CHART_WOMEN, SHOE_SIZE_CHART_MEN, parseCnSize } from './shoeSizes.js';
 import { jobTab } from './reviewQueue.js';
 import { englishizeListing } from './listingText.js';
 import { translatePayloadOptions, normalizeLang } from './locale.js';
@@ -709,6 +709,8 @@ export async function processV2Job(db, jobId, options = {}) {
     optionLearnedAliases = db.prepare("SELECT before, after FROM learn_rules WHERE store_slug IN (?, '*') AND kind = 'alias' AND active = 1 AND before IS NOT NULL").all(storeSlug);
   } catch { optionLearnedAliases = []; }
   const optionTranslation = translatePayloadOptions(payload, { lang: targetLang, storeRules, learnedAliases: optionLearnedAliases });
+  // Split range sizes ("35-36") into one EU size each, limited to the sizes picked in the plugin
+  expandShoeSizeRanges(payload);
   // Part 4: inject custom shoe sizes BEFORE applyMarketShoeSizes so they convert to US/UK
   _injectCustomShoeSizes(payload, store || {});
   applyMarketShoeSizes(payload, store || {});
