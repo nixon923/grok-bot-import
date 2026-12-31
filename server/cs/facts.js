@@ -23,7 +23,9 @@ export function lookupFn(db, storeSlug, lookupFor) {
 export function saveFacts(db, ticket, facts, { now = Date.now() } = {}) {
   const before = safeJson(ticket.order_facts_json);
   if (!facts?.found) {
-    db.prepare('UPDATE cs_tickets SET facts_refreshed_at = ? WHERE id = ?').run(iso(now), ticket.id);
+    // Same name, not confirmed: keep the suggestion so the desk can ask "is this their order?".
+    const json = !before?.found && facts?.suggestion ? JSON.stringify(facts) : ticket.order_facts_json;
+    db.prepare('UPDATE cs_tickets SET order_facts_json = ?, facts_refreshed_at = ? WHERE id = ?').run(json ?? null, iso(now), ticket.id);
     return { facts: before?.found ? before : facts, changed: false, newlyFound: false };
   }
   const json = JSON.stringify(facts);
@@ -43,7 +45,7 @@ export async function refreshTicketFacts(db, ticket, { lookupFor, now = Date.now
     const parsed = identify({ from: lastIn?.from_email || ticket.customer_email, subject: ticket.subject, bodyText: lastIn?.body_text || '' });
     const find = lookupFn(db, ticket.store_slug, lookupFor);
     const facts = await Promise.race([
-      find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id }),
+      find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, name: ticket.customer_name, threadId: ticket.gmail_thread_id }),
       new Promise((resolve) => { setTimeout(() => resolve(null), timeoutMs).unref?.(); }),
     ]);
     if (!facts) return { facts: stored, changed: false, newlyFound: false };

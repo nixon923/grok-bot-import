@@ -34,7 +34,8 @@ Do not modify the separate legacy v2 import app (its own repo).
   - `server/intake/` — plugin / bot intake
   - `server/spy/` — competitor store watches (image URLs only)
   - `server/ads/mediaBuyer.js` — media buyer snapshot (MCP `media_buyer_snapshot`, `GET /metrics/v1/media-buyer`): per-product spend/sales by day, image, season fit, flags. `server/mcp/deskQuery.js` — wide read-only SQL for agents (`desk_schema`, `desk_query`), secrets and customer data blocked
-  - `server/cs/supplierText.js` — the supplier WhatsApp message per order (R117): reads what the customer wrote (size, quality, wrong/missing item, lost), quotes their sentence, no contact details. Shown as a copy box in the ticket, Review all and Summary (`src/cs/SupplierBox.jsx`, `GET /cs/desk/supplier-messages`)
+  - `server/cs/supplierText.js` — the supplier WhatsApp message per order (R117, R119): English only, no contact details, and only after we replied and the customer said what they want (replacement or refund). If their answer is unclear the desk asks the person. Urgent stops (cancel, address) don't wait. Shown in the ticket (`src/cs/Side.jsx`), Review and Insights (`src/cs/SupplierBox.jsx`, `GET /cs/desk/supplier-messages`)
+  - `src/cs/` — the Support help desk (R119): `Inbox.jsx` (store folders), `Thread.jsx`, `TicketView.jsx` (reply), `Side.jsx` (order, refund, supplier). **Read `docs/cs/DESIGN.md` before changing how it looks or behaves**
   - `server/meta/` — Meta Launch: schema, plan builder, API routes (R35)
   - `server/pnl/desk/` — P&L desk (R107): the Google Sheets P&L per store, invoices/COGS, ad change log. R110 books bridge for the CFO routine: payouts, Bank of Canada rates, GST, QuickBooks JE proposals (`books.js`). R111 profit tracking: variable costs (`variable.js`), break-even ladder, product status/price check (`products.js`), invoice ↔ order match (`match.js`). See `docs/PNL_DESK.md`, `docs/CFO_ROUTINE.md`
   - `server/kit/` — Store Kit (Approval / Studio / Snippets): brand facts → fixed sentences, GMC pages written by Claude (MCP `kit_*` session queue or API), code-only consistency audit, appeal pack, Kie images, snippet library. See `docs/STORE_KIT.md`
@@ -132,6 +133,7 @@ Sidebar:
 
 - Never publish to Shopify via the desk or legacy intake. Drafts only.
   - **Support exception (v7):** the MCP `cs_send_reviewed` tool sends support replies the owner approved in chat (exact draft versions from `cs_review_sheet`), only when `CS_MCP_SEND=1` is set. It never refunds or cancels. See `docs/cs/CS_V7.md`.
+  - **Refunds from the desk (R119):** the owner's admin login only, one confirm, never automatic. The support login gets no refund button and the server refuses it.
   - **Exception (R50):** The MCP `push_to_shopify` tool may push Active when `MCP_ALLOW_ACTIVE=1` is set in the environment, all `ready_check` errors pass, and the per-store `daily_active_cap` is not reached. This requires explicit opt-in from Tony.
 - Never commit secrets: `.env`, API keys, Shopify tokens, `ENCRYPTION_KEY`, Vertex JSON, plugin Bearer tokens, Railway tokens.
 - Never force-push `main`.

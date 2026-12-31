@@ -37,7 +37,8 @@ export const WORKER_INSTRUCTIONS = [
   'When how_to_handle is given, follow it: it is the playbook for this kind of customer (angry, threatening, said no to an offer, waited too long). When customer_trust is given, push back as it says and never mention it.',
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
-  'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note.',
+  'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note (supplier_note in English only; the desk writes the supplier message itself once the customer has answered).',
+  'Never ask the customer to post anything to China or mention the supplier. Damaged, wrong, missing or lost: nothing is sent back; ask for a photo (not for lost parcels) and whether they want a free replacement or money back.',
   'Drafts are for human approval only. Never send, refund or approve anything. Pass agent: "grok" in cs_submit_draft if you are Grok Bot.',
 ].join(' ');
 

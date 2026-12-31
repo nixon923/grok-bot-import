@@ -52,7 +52,7 @@ export function refundOptions(db, ticket, { facts: factsIn, store: storeIn } = {
   const has = (kind, pct) => done.some((r) => r.kind === kind && (pct === undefined || r.pct === pct));
   const first = Number(store?.ladder_first_pct ?? 30);
   const second = Number(store?.ladder_label_pct ?? 50);
-  const vaMax = Number(store?.va_refund_max_pct ?? second);
+  const vaMax = Number(store?.va_refund_max_pct ?? 0); // 0 = refunds are manager only (R119 default)
   const options = [];
   const partial = (pct, step) => {
     const amount = round2(Math.min(left, (paid * pct) / 100));
@@ -103,11 +103,21 @@ export function realShopifyMoney(db, storeSlug, { fetchImpl = fetch } = {}) {
   };
 }
 
+// Any other amount the manager types: more than zero, never more than what is left.
+function customOption(options, amount) {
+  const left = options.find((o) => o.kind === 'full');
+  const value = round2(amount);
+  if (!left || !Number.isFinite(value) || value <= 0) throw new RefundError(400, 'Type an amount to refund.');
+  if (value > left.amount) throw new RefundError(400, `Only ${currencySymbol(left.currency)}${left.amount.toFixed(2)} is left to refund on this order.`);
+  return { kind: 'custom', pct: null, amount: value, currency: left.currency, manager_only: true, done: false };
+}
+
 const inFlight = new Set();
 
 // issueRefund(db, ticketId, { kind, pct, confirm, actor, money, now }) -> { refund }
 //   actor: req.csActor. money: injectable Shopify client (see realShopifyMoney).
-export async function issueRefund(db, ticketId, { kind, pct, amount: confirmAmount, confirm = false, actor = null, money, now = Date.now() } = {}) {
+//   supportLogin: the shared support password. It can say it is anyone, so it never moves money.
+export async function issueRefund(db, ticketId, { kind, pct, amount: confirmAmount, confirm = false, actor = null, supportLogin = false, money, now = Date.now() } = {}) {
   const ticket = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(ticketId));
   if (!ticket) throw new RefundError(404, 'Ticket not found.');
   if (confirm !== true) throw new RefundError(400, 'Confirm the exact amount first.');
@@ -115,13 +125,14 @@ export async function issueRefund(db, ticketId, { kind, pct, amount: confirmAmou
   const store = getCsStore(db, ticket.store_slug);
   const { options, blocked } = refundOptions(db, ticket, { facts, store });
   if (blocked) throw new RefundError(409, blocked);
-  const option = options.find((o) => o.kind === kind && (kind !== 'partial' || o.pct === Number(pct)));
+  const option = kind === 'custom' ? customOption(options, confirmAmount) : options.find((o) => o.kind === kind && (kind !== 'partial' || o.pct === Number(pct)));
   if (!option) throw new RefundError(400, 'That refund option is not available for this order.');
   if (confirmAmount !== undefined && round2(confirmAmount) !== option.amount) throw new RefundError(409, `The amount changed to ${option.amount}. Check it and confirm again.`);
-  if (option.done || db.prepare(`SELECT 1 FROM cs_refunds WHERE ticket_id = ? AND kind = ? AND COALESCE(pct, 0) = ? AND status IN ('done', 'pending')`).get(ticket.id, kind, option.pct || 0)) {
+  if (option.done || db.prepare(`SELECT 1 FROM cs_refunds WHERE ticket_id = ? AND kind = ? AND COALESCE(pct, 0) = ? AND (kind != 'custom' OR amount = ?) AND status IN ('done', 'pending')`).get(ticket.id, kind, option.pct || 0, option.amount)) {
     throw new RefundError(409, 'This refund was already issued on this ticket.');
   }
-  if (option.manager_only && !isManagerActor(actor)) throw new RefundError(403, kind === 'partial' ? `VAs can refund up to ${store?.va_refund_max_pct ?? 50}%. Manager approval required.` : 'Manager approval required.');
+  if (supportLogin) throw new RefundError(403, 'Only the manager can refund. Ask them to do it from their own login.');
+  if (option.manager_only && !isManagerActor(actor)) throw new RefundError(403, 'Only the manager can refund.');
   if (inFlight.has(ticket.id)) throw new RefundError(409, 'A refund is already in progress.');
 
   const client = money || (supportMockEnabled() ? null : realShopifyMoney(db, ticket.store_slug));
@@ -145,7 +156,7 @@ export async function issueRefund(db, ticketId, { kind, pct, amount: confirmAmou
   } finally {
     inFlight.delete(ticket.id);
   }
-  const label = kind === 'cancel' ? 'Order cancelled' : `${kind === 'full' ? 'Full' : `${option.pct}%`} refund`;
+  const label = kind === 'cancel' ? 'Order cancelled' : kind === 'custom' ? 'Refund' : `${kind === 'full' ? 'Full' : `${option.pct}%`} refund`;
   const noteText = `${label}: ${currencySymbol(option.currency)}${option.amount.toFixed(2)} by ${actorName || 'admin'}.`;
   db.prepare('INSERT INTO cs_notes (ticket_id, author, body, created_at) VALUES (?, ?, ?, ?)').run(ticket.id, actorName || 'desk', noteText, iso(now));
   logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: kind === 'cancel' ? 'order_cancelled' : 'refund_issued', detail: `${kind} ${option.pct || ''} ${option.amount}`, now });

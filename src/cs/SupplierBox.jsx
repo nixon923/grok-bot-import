@@ -7,9 +7,9 @@ import './supplier.css';
 //   Copy   puts the whole message on the clipboard
 //   Open   opens WhatsApp with it (when the supplier number is set)
 //   Sent   ticks it off (it leaves the list)
-// compact: just the header line (Review all cards). Same box in the ticket, Review all and Summary.
+// compact: just the header line (Review all cards). Used in Review all and Insights; the ticket has its own card (Side.jsx).
 
-function CopyButton({ text, label = 'Copy' }) {
+export function CopyButton({ text, label = 'Copy', className = 'wa-copy' }) {
   const [done, setDone] = useState(false);
   async function copy(event) {
     event.stopPropagation();
@@ -20,7 +20,7 @@ function CopyButton({ text, label = 'Copy' }) {
     } catch { setDone(false); }
   }
   return (
-    <button type="button" className={`wa-copy${done ? ' wa-done' : ''}`} onClick={copy}>
+    <button type="button" className={`${className}${done ? ' wa-done' : ''}`} onClick={copy}>
       <Icon name={done ? 'check' : 'file'} size={13} />{done ? 'Copied' : label}
     </button>
   );

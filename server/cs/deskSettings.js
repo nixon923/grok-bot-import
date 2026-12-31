@@ -1,6 +1,7 @@
 // R99: desk settings, playbook rules as data, and the change log.
 // Every settings or playbook change made here (desk or MCP) is logged with the old
 // and new value and can be undone from the log. Nothing here sends mail or moves money.
+import { PLAYBOOK_R119 } from './playbookR119.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -248,6 +249,22 @@ export function ensurePlaybookSeeded(db, { text, now = Date.now() } = {}) {
   return true;
 }
 
+// R119: bring an already seeded playbook in line with the new supplier policy, once. Every edit
+// is logged like any other change, so it shows in the change log and can be undone there.
+export function ensurePlaybookR119(db, { now = Date.now() } = {}) {
+  if (db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'playbook_r119'`).get()) return 0;
+  let changed = 0;
+  for (const row of db.prepare('SELECT * FROM cs_playbook_rules').all()) {
+    const body = PLAYBOOK_R119.reduce((text, [from, to]) => text.replace(from, () => to), row.body);
+    if (body === row.body) continue;
+    db.prepare('UPDATE cs_playbook_rules SET body = ?, updated_at = ? WHERE id = ?').run(body, iso(now), row.id);
+    logChange(db, { actor: 'update R119', source: 'desk', entity: 'rule', entityKey: String(row.id), field: 'body', oldValue: row.body, newValue: body, now });
+    changed += 1;
+  }
+  db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('playbook_r119', ?, ?)`).run(String(changed), iso(now));
+  return changed;
+}
+
 function publicRule(row) {
   return { id: row.id, store_slug: row.store_slug || null, rule_key: row.rule_key, title: row.title, body: row.body, enabled: row.enabled ? 1 : 0, sort: row.sort, updated_at: row.updated_at };
 }
@@ -255,6 +272,7 @@ function publicRule(row) {
 // Global rules plus the store's own. A store rule with the same rule_key overrides the global one.
 export function listPlaybookRules(db, { store = null, includeDisabled = true } = {}) {
   ensurePlaybookSeeded(db);
+  ensurePlaybookR119(db);
   const rows = db.prepare('SELECT * FROM cs_playbook_rules WHERE store_slug IS NULL OR store_slug = ? ORDER BY sort, id').all(store || '');
   const byKey = new Map();
   for (const row of rows) {
@@ -279,6 +297,7 @@ export function playbookText(db, storeSlug = null) {
 // Add (no id) or edit a rule. { id?, store_slug?, title?, body?, enabled?, sort? }
 export function upsertPlaybookRule(db, input = {}, { actor, source = 'desk', now = Date.now() } = {}) {
   ensurePlaybookSeeded(db);
+  ensurePlaybookR119(db);
   const storeSlug = input.store_slug ? String(input.store_slug) : null;
   if (storeSlug && !getCsStore(db, storeSlug)) return { error: 'Unknown store.' };
   if (input.id) {

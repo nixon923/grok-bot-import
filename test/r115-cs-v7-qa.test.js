@@ -194,7 +194,9 @@ test('sheet: Shopify-first tickets stay in the desk; supplier messages are group
   db.prepare(`UPDATE cs_stores SET supplier_whatsapp = '+8613800000000' WHERE store_slug = 'adler-house'`).run();
   const notMe = addTicket(db, { intent: 'ORDER_CHECK', inbound: ['Not me, I did not place this'], draft: `Hi,\n\nWe are cancelling.${SIGN}` });
   db.prepare(`UPDATE cs_tickets SET risk = 'fraud' WHERE id = ?`).run(notMe);
-  const damaged = addTicket(db, { email: 'f@example.com', intent: 'DEFECT', inbound: ['Ripped on arrival'], draft: `Hi,\n\nSorry!${SIGN}`, attachments: JSON.stringify([{ filename: 'rip.jpg', mime_type: 'image/jpeg' }]) });
+  const damaged = addTicket(db, { email: 'f@example.com', intent: 'DEFECT', inbound: ['Ripped on arrival, please send a replacement'], out: ['So sorry! A replacement or money back?'], draft: `Hi,\n\nSorry!${SIGN}`, attachments: JSON.stringify([{ filename: 'rip.jpg', mime_type: 'image/jpeg' }]) });
+  // R119: same fault, but we have not replied yet: no supplier message.
+  addTicket(db, { email: 'g@example.com', intent: 'DEFECT', inbound: ['Ripped on arrival'], draft: `Hi,\n\nSorry!${SIGN}` });
   const sheet = reviewSheet(db, { now: NOW });
   assert.match(sheet.text, /IN THE DESK.*\n.*not their order: cancel \+ refund in Shopify first/);
   assert.equal(sheet.suppliers.length, 1);

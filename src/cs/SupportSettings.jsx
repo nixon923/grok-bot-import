@@ -25,7 +25,7 @@ const FIELDS = [
   ['currency', 'Currency', 'text'],
   ['ai_disclosure_mode', 'AI disclosure (on_ask / footer / off)', 'text'],
   ['tone_profile', 'Tone', 'text'],
-  ['va_refund_max_pct', 'VA can refund up to (%)', 'number'],
+  ['va_refund_max_pct', 'VA can refund up to (%). 0 = manager only', 'number'],
   ['supplier_whatsapp', 'Supplier WhatsApp number', 'text'],
   ['supplier_contact', 'Supplier contact (name / note)', 'text'],
 ];

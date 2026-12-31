@@ -75,7 +75,7 @@
       "id": "msg-demo-dmg-1",
       "to": "support@adlerhouse.co",
       "from": "Leo Martin <leo.martin@example.com>",
-      "subject": "Zip broke on my jacket \u2014 order #1081",
+      "subject": "Zip broke on my jacket — order #1081",
       "date": "2026-11-11T19:12:00Z",
       "headers": {},
       "body": "Hello, the zip on my jacket broke the second time I wore it. Order #1081. Not happy."
@@ -84,19 +84,19 @@
       "id": "msg-demo-dmg-2",
       "to": "leo.martin@example.com",
       "from": "Clara | Adler House <support@adlerhouse.co>",
-      "subject": "Re: Zip broke on my jacket \u2014 order #1081",
+      "subject": "Re: Zip broke on my jacket — order #1081",
       "date": "2026-11-12T10:02:00Z",
       "headers": {},
       "labelIds": [
        "SENT"
       ],
-      "body": "Hi Leo,\n\nI'm so sorry about the zip \u2014 that's not the experience we want for you. Could you send a quick photo of the zip and the size label inside? Then I can sort this out right away.\n\nWarm regards,\nClara\n*Adler House Customer Support*"
+      "body": "Hi Leo,\n\nI'm so sorry about the zip — that's not the experience we want for you. Could you send a quick photo of the zip and the size label inside? Then I can sort this out right away.\n\nWarm regards,\nClara\n*Adler House Customer Support*"
      },
      {
       "id": "msg-demo-dmg-3",
       "to": "support@adlerhouse.co",
       "from": "Leo Martin <leo.martin@example.com>",
-      "subject": "Re: Zip broke on my jacket \u2014 order #1081",
+      "subject": "Re: Zip broke on my jacket — order #1081",
       "date": "2026-11-13T07:30:00Z",
       "headers": {},
       "body": "Here you go. Photo attached.\n\nOn Wed, Nov 12, 2026 at 10:02 AM Clara wrote:\n> Hi Leo, I'm so sorry about the zip",
@@ -141,6 +141,178 @@
     "delivered_at": "2026-11-09T16:00:00Z",
     "has_open_dispute": false,
     "photo_provided": true
+   }
+  },
+  {
+   "key": "wrong-size-answered",
+   "store_slug": "adler-bay",
+   "thread": {
+    "id": "thr-demo-wrong",
+    "messages": [
+     {
+      "id": "d-w1",
+      "to": "support@adlerbay.com",
+      "subject": "Wrong size sent",
+      "date": "2026-11-10T09:12:00Z",
+      "headers": {},
+      "body": "Hi, I ordered the Harlow coat in a medium but the one that arrived is an XL. Order #2114.\n\nPriya",
+      "from": "Priya Shah <priya.demo@example.com>"
+     },
+     {
+      "id": "d-w2",
+      "to": "priya.shah@example.com",
+      "subject": "Re: Wrong size sent",
+      "date": "2026-11-10T14:30:00Z",
+      "headers": {},
+      "body": "Hi Priya,\n\nI'm so sorry, that's our mistake. Would you like the right size sent out, or your money back?\n\nKind regards,\nEmma",
+      "from": "Emma | Adler Bay <support@adlerbay.com>",
+      "labelIds": [
+       "SENT"
+      ]
+     },
+     {
+      "id": "d-w3",
+      "to": "support@adlerbay.com",
+      "subject": "Re: Wrong size sent",
+      "date": "2026-11-13T08:05:00Z",
+      "headers": {},
+      "body": "Thank you for the quick reply. Please send me the medium, I love the coat and need it for a trip at the end of the month.\n\nPriya",
+      "from": "Priya Shah <priya.demo@example.com>"
+     }
+    ]
+   },
+   "order": {
+    "found": true,
+    "matched_by": "order_number",
+    "order_number": "#2114",
+    "order_id": "gid://shopify/Order/5802114",
+    "created_at": "2026-10-20T10:00:00Z",
+    "financial_status": "paid",
+    "fulfillment_status": "fulfilled",
+    "paid_total": 74.99,
+    "currency": "GBP",
+    "customer_first_name": "Priya",
+    "line_items": [
+     {
+      "title": "Harlow Wool Coat",
+      "variant": "Camel / M",
+      "qty": 1,
+      "price": 74.99,
+      "image": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20fill%3D%22%23e9e6e0%22/%3E%3Crect%20x%3D%2234%22%20y%3D%2222%22%20width%3D%2252%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%23b08a5c%22/%3E%3C/svg%3E"
+     }
+    ],
+    "tracking": {
+     "number": "YT2611900011223344",
+     "url": "",
+     "carrier": "YunExpress",
+     "shipped_at": "2026-10-23T03:00:00Z",
+     "status": "delivered",
+     "events": [
+      {
+       "status": "delivered",
+       "message": "Delivered",
+       "at": "2026-11-09T12:00:00Z",
+       "place": "Leeds, GB"
+      }
+     ]
+    },
+    "delivered_at": "2026-11-09T12:00:00Z",
+    "has_open_dispute": false,
+    "photo_provided": false
+   }
+  },
+  {
+   "key": "lost-parcel",
+   "store_slug": "adler-bay",
+   "thread": {
+    "id": "thr-demo-lost",
+    "messages": [
+     {
+      "id": "d-l1",
+      "to": "support@adlerbay.com",
+      "subject": "Where is my order #2097",
+      "date": "2026-11-12T18:20:00Z",
+      "headers": {},
+      "body": "Hello, I ordered over a month ago and tracking has not moved in weeks. If this is not sorted I will ask my bank for the money back.\n\nTom",
+      "from": "Tom Ellis <tom.ellis@example.com>"
+     }
+    ]
+   },
+   "order": {
+    "found": true,
+    "matched_by": "order_number",
+    "order_number": "#2097",
+    "order_id": "gid://shopify/Order/5802097",
+    "created_at": "2026-10-08T10:00:00Z",
+    "financial_status": "paid",
+    "fulfillment_status": "fulfilled",
+    "paid_total": 59.99,
+    "currency": "GBP",
+    "customer_first_name": "Tom",
+    "line_items": [
+     {
+      "title": "Fairisle Knit Jumper",
+      "variant": "Navy / L",
+      "qty": 1,
+      "price": 59.99,
+      "image": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20fill%3D%22%23e9e6e0%22/%3E%3Crect%20x%3D%2234%22%20y%3D%2222%22%20width%3D%2252%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%233d4f73%22/%3E%3C/svg%3E"
+     },
+     {
+      "title": "Merino Beanie",
+      "variant": "Navy",
+      "qty": 1,
+      "price": 0,
+      "image": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20fill%3D%22%23e9e6e0%22/%3E%3Crect%20x%3D%2234%22%20y%3D%2222%22%20width%3D%2252%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%232d3a55%22/%3E%3C/svg%3E"
+     }
+    ],
+    "tracking": {
+     "number": "YT2610700099887766",
+     "url": "",
+     "carrier": "YunExpress",
+     "shipped_at": "2026-10-12T03:00:00Z",
+     "status": "in_transit",
+     "events": [
+      {
+       "status": "in_transit",
+       "message": "Departed facility",
+       "at": "2026-10-19T09:00:00Z",
+       "place": "Liege, BE"
+      }
+     ]
+    },
+    "delivered_at": null,
+    "has_open_dispute": false,
+    "photo_provided": false
+   }
+  },
+  {
+   "key": "name-only",
+   "store_slug": "adler-bay",
+   "thread": {
+    "id": "thr-demo-name",
+    "messages": [
+     {
+      "id": "d-n1",
+      "to": "support@adlerbay.com",
+      "subject": "Change of address",
+      "date": "2026-11-13T09:40:00Z",
+      "headers": {},
+      "body": "Hi, I have moved house. Can you send my order to the new address please?\n\nGrace Whitmore",
+      "from": "Grace Whitmore <gwhitmore.home@example.com>"
+     }
+    ]
+   },
+   "order": null,
+   "name_match": {
+    "order_number": "#2131",
+    "name": "Grace Whitmore",
+    "created_at": "2026-11-12T10:00:00Z",
+    "total": 49.99,
+    "currency": "GBP",
+    "items": [
+     "Ribbed Lounge Set"
+    ],
+    "image": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20fill%3D%22%23e9e6e0%22/%3E%3Crect%20x%3D%2234%22%20y%3D%2222%22%20width%3D%2252%22%20height%3D%2280%22%20rx%3D%2210%22%20fill%3D%22%23a9b0a2%22/%3E%3C/svg%3E"
    }
   }
  ]

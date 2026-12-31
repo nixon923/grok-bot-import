@@ -1,23 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, csAgentId, setCsAgentId } from '../api.js';
+import { Inbox } from './Inbox.jsx';
+import { useDeskSize } from './presence.js';
 import { ReviewBoard } from './ReviewBoard.jsx';
 import { SupportSummary } from './SupportSummary.jsx';
 import { TicketView } from './TicketView.jsx';
-import { Icon, minutesLabel, moneyMap, timeAgoShort } from './ui.jsx';
+import { tomorrowAt, whenLabel } from './time.js';
+import { Icon, timeAgoShort } from './ui.jsx';
 import './support.css';
 import './desk.css';
 
-// Support desk v6. Three tabs: Inbox, Review all (bulk review and send, ReviewBoard.jsx) and Summary. Light by default; the moon button switches to dark.
-// Inbox = a quiet list: what they want, their last words, how long they waited, and at most one
-// marker (Chargeback risk, Manager, Refund, Ready, Writing). Three lanes: All, Ready, Needs you.
-// The open ticket shows the case on the left and the reply on the right; Send never scrolls away.
-// Nothing sends or refunds without a click. Money and risk show a plain note above Send.
+// Help desk (R119). Three quiet panels: inbox, email, order. Design rules: docs/cs/DESIGN.md.
+//   Inbox  one folder per store that has email (Inbox.jsx)
+//   Email  product + chargeback risk, their message, the reply (TicketView.jsx)
+//   Order  Shopify, parcel, refund, WhatsApp to the supplier (Side.jsx)
+// Everything else sits in one menu. Nothing sends or refunds without a click.
 
 export { timeAgoShort };
 
 const VIEWS = [
-  ['open', 'To do'],
-  ['escalated', 'Manager'],
   ['snoozed', 'Snoozed'],
   ['scheduled', 'Scheduled'],
   ['closed', 'Done'],
@@ -31,16 +32,16 @@ function writePref(key, value) {
   try { window.localStorage.setItem(key, value); } catch { /* private mode */ }
 }
 
+const UNDO = { close: ['reopen', 'Done'], spam: ['not-spam', 'Moved to spam'], snooze: ['unsnooze', 'Snoozed'] };
+
 const WRITER_NAME = { claude: 'Claude', grok: 'Grok Bot', claude_api: 'Claude (API)', api: 'Vertex', auto: 'Claude' };
 
-export function SupportPage() {
+export function SupportPage({ supportLogin = false }) {
   const [tab, setTabState] = useState(() => (['inbox', 'review', 'summary'].includes(readPref('sx-tab', 'inbox')) ? readPref('sx-tab', 'inbox') : 'inbox'));
   const setTab = useCallback((next) => { setTabState(next); writePref('sx-tab', next); }, []);
   const [health, setHealth] = useState(null);
-  const [metrics, setMetrics] = useState(null);
   const [view, setView] = useState('open');
-  const [category, setCategory] = useState('');
-  const [store, setStore] = useState('');
+  const [searching, setSearching] = useState(false);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [list, setList] = useState(null);
@@ -55,15 +56,19 @@ export function SupportPage() {
   const [agentId, setAgentId] = useState(() => csAgentId());
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState(() => new Set());
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [doneToday, setDoneToday] = useState(0);
-  const [lane, setLane] = useState('all');
   const [sort, setSort] = useState(() => (readPref('sx-sort', 'newest') === 'oldest' ? 'oldest' : 'newest'));
-  const [confirmBulkSend, setConfirmBulkSend] = useState(false);
-  const [theme, setTheme] = useState(() => readPref('sx-theme', 'light'));
-  const [inboxMin, setInboxMin] = useState(() => readPref('sx-inbox-min', '') === '1');
+  const [theme, setTheme] = useState(() => (readPref('sx-look', 'dark') === 'light' ? 'light' : 'dark'));
+  const [inboxHidden, setInboxHidden] = useState(() => readPref('sx-inbox-min', '') === '1');
+  const [openStores, setOpenStores] = useState(() => new Set(readPref('sx-folders', '').split(',').filter(Boolean)));
+  const [gone, setGone] = useState(() => new Set()); // cleared here, before the server list catches up
+  const [cleared, setCleared] = useState(''); // the store just emptied
+  const rootRef = useRef(null);
+  const size = useDeskSize(rootRef);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const editorRef = useRef(null);
   const reviseRef = useRef(null);
   const rowsRef = useRef([]);
@@ -71,18 +76,17 @@ export function SupportPage() {
   const seq = useRef(0);
   const sendRef = useRef(null);
   const doneRef = useRef(null);
+  const sideRef = useRef({ open: false, close: () => {} });
+  const toastTimer = useRef(null);
+  const started = useRef(false);
 
-  const flash = useCallback((message) => {
-    setToast(message);
-    setTimeout(() => setToast(''), 3200);
+  const flash = useCallback((text, undo = null) => {
+    clearTimeout(toastTimer.current);
+    setToast({ text, undo });
+    toastTimer.current = setTimeout(() => setToast(null), undo ? 6000 : 2800);
   }, []);
 
   const loadHealth = useCallback(() => api('/api/cs/desk/health').then(setHealth).catch(() => {}), []);
-  const loadMetrics = useCallback(() => {
-    const params = new URLSearchParams({ days: '7' });
-    if (store) params.set('store', store);
-    return api(`/api/cs/desk/metrics?${params}`).then(setMetrics).catch(() => {});
-  }, [store]);
   const loadStores = useCallback(() => api('/api/cs/stores').then(setStoreData).catch(() => {}), []);
   const loadSkips = useCallback(() => api('/api/cs/intake/skips?days=7&limit=1').then(setSkips).catch(() => {}), []);
   const loadAgents = useCallback(() => api('/api/cs/agents').then((body) => {
@@ -94,25 +98,22 @@ export function SupportPage() {
   const loadList = useCallback(() => {
     const id = ++seq.current;
     const params = new URLSearchParams({ view, limit: '300', sort });
-    if (store) params.set('store', store);
     if (q) params.set('q', q);
-    if (category) params.set('category', category);
     return api(`/api/cs/desk/tickets?${params}`)
       .then((body) => {
         if (id !== seq.current) return null;
-        setList(body);
+        setList({ ...body, scope: `${view}|${q}|${sort}` });
         setError('');
         return body;
       })
-      .catch((err) => { if (id === seq.current) setError(err.message || 'Could not load tickets.'); return null; });
-  }, [view, store, q, category, sort]);
+      .catch((err) => { if (id === seq.current) setError(err.message || 'Could not load the inbox.'); return null; });
+  }, [view, q, sort]);
 
   useEffect(() => {
     loadHealth(); loadStores(); loadSkips();
     api('/api/cs/desk/settings').then(setSettings).catch(() => {});
   }, [loadHealth, loadStores, loadSkips]);
   useEffect(() => { loadAgents(); }, [loadAgents]);
-  useEffect(() => { loadMetrics(); }, [loadMetrics]);
   useEffect(() => { loadList(); }, [loadList]);
   useEffect(() => {
     const timer = setTimeout(() => setQ(search.trim()), 250);
@@ -123,24 +124,30 @@ export function SupportPage() {
     return () => clearInterval(timer);
   }, [loadList, loadHealth]);
 
-  const allRows = list?.tickets || [];
-  const safeCount = allRows.filter((t) => t.safe).length;
-  const needsYou = (t) => ['risk', 'manager', 'money'].includes(t.mark?.kind);
-  const needCount = allRows.filter(needsYou).length;
-  const onlySafe = lane === 'ready';
-  const rows = lane === 'ready' ? allRows.filter((t) => t.safe) : lane === 'needs' ? allRows.filter(needsYou) : allRows;
+  const csStores = useMemo(() => storeData?.stores || [], [storeData]);
+  const groups = useMemo(() => {
+    const by = new Map(csStores.map((s) => [s.store_slug, { slug: s.store_slug, name: s.display_name || s.store_slug, rows: [] }]));
+    for (const t of list?.tickets || []) {
+      if (gone.has(t.id)) continue;
+      if (!by.has(t.store_slug)) by.set(t.store_slug, { slug: t.store_slug, name: t.store_slug, rows: [] });
+      by.get(t.store_slug).rows.push(t);
+    }
+    return [...by.values()].filter((g) => g.rows.length);
+  }, [list, csStores, gone]);
+  const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
   rowsRef.current = rows;
   openRef.current = openId;
+  const shownStores = q || csStores.length === 1 ? new Set(groups.map((g) => g.slug)) : openStores;
   const me = agents.find((a) => String(a.id) === String(agentId)) || null;
   const canManage = !me || me.role === 'manager';
-  const csStores = storeData?.stores || [];
-  const storeName = (slug) => csStores.find((s) => s.store_slug === slug)?.display_name || slug;
   const writer = WRITER_NAME[settings?.settings?.drafting_source || settings?.drafting_source] || 'Claude';
 
   const loadDetail = useCallback((id) => api(`/api/cs/desk/tickets/${id}`).then((body) => {
     if (openRef.current === id) setDetail(body);
     return body;
-  }).catch((err) => { flash(err.message || 'Could not open the ticket.'); return null; }), [flash]);
+  }).catch((err) => { flash(err.message || 'Could not open the email.'); return null; }), [flash]);
 
   // Live order from Shopify. If the order turns up only now and the draft asked for the
   // order number, the server rewrites the draft: reload the ticket to show it.
@@ -149,7 +156,7 @@ export function SupportPage() {
       .then((body) => {
         if (openRef.current !== id) return;
         setContext(body);
-        if (body.redrafted) { loadDetail(id); flash('Order found: the reply now confirms it'); }
+        if (body.redrafted) { loadDetail(id); flash('Order found. The reply is updated'); }
       })
       .catch(() => { if (openRef.current === id) setContext({ order: { found: false }, history: [], error: 'Could not load the order.' }); });
   }, [loadDetail, flash]);
@@ -158,6 +165,9 @@ export function SupportPage() {
     if (!id) return;
     openRef.current = id;
     setOpenId(id);
+    setCleared('');
+    const slug = rowsRef.current.find((t) => t.id === id)?.store_slug;
+    if (slug) setOpenStores((prev) => (prev.has(slug) ? prev : new Set(prev).add(slug)));
     setDetail(null);
     setContext(null);
     setMacros([]);
@@ -166,10 +176,28 @@ export function SupportPage() {
     api(`/api/cs/macros?ticket=${id}`).then((body) => { if (openRef.current === id) setMacros(body.macros || []); }).catch(() => {});
   }, [loadDetail, loadContext]);
 
-  // Desktop: the oldest waiting ticket opens by itself, so work starts with zero clicks.
+  useEffect(() => { writePref('sx-folders', [...openStores].join(',')); }, [openStores]);
+
+  // A folder left open last time: carry on with its first email (never on a phone).
   useEffect(() => {
-    if (tab === 'inbox' && !openId && !selecting && rows.length && typeof window !== 'undefined' && window.innerWidth >= 900) openTicket(rows[0].id);
-  }, [rows, openId, openTicket, tab, selecting]);
+    if (started.current || !list || !storeData) return;
+    started.current = true;
+    const first = groups.find((g) => openStores.has(g.slug));
+    if (tab === 'inbox' && !openId && size !== 'narrow' && first) openTicket(first.rows[0].id);
+  }, [list, storeData, groups, openStores, openId, openTicket, tab, size]);
+
+  // Phone: the back gesture returns to the inbox.
+  const phoneOpen = size === 'narrow' && tab === 'inbox' && Boolean(openId);
+  useEffect(() => {
+    if (!phoneOpen) return undefined;
+    window.history.pushState({ helpdesk: true }, '');
+    const back = () => closeTicket();
+    window.addEventListener('popstate', back);
+    return () => {
+      window.removeEventListener('popstate', back);
+      if (window.history.state?.helpdesk) window.history.back();
+    };
+  }, [phoneOpen]);
 
   const waitingOpen = detail?.ticket?.draft_status === 'pending_claude';
   useEffect(() => {
@@ -193,15 +221,37 @@ export function SupportPage() {
     if (next) openTicket(next.id);
   }
 
-  // After send / done / spam the next waiting ticket opens by itself.
-  async function openNextAfter(id) {
-    const before = rowsRef.current;
-    const index = before.findIndex((t) => t.id === id);
-    const fresh = await loadList();
-    const after = fresh?.tickets || [];
-    const next = after.filter((t) => t.id !== id)[Math.max(0, index)] || after.find((t) => t.id !== id) || null;
-    if (next) openTicket(next.id); else closeTicket();
+  function toggleStore(slug) {
+    const opening = !openStores.has(slug);
+    setOpenStores((prev) => { const next = new Set(prev); if (next.has(slug)) next.delete(slug); else next.add(slug); return next; });
+    if (opening && !openRef.current && !selecting && sizeRef.current !== 'narrow') {
+      const first = groupsRef.current.find((g) => g.slug === slug)?.rows[0];
+      if (first) openTicket(first.id);
+    }
   }
+
+  // Cleared: the row folds away now, the next email of the same store opens. A store that is
+  // empty folds too, and the desk waits there: one small finish line per store.
+  function clearRow(id) {
+    const group = groupsRef.current.find((g) => g.rows.some((t) => t.id === id));
+    const at = group ? group.rows.findIndex((t) => t.id === id) : -1;
+    const next = group ? group.rows[at + 1] || group.rows[at - 1] || null : null;
+    setGone((prev) => new Set(prev).add(id));
+    if (openRef.current === id) {
+      if (next) openTicket(next.id);
+      else { closeTicket(); setCleared(group?.name || ''); }
+    }
+  }
+  function restoreRow(id) {
+    setGone((prev) => { if (!prev.has(id)) return prev; const next = new Set(prev); next.delete(id); return next; });
+  }
+
+  // Once the server list no longer has them, forget them: a later customer reply shows again.
+  useEffect(() => {
+    if (!list) return;
+    const here = new Set((list.tickets || []).map((t) => t.id));
+    setGone((prev) => { const next = new Set([...prev].filter((id) => here.has(id))); return next.size === prev.size ? prev : next; });
+  }, [list]);
 
   async function post(pathname, body, done, { reload = true } = {}) {
     setBusy(true);
@@ -231,15 +281,14 @@ export function SupportPage() {
       if (confirmRisk) body.qa_confirm = true;
       const result = await api(`/api/cs/tickets/${id}/approve-send`, { method: 'POST', body });
       if (result.status === 'qa_hold') {
-        flash(canManage ? 'Held for a check: read the note, then Confirm & send' : 'Sent to a manager for a check');
+        flash(canManage ? 'Read the amber line, then send again' : 'The manager checks this one');
         await loadDetail(id);
-        if (!canManage) await openNextAfter(id);
+        if (!canManage) step(1);
         return result;
       }
-      setDoneToday((n) => n + 1);
-      flash(result.warning ? `Sent · ${result.warning}` : (result.sent === 'mock' ? 'Recorded (sample mode, nothing emailed)' : 'Sent'));
-      loadMetrics();
-      await openNextAfter(id);
+      flash(result.warning ? `Sent · ${result.warning}` : (result.sent === 'mock' ? 'Sent (sample, nothing emailed)' : 'Sent'));
+      clearRow(id);
+      loadList();
       return result;
     } catch (err) {
       flash(err.message || 'Send failed');
@@ -250,14 +299,33 @@ export function SupportPage() {
     }
   }
 
-  async function markDone(id, kind = 'close') {
-    const out = await post(`/api/cs/tickets/${id}/${kind === 'spam' ? 'spam' : 'close'}`, {}, kind === 'spam' ? 'Moved to spam' : 'Done, no reply', { reload: false });
-    if (out) {
-      setDoneToday((n) => n + 1);
-      await openNextAfter(id);
+  // Done, spam and snooze: gone at once, with an undo.
+  async function put(id, kind, body = {}) {
+    const [back, word] = UNDO[kind];
+    clearRow(id);
+    try {
+      await api(`/api/cs/tickets/${id}/${kind}`, { method: 'POST', body });
+      flash(kind === 'snooze' ? `Back ${whenLabel(body.until)}` : word, async () => {
+        setToast(null);
+        try {
+          await api(`/api/cs/tickets/${id}/${back}`, { method: 'POST', body: {} });
+          restoreRow(id);
+          await loadList();
+          if (sizeRef.current !== 'narrow') openTicket(id);
+        } catch (err) { flash(err.message || 'Could not undo'); }
+      });
+      loadList();
+    } catch (err) {
+      restoreRow(id);
+      flash(err.message || 'That did not work');
     }
   }
-  doneRef.current = () => { if (openRef.current) markDone(openRef.current); };
+  function onSwipe(id, kind) {
+    if (kind === 'done') { put(id, 'close'); return; }
+    const slug = rowsRef.current.find((t) => t.id === id)?.store_slug;
+    put(id, 'snooze', { until: tomorrowAt(csStores.find((s) => s.store_slug === slug)?.timezone || 'America/Vancouver') });
+  }
+  doneRef.current = () => { if (openRef.current) put(openRef.current, 'close'); };
 
   async function bulk(kind) {
     const ids = [...picked];
@@ -278,62 +346,48 @@ export function SupportPage() {
     loadList();
   }
 
-  // Send every reply the desk marked safe (no money, no risk, draft ready). One click + confirm.
-  async function bulkSendSafe() {
-    const ids = rows.filter((t) => t.safe).map((t) => t.id);
-    setConfirmBulkSend(false);
-    if (!ids.length) return;
-    setBusy(true);
-    try {
-      const out = await api('/api/cs/tickets/bulk-approve-send', { method: 'POST', body: { ids, reviewer: me?.name || 'owner' } });
-      const held = (out.results || []).filter((r) => r.held || r.skipped || r.error).length;
-      setDoneToday((n) => n + (out.sent || 0));
-      flash(`${out.sent || 0} sent${held ? ` · ${held} left for a look` : ''}`);
-      if (ids.includes(openRef.current)) closeTicket();
-      await loadList();
-      loadMetrics();
-    } catch (err) {
-      flash(err.message || 'Bulk send failed');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   function toggleTheme() {
     const next = theme === 'dark' ? 'light' : 'dark';
     setTheme(next);
-    writePref('sx-theme', next);
+    writePref('sx-look', next);
   }
-  function toggleInbox() {
-    setInboxMin((v) => { writePref('sx-inbox-min', v ? '' : '1'); return !v; });
+  function hideInbox(hidden) {
+    setInboxHidden(hidden);
+    writePref('sx-inbox-min', hidden ? '1' : '');
   }
-
-  function toggleStep(key, done) {
-    const id = openRef.current;
-    if (!id) return;
-    api(`/api/cs/tickets/${id}/steps/${encodeURIComponent(key)}`, { method: 'POST', body: { done } })
-      .then(() => loadDetail(id))
-      .catch((err) => flash(err.message || 'Could not save'));
+  function showView(next) {
+    setView(next);
+    setSelecting(false);
+    setPicked(new Set());
+    setCleared('');
+    closeTicket();
   }
 
   async function checkNow(days = 0) {
     setBusy(true);
     flash(days ? `Importing the last ${days} days…` : 'Checking email…');
     try {
-      const payload = { ...(store ? { store_slug: store } : {}), ...(days ? { days } : {}) };
+      const payload = days ? { days } : {};
       const body = await api('/api/cs/run', { method: 'POST', body: payload });
       const results = body.result.status ? [body.result] : Object.values(body.result);
       const runs = results.filter((run, index) => results.findIndex((other) => other.id === run.id) === index);
       const pulled = runs.reduce((sum, run) => sum + (run.pulled || 0), 0);
       const failed = runs.find((run) => run.status === 'error');
-      flash(failed ? `Check failed: ${failed.error || 'see the banner'}` : pulled ? `${pulled} new` : 'Up to date');
-      await Promise.all([loadList(), loadHealth(), loadMetrics(), loadSkips()]);
+      flash(failed ? `Check failed: ${failed.error || 'see Settings'}` : pulled ? `${pulled} new` : 'Up to date');
+      await Promise.all([loadList(), loadHealth(), loadSkips()]);
     } catch (err) {
       flash(err.message || 'Check failed');
     } finally {
       setBusy(false);
     }
   }
+
+  // Menus close on a tap anywhere else.
+  useEffect(() => {
+    const away = (event) => rootRef.current?.querySelectorAll('details.sx-menu[open]').forEach((el) => { if (!el.contains(event.target)) el.open = false; });
+    window.addEventListener('pointerdown', away);
+    return () => window.removeEventListener('pointerdown', away);
+  }, []);
 
   // Keys: j/k move, e edit, r change, d done, Cmd/Ctrl+Enter send, Esc back.
   useEffect(() => {
@@ -356,7 +410,7 @@ export function SupportPage() {
       else if (key === 'd' && openRef.current) { event.preventDefault(); doneRef.current?.(); }
       else if (key === 'e' && openRef.current) { event.preventDefault(); editorRef.current?.(); }
       else if (key === 'r' && openRef.current) { event.preventDefault(); reviseRef.current?.focus(); }
-      else if (key === 'Escape') closeTicket();
+      else if (key === 'Escape') { if (sideRef.current.open) sideRef.current.close(); else closeTicket(); }
       else if (key === 'Enter' && !openRef.current && rowsRef.current[0]) openTicket(rowsRef.current[0].id);
     }
     window.addEventListener('keydown', onKey);
@@ -364,14 +418,12 @@ export function SupportPage() {
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = list?.counts || {};
-  const catCounts = list?.category_counts || {};
-  const categories = list?.categories || [];
-  const position = openId ? rows.findIndex((t) => t.id === openId) : -1;
   const siblings = detail?.ticket
     ? csStores.filter((s) => (s.mailbox_slug || s.store_slug) === (csStores.find((x) => x.store_slug === detail.ticket.store_slug)?.mailbox_slug || detail.ticket.store_slug))
     : [];
-  const mailbox = health?.mailboxes?.[0];
   const skipped = Object.values(skips?.counts || {}).reduce((sum, n) => sum + n, 0);
+  const hidden = inboxHidden && size !== 'narrow' && Boolean(openId);
+  const nextStore = groups[0];
 
   function pick(id) {
     setPicked((prev) => {
@@ -381,214 +433,118 @@ export function SupportPage() {
     });
   }
 
+  const menu = (
+    <details className="sx-menu hd-menu">
+      <summary className="hd-ic" aria-label="Menu" title="Menu"><Icon name="more" size={18} /></summary>
+      <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
+        <button type="button" onClick={() => setTab('review')}>Review and send all</button>
+        <button type="button" onClick={() => setTab('summary')}>Insights</button>
+        <hr />
+        {VIEWS.map(([key, label]) => <button type="button" key={key} onClick={() => showView(key)}>{label}{(key === 'snoozed' || key === 'scheduled') && counts[key] ? <em>{counts[key]}</em> : null}</button>)}
+        <hr />
+        <button type="button" onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }}>{selecting ? 'Stop selecting' : 'Select several'}</button>
+        <button type="button" onClick={() => { const next = sort === 'newest' ? 'oldest' : 'newest'; setSort(next); writePref('sx-sort', next); }}>{sort === 'newest' ? 'Oldest first' : 'Newest first'}</button>
+        <button type="button" onClick={toggleTheme}>{theme === 'dark' ? 'Light look' : 'Dark look'}</button>
+        <button type="button" disabled={busy} onClick={() => checkNow(30)}>Import last 30 days</button>
+        {supportLogin ? null : <a href="#support-settings">Settings{skipped ? <em title="Emails not brought in this week">{skipped} skipped</em> : null}</a>}
+        {agents.length ? (
+          <label className="sx-menu-field">Working as
+            <select value={agentId} onChange={(event) => { setCsAgentId(event.target.value); setAgentId(event.target.value); }}>
+              <option value="">Owner</option>
+              {agents.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.role === 'manager' ? 'Manager' : 'VA'}</option>)}
+            </select>
+          </label>
+        ) : null}
+      </div>
+    </details>
+  );
+
   return (
-    <div className={`sx ${theme === 'dark' ? 'sx-dark' : ''} ${openId && tab === 'inbox' ? 'sx-has-open' : ''} ${inboxMin && openId ? 'sx-inbox-min' : ''}`}>
-      <header className="sx-top">
-        <div className="sx-title">
-          <h1>Support</h1>
-          <span className="sx-sub" title={mailbox?.email || ''}>
-            <i className={`sx-live ${health?.banner ? 'sx-live-off' : ''}`} />
-            {health?.mock ? 'Sample mail' : health?.last_ok_at ? `Checked ${timeAgoShort(health.last_ok_at)} ago` : 'Not checked yet'}
-          </span>
-        </div>
-        <div className="sx-seg sx-tabs" role="tablist" aria-label="Support views">
-          <button type="button" role="tab" aria-selected={tab === 'inbox'} className={tab === 'inbox' ? 'sx-on' : ''} onClick={() => setTab('inbox')}>Inbox{counts.open ? <em>{counts.open}</em> : null}</button>
-          <button type="button" role="tab" aria-selected={tab === 'review'} className={tab === 'review' ? 'sx-on' : ''} onClick={() => setTab('review')}>Review all</button>
-          <button type="button" role="tab" aria-selected={tab === 'summary'} className={tab === 'summary' ? 'sx-on' : ''} onClick={() => setTab('summary')}>Summary</button>
-        </div>
-        <Kpis metrics={metrics} doneToday={doneToday} />
-        <div className="sx-top-actions">
-          {tab === 'inbox' && openId ? <button type="button" className={`sx-icbtn sx-only-wide ${inboxMin ? 'sx-on' : ''}`} onClick={toggleInbox} title={inboxMin ? 'Show the inbox list' : 'Hide the inbox list'} aria-pressed={inboxMin}><Icon name="sidebar" /></button> : null}
-          <button type="button" className="sx-icbtn" onClick={toggleTheme} title={theme === 'dark' ? 'Light mode' : 'Dark mode'}><Icon name={theme === 'dark' ? 'sun' : 'moon'} /></button>
-          <button type="button" className="sx-icbtn" disabled={busy} onClick={() => checkNow()} title="Check email now"><Icon name="refresh" /></button>
-          <details className="sx-menu">
-            <summary className="sx-icbtn" title="More"><Icon name="more" /></summary>
-            <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
-              <label className="sx-menu-field">Working as
-                <select value={agentId} onChange={(event) => { setCsAgentId(event.target.value); setAgentId(event.target.value); }}>
-                  <option value="">Owner</option>
-                  {agents.map((a) => <option key={a.id} value={a.id}>{a.name} · {a.role === 'manager' ? 'Manager' : 'VA'}</option>)}
-                </select>
-              </label>
-              <button type="button" disabled={busy} onClick={() => checkNow(30)}>Import last 30 days</button>
-              <a href="#support-settings">Settings</a>
-            </div>
-          </details>
-        </div>
-      </header>
-
-      {health?.banner ? (
-        <p className={`sx-banner sx-banner-${health.banner.level}`} role="alert">
-          <b>{health.banner.text}</b> <span>{health.banner.reason}</span> <a href="#support-settings">Fix in settings</a>
-        </p>
-      ) : null}
-      {skipped && tab === 'inbox' ? (
-        <p className="sx-banner sx-banner-info">
-          <b>{skipped} email{skipped === 1 ? '' : 's'} not brought in this week</b> <span>(already answered in Gmail, from us, or spam)</span> <a href="#support-settings">Review</a>
-        </p>
-      ) : null}
-
-      {tab === 'review' ? (
-        <ReviewBoard
-          store={store}
-          mock={Boolean(health?.mock)}
-          onFlash={flash}
-          onOpen={(id) => { setTab('inbox'); setView('open'); setLane('all'); openTicket(id); }}
-          onSent={(n) => { setDoneToday((d) => d + (n || 0)); loadList(); loadMetrics(); }}
-        />
-      ) : tab === 'summary' ? <SupportSummary stores={csStores} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} /> : (
-        <div className="sx-grid">
-          <section className="sx-inbox dk-list" aria-label="Inbox">
-            <div className="dk-list-head">
-              <label className="sx-search">
-                <Icon name="search" size={14} />
-                <input type="search" placeholder="Search email, order, subject" value={search} onChange={(event) => setSearch(event.target.value)} />
-              </label>
-              <div className="dk-filters">
-                <select aria-label="View" value={view} onChange={(event) => { setView(event.target.value); setLane('all'); closeTicket(); }}>
-                  {VIEWS.map(([key, label]) => <option key={key} value={key}>{label}{key !== 'open' && key !== 'closed' && key !== 'spam' && counts[key] ? ` · ${counts[key]}` : ''}</option>)}
-                </select>
-                {csStores.length > 1 ? (
-                  <select aria-label="Store" value={store} onChange={(event) => setStore(event.target.value)}>
-                    <option value="">All stores</option>
-                    {csStores.map((s) => <option key={s.store_slug} value={s.store_slug}>{s.display_name || s.store_slug}</option>)}
-                  </select>
-                ) : null}
-                <select aria-label="Type" value={category} onChange={(event) => setCategory(event.target.value)}>
-                  <option value="">All types</option>
-                  {categories.filter((c) => catCounts[c.key] || category === c.key).map((c) => <option key={c.key} value={c.key}>{c.label} · {catCounts[c.key] || 0}</option>)}
-                </select>
-                <button type="button" className="sx-icbtn dk-sort" title={sort === 'newest' ? 'Newest first. Tap for oldest first' : 'Oldest first. Tap for newest first'}
-                  aria-label={sort === 'newest' ? 'Sorted newest first' : 'Sorted oldest first'}
-                  onClick={() => { const next = sort === 'newest' ? 'oldest' : 'newest'; setSort(next); writePref('sx-sort', next); }}>
-                  <Icon name={sort === 'newest' ? 'sort-down' : 'sort-up'} size={15} />
-                </button>
-                <button type="button" className={`sx-icbtn ${selecting ? 'sx-on' : ''}`} onClick={() => { setSelecting((v) => !v); setPicked(new Set()); }} title="Select several" aria-pressed={selecting}><Icon name="list" size={15} /></button>
+    <div ref={rootRef} className={`sx ${theme === 'dark' ? 'sx-dark' : ''} ${tab === 'inbox' ? 'hd' : ''}`} data-size={size} data-open={openId ? '1' : '0'} data-hidden={hidden ? '1' : '0'}>
+      {tab !== 'inbox' ? (
+        <>
+          <header className="hd-page-head"><button type="button" className="hd-ghost" onClick={() => setTab('inbox')}><Icon name="back" size={16} />Inbox</button></header>
+          {tab === 'review' ? (
+            <ReviewBoard mock={Boolean(health?.mock)} onFlash={flash} onOpen={(id) => { setTab('inbox'); setView('open'); openTicket(id); }} onSent={() => loadList()} />
+          ) : <SupportSummary stores={csStores} />}
+        </>
+      ) : (
+        <>
+          <section className="hd-inbox" aria-label="Inbox" inert={hidden}>
+            <header className="hd-inbox-head">
+              {view === 'open' ? <h1>Inbox</h1> : <button type="button" className="hd-title-back" onClick={() => showView('open')}><Icon name="back" size={16} />{VIEWS.find(([key]) => key === view)?.[1]}</button>}
+              <button type="button" className={`hd-ic ${searching ? 'hd-ic-on' : ''}`} aria-label="Search" title="Search" aria-pressed={searching} onClick={() => { setSearching((v) => !v); setSearch(''); }}><Icon name="search" /></button>
+              <button type="button" className={`hd-ic ${busy ? 'hd-spin' : ''}`} disabled={busy} onClick={() => checkNow()} aria-label="Check email now" title={health?.last_ok_at ? `Check email now. Last checked ${timeAgoShort(health.last_ok_at)} ago` : 'Check email now'}><Icon name="refresh" /></button>
+              {menu}
+              {size !== 'narrow' && openId ? <button type="button" className="hd-ic" onClick={() => hideInbox(true)} aria-label="Hide the inbox" title="Hide the inbox"><Icon name="sidebar" /></button> : null}
+            </header>
+            {searching ? <input type="search" className="hd-input hd-search" autoFocus placeholder="Name, email, order or words" aria-label="Search" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
+            {health?.banner ? <p className="hd-health" role="alert"><b>{health.banner.text}</b> {supportLogin ? 'Tell the owner.' : <a href="#support-settings">Fix</a>}</p> : null}
+            {selecting ? (
+              <div className="hd-select">
+                <span>{picked.size ? `${picked.size} selected` : 'Tap emails to select'}</span>
+                <button type="button" className="hd-btn" disabled={busy || !picked.size} onClick={() => bulk('close')}>Done</button>
+                <button type="button" className="hd-btn" disabled={busy || !picked.size} onClick={() => bulk('spam')}>Spam</button>
+                <button type="button" className="hd-ic" onClick={() => { setSelecting(false); setPicked(new Set()); }} aria-label="Stop selecting"><Icon name="x" /></button>
               </div>
-              {view === 'open' ? (
-                <div className="dk-lanes" role="tablist" aria-label="Lane">
-                  {[['all', 'All', allRows.length], ['ready', 'Ready', safeCount], ['needs', 'Needs you', needCount]].map(([key, label, n]) => (
-                    <button type="button" role="tab" key={key} aria-selected={lane === key} className={`dk-lane dk-lane-${key} ${lane === key ? 'dk-on' : ''}`}
-                      onClick={() => { setLane(key); setConfirmBulkSend(false); }}>
-                      {label}<em>{n}</em>
-                    </button>
-                  ))}
+            ) : null}
+            {error ? <p className="hd-quiet hd-pad" role="alert">{error}</p> : null}
+            {list && storeData ? (
+              <Inbox groups={groups} openStores={shownStores} onToggleStore={toggleStore} scope={list.scope} openId={openId} picked={picked} selecting={selecting}
+                touch={size === 'narrow' && view === 'open'} onOpen={openTicket} onPick={pick} onSwipe={onSwipe} />
+            ) : !error ? <div className="hd-loading"><span /><span /></div> : null}
+            {list && storeData && !rows.length && (size === 'narrow' || openId || view !== 'open' || q) ? (
+              <div className="hd-zero"><Icon name={q ? 'search' : 'check'} size={24} /><b>{q ? 'Nothing found' : view === 'open' ? 'All clear' : 'Nothing here'}</b></div>
+            ) : null}
+            {list && list.total > (list.tickets || []).length ? <p className="hd-quiet hd-pad">Newest {list.tickets.length} of {list.total}</p> : null}
+          </section>
+
+          {openId ? (
+            <TicketView
+              key={openId}
+              detail={detail}
+              context={context}
+              macros={macros}
+              busy={busy}
+              mock={Boolean(health?.mock)}
+              onFlash={flash}
+              canManage={canManage}
+              agents={agents}
+              siblings={siblings}
+              size={size}
+              inboxHidden={hidden}
+              onShowInbox={() => hideInbox(false)}
+              editorRef={editorRef}
+              reviseRef={reviseRef}
+              sendRef={sendRef}
+              sideRef={sideRef}
+              writer={writer}
+              onBack={closeTicket}
+              onPrev={() => step(-1)}
+              onNext={() => step(1)}
+              onOpen={openTicket}
+              onDone={() => put(openId, 'close')}
+              onSnooze={(until) => put(openId, 'snooze', { until })}
+              onSpam={() => put(openId, 'spam')}
+              onSend={(opts) => send(openId, opts)}
+              onPost={(pathname, body, done, opts) => post(pathname.replace(':id', openId), body, done, opts)}
+              onReloadContext={() => loadContext(openId, true)}
+              onAfterClose={() => { clearRow(openId); loadList(); }}
+            />
+          ) : size !== 'narrow' ? (
+            <section className="hd-empty" aria-label="Email">
+              {list && storeData && view === 'open' && !q ? (
+                <div className="hd-zero" key={cleared || 'start'}>
+                  {cleared || !rows.length ? <span className="hd-big-check"><Icon name="check" size={26} /></span> : null}
+                  <b>{!rows.length ? 'All clear' : cleared ? `${cleared} is clear` : `${rows.length} email${rows.length === 1 ? '' : 's'}`}</b>
+                  {nextStore ? <button type="button" className="hd-send" onClick={() => openTicket(nextStore.rows[0].id)}>{cleared ? `${nextStore.name} · ${nextStore.rows.length}` : 'Start'}</button> : null}
                 </div>
               ) : null}
-            </div>
-            {selecting ? (
-              <div className="dk-bulk">
-                <button type="button" className="sx-link" onClick={() => setPicked(picked.size === rows.length ? new Set() : new Set(rows.map((t) => t.id)))}>{picked.size === rows.length && rows.length ? 'None' : 'All'}</button>
-                <span>{picked.size} selected</span>
-                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('close')}>Done</button>
-                <button type="button" className="sx-btn" disabled={busy || !picked.size} onClick={() => bulk('spam')}>Spam</button>
-              </div>
-            ) : null}
-            {onlySafe && rows.length && !selecting ? (
-              <div className="dk-bulk dk-bulk-ready">
-                {confirmBulkSend ? (
-                  <>
-                    <span>Send all <b>{rows.length}</b> now?</span>
-                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={bulkSendSafe}>Send {rows.length}</button>
-                    <button type="button" className="sx-btn sx-btn-quiet" onClick={() => setConfirmBulkSend(false)}>Cancel</button>
-                  </>
-                ) : (
-                  <>
-                    <span>No money, no risk.</span>
-                    <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={() => setConfirmBulkSend(true)}>Send all {rows.length}</button>
-                  </>
-                )}
-              </div>
-            ) : null}
-            {error ? <p className="sx-empty sx-error" role="alert">{error}</p> : null}
-            {list === null && !error ? <p className="sx-empty">Loading…</p> : null}
-            {list && !rows.length ? (
-              <div className="sx-zero">
-                <Icon name="check" size={26} />
-                <b>{view === 'open' ? (lane === 'all' ? 'All caught up' : 'Nothing in this lane') : 'Nothing here'}</b>
-                {view === 'open' && doneToday ? <span>{doneToday} handled this session</span> : null}
-              </div>
-            ) : null}
-            <ul className="dk-rows">
-              {rows.map((t) => (
-                <li key={t.id}>
-                  <button type="button" className={`dk-row ${openId === t.id ? 'dk-row-on' : ''} ${picked.has(t.id) ? 'dk-row-picked' : ''} ${t.mark?.kind === 'risk' ? 'dk-row-risk' : ''}`}
-                    onClick={() => (selecting ? pick(t.id) : openTicket(t.id))} aria-current={openId === t.id ? 'true' : undefined}>
-                    {selecting ? <span className={`sx-check ${picked.has(t.id) ? 'sx-check-on' : ''}`} aria-hidden="true">{picked.has(t.id) ? <Icon name="check" size={12} /> : null}</span> : null}
-                    <span className="dk-row-main">
-                      <span className="dk-row-top">
-                        <b>{t.qa?.line || t.intent_plain || t.subject || 'Needs a read'}</b>
-                        {csStores.length > 1 && !store ? <span className="dk-row-store">{storeName(t.store_slug)}</span> : null}
-                        <time className={t.wait?.late ? 'dk-late' : ''}>{t.wait?.label || timeAgoShort(t.last_inbound_at)}</time>
-                      </span>
-                      <span className="dk-row-sub">
-                        <span className="dk-row-text">{t.preview || t.subject || '(no text)'}</span>
-                        {t.mark ? <span className={`dk-mark dk-mark-${t.mark.kind}`}>{t.mark.kind === 'ready' ? <Icon name="check" size={11} /> : null}{t.mark.label}</span> : null}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {list && lane === 'all' && list.total > rows.length ? <p className="sx-more">Showing {rows.length} of {list.total}</p> : null}
-          </section>
-
-          <section className="sx-pane" aria-label="Ticket">
-            {!openId ? (
-              <div className="sx-zero sx-pane-zero">
-                <Icon name="inbox" size={28} />
-                <b>{rows.length ? 'Pick a ticket' : 'Inbox zero'}</b>
-                <span>{rows.length ? 'or press Enter' : 'New email shows up here on its own.'}</span>
-              </div>
-            ) : (
-              <TicketView
-                key={openId}
-                detail={detail}
-                context={context}
-                macros={macros}
-                busy={busy}
-                mock={Boolean(health?.mock)}
-                onFlash={flash}
-                canManage={canManage}
-                agents={agents}
-                siblings={siblings}
-                storeCount={csStores.length}
-                position={position}
-                total={rows.length}
-                editorRef={editorRef}
-                reviseRef={reviseRef}
-                sendRef={sendRef}
-                writer={writer}
-                onBack={closeTicket}
-                onPrev={() => step(-1)}
-                onNext={() => step(1)}
-                onDone={() => markDone(openId)}
-                onSpam={() => markDone(openId, 'spam')}
-                onSend={(opts) => send(openId, opts)}
-                onPost={(pathname, body, done, opts) => post(pathname.replace(':id', openId), body, done, opts)}
-                onReloadContext={() => loadContext(openId, true)}
-                onAfterClose={() => openNextAfter(openId)}
-                onToggleStep={toggleStep}
-              />
-            )}
-          </section>
-        </div>
+            </section>
+          ) : null}
+        </>
       )}
-      {toast ? <div className="sx-toast" role="status">{toast}</div> : null}
-    </div>
-  );
-}
-
-function Kpis({ metrics, doneToday }) {
-  if (!metrics) return <div className="sx-kpis" />;
-  const refunds = metrics.refunds || {};
-  return (
-    <div className="sx-kpis" aria-label="Last 7 days">
-      <span title="Waiting for a reply now"><b>{metrics.open_now}</b> open{metrics.late_now ? <em className="sx-late"> · {metrics.late_now} late</em> : null}</span>
-      <span title={`Median ${minutesLabel(metrics.first_response_minutes?.median)}`}><b>{minutesLabel(metrics.first_response_minutes?.avg)}</b> first reply</span>
-      <span title="Refunds as a share of sales, last 7 days"><b>{refunds.pct_of_revenue ?? '—'}{refunds.pct_of_revenue !== null && refunds.pct_of_revenue !== undefined ? '%' : ''}</b> refunds</span>
-      <span title="Order value kept by partial refunds the customer accepted"><b>{moneyMap(metrics.money_kept)}</b> kept</span>
-      {doneToday ? <span className="sx-kpi-done"><b>{doneToday}</b> done</span> : null}
+      {toast ? <div className="hd-toast" role="status"><span>{toast.text}</span>{toast.undo ? <button type="button" onClick={toast.undo}>Undo</button> : null}</div> : null}
     </div>
   );
 }

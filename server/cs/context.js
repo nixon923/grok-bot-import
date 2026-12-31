@@ -37,11 +37,11 @@ export function mountContext(api, db, { now = () => Date.now(), lookupFor, order
     const mock = supportMockEnabled();
     try {
       const find = lookupFor ? lookupFor(ticket.store_slug) : (mock ? mockOrderLookup(ticket.store_slug) : realOrderLookup(db, ticket.store_slug));
-      const facts = await find({ orderNumber: ticket.order_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id });
+      const facts = await find({ orderNumber: ticket.order_number, email: ticket.customer_email, name: ticket.customer_name, threadId: ticket.gmail_thread_id });
       const history = ordersFor
         ? await ordersFor(ticket.store_slug, ticket.customer_email)
         : (mock ? mockCustomerOrders(ticket.store_slug, ticket.customer_email) : await lookupCustomerOrders(db, ticket.store_slug, ticket.customer_email));
-      const order = facts?.found ? facts : { found: false };
+      const order = facts?.found ? facts : { found: false, ...(facts?.suggestion ? { suggestion: facts.suggestion } : {}) };
       // v4: the live match is saved on the ticket, so drafts and the agent queue use it too.
       const saved = saveFacts(db, ticket, facts, { now: now() });
       let redrafted = false;

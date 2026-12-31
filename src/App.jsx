@@ -148,7 +148,7 @@ export function App() {
   if (restricted) {
     return (
       <Shell section="support" role="support">
-        <SupportPage />
+        <SupportPage supportLogin />
       </Shell>
     );
   }

@@ -15,5 +15,6 @@ That's it. Your hire opens https://support.moarbrands.com and signs in. They see
 - `ADMIN_PASSWORD` must be set on the server, or the desk is open to everyone.
 - The support password is stored hashed (scrypt) in desk settings. Env `SUPPORT_PASSWORD` is a fallback if none is saved.
 - With the support password, the API allows only `/api/cs/*`. It blocks store settings, desk settings, the playbook, undoing changes, and Gmail connect (owner only). See `server/deskAuth.js`.
+- It cannot refund. Only the admin login sees the refund button, and the server refuses a refund from the support login (Support → Settings → "VA can refund up to" is 0 by default; 0 = manager only).
 - `support.` host only changes what the page shows first. The server check is what protects the rest of the desk.
 - To revoke access: Clear the password (or save a new one).

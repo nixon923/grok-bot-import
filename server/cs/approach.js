@@ -10,7 +10,7 @@ import { customerText, hasItem } from './supplierText.js';
 const DAY = 86400000;
 
 const RX = {
-  threat: /charge ?back|dispute (?:it|this|the charge)|(?:call|contact|tell|report (?:you |this )?to) (?:my|the) (?:bank|credit card|card company)|paypal (?:claim|dispute)|file a (?:claim|dispute)/i,
+  threat: /charge ?back|dispute (?:it|this|the charge)|(?:call|contact|tell|ask|go (?:to|through)|speak (?:to|with)|report (?:you |this )?to|take (?:it|this) (?:to|up with)) (?:my|the) (?:bank|credit card|card (?:company|issuer|provider))|paypal (?:claim|dispute)|file a (?:claim|dispute)/i,
   opened: /\b(?:opened|filed|started|raised|made|submitted|lodged)\b(?:\s+\w+){0,2}?\s+(?:charge ?back|dispute)\b/i,
   legal: /\b(?:lawyer|attorney|solicitor|legal action|sue|lawsuit|small claims|trading standards|bbb|better business bureau|consumer (?:protection|rights)|ftc)\b/i,
   angry: /\b(?:scam|scammer|fraud(?:ulent)?|ridiculous|disgusting|unacceptable|worst|furious|joke|liars?|rip-?off|never again|pathetic|useless|terrible|horrible)\b|!!!/i,

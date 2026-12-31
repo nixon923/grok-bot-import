@@ -1,10 +1,9 @@
-// Support desk screenshots (CS-V2: 3-pane command center), modelled on scripts/ads-screenshots.mjs.
+// Support desk screenshots (R119 help desk), modelled on scripts/ads-screenshots.mjs.
 // Runs the app on a temporary DATA_DIR with SUPPORT_MOCK=1 and drives Chromium.
 // Usage: npm run build && node scripts/cs-screenshots.mjs
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import fsZlib from 'node:zlib';
 import express from 'express';
 import { createRequire } from 'node:module';
 import { createApp } from '../server/app.js';
@@ -19,6 +18,17 @@ if (process.env.NODE_ENV === 'production') {
   process.exit(1);
 }
 process.env.SUPPORT_MOCK = '1';
+process.env.SUPPORT_MOCK_DEMO = '1';
+// The sample emails are from November 2026: run the server and the page on that day.
+const SHIFT = Date.parse('2026-11-13T12:00:00Z') - Date.now();
+function shiftClock(ms) {
+  const Real = Date;
+  globalThis.Date = class extends Real {
+    constructor(...args) { if (args.length) super(...args); else super(Real.now() + ms); }
+    static now() { return Real.now() + ms; }
+  };
+}
+shiftClock(SHIFT);
 
 const root = path.resolve(import.meta.dirname, '..');
 const dist = path.join(root, 'dist');
@@ -49,110 +59,15 @@ const browser = await chromium.launch({ headless: true });
 async function openPage(width, height, hash) {
   const context = await browser.newContext({ viewport: { width, height } });
   const page = await context.newPage();
+  await page.addInitScript(shiftClock, SHIFT);
   await page.goto(`${base}/#${hash}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.cs, .cs-settings', { timeout: 10000 }).catch(() => {});
+  await page.waitForSelector('.hd-inbox, .cs-settings', { timeout: 10000 }).catch(() => {});
   await page.waitForTimeout(700);
   return { context, page };
 }
 
-// Same small-PNG trick as ads-screenshots: posterize, then indexed-palette PNG.
-const crcTable = new Int32Array(256).map((_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  return c;
-});
-function crc32(buf) {
-  let c = -1;
-  for (const byte of buf) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8);
-  return (c ^ -1) >>> 0;
-}
-function chunk(type, data) {
-  const head = Buffer.alloc(8);
-  head.writeUInt32BE(data.length, 0);
-  head.write(type, 4, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
-  return Buffer.concat([head, data, crc]);
-}
-function encodePng(width, height, rgba) {
-  const palette = new Map();
-  const indexed = Buffer.alloc((width + 1) * height);
-  let overflow = false;
-  let pos = 0;
-  for (let y = 0; y < height && !overflow; y += 1) {
-    indexed[pos] = 0;
-    pos += 1;
-    for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * 4;
-      const key = (rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2];
-      let idx = palette.get(key);
-      if (idx === undefined) {
-        if (palette.size >= 256) { overflow = true; break; }
-        idx = palette.size;
-        palette.set(key, idx);
-      }
-      indexed[pos] = idx;
-      pos += 1;
-    }
-  }
-  const paletted = !overflow;
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = paletted ? 3 : 2;
-  const parts = [Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr)];
-  let raw;
-  if (paletted) {
-    const plte = Buffer.alloc(palette.size * 3);
-    for (const [key, idx] of palette) {
-      plte[idx * 3] = (key >> 16) & 0xff;
-      plte[idx * 3 + 1] = (key >> 8) & 0xff;
-      plte[idx * 3 + 2] = key & 0xff;
-    }
-    parts.push(chunk('PLTE', plte));
-    raw = indexed;
-  } else {
-    raw = Buffer.alloc((width * 3 + 1) * height);
-    let o = 0;
-    for (let y = 0; y < height; y += 1) {
-      raw[o] = 0;
-      o += 1;
-      for (let x = 0; x < width; x += 1) {
-        const i = (y * width + x) * 4;
-        raw[o] = rgba[i]; raw[o + 1] = rgba[i + 1]; raw[o + 2] = rgba[i + 2];
-        o += 3;
-      }
-    }
-  }
-  const zlib = fsZlib.deflateSync(raw, { level: 9 });
-  parts.push(chunk('IDAT', zlib), chunk('IEND', Buffer.alloc(0)));
-  return Buffer.concat(parts);
-}
-
 async function shot(page, name) {
-  const raw = await page.screenshot();
-  const { width, height, pixels } = await page.evaluate(async (base64) => {
-    const img = new Image();
-    img.src = `data:image/png;base64,${base64}`;
-    await img.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0);
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-    for (let i = 0; i < data.length; i += 1) {
-      if (i % 4 !== 3) data[i] = (data[i] & 0xf0) | (data[i] >> 4);
-    }
-    let text = '';
-    const bytes = new Uint8Array(data.buffer);
-    for (let i = 0; i < bytes.length; i += 0x8000) {
-      text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    }
-    return { width: canvas.width, height: canvas.height, pixels: btoa(text) };
-  }, raw.toString('base64'));
-  fs.writeFileSync(path.join(out, name), encodePng(width, height, Buffer.from(pixels, 'base64')));
+  await page.screenshot({ path: path.join(out, name) });
   console.log(name);
 }
 
@@ -161,59 +76,39 @@ const overflowAt = async (page, label) => {
   if (overflow > 0) console.warn(`WARNING: ${overflow}px horizontal overflow (${label})`);
 };
 
-// 1. Desktop 3-pane, Adler House ticket selected.
-{
-  const { context, page } = await openPage(1440, 900, 'support');
-  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
-  await page.locator('.cs3-row:has-text("Priya")').first().click({ timeout: 5000 }).catch(async (e) => { await page.screenshot({ path: '/tmp/claude-0/s/133624539171/scratchpad/dbg.png' }); throw e; });
-  await page.waitForSelector('.cs3-composer textarea', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(600);
-  await shot(page, 'desk-3pane-adler-house.png');
-  await context.close();
-}
-// 2. Adler Bay UK ticket: the From line shows support@adlerbay.com.
-{
-  const { context, page } = await openPage(1440, 900, 'support');
-  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
-  await page.locator('.cs3-row:has-text("Sophie")').first().click();
-  await page.waitForSelector('.cs3-from', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(600);
-  await shot(page, 'desk-adler-bay-uk.png');
-  await context.close();
-}
-// 3. QA hold: Approve & Send on a money ticket holds it; the second step asks to confirm.
-{
-  const { context, page } = await openPage(1440, 900, 'support');
-  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
-  await page.locator('.cs3-row:has-text("Priya")').first().click();
-  await page.waitForSelector('.cs3-primary', { timeout: 10000 }).catch(() => {});
-  await page.locator('.cs3-primary').click();
-  await page.waitForSelector('.cs3-primary:has-text("QA approve")', { timeout: 10000 }).catch(() => {});
-  await page.locator('.cs3-primary').click();
-  await page.waitForSelector('.cs3-confirm', { timeout: 5000 }).catch(() => {});
+async function openTicket(page, store, title) {
+  await page.locator('.hd-store-head', { hasText: store }).click({ timeout: 5000 });
   await page.waitForTimeout(400);
-  await shot(page, 'desk-qa-confirm.png');
+  await page.locator('.hd-row', { hasText: title }).first().click({ timeout: 5000 });
+  await page.waitForSelector('.hd-strip', { timeout: 5000 });
+  await page.waitForTimeout(500);
+}
+
+// 1. Desktop: folders, the thread and reply, the order and supplier message.
+{
+  const { context, page } = await openPage(1440, 900, 'support');
+  await openTicket(page, 'Adler Bay', 'Wrong size sent');
+  await overflowAt(page, 'desk 1440px');
+  await shot(page, 'r119-desk.png');
   await context.close();
 }
-// 4. Settings: mailbox, send-as table, stores, macros.
+// 2. Settings.
 {
   const { context, page } = await openPage(1440, 3000, 'support-settings');
-  await page.waitForSelector('.cs-mailbox', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(500);
-  await shot(page, 'settings-mailbox-macros.png');
+  await shot(page, 'r119-settings.png');
   await context.close();
 }
-// 5. Mobile: list, then conversation. No horizontal scroll at 390px.
+// 3. Phone: folders, then one ticket. No sideways scroll at 390px.
 {
   const { context, page } = await openPage(390, 844, 'support');
-  await page.waitForSelector('.cs3-row', { timeout: 10000 }).catch(() => {});
-  await overflowAt(page, 'list 390px');
-  await shot(page, 'mobile-list.png');
-  await page.locator('.cs3-row:has-text("Sophie")').first().click();
-  await page.waitForSelector('.cs3-composer textarea', { timeout: 10000 }).catch(() => {});
-  await page.waitForTimeout(500);
-  await overflowAt(page, 'conversation 390px');
-  await shot(page, 'mobile-conversation.png');
+  await page.locator('.hd-store-head', { hasText: 'Adler Bay' }).click({ timeout: 5000 });
+  await page.waitForTimeout(400);
+  await overflowAt(page, 'inbox 390px');
+  await shot(page, 'r119-phone-inbox.png');
+  await page.locator('.hd-row', { hasText: 'Wrong size sent' }).first().click({ timeout: 5000 });
+  await page.waitForTimeout(600);
+  await overflowAt(page, 'ticket 390px');
+  await shot(page, 'r119-phone-ticket.png');
   await context.close();
 }
 await browser.close();

@@ -32,7 +32,7 @@ const KIT = [
 ];
 
 const SUPPORT = [
-  ['support', 'Queue', 'lines'],
+  ['support', 'Inbox', 'lines'],
   ['support-settings', 'Settings', 'gear'],
 ];
 
@@ -45,7 +45,7 @@ const SETTINGS = [
 const GROUPS = [['products', 'Products', PRODUCTS], ['kit', 'Store Kit', KIT], ['ads', 'Ads', ADS], ['support', 'Support', SUPPORT], ['settings', 'Settings', SETTINGS]];
 const LINKS = [PULSE, ...PRODUCTS, ...KIT, ...ADS, ...SUPPORT, ...SETTINGS];
 // Support role (VA login): the queue only. No home, no Products/Ads/Settings.
-const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Queue', 'lines']]]];
+const SUPPORT_GROUPS = [['support', 'Support', [['support', 'Inbox', 'lines']]]];
 const SUPPORT_LINKS = SUPPORT_GROUPS[0][2];
 const GROUP_OF = Object.fromEntries(GROUPS.flatMap(([gid, name, list]) => list.map(([id]) => [id, [gid, name]])));
 
@@ -388,7 +388,7 @@ export function Shell({ section, role = 'owner', children }) {
     return links.filter(([id, label]) => !q || label.toLowerCase().includes(q) || (GROUP_OF[id]?.[1] || '').toLowerCase().includes(q));
   }, [query, links]);
 
-  const title = links.find(([id]) => id === section)?.[1] || 'Desk';
+  const title = section === 'support' ? 'Support' : links.find(([id]) => id === section)?.[1] || 'Desk';
   const rail = !mobile && !open;
   const toggleGroup = (gid) => setGroups((prev) => {
     const next = { ...prev, [gid]: prev[gid] === false };

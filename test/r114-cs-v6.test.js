@@ -201,7 +201,7 @@ test('inbox: at most one marker per row, and only when it changes what you do', 
 });
 
 test('prompt v6: objection and anger rules reach the writer', () => {
-  assert.equal(PROMPT_VERSION, 'v6');
+  assert.equal(PROMPT_VERSION, 'v7');
   const db = tempDb();
   const prompt = buildSystemPrompt(getCsStore(db, 'adler-house'), { playbook: '' });
   assert.match(prompt, /Objections, handled kindly and firmly/);

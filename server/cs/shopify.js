@@ -1,5 +1,7 @@
 // Shopify order lookup for support tickets: order number first, then the sender's
-// email (tracking number confirms which order). Builds a compact fact bundle.
+// email (tracking number confirms which order), then their full name. A name match is only
+// a suggestion a person confirms in the desk: two people can share a name, and an order
+// holds an address. Builds a compact fact bundle.
 // Never invents a match. Read-only.
 //
 // Resilience (v4): apps without "protected customer data" access, or without the
@@ -18,7 +20,7 @@ const CORE = `id name createdAt cancelledAt cancelReason displayFinancialStatus 
   ${LINE_ITEMS}
   ${FULFILLMENTS}
   refunds(first: 10) { totalRefundedSet { shopMoney { amount } } createdAt refundLineItems(first: 20) { nodes { quantity lineItem { title } } } }`;
-const PROTECTED = 'customer { firstName email numberOfOrders } shippingAddress { name address1 address2 city province zip country }';
+const PROTECTED = 'customer { firstName lastName email numberOfOrders } shippingAddress { name address1 address2 city province zip country }';
 const DISPUTES = 'disputes { status }';
 const FULL_FIELDS = `${CORE} ${PROTECTED} ${DISPUTES}`;
 
@@ -144,10 +146,44 @@ export function orderNameQueries(orderNumber, prefix = '') {
   return [...[...names].map((n) => `name:${JSON.stringify(n)}`), digits];
 }
 
-// realOrderLookup(db, storeSlug) -> async ({ orderNumber, trackingNumber, email }) => facts
-// facts.found=false may carry lookup_error (Shopify refused) for the desk to show.
+const nameKey = (value) => String(value || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
+
+// A real first + last name. "Mary", "Support" or "jane.doe" is not enough to look someone up.
+export function fullName(value) {
+  if (String(value || '').includes('@')) return '';
+  const key = nameKey(value);
+  return key.split(' ').filter((w) => w.length > 1).length >= 2 && key.length <= 80 ? key : '';
+}
+
+// Orders from the last 120 days whose customer or delivery name is exactly this name, when they
+// all belong to one person. -> the newest order, or null.
+export function pickByName(nodes, name, now = Date.now()) {
+  const want = fullName(name);
+  if (!want) return null;
+  const hits = (nodes || []).filter((o) => now - Date.parse(o?.createdAt || '') < 120 * 86400000
+    && [`${o.customer?.firstName || ''} ${o.customer?.lastName || ''}`, o.shippingAddress?.name].some((n) => nameKey(n) === want));
+  const people = new Set(hits.map((o) => String(o.customer?.email || o.id).toLowerCase()));
+  if (!hits.length || people.size > 1) return null;
+  return [...hits].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+}
+
+// What the desk shows for "Is this their order?": enough to recognise it, no address.
+export function suggestionOf(order, name) {
+  return {
+    order_number: order.name,
+    name: String(name || '').trim(),
+    created_at: order.createdAt || null,
+    total: Number(order.currentTotalPriceSet?.shopMoney?.amount) || 0,
+    currency: order.currentTotalPriceSet?.shopMoney?.currencyCode || '',
+    items: (order.lineItems?.nodes || []).map((i) => i?.title).filter(Boolean).slice(0, 3),
+    image: order.lineItems?.nodes?.[0]?.image?.url || order.lineItems?.nodes?.[0]?.product?.featuredMedia?.preview?.image?.url || '',
+  };
+}
+
+// realOrderLookup(db, storeSlug) -> async ({ orderNumber, trackingNumber, email, name }) => facts
+// facts.found=false may carry lookup_error (Shopify refused) or suggestion (same full name) for the desk.
 export function realOrderLookup(db, storeSlug, { fetchImpl = fetch, graphqlFactory } = {}) {
-  return async ({ orderNumber, trackingNumber, email }) => {
+  return async ({ orderNumber, trackingNumber, email, name }) => {
     const store = getStore(db, storeSlug);
     if (!store) return { found: false, lookup_error: 'This store is not connected to Shopify in Store Settings.' };
     const graphql = graphqlFactory ? graphqlFactory(store) : makeGraphqlWithErrors(db, store, { fetchImpl });
@@ -188,6 +224,15 @@ export function realOrderLookup(db, storeSlug, { fetchImpl = fetch, graphqlFacto
       } catch (error) { lastError = error; }
     }
     const out = { found: false };
+    const who = fullName(name);
+    if (who) {
+      try {
+        const { nodes, warnings: w } = await queryOrders(graphql, who.split(' ').map((part) => JSON.stringify(part)).join(' '), 10);
+        w.forEach((x) => warnings.add(x));
+        const hit = pickByName(nodes, name);
+        if (hit) out.suggestion = suggestionOf(hit, name);
+      } catch (error) { lastError = lastError || error; }
+    }
     if (lastError) out.lookup_error = lastError.shopify ? lastError.message : `Shopify lookup failed: ${String(lastError.message || lastError).slice(0, 160)}`;
     else if (warnings.size) out.lookup_warnings = [...warnings];
     return out;

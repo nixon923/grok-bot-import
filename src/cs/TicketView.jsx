@@ -1,28 +1,26 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { inDays, inHours, localInputToIso, tomorrowAt, whenLabel } from './time.js';
-import { HistoryCard, OrderCard, TrackingCard } from './OrderCards.jsx';
+import { Side } from './Side.jsx';
 import { Thread } from './Thread.jsx';
-import { Copy, Icon, money, Thumb, timeAgoShort } from './ui.jsx';
-import { SupplierBox } from './SupplierBox.jsx';
+import { Icon, money, Thumb } from './ui.jsx';
 
-// v7 ticket: one reading column, the facts beside it.
-//   Main = chargeback risk, what happened, the latest email (full thread one tap away),
-//          then the reply (always editable) and Send, straight under the thread.
-//   Side = Shopify order, tracking, refunds, WhatsApp to the supplier, their other orders.
-// The Send bar never leaves the screen. Narrow screens stack main then side, Send sticks to the bottom.
+// One email. Top: the product and the chargeback risk. Then their message, then the reply.
+// Order, parcel, refund and supplier live in the side panel (a drawer on small screens).
+// Send is one click; when the reply gives money away or carries a risk, one amber line says so.
 
 const CLOSED = new Set(['sent', 'closed', 'spam']);
 const MONEY = new Set(['offer_partial_refund_30', 'offer_partial_refund_50', 'issue_refund', 'cancel_order']);
 const RISK_TEXT = {
-  dispute: 'Chargeback risk',
-  fraud: 'They say they did not place this order: cancel + refund it in Shopify first',
-  legal: 'Legal mention',
+  dispute: 'They mention a chargeback',
+  fraud: 'They say they did not order this. Cancel and refund first',
+  legal: 'They mention legal action',
   abuse: 'Abusive message',
-  low_confidence: 'The desk is unsure what they want',
-  high_value: 'High-value order',
-  repeat: 'Repeat complaint',
+  low_confidence: 'Worth a second look',
+  high_value: 'Big order',
+  repeat: 'They complained before',
 };
-const RISK_LEVEL = { low: 'Low', medium: 'Medium', high: 'High', filed: 'Filed' };
+const RISK_LEVEL = { low: 'Low risk', medium: 'Medium risk', high: 'High risk', filed: 'Chargeback open' };
+const LADDER = new Set(['RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'RETURN_LABEL']);
 
 export function draftSourceLabel(draft) {
   if (!draft) return '';
@@ -42,465 +40,252 @@ function isNonEnglish(ticket, locale) {
   return Boolean(locale) && !String(locale).toLowerCase().startsWith('en');
 }
 
-// One-tap changes that fit the case. Each protects margin by default.
+// One-tap changes that fit the case.
 function quickRevisions(detail) {
-  const ticket = detail?.ticket || {};
-  const store = detail?.store || {};
-  const intent = ticket.intent || '';
+  const { ticket = {}, store = {} } = detail;
   const chips = [];
-  if (['RETURN_COM', 'SIZE', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'RETURN_LABEL'].includes(intent) && detail?.refund?.options?.length) chips.push(`Offer ${store.ladder_first_pct || 30}% to keep it`);
-  if (['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD', 'SIZE'].includes(intent)) chips.push('Ask for a photo');
-  if (['WISMO', 'DELAY'].includes(intent)) chips.push(ticket.facts?.tracking?.number ? 'Add the tracking link' : 'Add THANKS15OFF for the wait');
-  if (detail?.mood === 'angry' || detail?.mood === 'upset') chips.push('More sorry');
+  if (LADDER.has(ticket.intent) && detail.refund?.options?.length) chips.push(`Offer ${store?.ladder_first_pct || 30}% to keep it`);
+  if (['DEFECT', 'WRONG_ITEM', 'MISSING_ITEM', 'NAD'].includes(ticket.intent)) chips.push('Ask for a photo');
+  if (['WISMO', 'DELAY'].includes(ticket.intent) && ticket.facts?.tracking?.number) chips.push('Add the tracking link');
   chips.push('Shorter', 'Warmer', 'Firmer');
-  return [...new Set(chips)].slice(0, 5);
+  return chips.slice(0, 4);
 }
 
-// The one-line "what the money / risk is" note that sits right above Send.
-function riskNote(ticket, safety, currency, orderNumber) {
-  const parts = [];
+// The one line above Send: what this reply gives away, or why to read it twice.
+function riskNote(ticket, safety, currency) {
   const action = ticket.action || {};
+  const parts = [];
   if (MONEY.has(ticket.action_type) || action.amount) {
-    const what = ticket.action_type === 'cancel_order' ? 'cancels the order and refunds' : ticket.action_type === 'issue_refund' ? 'promises a refund of' : 'offers';
-    const amount = action.amount ? `${action.pct ? `${action.pct}% back = ` : ''}${money(action.amount, action.currency || currency)}` : 'money back';
-    parts.push(`This reply ${what} ${amount}${orderNumber ? ` on ${orderNumber}` : ''}.`);
+    const amount = action.amount ? money(action.amount, action.currency || currency) : 'money back';
+    parts.push(ticket.action_type === 'cancel_order' ? `Cancels the order${action.amount ? `, ${amount} back` : ' and refunds it'}` : ticket.action_type === 'issue_refund' ? `Promises ${amount}` : `Offers ${amount}${action.pct ? ` (${action.pct}%)` : ''}`);
   }
-  if (ticket.risk && ticket.risk !== 'none' && ticket.risk !== 'vip') parts.push(`${RISK_TEXT[ticket.risk] || ticket.risk.replace(/_/g, ' ')}: read it once more.`);
-  if (!parts.length && ticket.status === 'qa_hold') parts.push(safety?.text || 'Picked for a quality check.');
-  return parts.join(' ');
+  if (ticket.risk && ticket.risk !== 'none' && ticket.risk !== 'vip') parts.push(RISK_TEXT[ticket.risk] || ticket.risk.replace(/_/g, ' '));
+  if (!parts.length && ticket.status === 'qa_hold') parts.push(safety?.text || 'Read it once more');
+  return parts.join('. ');
 }
 
-function shortDay(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-function orderPills(order) {
-  const refunded = (order.refunds || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-  const pills = [];
-  if (order.has_open_dispute) pills.push(['bad', 'Chargeback open']);
-  if (order.cancelled_at) pills.push(['bad', 'Cancelled']);
-  if (order.financial_status === 'refunded' || (refunded > 0 && refunded >= Number(order.paid_total) - 0.5)) pills.push(['bad', 'Refunded']);
-  else if (refunded > 0) pills.push(['warn', `Refunded ${money(refunded, order.currency)}`]);
-  if (!order.cancelled_at) {
-    if (order.delivered_at) pills.push(['ok', `Delivered ${shortDay(order.delivered_at)}`]);
-    else if (order.tracking?.number || order.fulfillment_status === 'fulfilled') pills.push(['info', `Shipped ${shortDay(order.tracking?.shipped_at)}`.trim()]);
-    else pills.push(['warn', 'Not shipped']);
-  }
-  return pills;
-}
-
-function winLabel(win) {
-  if (win.status === 'not_delivered') return 'Return window starts on delivery';
-  if (win.status === 'open') return `Returns open · ${win.days_left}d left${win.estimated ? ' (est.)' : ''}`;
-  return `Returns closed${win.delivered_on ? ` · delivered ${shortDay(win.delivered_on)}` : ''}${win.estimated ? ' (est.)' : ''}`;
-}
-
-// Chargeback risk: three segments, one word, the reasons in plain text.
-function RiskMeter({ risk }) {
+function RiskChip({ risk }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (event) => { if (!box.current?.contains(event.target)) setOpen(false); };
+    window.addEventListener('pointerdown', away);
+    return () => window.removeEventListener('pointerdown', away);
+  }, [open]);
   if (!risk) return null;
-  const filled = { low: 1, medium: 2, high: 3, filed: 3 }[risk.level] || 1;
+  const tone = { low: 'ok', medium: 'warn' }[risk.level] || 'bad';
   return (
-    <div className={`dk-risk dk-risk-${risk.level}`} title={risk.reasons.join(' · ')}>
-      <span className="dk-risk-label">Chargeback risk</span>
-      <span className="dk-meter" aria-hidden="true">{[1, 2, 3].map((n) => <i key={n} className={n <= filled ? 'on' : ''} />)}</span>
-      <b>{RISK_LEVEL[risk.level] || risk.level}</b>
-      {risk.reasons.length ? <span className="dk-risk-why">{risk.reasons.slice(0, 3).join(' · ')}</span> : null}
-    </div>
+    <span className="hd-risk-box" ref={box}>
+      <button type="button" className={`hd-risk hd-tone-${tone}`} aria-expanded={open} disabled={!risk.reasons?.length} onClick={() => setOpen((v) => !v)}><i />{RISK_LEVEL[risk.level] || risk.level}</button>
+      {open ? <ul className="hd-pop">{risk.reasons.map((r) => <li key={r}>{r}</li>)}</ul> : null}
+    </span>
   );
 }
 
-// What happened, oldest first, one line each. Built in code from the thread and Shopify.
-function Story({ story }) {
-  if (!story?.length) return null;
+function Strip({ detail, order, context, size, inboxHidden, onShowInbox, onBack, onPrev, onNext, onSide }) {
+  const first = order?.line_items?.[0];
+  const more = (order?.line_items?.length || 0) - 1;
+  const title = first?.title || (order ? order.order_number : context ? 'No order yet' : 'Finding the order…');
+  const sub = first ? [first.variant, first.qty > 1 ? `× ${first.qty}` : '', more > 0 ? `+${more} more` : ''].filter(Boolean).join(' · ') : detail.ticket.title;
   return (
-    <ol className="dk-story" aria-label="What happened">
-      {story.map((e, i) => (
-        // eslint-disable-next-line react/no-array-index-key
-        <li key={`${e.at}${i}`} className={`dk-ev dk-ev-${e.who} ${e.tone ? `dk-ev-${e.tone}` : ''}`}>
-          <time>{e.date}</time>
-          <span>{e.text}</span>
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-function OrderStrip({ order, currency, context, returnWindow, orderCheck, open, onToggle }) {
-  if (!order) {
-    return (
-      <button type="button" className="dk-order dk-order-none" onClick={onToggle} aria-expanded={open}>
-        <Icon name="box" size={16} />
-        <span>{context ? (context.error || context.order?.lookup_error ? 'Shopify lookup failed' : 'No order found yet') : 'Looking up the order…'}</span>
-        <em>{open ? 'Hide' : 'Find it'}</em>
-      </button>
-    );
-  }
-  const items = order.line_items || [];
-  const first = items[0];
-  const tracking = order.tracking;
-  const trackUrl = tracking?.number ? (tracking.url || `https://t.17track.net/en#nums=${encodeURIComponent(tracking.number)}`) : '';
-  const win = returnWindow && returnWindow.status !== 'unknown' ? returnWindow : null;
-  return (
-    <div className="dk-order">
-      <div className="dk-order-pics">
-        {items.slice(0, 2).map((i, n) => <Thumb key={`${i.title}${n}`} src={i.image} alt={i.title} size={44} />)}
-      </div>
-      <div className="dk-order-main">
-        <div className="dk-order-top">
-          {context?.admin_url ? <a href={context.admin_url} target="_blank" rel="noreferrer" title="Open in Shopify"><b>{order.order_number}</b></a> : <b>{order.order_number}</b>}
-          <span className="dk-num">{money(order.paid_total, currency)}</span>
-          {orderPills(order).map(([tone, label]) => <span key={label} className={`sx-pill sx-pill-${tone}`}>{label}</span>)}
-        </div>
-        <span className="dk-order-item">{first ? `${first.qty > 1 ? `${first.qty}× ` : ''}${first.title}${first.variant ? ` · ${first.variant}` : ''}` : 'No items'}{items.length > 1 ? ` +${items.length - 1}` : ''}</span>
-        <div className="dk-order-facts">
-          {tracking?.number ? <a href={trackUrl} target="_blank" rel="noreferrer"><Icon name="truck" size={12} />{tracking.number}</a> : null}
-          {win ? <span className={`dk-win-${win.status}`}>{winLabel(win)}</span> : null}
-          {orderCheck ? <span className={`dk-check-${orderCheck.status}`}>Order check: {orderCheck.status_text}</span> : null}
-        </div>
-      </div>
-      <button type="button" className="sx-btn sx-btn-quiet dk-order-more" onClick={onToggle} aria-expanded={open}>{open ? 'Less' : 'Details'}</button>
-    </div>
-  );
-}
-
-// Return window and the order check, under the Shopify block.
-function OrderFacts({ returnWindow, orderCheck }) {
-  const win = returnWindow && returnWindow.status !== 'unknown' ? returnWindow : null;
-  if (!win && !orderCheck) return null;
-  return (
-    <p className="dk-order-facts dk-side-facts">
-      {win ? <span className={`dk-win-${win.status}`}>{winLabel(win)}</span> : null}
-      {orderCheck ? <span className={`dk-check-${orderCheck.status}`}>Order check: {orderCheck.status_text}</span> : null}
-    </p>
-  );
-}
-
-function RefundLadder({ detail, order, currency, busy, canManage, onPost }) {
-  const [confirm, setConfirm] = useState(null);
-  const openOffer = (detail.offers || []).find((o) => o.status === 'offered');
-  if (!detail.refund?.options?.length) return detail.refund?.blocked && order ? <p className="dk-dim">Refunds: {detail.refund.blocked}</p> : null;
-  return (
-    <section className="sx-block dk-sect" aria-label="Refunds">
-      <div className="sx-block-head"><h3><Icon name="money" size={14} /> Money back</h3><span className="sx-meta">partial first</span></div>
-      <div className="dk-ladder">
-        {detail.refund.options.map((o) => (
-          <button type="button" key={`${o.kind}${o.pct}`} className={`dk-rung ${o.kind === 'partial' && o.step === 1 ? 'dk-rung-best' : ''}`}
-            disabled={busy || o.done || (o.manager_only && !canManage)}
-            title={o.done ? 'Already done' : o.manager_only && !canManage ? 'A manager does this one' : 'Refund in Shopify (asks first)'}
-            onClick={() => setConfirm(o)}>
-            <span>{o.done ? <Icon name="check" size={12} /> : null}{String(o.label || '').split(' · ')[0]}</span>
-            {o.amount ? <b>{money(o.amount, o.currency || currency)}</b> : null}
-          </button>
-        ))}
-      </div>
-      {confirm ? (
-        <div className="dk-confirm" role="alertdialog" aria-label="Confirm refund">
-          <span>{confirm.kind === 'cancel' ? 'Cancel the order and refund' : 'Refund'} <b>{money(confirm.amount, confirm.currency || currency)}</b>{confirm.kind === 'partial' ? ` (${confirm.pct}%)` : ''} on {order?.order_number || 'this order'} in Shopify?</span>
-          <div>
-            <button type="button" className="sx-primary sx-primary-sm" disabled={busy} onClick={() => { const o = confirm; setConfirm(null); onPost('/api/cs/tickets/:id/refund', { kind: o.kind, pct: o.pct, amount: o.amount, confirm: true }, o.kind === 'cancel' ? 'Order cancelled' : 'Refunded'); }}>Yes, refund</button>
-            <button type="button" className="sx-btn" onClick={() => setConfirm(null)}>Cancel</button>
-          </div>
-        </div>
+    <header className="hd-strip">
+      {size === 'narrow' ? <button type="button" className="hd-ic" onClick={onBack} aria-label="Back to the inbox"><Icon name="back" size={18} /></button> : null}
+      {size !== 'narrow' && inboxHidden ? (
+        <span className="hd-strip-nav">
+          <button type="button" className="hd-ic" onClick={onShowInbox} aria-label="Show the inbox" title="Show the inbox"><Icon name="sidebar" /></button>
+          <button type="button" className="hd-ic" onClick={onPrev} aria-label="Previous email" title="Previous (k)"><Icon name="prev" /></button>
+          <button type="button" className="hd-ic" onClick={onNext} aria-label="Next email" title="Next (j)"><Icon name="next" /></button>
+        </span>
       ) : null}
-      {openOffer ? (
-        <div className="dk-offer">
-          <span>Offered {openOffer.pct}%. Did they say yes?</span>
-          <button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/offer-outcome', { status: 'accepted' }, 'Marked accepted')}>Yes</button>
-          <button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/offer-outcome', { status: 'declined' }, 'Marked declined')}>No</button>
-        </div>
-      ) : null}
-    </section>
+      <span className="hd-product">
+        <Thumb src={first?.image} alt="" size={44} />
+        <span><b>{title}</b>{sub ? <small>{sub}</small> : null}</span>
+      </span>
+      <RiskChip key={detail.ticket.id} risk={detail.risk} />
+      {size !== 'wide' ? <button type="button" className="hd-ic hd-side-btn" onClick={onSide} aria-label="Order and supplier" title="Order and supplier"><Icon name="box" size={18} />{detail.supplier?.state === 'ready' && !detail.supplier.sent_at ? <i /> : null}</button> : null}
+    </header>
   );
 }
 
-function Supplier({ supplier, busy, onPost }) {
-  if (!supplier?.text) return null;
-  return (
-    <SupplierBox text={supplier.text} problem={supplier.problem || 'Message for the supplier'} whatsappUrl={supplier.whatsapp_url}
-      sentAt={supplier.sent_at} onSent={busy ? undefined : () => onPost('/api/cs/tickets/:id/supplier', { sent: true }, 'Marked sent')} />
-  );
-}
-
-// How to answer this kind of customer. Folds to one line; the choice is remembered.
-function Guide({ guide }) {
-  const [open, setOpen] = useState(() => { try { return window.localStorage.getItem('sx-guide') !== '0'; } catch { return true; } });
-  if (!guide) return null;
-  function toggle() {
-    setOpen((v) => { try { window.localStorage.setItem('sx-guide', v ? '0' : '1'); } catch { /* private mode */ } return !v; });
-  }
-  return (
-    <section className={`dk-guide dk-guide-${guide.tone}`} data-open={open ? '1' : '0'} aria-label="How to handle">
-      <button type="button" className="dk-guide-head" onClick={toggle} aria-expanded={open}>
-        <Icon name={guide.tone === 'red' ? 'shield' : guide.tone === 'green' ? 'check' : 'sparkle'} size={14} />
-        <b>{guide.title}</b>
-        <Icon name="next" size={12} />
-      </button>
-      {open ? <ul>{guide.tips.map((t) => <li key={t}>{t}</li>)}</ul> : null}
-    </section>
-  );
-}
-
-// Manual steps still open (auto steps tick themselves and stay out of the way).
-function Todo({ steps, busy, onToggle }) {
-  const open = (steps || []).filter((s) => !s.auto && s.key !== 'reply');
-  if (!open.length) return null;
-  return (
-    <ul className="dk-todo" aria-label="Before you send">
-      {open.map((s) => (
-        <li key={s.key}>
-          <label className={s.done ? 'dk-todo-done' : ''}>
-            <input type="checkbox" checked={Boolean(s.done)} disabled={busy} onChange={(event) => onToggle(s.key, event.target.checked)} />
-            <span>{s.label}</span>
-          </label>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function TicketView({ detail, context, macros, busy, mock, onFlash, canManage, agents, siblings, position, total, editorRef, reviseRef, sendRef, onBack, onPrev, onNext, onDone, onSpam, onSend, onPost, onReloadContext, onAfterClose, onToggleStep, writer, storeCount = 1 }) {
+export function TicketView({ detail, context, macros, busy, mock, onFlash, canManage, agents, siblings, size, inboxHidden, onShowInbox, editorRef, reviseRef, sendRef, sideRef, onBack, onPrev, onNext, onDone, onSnooze, onSpam, onSend, onPost, onReloadContext, onAfterClose, onOpen, writer }) {
   const [body, setBody] = useState('');
   const [writingOwn, setWritingOwn] = useState(false);
   const [instruction, setInstruction] = useState('');
+  const [asking, setAsking] = useState(false);
   const [panel, setPanel] = useState(null);
   const [reason, setReason] = useState('');
   const [custom, setCustom] = useState('');
   const [holdNote, setHoldNote] = useState('');
   const [armed, setArmed] = useState(false);
+  const [side, setSide] = useState(false);
   const draftId = detail?.draft?.id;
   const textRef = useRef(null);
-  const sideRef = useRef(null);
-  const refundRef = useRef(null);
-  const showSide = () => sideRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   useEffect(() => { setBody(detail?.draft?.body || ''); }, [draftId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setPanel(null); setHoldNote(''); setArmed(false); setWritingOwn(false); }, [detail?.ticket?.id]);
-  editorRef.current = () => { textRef.current?.focus(); };
+  editorRef.current = () => textRef.current?.focus();
+  sideRef.current = { open: side, close: () => setSide(false) };
+
+  // The reply grows with its text: one scroll for the whole email, never a box inside a box.
+  const fit = () => {
+    const el = textRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  };
+  useLayoutEffect(fit, [body, size, inboxHidden, detail?.ticket?.draft_status, writingOwn]);
+  useEffect(() => { window.addEventListener('resize', fit); return () => window.removeEventListener('resize', fit); }, []);
 
   const ticket = detail?.ticket;
   const store = detail?.store || {};
   const order = context?.order?.found ? context.order : (ticket?.facts?.found ? ticket.facts : null);
   const currency = order?.currency || store.currency;
-  const safety = detail?.safety || { level: 'amber', text: '' };
   const held = ticket?.status === 'qa_hold';
   const pending = ticket?.draft_status === 'pending_claude' && !writingOwn;
-  const draftBody = detail?.draft?.body || '';
-  const edited = body.trim() !== '' && body !== draftBody;
-  const unresolved = body.match(/\{\{\w+\}\}/g) || [];
+  const edited = body.trim() !== '' && body !== (detail?.draft?.body || '');
+  const unresolved = [...new Set(body.match(/\{\{\w+\}\}/g) || [])];
   const done = ticket ? CLOSED.has(ticket.status) : false;
   const moneyAction = ticket ? MONEY.has(ticket.action_type) : false;
-  const note = ticket ? (holdNote || riskNote(ticket, safety, currency, order?.order_number || ticket.order_number)) : '';
+  const note = ticket ? (holdNote || riskNote(ticket, detail.safety, currency)) : '';
   const needsManager = !canManage && (held || moneyAction);
   const canSend = Boolean(ticket) && !done && !busy && body.trim() && !unresolved.length && !needsManager && !pending;
 
   async function doSend({ fromKeys = false } = {}) {
     if (!canSend) return;
-    // Keyboard: a reply that moves money or carries a risk needs the shortcut twice.
-    if (fromKeys && note && !armed) { setArmed(true); onFlash('Read the note above Send, then press ⌘↵ again'); return; }
+    // Keyboard: a reply that gives money away or carries a risk needs the shortcut twice.
+    if (fromKeys && note && !armed) { setArmed(true); onFlash('Read the amber line, then press ⌘↵ again'); return; }
     setArmed(false);
     const result = await onSend({ editedBody: edited ? body : undefined, confirmRisk: Boolean(note) && canManage });
-    if (result?.status === 'qa_hold') setHoldNote(result.reason ? `Held for a check: ${result.reason}.` : 'Held for a manager check.');
+    if (result?.status === 'qa_hold') setHoldNote(result.reason ? `Check first: ${result.reason}` : 'A manager checks this one');
   }
   sendRef.current = () => doSend({ fromKeys: true });
 
-  if (!ticket) return <div className="dk-ticket dk-loading"><span className="sx-skel" /><span className="sx-skel" /><span className="sx-skel sx-skel-tall" /></div>;
+  if (!ticket) return <div className="hd-ticket hd-loading" aria-busy="true"><div className="hd-mid"><span /><span /><span /></div></div>;
 
   const nonEnglish = isNonEnglish(ticket, store.locale);
   const revisions = detail.revisions || [];
   const lastRevision = revisions[revisions.length - 1];
   const canUndo = lastRevision?.status === 'done' && lastRevision.to_draft_id === detail.draft?.id;
   const storeTz = store.timezone || 'America/Vancouver';
-  const showTracking = Boolean(order) && (order.tracking?.number || order.fulfillment_status !== 'fulfilled');
-  const queuedFor = ticket.claude_queued_at ? timeAgoShort(ticket.claude_queued_at) : '';
-  // The desk's one-line next step, unless the guide already says the same (chargeback filed).
-  const nextStep = safety.level !== 'green' && safety.text && safety.text !== 'Safe to send' && detail.risk?.level !== 'filed' ? safety.text : '';
 
   function revise(text) {
     const value = String(text || instruction).trim();
     if (!value) return;
     setInstruction('');
+    setAsking(false);
     onPost('/api/cs/tickets/:id/revise', { instruction: value, current_body: edited ? body : undefined }, null).then((out) => {
       if (out) onFlash(out.queued ? 'Rewriting…' : 'Rewritten');
     });
   }
 
-  function timePanel(kind) {
-    const presets = kind === 'snooze'
-      ? [['4 hours', inHours(4)], ['Tomorrow 9:00', tomorrowAt(storeTz)], ['3 days', inDays(3)]]
-      : [['In 1 hour', inHours(1)], ['Tomorrow 9:00', tomorrowAt(storeTz)]];
-    const pick = (iso) => {
-      if (!iso) return;
-      setPanel(null);
-      setCustom('');
-      if (kind === 'snooze') onPost('/api/cs/tickets/:id/snooze', { until: iso }, `Snoozed · ${whenLabel(iso)}`, { reload: false }).then((r) => r && onAfterClose());
-      else onPost('/api/cs/tickets/:id/schedule-send', { at: iso, ...(edited ? { edited_body: body } : {}) }, null).then((r) => {
-        if (r?.scheduled) { onFlash(`Scheduled · ${whenLabel(iso)}`); onAfterClose(); } else if (r) onFlash('Held: a manager must check it first');
-      });
-    };
-    return (
-      <div className="dk-sheet" role="group" aria-label={kind === 'snooze' ? 'Snooze until' : 'Send later'}>
-        <b>{kind === 'snooze' ? 'Snooze until' : 'Send later'}</b>
-        {presets.map(([label, iso]) => <button type="button" key={label} className="sx-btn" disabled={busy} onClick={() => pick(iso)}>{label}</button>)}
-        <input type="datetime-local" value={custom} aria-label="Custom time" onChange={(event) => setCustom(event.target.value)} />
-        <button type="button" className="sx-btn" disabled={busy || !custom} onClick={() => pick(localInputToIso(custom))}>Set</button>
-        <button type="button" className="sx-icbtn" onClick={() => setPanel(null)} aria-label="Close"><Icon name="x" /></button>
-      </div>
-    );
+  function pickTime(kind, iso) {
+    if (!iso) return;
+    setPanel(null);
+    setCustom('');
+    if (kind === 'snooze') { onSnooze(iso); return; }
+    onPost('/api/cs/tickets/:id/schedule-send', { at: iso, ...(edited ? { edited_body: body } : {}) }, null).then((r) => {
+      if (r?.scheduled) { onFlash(`Goes out ${whenLabel(iso)}`); onAfterClose(); } else if (r) onFlash('A manager checks this one first');
+    });
   }
 
-  const sendLabel = needsManager ? 'Manager sends' : note && canManage ? 'Confirm & send' : mock ? 'Send (sample)' : 'Send';
-  const subjectLine = /^re:/i.test(ticket.subject || '') ? ticket.subject : `Re: ${ticket.subject || ''}`;
+  const times = panel === 'snooze'
+    ? [['4 hours', inHours(4)], ['Tomorrow 9:00', tomorrowAt(storeTz)], ['3 days', inDays(3)]]
+    : [['1 hour', inHours(1)], ['Tomorrow 9:00', tomorrowAt(storeTz)]];
+  const toggle = (name) => setPanel((v) => (v === name ? null : name));
 
   return (
-    <div className="dk-ticket">
-      <header className="dk-head">
-        <button type="button" className="sx-icbtn dk-back" onClick={onBack} aria-label="Back to inbox"><Icon name="back" /></button>
-        <div className="dk-head-main">
-          <h2>{ticket.intent_plain || 'Needs a read'}</h2>
-          <p>
-            <span className="dk-subject">{ticket.subject || '(no subject)'}</span>
-            <span>{ticket.customer_email}</span>
-            {storeCount > 1 ? <span>{store.display_name || ticket.store_slug}</span> : null}
-          </p>
-        </div>
-        <span className={`dk-wait ${detail.wait?.late ? 'dk-late' : ''}`} title="Waiting for our reply">{detail.wait?.label || ''}</span>
-        {position >= 0 ? (
-          <span className="dk-pager">
-            <button type="button" className="sx-icbtn" onClick={onPrev} aria-label="Previous (k)"><Icon name="prev" /></button>
-            <em>{position + 1}/{total}</em>
-            <button type="button" className="sx-icbtn" onClick={onNext} aria-label="Next (j)"><Icon name="next" /></button>
-          </span>
-        ) : null}
-      </header>
-
-      <div className="dk-cols">
-        <div className="dk-main">
-          <section className="dk-situation" aria-label="Situation">
-            <RiskMeter risk={detail.risk} />
-            {nextStep ? <p className={`dk-next dk-next-${safety.level}`}><Icon name={safety.level === 'red' ? 'shield' : 'alert'} size={13} />{nextStep}</p> : null}
-            <Story story={detail.story} />
-            <div className="dk-narrow">
-              <OrderStrip order={order} currency={currency} context={context} returnWindow={detail.return_window} orderCheck={detail.order_check} open={false} onToggle={showSide} />
-            </div>
-          </section>
+    <div className="hd-ticket">
+      <div className="hd-mid">
+        <Strip detail={detail} order={order} context={context} size={size} inboxHidden={inboxHidden} onShowInbox={onShowInbox} onBack={onBack} onPrev={onPrev} onNext={onNext} onSide={() => setSide(true)} />
+        <div className="hd-scroll">
           <Thread messages={detail.messages} notes={detail.notes} ticket={ticket} nonEnglish={nonEnglish} onFlash={onFlash} />
 
-        <div className="dk-work">
           {done ? (
-            <div className="dk-closed">
-              <Icon name="check" size={22} />
-              <b>{ticket.status === 'sent' ? 'Answered' : ticket.status === 'spam' ? 'In spam' : 'Done'}</b>
-              <button type="button" className="sx-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/reopen', {}, 'Reopened')}>Reopen</button>
-            </div>
+            <section className="hd-reply hd-closed">
+              <Icon name="check" size={18} /><b>{ticket.status === 'sent' ? 'Answered' : ticket.status === 'spam' ? 'In spam' : 'Done'}</b>
+              <button type="button" className="hd-btn" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/reopen', {}, 'Back in the inbox')}>Reopen</button>
+            </section>
           ) : (
-            <>
-              <Guide guide={detail.guide} />
-              {detail.draft_failed ? (
-                <p className="dk-alert"><Icon name="alert" size={13} /><span>{detail.draft_failed}</span><button type="button" className="sx-link" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New draft')}>Retry</button></p>
-              ) : null}
-
-              <div className="dk-compose">
-                <div className="dk-compose-head">
-                  <span title={`${store.display_name || ''} <${store.support_email || ''}>`}>{subjectLine}</span>
-                  <em>{edited ? 'Edited' : draftSourceLabel(detail.draft)}{revisions.length ? ` · ${revisions.length} change${revisions.length === 1 ? '' : 's'}` : ''}</em>
-                  {canUndo ? <button type="button" className="sx-link" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/undo-revision', {}, 'Undone')}>Undo</button> : null}
-                  {macros.length ? <button type="button" className={`sx-link ${panel === 'macros' ? 'dk-on' : ''}`} onClick={() => setPanel(panel === 'macros' ? null : 'macros')}>Snippets</button> : null}
+            <section className="hd-reply" aria-label="Reply">
+              <header>
+                <b title={draftSourceLabel(detail.draft)}>Reply</b>
+                {canUndo ? <button type="button" className="hd-ghost" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/undo-revision', {}, 'Undone')}><Icon name="return" size={13} />Undo change</button> : null}
+              </header>
+              {pending ? (
+                <div className="hd-writing">
+                  <span className="sx-dots" aria-hidden="true"><i /><i /><i /></span><span>{writer} is writing</span>
+                  <button type="button" className="hd-btn" onClick={() => { setBody(''); setWritingOwn(true); setTimeout(() => textRef.current?.focus(), 0); }}>Write it myself</button>
                 </div>
-                {pending ? (
-                  <div className="dk-writing">
-                    <span className="sx-dots"><i /><i /><i /></span>
-                    <span>{writer || 'Claude'} is writing the reply{queuedFor ? ` · asked ${queuedFor} ago` : ''}</span>
-                    <button type="button" className="sx-btn" onClick={() => { setBody(''); setWritingOwn(true); setTimeout(() => textRef.current?.focus(), 0); }}>Write it myself</button>
-                  </div>
-                ) : (
-                  <textarea ref={textRef} className="dk-editor" value={body} spellCheck
-                    placeholder={detail.draft ? '' : `Hi ${String(ticket.customer_name || '').split(' ')[0] || 'there'},`}
-                    onChange={(event) => setBody(event.target.value)} aria-label="Reply" />
-                )}
-                {panel === 'macros' ? (
-                  <div className="dk-chips">{macros.map((m) => <button type="button" key={m.id} className="dk-chip" title={m.rendered} onClick={() => { setBody(`${body.trim()}\n\n${m.rendered || m.body}`.trim()); setPanel(null); }}>{m.title}</button>)}</div>
-                ) : null}
-                {nonEnglish && detail.draft?.draft_translation_en && !pending ? (
-                  <details className="dk-translate">
-                    <summary><Icon name="globe" size={12} /> In English{edited ? ' (before your edits)' : ''}</summary>
-                    <pre>{detail.draft.draft_translation_en}</pre>
-                  </details>
-                ) : null}
-                {!pending && !detail.draft && !body.trim() ? <p className="dk-dim dk-pad">No draft yet. <button type="button" className="sx-link" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New draft')}>Write one</button> or type your own.</p> : null}
-              </div>
-
-              {!pending ? (
-                <form className="dk-ask" onSubmit={(event) => { event.preventDefault(); revise(); }}>
-                  <Icon name="sparkle" size={14} />
-                  <input ref={reviseRef} type="text" value={instruction} maxLength={500} placeholder="Change it… (r)" aria-label="Change the reply" onChange={(event) => setInstruction(event.target.value)} />
-                  {instruction.trim() ? <button type="submit" className="sx-btn" disabled={busy || !detail.draft}>Change</button> : null}
-                </form>
+              ) : (
+                <textarea ref={textRef} className="hd-editor" value={body} rows={3} spellCheck aria-label="Your reply"
+                  placeholder={`Hi ${String(ticket.customer_name || '').split(' ')[0] || 'there'},`} onChange={(event) => setBody(event.target.value)} />
+              )}
+              {nonEnglish && detail.draft?.draft_translation_en && !pending ? (
+                <details className="hd-translate"><summary><Icon name="globe" size={13} />In English{edited ? ' (before your edits)' : ''}</summary><pre>{detail.draft.draft_translation_en}</pre></details>
               ) : null}
+              {detail.draft_failed ? <p className="hd-note"><i /><span>{detail.draft_failed}</span><button type="button" className="hd-ghost" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New reply')}>Retry</button></p> : null}
+              {!pending && !detail.draft && !detail.draft_failed && !body.trim() ? <button type="button" className="hd-btn hd-write" disabled={busy} onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'Written')}><Icon name="sparkle" size={14} />Write it for me</button> : null}
               {!pending && detail.draft ? (
-                <div className="dk-chips">
-                  {quickRevisions(detail).map((chip) => <button type="button" key={chip} className="dk-chip" disabled={busy} onClick={() => revise(chip)}>{chip}</button>)}
-                </div>
-              ) : null}
-
-              <Todo steps={detail.steps} busy={busy} onToggle={onToggleStep} />
-              {unresolved.length ? <p className="dk-alert"><Icon name="alert" size={13} />Fill in {[...new Set(unresolved)].join(' ')} before sending.</p> : null}
-              {note && !pending ? (
-                <p className={`dk-note ${ticket.risk === 'dispute' || ticket.risk === 'legal' || ticket.risk === 'fraud' ? 'dk-note-red' : ''}`} role="note">
-                  <Icon name={ticket.risk === 'dispute' ? 'shield' : 'money'} size={13} />
-                  <span>{note}{needsManager ? ' A manager sends this one.' : canManage ? ' Send confirms it.' : ''}</span>
-                </p>
-              ) : null}
-
-              {panel === 'snooze' || panel === 'later' ? timePanel(panel) : null}
-              {panel === 'escalate' ? (
-                <form className="dk-sheet" onSubmit={(event) => { event.preventDefault(); if (reason.trim()) { onPost('/api/cs/tickets/:id/escalate-manager', { reason: reason.trim() }, 'Sent to a manager'); setReason(''); setPanel(null); } }}>
-                  <b>Ask a manager</b>
-                  <input type="text" autoFocus maxLength={300} value={reason} placeholder="What do you need?" aria-label="Reason" onChange={(event) => setReason(event.target.value)} />
-                  <button type="submit" className="sx-btn" disabled={busy || !reason.trim()}>Send</button>
-                  <button type="button" className="sx-icbtn" onClick={() => setPanel(null)} aria-label="Close"><Icon name="x" /></button>
+                <form className="hd-ask" onSubmit={(event) => { event.preventDefault(); revise(); }}
+                  onFocus={() => setAsking(true)} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setAsking(false); }}>
+                  <label><Icon name="sparkle" size={14} />
+                    <input ref={reviseRef} type="text" value={instruction} maxLength={500} placeholder="Change it…" aria-label="Tell the desk how to change the reply" onChange={(event) => setInstruction(event.target.value)} />
+                    {instruction.trim() ? <button type="submit" className="hd-ghost" disabled={busy}>Change</button> : null}
+                  </label>
+                  {asking && !instruction.trim() ? <div className="hd-chips">{quickRevisions(detail).map((chip) => <button type="button" key={chip} className="hd-chip" disabled={busy} onClick={() => revise(chip)}>{chip}</button>)}</div> : null}
                 </form>
               ) : null}
-
-              <footer className="dk-bar">
-                <button type="button" className={`dk-send ${note ? 'dk-send-risk' : ''} ${armed ? 'dk-send-armed' : ''}`} disabled={!canSend} title={needsManager ? 'Manager approval required' : 'Send and open the next one (⌘↵)'} onClick={() => doSend()}>
-                  <Icon name="send" size={15} />{sendLabel}<kbd>⌘↵</kbd>
-                </button>
-                <button type="button" className="sx-btn" disabled={busy} onClick={onDone} title="Close without a reply, open the next one (d)"><Icon name="check" size={14} />Done</button>
-                <button type="button" className={`sx-icbtn ${panel === 'snooze' ? 'sx-on' : ''}`} disabled={busy} onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')} title="Snooze"><Icon name="clock" /></button>
-                <details className="sx-menu sx-menu-up">
-                  <summary className="sx-icbtn" title="More"><Icon name="more" /></summary>
-                  <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
-                    {!held ? <button type="button" onClick={() => setPanel('later')}>Send later</button> : null}
-                    <button type="button" onClick={() => (refundRef.current || sideRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>Refund or cancel…</button>
-                    <button type="button" onClick={() => setPanel('escalate')}>Ask a manager</button>
-                    {ticket.needs_manager || ticket.manager_escalated || ticket.status === 'escalated' ? <button type="button" disabled={!canManage} onClick={() => onPost('/api/cs/tickets/:id/resolve-manager', {}, 'Manager review done')}>Manager review done</button> : null}
-                    <button type="button" onClick={() => onPost('/api/cs/tickets/:id/queue-claude', { instruction: '' }, 'Asked Claude for a new draft')}>New draft by Claude</button>
-                    <button type="button" onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New draft')}>New draft now (API)</button>
-                    {siblings.length > 1 ? siblings.filter((s) => s.store_slug !== ticket.store_slug).map((s) => (
-                      <button type="button" key={s.store_slug} onClick={() => onPost('/api/cs/tickets/:id/move', { store_slug: s.store_slug }, `Moved to ${s.display_name}`)}>Move to {s.display_name}</button>
-                    )) : null}
-                    {agents.map((a) => <button type="button" key={a.id} onClick={() => onPost('/api/cs/tickets/:id/assign', { agent_id: a.id }, `Assigned to ${a.name}`)}>Assign to {a.name}</button>)}
-                    {detail.gmail_url ? <a href={detail.gmail_url} target="_blank" rel="noreferrer">Open in Gmail</a> : null}
-                    <button type="button" className="sx-danger" onClick={onSpam}>Not a customer (spam)</button>
-                  </div>
-                </details>
-              </footer>
-            </>
+            </section>
           )}
         </div>
-        </div>
 
-        <aside className="dk-side" ref={sideRef} aria-label="Order, tracking and supplier">
-          <Supplier supplier={detail.supplier} busy={busy} onPost={onPost} />
-          <OrderCard order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} />
-          <OrderFacts returnWindow={detail.return_window} orderCheck={detail.order_check} />
-          {showTracking ? <TrackingCard order={order} store={store} /> : null}
-          {!done ? <div ref={refundRef}><RefundLadder detail={detail} order={order} currency={currency} busy={busy} canManage={canManage} onPost={onPost} /></div> : null}
-          <HistoryCard history={context?.history} current={order?.order_number} currency={currency} />
-          {detail.other_open?.length ? <p className="dk-dim">Also open from them: {detail.other_open.map((o) => `#${o.id}`).join(', ')}</p> : null}
-        </aside>
+        {done ? null : (
+          <footer className="hd-bar">
+            {unresolved.length ? <p className="hd-note"><i /><span>Fill in {unresolved.join(' ')}</span></p> : null}
+            {note && !pending ? <p className={`hd-note ${['dispute', 'legal', 'fraud'].includes(ticket.risk) ? 'hd-note-red' : ''}`} role="note"><i /><span>{note}{needsManager ? '. A manager sends this one' : ''}</span></p> : null}
+            {panel === 'snooze' || panel === 'later' ? (
+              <div className="hd-tray" role="group" aria-label={panel === 'snooze' ? 'Snooze until' : 'Send later'}>
+                {times.map(([label, iso]) => <button type="button" key={label} className="hd-chip" disabled={busy} onClick={() => pickTime(panel, iso)}>{label}</button>)}
+                <input type="datetime-local" className="hd-input" value={custom} aria-label="Pick a time" onChange={(event) => setCustom(event.target.value)} />
+                {custom ? <button type="button" className="hd-btn" disabled={busy} onClick={() => pickTime(panel, localInputToIso(custom))}>Set</button> : null}
+              </div>
+            ) : null}
+            {panel === 'macros' ? <div className="hd-tray">{macros.map((m) => <button type="button" key={m.id} className="hd-chip" title={m.rendered} onClick={() => { setBody(`${body.trim()}\n\n${m.rendered || m.body}`.trim()); setPanel(null); }}>{m.title}</button>)}</div> : null}
+            {panel === 'escalate' ? (
+              <form className="hd-tray" onSubmit={(event) => { event.preventDefault(); if (reason.trim()) { onPost('/api/cs/tickets/:id/escalate-manager', { reason: reason.trim() }, 'Manager asked'); setReason(''); setPanel(null); } }}>
+                <input type="text" className="hd-input hd-grow" autoFocus maxLength={300} value={reason} placeholder="What do you need?" aria-label="Question for the manager" onChange={(event) => setReason(event.target.value)} />
+                <button type="submit" className="hd-btn" disabled={busy || !reason.trim()}>Ask</button>
+              </form>
+            ) : null}
+            <div className="hd-actions">
+              <details className="sx-menu sx-menu-up hd-menu">
+                <summary className="hd-ic" aria-label="More" title="More"><Icon name="more" size={18} /></summary>
+                <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
+                  {!held ? <button type="button" onClick={() => toggle('later')}>Send later</button> : null}
+                  {macros.length ? <button type="button" onClick={() => toggle('macros')}>Add a snippet</button> : null}
+                  <button type="button" onClick={() => onPost('/api/cs/tickets/:id/queue-claude', { instruction: '' }, 'Claude is writing a new one')}>New reply by Claude</button>
+                  <button type="button" onClick={() => onPost('/api/cs/tickets/:id/redraft', {}, 'New reply')}>New reply now</button>
+                  <button type="button" onClick={() => toggle('escalate')}>Ask the manager</button>
+                  {ticket.needs_manager || ticket.manager_escalated || ticket.status === 'escalated' ? <button type="button" disabled={!canManage} onClick={() => onPost('/api/cs/tickets/:id/resolve-manager', {}, 'Manager check done')}>Manager check done</button> : null}
+                  {siblings.filter((s) => s.store_slug !== ticket.store_slug).map((s) => <button type="button" key={s.store_slug} onClick={() => onPost('/api/cs/tickets/:id/move', { store_slug: s.store_slug }, `Moved to ${s.display_name}`)}>Move to {s.display_name}</button>)}
+                  {agents.map((a) => <button type="button" key={a.id} onClick={() => onPost('/api/cs/tickets/:id/assign', { agent_id: a.id }, `Given to ${a.name}`)}>Give to {a.name}</button>)}
+                  <button type="button" className="sx-danger" onClick={onSpam}>Spam</button>
+                </div>
+              </details>
+              <button type="button" className={`hd-ic ${panel === 'snooze' ? 'hd-ic-on' : ''}`} disabled={busy} onClick={() => toggle('snooze')} aria-label="Snooze" title="Snooze"><Icon name="clock" size={18} /></button>
+              <button type="button" className="hd-btn hd-done" disabled={busy} onClick={onDone} title="No reply needed (d)"><Icon name="check" size={16} />Done</button>
+              <button type="button" className={`hd-send ${note ? 'hd-send-risk' : ''} ${armed ? 'hd-send-armed' : ''}`} disabled={!canSend} title={mock ? 'Sample mode: nothing is emailed (⌘↵)' : 'Send and open the next one (⌘↵)'} onClick={() => doSend()}>
+                <Icon name="send" size={16} />{needsManager ? 'Manager sends' : 'Send'}
+              </button>
+            </div>
+          </footer>
+        )}
+      </div>
+
+      {size !== 'wide' ? <div className={`hd-scrim ${side ? 'hd-show' : ''}`} onClick={() => setSide(false)} aria-hidden="true" /> : null}
+      <div role="complementary" className={`hd-side ${side ? 'hd-show' : ''}`} inert={size !== 'wide' && !side} aria-label="Order and supplier">
+        {size !== 'wide' ? <button type="button" className="hd-grab" onClick={() => setSide(false)} aria-label="Close"><i /></button> : null}
+        <Side detail={detail} order={order} context={context} ticket={ticket} currency={currency} busy={busy} onPost={onPost} onRefresh={onReloadContext} onOpen={onOpen} />
       </div>
     </div>
   );

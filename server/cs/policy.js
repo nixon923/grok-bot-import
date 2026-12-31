@@ -1,4 +1,5 @@
 import { returnWindow } from './returnWindow.js';
+import { customerText, customerWant, supplierMistake } from './supplierText.js';
 // Deterministic policy engine. The model never decides money — this file does.
 // Input: inbound text, the order fact bundle, the cs_stores row. Output: intent,
 // action JSON (with computed amounts), risk, template key and a short reason.
@@ -7,8 +8,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 // --- Intent rules (cheap, ordered; first hit wins) ---------------------------
 
+// "I will ask my bank for the money back" is a chargeback threat in plain words.
+const BANK = String.raw`(?:ask|contact|call|tell|go (?:to|through)|speak (?:to|with)|take (?:it|this) (?:to|up with)) my (?:bank|card (?:company|issuer|provider))`;
+const DISPUTE_SENTENCE = new RegExp(`[^.!?\\n]*(?:chargeback|charge back|payment dispute|dispute|${BANK})[^.!?\\n]*[.!?]?`, 'gi');
+
 const RULES = [
-  ['DISPUTE', /chargeback|charge back|payment dispute|dispute (?:with|through) (?:my bank|paypal)|opened a dispute/i],
+  ['DISPUTE', new RegExp(`chargeback|charge back|payment dispute|dispute (?:with|through) (?:my bank|paypal)|opened a dispute|${BANK}`, 'i')],
   ['LEGAL', /\b(?:lawyer|attorney|solicitor|legal action|sue you|lawsuit|trading standards|consumer protection agency|injur(?:y|ed)|better business bureau|bbb complaint|customer complaint notice|consumer complaint)\b/i],
   ['ABUSE', /\b(?:you (?:scammers|thieves|criminals)|f\*+k|fuck you|piece of shit)\b/i],
   ['PRIVACY', /delete my (?:data|account|information)|\bgdpr\b|right to be forgotten|stop emailing me|unsubscribe me/i],
@@ -30,7 +35,7 @@ const RULES = [
   ['BILLING', /charged (?:more|twice|in [a-z]{3})|double[- ]charge|currency|exchange rate|why (?:was|is) (?:the|my) (?:charge|total)/i],
   ['DISCOUNT', /\b(?:discount|promo|coupon|voucher)\b.{0,30}\b(?:code|work|apply|expired)|price drop(?:ped)?|went on sale/i],
   ['ORIGIN', /where (?:do(?:es)? (?:you|it)|is (?:this|it)) ship(?:ped)? from|ships? from (?:china|where)|where are you (?:based|located)/i],
-  ['DELAY', /\b(?:late|delay(?:ed)?)\b|taking (?:so |too )?long|no movement|stuck in transit|hasn'?t moved/i],
+  ['DELAY', /\b(?:late|delay(?:ed)?)\b|taking (?:so |too )?long|no movement|stuck in transit|(?:hasn'?t|has not|not) moved/i],
   ['WISMO', /where(?:'s| is) my (?:order|package|parcel)|\btrack(?:ing)?\b|order status|hasn'?t (?:arrived|shipped)|not (?:arrived|received)|when will (?:it|my order)/i],
   ['PRESALE', /\b(?:do you|will you|is this|are these)\b.{0,60}\?|size chart|material|what.{0,20}made of|ship(?:ping)? (?:to|time)/i],
 ];
@@ -106,6 +111,14 @@ function lateAfterDays(store) {
   return Number(store?.processing_days_max ?? 5) + 4;
 }
 
+// Shipped over 21 days ago, not delivered, and no carrier scan in the last 10 days.
+export function parcelLost(facts, now = Date.now()) {
+  const shippedAt = Date.parse(facts?.tracking?.shipped_at || '');
+  if (!facts?.found || facts.delivered_at || !Number.isFinite(shippedAt) || now - shippedAt <= 21 * DAY_MS) return false;
+  const lastScan = Date.parse(facts.tracking.events?.[0]?.at || '');
+  return !Number.isFinite(lastScan) || now - lastScan > 10 * DAY_MS;
+}
+
 function escalate(intent, actionType, reason, extra = {}) {
   return {
     intent,
@@ -162,10 +175,10 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
   // open chargeback" when there isn't one is wrong and makes it worse. Answer their real problem
   // fast and kindly; a manager confirms because the risk is high.
   if (code === 'DISPUTE') {
-    const stripped = String(text).replace(/[^.!?\n]*(?:chargeback|charge back|payment dispute|dispute)[^.!?\n]*[.!?]?/gi, ' ');
+    const stripped = String(text).replace(DISPUTE_SENTENCE, ' ');
     const under = classifyIntent(stripped).intent;
     if (under && under !== 'DISPUTE') {
-      const inner = decide({ text: stripped, labelRequested, facts, store, now });
+      const inner = decide({ text: stripped, labelRequested, facts, store, now, messages });
       return { ...inner, risk: 'dispute', escalate: true, chargeback_threat: true, reason: `Chargeback mentioned (none open on Shopify). ${inner.reason}` };
     }
     return escalate('DISPUTE', 'escalate_dispute', 'Chargeback mentioned (none open on Shopify): answer their problem calmly and fast.', {
@@ -177,6 +190,19 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
   if (code === 'ABUSE') return escalate('ABUSE', 'escalate_abuse', 'Threats or abuse.', { risk: 'abuse' });
   if (code === 'LEGAL') return escalate('LEGAL', 'escalate_other', 'Legal mention.', { risk: 'legal' });
   if (code === 'PRIVACY') return escalate('PRIVACY', 'escalate_other', 'Privacy / data request.');
+  // R119: our supplier's clear mistake (wrong size or item, missing, damaged) is never handled as a
+  // return, whatever words the customer uses. Once we asked and they chose a replacement, confirm it.
+  const mistake = found && ['', 'SIZE', 'RETURN_COM', 'NAD', 'DEFECT', 'WRONG_ITEM', 'MISSING_ITEM'].includes(code) && !unshipped(facts)
+    ? supplierMistake([...(messages?.length ? customerText(messages) : []), text]) : null;
+  if (mistake) {
+    if (code === 'SIZE' || code === 'RETURN_COM') code = 'WRONG_ITEM';
+    const sent = (messages || []).filter((m) => m?.direction === 'out').pop();
+    const waitingForPhoto = sent && /\bphotos?\b|\bpictures?\b/i.test(String(sent.body_text || '')) && !facts.photo_provided;
+    const gone = facts.cancelled_at || String(facts.financial_status || '') === 'refunded' || ambiguousOrder(facts);
+    if (sent && !waitingForPhoto && !gone && customerWant(customerText(messages).slice(-1), String(sent.body_text || '')) === 'replacement') {
+      return { intent: code || 'WRONG_ITEM', risk: 'none', escalate: false, action_type: 'none', action: { type: 'none', replacement: true }, template_key: 'fault.replace', reason: 'Supplier mistake and they chose a replacement: confirm it, then message the supplier. No return.' };
+    }
+  }
   if (!code) {
     return { intent: 'OTHER', action_type: 'escalate_other', action: { type: 'escalate_other' }, risk: 'low_confidence', escalate: true, needs_model: true, template_key: '', reason: 'Rules unsure; classify with the model or escalate.' };
   }
@@ -264,6 +290,11 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
       }
       const transitDays = daysSince(tracking.shipped_at || facts.created_at, now);
       const threshold = Number(store?.delay_comp_threshold_days ?? 7) + 10; // expected transit + grace
+      // R119: over 21 days and the carrier has gone quiet: treat it as lost. The supplier reships or
+      // refunds, so the reply asks which one they would like instead of sending a code.
+      if (parcelLost(facts, now)) {
+        return { ...decision, action: { type: 'none', lost: true }, template_key: 'track.lost', reason: `In transit ${Math.floor(transitDays)} days with no carrier update for 10+ days: treat as lost. Ask: free replacement or refund. The supplier covers it.` };
+      }
       if (code === 'DELAY' && transitDays >= threshold) {
         return {
           ...decision,
@@ -362,8 +393,10 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
     case 'DEFECT':
     case 'WRONG_ITEM':
     case 'MISSING_ITEM': {
+      // R119: our supplier's fault. No return is ever asked for: a photo first, plus what they would
+      // like (free replacement or money back); then the supplier is messaged with their answer.
       if (!facts.photo_provided) {
-        return { ...decision, action_type: 'ask_photo', action: { type: 'ask_photo' }, template_key: 'return.standard', reason: 'Fault claim needs a photo of the item and the size label first.' };
+        return { ...decision, action_type: 'ask_photo', action: { type: 'ask_photo', fault: true }, template_key: 'fault.photo', reason: 'Fault claim: ask for a photo and what they would like (free replacement or money back). No return.' };
       }
       const pct = Number(store?.ladder_first_pct ?? 30);
       return {
@@ -371,8 +404,8 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
         risk: baseRisk === 'none' ? 'low_confidence' : baseRisk,
         action_type: 'offer_partial_refund_30',
         action: { type: 'offer_partial_refund_30', pct, amount: round2((paid * pct) / 100), currency, fault: true },
-        template_key: 'return.standard',
-        reason: 'Fault with photo; start the ladder, VA reviews.',
+        template_key: 'fault.options',
+        reason: 'Fault with photo: free replacement, or keep it with a partial refund. No return; the supplier covers it.',
       };
     }
 
