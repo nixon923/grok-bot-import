@@ -15,7 +15,7 @@
 import crypto from 'node:crypto';
 import { chargebackRisk } from './approach.js';
 import { cleanEmailText } from './cleanText.js';
-import { attachmentsOf, buildSupplierMessage, edgeFlags, waiting, whatsappLink } from './desk.js';
+import { attachmentsOf, edgeFlags, supplierFor, waiting, whatsappLink } from './desk.js';
 import { photoLinksFor } from './photoLinks.js';
 import { stripQuoted } from './prompts.js';
 import { qaDraft } from './qa.js';
@@ -200,9 +200,8 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
   const supplier = (() => {
     if (t.supplier_sent_at) return false;
     try {
-      const msg = buildSupplierMessage({ ticket: t, facts, store, now, messages, photos: photoLinksFor(db, t.id, { now }) });
-      const text = msg?.text || t.claude_supplier_note || '';
-      return text ? { text, problem: msg?.problem || 'Supplier', whatsapp_url: whatsappLink(store?.supplier_whatsapp, text) } : false;
+      const msg = supplierFor({ ticket: t, facts, store, now, messages, photos: photoLinksFor(db, t.id, { now }) });
+      return msg?.text ? { text: msg.text, problem: msg.problem, whatsapp_url: whatsappLink(store?.supplier_whatsapp, msg.text) } : false;
     } catch { return false; }
   })();
   return {

@@ -5,7 +5,7 @@ import { storeDisplayName } from './schema.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
 import { cleanEmailText } from './cleanText.js';
 
-export const PROMPT_VERSION = 'v6';
+export const PROMPT_VERSION = 'v7';
 
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
@@ -37,6 +37,11 @@ export const TEMPLATES = {
   'order_check.confirmed': 'Thank you so much for confirming! Your order {{order_number}} is all cleared now and will be on its way soon. You\'ll get a tracking email as soon as it ships.',
   'order_check.denied': 'Thank you for letting us know straight away. We\'re cancelling order {{order_number}} so you won\'t be charged, and you\'ll get a cancellation confirmation by email shortly. If you notice any other charges you don\'t recognise, please also let your bank or card provider know.',
   'order_check.unclear': 'Thank you for getting back to us! Just so I get this right: did you place order {{order_number}} yourself? A quick "yes" or "no" is all I need, and then I\'ll take care of the rest.',
+  // R119: our fault or a lost parcel. We cover it; nothing is ever sent back.
+  'fault.photo': 'I\'m so sorry about this, that\'s not what you should have received. Could you reply with a photo of the item and its size label? And tell me what you\'d prefer: a free replacement, or money back. You don\'t need to send anything back. As soon as I have both, I\'ll get it sorted for you.',
+  'fault.options': 'Thank you for the photo, and I\'m so sorry about this. You don\'t need to send anything back. Which would you prefer: 1. a free replacement, sent out to you at no cost; or 2. keep the item and get {{offer_pct}}% back ({{offer_amount}})? Just reply with 1 or 2 and I\'ll take care of the rest.',
+  'fault.replace': 'Thank you for letting me know, and I\'m so sorry about the mix-up. I\'m arranging a free replacement for you now, and you don\'t need to send anything back. I\'ll email you the new tracking number as soon as it\'s on its way.',
+  'track.lost': 'I\'m so sorry, your order {{order_number}} is taking far too long. The tracking ({{tracking_number}}, {{tracking_url}}) hasn\'t moved, so I don\'t want to keep you waiting. Which would you prefer: 1. a free replacement, sent out to you at no cost; or 2. a refund? Just reply with 1 or 2 and I\'ll take care of it right away.',
   // v7
   'track.which_order': 'Thanks so much for reaching out! I can see a few orders on your email ({{order_list}}). Could you tell me which order this is about (the order number starts with # and is in your confirmation email)? Then I\'ll sort it out for you right away.',
   'return.pushback': 'I\'m sorry it isn\'t quite right, and I\'d love to help. Could you tell me a little more about what\'s wrong, and reply with a couple of photos of the item (including the size label and tags)? As soon as I have them, I\'ll come back with the best options for you.',
@@ -59,6 +64,9 @@ Rules:
 - Usually 90–180 words, in short paragraphs separated by blank lines. Complete and well structured, never curt; no padding either.
 - Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent; move the conversation forward. If they wrote more than once without an answer, thank them for their patience and say sorry for the wait.
 - If they quote our policy back, answer what they quoted directly and kindly.
+- NEVER ask the customer to post anything to China, and never mention returns to China, the supplier or who pays the supplier. The only return address is the one in STORE.
+- Damaged, wrong, missing or wrong-size-sent items and lost parcels are on us: say sorry, never ask for the item back, and ask what they would like (free replacement or money back). Say a replacement or refund WILL be arranged once they choose, never that it is already on its way.
+- Their own size, style or address mistake: kind help with the keep-it offer first; a return is the last option and at their own postage.
 - Angry or upset: open with one sincere, specific sorry, agree with the feeling (not the blame), then plain facts and one clear next step with a time. No excuses (supplier, holidays, volume). Short sentences.
 - Objections, handled kindly and firmly:
   - "I want a full refund, not a partial": a full refund comes with a return (give the address); the keep-it offer stays open if they would rather skip the post office. Never raise the offer unless DECISION does.
@@ -168,7 +176,7 @@ export function matchNote(facts) {
   if (facts?.found && (facts.matched_by === 'email' || facts.matched_by === 'tracking')) {
     return `ORDER MATCH: the customer did not give an order number; we found order ${facts.order_number} from their ${facts.matched_by === 'email' ? 'email address' : 'tracking number'}. Do NOT ask for the order number. Name the order number and the item(s) so they can confirm it is the right one ("I found your order ${facts.order_number} for the …"), and invite them to tell us if they meant a different order.`;
   }
-  if (facts && !facts.found) return 'ORDER MATCH: no Shopify order matched their email or message. Ask warmly for the order number (or the email used at checkout) so we can look it up, and say you will help as soon as you have it.';
+  if (facts && !facts.found) return 'ORDER MATCH: no Shopify order matched their email or message. We already checked the order number, their email and their name. Ask warmly for the order number (or the email used at checkout) so we can look it up, and say you will help as soon as you have it.';
   return '';
 }
 

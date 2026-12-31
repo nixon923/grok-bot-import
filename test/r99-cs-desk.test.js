@@ -308,6 +308,7 @@ test('refund: confirm calls Shopify once and records it; failure changes nothing
     assert.equal((await call('POST', `/api/cs/tickets/${t.id}/refund`, { kind: 'partial', pct: 30 })).status, 400, 'confirm required');
     assert.equal(calls.length, 0);
     assert.equal((await call('POST', `/api/cs/tickets/${t.id}/refund`, { kind: 'full', confirm: true }, asVa)).status, 403, 'full is manager only');
+    assert.equal((await call('POST', `/api/cs/tickets/${t.id}/refund`, { kind: 'partial', pct: 30, confirm: true }, asVa)).status, 403, 'R119: manager only by default');
     db.prepare(`UPDATE cs_stores SET va_refund_max_pct = 30 WHERE store_slug = 'adler-house'`).run();
     assert.equal((await call('POST', `/api/cs/tickets/${t.id}/refund`, { kind: 'partial', pct: 50, confirm: true }, asVa)).status, 403, 'over the VA limit');
     assert.equal(calls.length, 0);
@@ -393,7 +394,8 @@ test('supplier message: format, wa.me only with a number, tracked by hand, never
     const before = n(db, `SELECT COUNT(*) AS n FROM cs_messages WHERE direction = 'out'`);
     let desk = (await call('GET', `/api/cs/desk/tickets/${t.id}`)).body;
     assert.equal(desk.supplier.reason, 'urgent_cancel');
-    for (const line of ['Order #1099 · Adler House', 'Problem: URGENT: cancel this order', 'Please: stop it before it ships.', '【紧急】']) assert.ok(desk.supplier.text.includes(line), line);
+    for (const line of ['Order #1099 · Adler House', 'Problem: URGENT: cancel this order', 'Please: stop it before it ships.']) assert.ok(desk.supplier.text.includes(line), line);
+    assert.ok(!/[\u3400-\u9fff]/.test(desk.supplier.text), 'English only');
     assert.ok(!desk.supplier.text.includes('@'), 'no customer email');
     assert.equal(desk.supplier.whatsapp_url, null);
     await call('PUT', '/api/cs/stores/adler-house', { supplier_whatsapp: '+86 138-0000-1234' });

@@ -13,11 +13,10 @@ import './board.css';
 // One Send button at the bottom, with a confirm. The server re-checks every reply before it goes.
 
 const GROUPS = [
-  ['you', 'Needs you', 'Each one says what to do. Do it, then tick it.'],
-  ['go', 'Good to go', 'Checked and ticked. Untick any you want to hold back.'],
-  ['desk', 'Do in the Inbox', 'These need a click in Shopify or are not ready. They cannot be sent from here.'],
+  ['you', 'Needs you'],
+  ['go', 'Good to go'],
+  ['desk', 'Do in the inbox'],
 ];
-const CHECKED = { Claude: 'Checked by Claude', Grok: 'Checked by Grok', rules: 'Checked by the rules', you: 'Checked by you' };
 const QUICK = [['Shorter', 'Make it shorter.'], ['Warmer', 'Make it warmer and more personal.'], ['More sorry', 'Apologise more sincerely.'], ['Simpler', 'Use simpler words.']];
 
 export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onFlash, onSent }) {
@@ -166,8 +165,7 @@ export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onF
     <div className="rb">
       <div className="rb-head">
         <div className="rb-head-text">
-          <h2>Review all</h2>
-          <p>{board ? board.summary : 'Loading…'}</p>
+          <h2>Review and send</h2>
         </div>
         <div className="rb-head-actions">
           {stores.length > 1 ? (
@@ -205,7 +203,7 @@ export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onF
       ) : null}
 
       <div className="rb-groups">
-        {GROUPS.map(([group, title, hint]) => {
+        {GROUPS.map(([group, title]) => {
           const list = cards.filter((c) => c.group === group);
           if (!list.length) return null;
           const tickable = list.filter((c) => c.can_tick);
@@ -215,7 +213,6 @@ export function ReviewBoard({ store: storeFilter = '', mock = false, onOpen, onF
             <section key={group} className={`rb-group rb-group-${group}`} aria-label={title}>
               <header className="rb-group-head">
                 <h3>{title} <em>{list.length}</em></h3>
-                <span className="rb-hint">{hint}</span>
                 {group === 'go' && tickable.length > 1 ? (
                   <button type="button" className="sx-link rb-all" onClick={() => tickGroup(group, on < tickable.length)}>{on < tickable.length ? 'Tick all' : 'Untick all'}</button>
                 ) : null}
@@ -319,7 +316,6 @@ function Card({ card: c, ticked, open, manyStores, onTick, onToggle, onDecide, o
           <span className="rb-chips">
             {c.money ? <span className="rb-chip rb-chip-money"><Icon name="money" size={12} />{c.money.text}</span> : null}
             {red.map((w) => <span key={w.text} className="rb-chip rb-chip-red"><Icon name="alert" size={12} />{w.text}</span>)}
-            {c.checked_by ? <span className="rb-chip rb-chip-ok"><Icon name="check" size={11} />{CHECKED[c.checked_by] || 'Checked'}</span> : null}
           </span>
         </button>
         <Icon name={open ? 'prev' : 'next'} size={14} />

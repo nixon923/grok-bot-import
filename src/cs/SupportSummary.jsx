@@ -1,68 +1,24 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
-import { CAT, Icon, minutesLabel, moneyMap, pct, Thumb } from './ui.jsx';
+import { CAT, Icon, minutesLabel, moneyMap, Thumb } from './ui.jsx';
 import { SupplierList } from './SupplierBox.jsx';
 
-// Summary v5, built like the My Feeds overview: one line of totals, one tile per store
-// (big number, a small trend you can hover), then only what needs a person:
-// products causing trouble and the top reasons people write. Nothing decorative.
+// Insights: plain numbers and names, no charts. Supplier messages still to send, one line per
+// store, then the two things worth acting on: products causing trouble and why people write.
 
-const shortDay = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-
-function Spark({ series, hover, onHover, id }) {
-  const W = 160;
-  const H = 44;
-  if (!series?.length) return null;
-  const vals = series.map((s) => s.tickets);
-  const hi = Math.max(1, ...vals);
-  const last = series.length - 1;
-  const x = (i) => (i / Math.max(1, last)) * W;
-  const y = (v) => 3 + (H - 6) * (1 - v / hi);
-  const line = series.map((s, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(s.tickets).toFixed(1)}`).join('');
-  const dot = hover ?? last;
-  const pick = (clientX, rect) => onHover(Math.max(0, Math.min(last, Math.round(((clientX - rect.left) / rect.width) * last))));
+function Stores({ stores }) {
   return (
-    <div className="sx-spark">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Tickets per day"
-        onMouseLeave={() => onHover(null)}
-        onMouseMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
-        onTouchMove={(e) => pick(e.touches[0].clientX, e.currentTarget.getBoundingClientRect())}
-        onTouchEnd={() => onHover(null)}>
-        <defs>
-          <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="currentColor" stopOpacity="0.22" />
-            <stop offset="1" stopColor="currentColor" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path d={`${line}L${W},${H}L0,${H}Z`} fill={`url(#${id})`} />
-        <path d={line} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        {hover != null ? <line x1={x(hover)} x2={x(hover)} y1="0" y2={H} className="sx-spark-cross" vectorEffect="non-scaling-stroke" /> : null}
-      </svg>
-      <i className="sx-spark-dot" style={{ left: `${(x(dot) / W) * 100}%`, top: `${(y(series[dot].tickets) / H) * 100}%` }} />
-    </div>
-  );
-}
-
-function StoreTile({ s, index }) {
-  const [hover, setHover] = useState(null);
-  const point = hover != null ? s.series[hover] : null;
-  return (
-    <div className="sx-stile">
-      <p className="sx-stile-name">{s.name}</p>
-      <div className="sx-stile-big">
-        <b>{point ? point.tickets : s.open}</b>
-        <span>{point ? `new on ${shortDay(point.day)}` : 'open now'}</span>
-      </div>
-      <p className="sx-stile-notes">
-        {s.late ? <em className="sx-late">{s.late} late · </em> : null}
-        +{s.today} today · {s.tickets} in {s.series.length}d
-      </p>
-      <p className="sx-stile-notes">
-        First reply {minutesLabel(s.first_reply_minutes)}
-        {s.refunds_pct != null ? <> · refunds <span className={s.refunds_pct > 5 ? 'sx-late' : ''}>{s.refunds_pct}%</span></> : null}
-      </p>
-      <Spark series={s.series} hover={hover} onHover={setHover} id={`sx-spark-${index}`} />
-    </div>
+    <section className="sx-block" aria-label="Stores">
+      <ul className="hd-stats">
+        <li className="hd-stats-head"><span /><span>Open</span><span>Late</span><span>First reply</span><span>Refunds</span></li>
+        {stores.map((s) => (
+          <li key={s.store_slug}>
+            <b>{s.name}</b><span>{s.open}</span><span className={s.late ? 'sx-late' : ''}>{s.late || 0}</span>
+            <span>{minutesLabel(s.first_reply_minutes)}</span><span className={s.refunds_pct > 5 ? 'sx-late' : ''}>{s.refunds_pct == null ? '—' : `${s.refunds_pct}%`}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -77,9 +33,8 @@ function Attention({ products }) {
     <section className="sx-block sx-attn" aria-label="Products to check">
       <div className="sx-block-head">
         <h3><Icon name="flag" size={14} /> Products to check</h3>
-        <span className="sx-meta">quality, fit and refund complaints</span>
       </div>
-      {!rows.length ? <p className="sx-dim">No product has repeat problems. Nice.</p> : (
+      {!rows.length ? <p className="sx-dim">No product has repeat problems.</p> : (
         <ul className="sx-attn-list">
           {rows.map((p) => {
             const cat = topCategory(p.by_category);
@@ -96,7 +51,6 @@ function Attention({ products }) {
           })}
         </ul>
       )}
-      {rows.some((p) => p.watch) ? <p className="sx-dim sx-small">Watch = 3+ problem reports or 2+ refunds. Check the supplier, photos and size chart.</p> : null}
     </section>
   );
 }
@@ -137,10 +91,6 @@ export function SupportSummary({ stores }) {
     return () => { live = false; };
   }, [days, store]);
 
-  const m = data?.metrics || {};
-  const refundPct = m.refunds?.pct_of_revenue;
-  const checks = data?.order_checks || {};
-  const checksSent = Object.values(checks).reduce((sum, n) => sum + n, 0);
   const tiles = data?.store_tiles || [];
   return (
     <div className="sx-summary">
@@ -160,21 +110,7 @@ export function SupportSummary({ stores }) {
       {!data && !error ? <p className="sx-empty">Loading…</p> : null}
       {data ? (
         <>
-          <p className="sx-sumline">
-            <span><b>{data.tickets}</b> tickets</span>
-            <span><b>{m.open_now ?? 0}</b> open{m.late_now ? <em className="sx-late"> · {m.late_now} late</em> : null}</span>
-            <span><b>{minutesLabel(m.first_response_minutes?.avg)}</b> first reply</span>
-            <span className={refundPct > 5 ? 'sx-late' : ''}><b>{refundPct == null ? '—' : `${refundPct}%`}</b> refunds</span>
-            <span title={m.partial_offers?.acceptance_rate == null ? 'Order value kept by partial refunds' : `${pct(m.partial_offers.acceptance_rate)} of partial offers accepted`}><b>{moneyMap(m.money_kept)}</b> kept by partials</span>
-            {m.chargeback_threats ? <span><b>{m.chargebacks_prevented ?? 0}/{m.chargeback_threats}</b> chargebacks stopped</span> : null}
-            {data.autopilot_sent ? <span><b>{data.autopilot_sent}</b> sent by Autopilot</span> : null}
-            {checksSent ? <span title="Medium/high-risk orders we emailed to confirm"><b>{checksSent}</b> order checks{checks.denied ? <em className="sx-late"> · {checks.denied} not them</em> : null}</span> : null}
-          </p>
-          {tiles.length ? (
-            <div className="sx-stiles">
-              {tiles.map((s, i) => <StoreTile key={s.store_slug} s={s} index={i} />)}
-            </div>
-          ) : null}
+          {tiles.length ? <Stores stores={tiles} /> : null}
           <div className="sx-summary-grid">
             <Attention products={data.products || []} />
             <Reasons reasons={data.reasons || []} total={data.tickets} />

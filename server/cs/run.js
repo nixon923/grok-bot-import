@@ -359,7 +359,7 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   let facts = null;
   let noise = headerNoise;
   if (!headerNoise.noise) {
-    const ask = { orderNumber: parsed.order_number, trackingNumber: parsed.tracking_number, email: parsed.email, threadId };
+    const ask = { orderNumber: parsed.order_number, trackingNumber: parsed.tracking_number, email: parsed.email, name: parsed.name, threadId };
     // A Shopify hiccup never loses the email: the ticket is drafted without the order and the desk says why.
     facts = await findOrderFor(store.store_slug)(ask).catch((error) => ({ found: false, lookup_error: String(error.message || error).slice(0, 200) }));
     // Default-routed (no explicit address match) and no order here: if exactly one other store in the mailbox has it, re-file there.
@@ -505,7 +505,7 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
     const mock = supportMockEnabled();
     const find = lookup || (mock ? mockOrderLookup(targetStore.store_slug) : realOrderLookup(db, targetStore.store_slug));
     const parsed = identify({ from: lastIn?.from_email || ticket.customer_email, subject: ticket.subject, bodyText: body });
-    facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, threadId: ticket.gmail_thread_id }).catch(() => null);
+    facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, name: ticket.customer_name, threadId: ticket.gmail_thread_id }).catch(() => null);
   }
   const text = `${ticket.subject || ''}\n${body}`;
   const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id), messages });

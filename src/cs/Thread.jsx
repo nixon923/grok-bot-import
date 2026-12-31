@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../api.js';
 import { Icon, stamp } from './ui.jsx';
 
-// The conversation: the latest email, the full thread one tap away. Notes in amber.
-// Every message shows the new part; quoted history folds away. Photos preview inline,
-// and "Formatted" shows the email as the customer's mail app rendered it (sandboxed).
+// The conversation, newest first. Earlier messages are one tap away, each in its own box.
+// Quoted history folds away, photos preview inline, and the eye shows the email exactly
+// as the customer's mail app rendered it (sandboxed).
 
 // Long quoted history and forwarded footers make a thread unreadable: show the new part, fold the rest.
 export function splitQuoted(text) {
@@ -126,12 +126,13 @@ function HtmlView({ messageId, onClose }) {
   );
 }
 
-function Bubble({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFlash }) {
+// One message, one box.
+function Message({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFlash }) {
   const [formatted, setFormatted] = useState(false);
   if (item.kind === 'note') {
     return (
-      <article className="sx-bub sx-bub-note">
-        <p className="sx-bub-head"><Icon name="edit" size={12} /><b>Internal note</b> · {item.n.author || 'desk'} · {stamp(item.at)}</p>
+      <article className="hd-msg hd-msg-note">
+        <header><b>Note</b><time>{stamp(item.at)}</time></header>
         <pre>{item.n.body}</pre>
       </article>
     );
@@ -141,41 +142,35 @@ function Bubble({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFl
   const english = m.translation_en || (isLastIn ? ticket.customer_translation_en : '');
   const useEnglish = nonEnglish && inbound && !showOriginal && english;
   const { main, quoted } = splitQuoted(useEnglish ? english : m.body_text);
-  const who = inbound ? (ticket.customer_name || ticket.customer_email || 'Customer') : (m.sent_by || 'You');
   const canFormat = inbound && m.has_html !== false && Boolean(m.gmail_message_id || m.has_html);
   return (
-    <div className={`sx-turn sx-turn-${inbound ? 'in' : 'out'}`}>
-      <article className={`sx-bub sx-bub-${inbound ? 'in' : 'out'}`}>
-        <p className="sx-bub-head">
-          <b>{inbound ? who : 'We replied'}</b>
-          <span>{stamp(item.at)}</span>
-          {useEnglish ? <em>translated</em> : null}
-          {canFormat && !formatted ? <button type="button" className="sx-bub-tool" onClick={() => setFormatted(true)} title="Show the email as they sent it"><Icon name="eye" size={12} /> Original</button> : null}
-        </p>
-        {formatted ? <HtmlView messageId={m.id} onClose={() => setFormatted(false)} /> : <pre>{main || (m.attachments?.length ? '' : '(empty)')}</pre>}
-        {quoted && !formatted ? <details className="sx-quoted"><summary>Earlier text</summary><pre>{quoted}</pre></details> : null}
-        <Attachments message={m} onOpen={onOpen} onFlash={onFlash} />
-      </article>
-    </div>
+    <article className={`hd-msg hd-msg-${inbound ? 'in' : 'out'}`}>
+      <header>
+        <b>{inbound ? (ticket.customer_name || ticket.customer_email || 'Customer') : 'You'}</b>
+        <time>{stamp(item.at)}</time>
+        {canFormat && !formatted ? <button type="button" className="hd-ghost" onClick={() => setFormatted(true)} title="See the email as they sent it" aria-label="See the email as they sent it"><Icon name="eye" size={14} /></button> : null}
+      </header>
+      {formatted ? <HtmlView messageId={m.id} onClose={() => setFormatted(false)} /> : <pre>{main || (m.attachments?.length ? '' : '(empty)')}</pre>}
+      {quoted && !formatted ? <details className="sx-quoted"><summary aria-label="Show quoted text" title="Quoted text">•••</summary><pre>{quoted}</pre></details> : null}
+      <Attachments message={m} onOpen={onOpen} onFlash={onFlash} />
+    </article>
   );
 }
 
+// Newest first. Closed: everything since their last message. Open: every message in its own box.
 export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   const [showOriginal, setShowOriginal] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  useEffect(() => { setShowAll(false); }, [ticket?.id]);
   const [lightbox, setLightbox] = useState(null);
+  useEffect(() => { setShowAll(false); }, [ticket?.id]);
   const items = [
     ...(messages || []).map((m) => ({ kind: 'msg', at: m.sent_at || m.created_at, m })),
     ...(notes || []).map((n) => ({ kind: 'note', at: n.created_at, n })),
-  ].sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  const lastInId = [...(messages || [])].reverse().find((m) => m.direction === 'in')?.id;
-  // v7: the latest email only (and any notes after it); the full thread is one tap away.
-  const lastMsg = items.map((x) => x.kind).lastIndexOf('msg');
-  const visible = showAll || lastMsg <= 0 ? items : items.slice(lastMsg);
+  ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const lastIn = items.findIndex((x) => x.kind === 'msg' && x.m.direction === 'in');
+  const lastInId = lastIn >= 0 ? items[lastIn].m.id : null;
+  const visible = showAll ? items : items.slice(0, Math.max(1, lastIn + 1));
   const hidden = items.length - visible.length;
-  const inCount = (messages || []).filter((m) => m.direction === 'in').length;
-  const outCount = (messages || []).length - inCount;
 
   useEffect(() => {
     if (!lightbox) return undefined;
@@ -185,22 +180,24 @@ export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   }, [lightbox]);
 
   return (
-    <section className="dk-thread" aria-label="Conversation">
-      <div className="dk-thread-head">
-        <span>{showAll || hidden === 0 ? `${inCount} from them · ${outCount} from us` : 'Latest email'}</span>
-        {hidden > 0 || showAll ? (
-          <button type="button" className="sx-link" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
-            <Icon name="list" size={12} />{showAll ? 'Latest only' : `Full thread · ${items.length}`}
-          </button>
-        ) : null}
-        {nonEnglish ? <button type="button" className="sx-link" onClick={() => setShowOriginal((v) => !v)}><Icon name="globe" size={12} /> {showOriginal ? 'English' : 'Original'}</button> : null}
-      </div>
-      <div className="sx-turns">
-        {visible.map((item) => (
-          <Bubble key={item.kind === 'note' ? `n${item.n.id}` : `m${item.m.id}`} item={item} ticket={ticket} nonEnglish={nonEnglish} showOriginal={showOriginal}
+    <section className="hd-thread" aria-label="Conversation">
+      {visible.map((item, i) => (
+        <div className="hd-link" key={item.kind === 'note' ? `n${item.n.id}` : `m${item.m.id}`}>
+          {i > 0 ? <span className="hd-dots" aria-hidden="true"><i /><i /><i /></span> : null}
+          <Message item={item} ticket={ticket} nonEnglish={nonEnglish} showOriginal={showOriginal}
             isLastIn={item.kind === 'msg' && item.m.id === lastInId} onOpen={setLightbox} onFlash={onFlash} />
-        ))}
-      </div>
+        </div>
+      ))}
+      {hidden > 0 || showAll || nonEnglish ? (
+        <div className="hd-thread-foot">
+          {hidden > 0 || showAll ? (
+            <button type="button" className="hd-ghost hd-earlier" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
+              <span className="hd-dots" aria-hidden="true"><i /><i /><i /></span>{showAll ? 'Hide earlier' : `${hidden} earlier`}
+            </button>
+          ) : null}
+          {nonEnglish ? <button type="button" className="hd-ghost" onClick={() => setShowOriginal((v) => !v)}><Icon name="globe" size={13} />{showOriginal ? 'English' : 'Original'}</button> : null}
+        </div>
+      ) : null}
       {lightbox ? (
         <div className="sx-lightbox" role="dialog" aria-label={lightbox.name} onClick={() => setLightbox(null)}>
           <img src={lightbox.url} alt={lightbox.name} onClick={(event) => event.stopPropagation()} />

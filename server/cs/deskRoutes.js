@@ -3,7 +3,7 @@
 // The only send paths stay in routes.js (approve-send, bulk-send, send-later).
 import { mockOrderLookup, supportMockEnabled } from './mock.js';
 import {
-  attachmentsOf, buildSupplierMessage, CATEGORIES, categoryCounts, categoryOf, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, safety, viewCounts, waiting, whatsappLink,
+  attachmentsOf, CATEGORIES, categoryCounts, categoryOf, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, rowTitle, safety, supplierFor, viewCounts, waiting, whatsappLink,
 } from './desk.js';
 import { computeDeskMetrics } from './deskMetrics.js';
 import {
@@ -15,12 +15,13 @@ import { RefundError, issueRefund, offersFor, refundOptions, refundsFor, settleO
 import { ReviseError, listRevisions, reviseDraft, undoRevision } from './revise.js';
 import { getCsStore, storeDisplayName } from './schema.js';
 import { realOrderLookup } from './shopify.js';
-import { clearSchedule, denyVa, logEvent } from './workflow.js';
+import { clearSchedule, denyVa, isManagerActor, logEvent } from './workflow.js';
 import { INTENT_PLAIN, stepsFor } from './steps.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
 import { ORDER_CHECK_STATUS, orderCheckFor } from './orderCheck.js';
 import { cleanEmailText } from './cleanText.js';
 import { chargebackRisk, handleGuide, moodOf, story } from './approach.js';
+import { draftAsksForOrder } from './facts.js';
 import { photoLinksFor } from './photoLinks.js';
 
 function safePhotoLinks(db, ticketId, now) {
@@ -37,13 +38,26 @@ function actorName(req) {
   return req.csActor?.agent?.name || 'admin';
 }
 
+// Money is the manager's alone: a VA profile, or anyone on the shared support login, cannot refund.
+// (A VA limit above 0% in Support settings opens the smaller amounts to VA profiles again.)
+function refundRoleOf(req) {
+  if (req.deskRole === 'support') return 'none';
+  return isManagerActor(req.csActor) ? 'manager' : 'va';
+}
+
+function refundOptionsFor(role, refund) {
+  const options = role === 'manager' ? refund.options : role === 'va' ? refund.options.filter((o) => !o.manager_only) : [];
+  return { ...refund, options, can_refund: role === 'manager' || options.length > 0, can_custom: role === 'manager' && options.length > 0 };
+}
+
 function fail(res, error) {
   const status = error instanceof RefundError || error instanceof ReviseError ? error.status : error.status || 500;
   return res.status(status).json({ error: error.message });
 }
 
 // Everything the right column needs for one ticket, in one payload.
-export function deskTicket(db, id, { now = Date.now() } = {}) {
+// refundRole: 'manager' | 'va' | 'none'. The desk only shows refund amounts this person may issue.
+export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } = {}) {
   const row = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(id));
   if (!row) return null;
   const ticket = { ...row };
@@ -59,10 +73,10 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
   const draft = drafts[0] || null;
   const facts = safeJson(ticket.order_facts_json);
   const others = ticket.customer_email
-    ? db.prepare(`SELECT id, subject, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r }))
+    ? db.prepare(`SELECT id, subject, intent, customer_name, order_number, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r, title: rowTitle(r) }))
     : [];
   const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: otherOpenCount(db, ticket) });
-  const supplier = buildSupplierMessage({ ticket, facts, store, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
+  const supplier = supplierFor({ ticket, facts, store, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
   const lastFallbackError = db.prepare(`SELECT detail, created_at FROM cs_events WHERE ticket_id = ? AND kind IN ('claude_fallback_error', 'revise_failed') ORDER BY id DESC LIMIT 1`).get(ticket.id);
   const draftFailed = draft?.model === 'template-fallback'
     ? 'The writer failed, so this is the plain template. Retry for a proper draft.'
@@ -80,12 +94,12 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     mood: moodOf(messages),
     return_window: win ? { ...win, text: returnWindowText(win) } : null,
     order_check: check ? { status: check.status, status_text: ORDER_CHECK_STATUS[check.status] || check.status, risk_level: check.risk_level, order_number: check.order_number, sent_at: check.sent_at, answered_at: check.answered_at } : null,
-    ticket: { ...ticket, action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },
+    ticket: { ...ticket, title: rowTitle(ticket), action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },
     steps: stepsFor(db, ticket, { facts, messages, refunds: refundHistory, offers, store, now }),
     store: store ? {
       store_slug: store.store_slug, display_name: storeDisplayName(store), locale: store.locale, currency: store.currency, agent_name: store.agent_name,
       support_email: store.support_email, sla_hours: store.sla_hours, timezone: store.timezone, mailbox_slug: store.mailbox_slug || null,
-      ladder_first_pct: store.ladder_first_pct, ladder_label_pct: store.ladder_label_pct, va_refund_max_pct: store.va_refund_max_pct,
+      ladder_first_pct: store.ladder_first_pct, ladder_label_pct: store.ladder_label_pct, supplier_whatsapp_set: Boolean(whatsappLink(store.supplier_whatsapp, 'x')),
     } : null,
     messages,
     notes: db.prepare('SELECT * FROM cs_notes WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((n) => ({ ...n })),
@@ -95,15 +109,16 @@ export function deskTicket(db, id, { now = Date.now() } = {}) {
     wait: waiting(ticket, store?.sla_hours, now),
     flags,
     safety: safety({ ticket, draft, flags }),
-    refund: { ...refundOptions(db, ticket, { facts, store }), history: refundHistory },
+    refund: { ...refundOptionsFor(refundRole, refundOptions(db, ticket, { facts, store })), history: refundHistory },
     offers,
     supplier: supplier ? {
       ...supplier,
       contact: store?.supplier_contact || null,
-      whatsapp_url: whatsappLink(store?.supplier_whatsapp, supplier.text),
+      ...(supplier.choices ? { choices: Object.fromEntries(Object.entries(supplier.choices).map(([want, text]) => [want, { text, whatsapp_url: whatsappLink(store?.supplier_whatsapp, text) }])) } : {}),
+      whatsapp_url: supplier.text ? whatsappLink(store?.supplier_whatsapp, supplier.text) : null,
       sent_at: ticket.supplier_sent_at || null,
       replied_at: ticket.supplier_replied_at || null,
-    } : (ticket.supplier_sent_at ? { reason: 'manual', text: ticket.claude_supplier_note || '', sent_at: ticket.supplier_sent_at, replied_at: ticket.supplier_replied_at } : null),
+    } : (ticket.supplier_sent_at ? { state: 'ready', reason: 'manual', problem: 'Supplier note', text: '', sent_at: ticket.supplier_sent_at, replied_at: ticket.supplier_replied_at } : null),
     other_open: others,
     draft_failed: draftFailed,
     gmail_url: ticket.gmail_thread_id && !String(ticket.gmail_thread_id).startsWith('mock') ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
@@ -118,14 +133,14 @@ export function supplierMessages(db, { store, now = Date.now() } = {}) {
     const storeRow = getCsStore(db, ticket.store_slug);
     const facts = safeJson(ticket.order_facts_json);
     const messages = db.prepare('SELECT direction, body_text FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m }));
-    const msg = buildSupplierMessage({ ticket, facts, store: storeRow, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
-    const text = msg?.text || ticket.claude_supplier_note || '';
-    if (!text) continue;
+    const msg = supplierFor({ ticket, facts, store: storeRow, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
+    if (!msg?.text) continue;
+    const { text } = msg;
     out.push({
       ticket_id: ticket.id,
       order: facts?.order_number || ticket.order_number || '',
       store_name: storeRow ? storeDisplayName(storeRow) : ticket.store_slug,
-      problem: msg?.problem || 'Supplier note',
+      problem: msg.problem,
       text,
       whatsapp_url: whatsappLink(storeRow?.supplier_whatsapp, text),
     });
@@ -157,7 +172,7 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
   });
 
   api.get('/cs/desk/tickets/:id', (req, res) => {
-    const payload = deskTicket(db, req.params.id, { now: now() });
+    const payload = deskTicket(db, req.params.id, { now: now(), refundRole: refundRoleOf(req) });
     if (!payload) return res.status(404).json({ error: 'Ticket not found.' });
     res.json(payload);
   });
@@ -193,14 +208,14 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
     }
   });
 
-  // ---- Refunds and cancellations: only with confirm:true from a human click ----
+  // ---- Refunds and cancellations: a manager's own click, with confirm:true on the exact amount ----
   api.post('/cs/tickets/:id/refund', async (req, res) => {
     const ticket = ticketOr404(req, res);
     if (!ticket) return;
     try {
       const body = req.body || {};
       const out = await issueRefund(db, ticket.id, {
-        kind: String(body.kind || ''), pct: body.pct, amount: body.amount, confirm: body.confirm === true, actor: req.csActor,
+        kind: String(body.kind || ''), pct: body.pct, amount: body.amount, confirm: body.confirm === true, actor: req.csActor, supportLogin: req.deskRole === 'support',
         money: typeof refundClient === 'function' ? refundClient(ticket.store_slug) : undefined, now: now(),
       });
       res.json(out);
@@ -247,21 +262,33 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
     res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
   });
 
-  // No order matched: search by order number or email and attach it to the ticket.
+  // No order matched: search by order number, email or name and attach it to the ticket.
+  // A name alone never links an order: the desk shows the match and a person confirms it.
   api.post('/cs/tickets/:id/find-order', async (req, res) => {
     const ticket = ticketOr404(req, res);
     if (!ticket) return;
     const orderNumber = String(req.body?.order_number || '').trim().slice(0, 40);
     const email = String(req.body?.email || '').trim().slice(0, 200);
-    if (!orderNumber && !email) return res.status(400).json({ error: 'Give an order number or an email.' });
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    if (!orderNumber && !email && !name) return res.status(400).json({ error: 'Give an order number, an email or a name.' });
     try {
       const find = lookupFor ? lookupFor(ticket.store_slug) : (supportMockEnabled() ? mockOrderLookup(ticket.store_slug) : realOrderLookup(db, ticket.store_slug));
-      const facts = await find({ orderNumber: orderNumber ? `#${orderNumber.replace(/^#/, '')}` : '', email });
-      if (!facts?.found) return res.json({ found: false });
+      const facts = await find({ orderNumber: orderNumber ? `#${orderNumber.replace(/^#/, '')}` : '', email, name });
+      if (!facts?.found) return res.json({ found: false, ...(facts?.suggestion ? { suggestion: facts.suggestion } : {}) });
       db.prepare('UPDATE cs_tickets SET order_id = ?, order_number = ?, order_facts_json = ?, updated_at = ? WHERE id = ?')
         .run(facts.order_id || null, facts.order_number || null, JSON.stringify(facts), iso(now()), ticket.id);
       logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'order_linked', detail: facts.order_number || '', now: now() });
-      res.json({ found: true, order: facts });
+      // The waiting draft asked for an order number: write it again now that we have the order.
+      let redrafted = false;
+      const linked = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id);
+      if (draftAsksForOrder(db, linked)) {
+        try {
+          const { redraftTicket } = await import('./run.js');
+          await redraftTicket(db, ticket.id, { now: now() });
+          redrafted = true;
+        } catch { /* the order is linked; the old draft stays */ }
+      }
+      res.json({ found: true, order: facts, redrafted });
     } catch (error) {
       res.status(502).json({ error: error.message });
     }

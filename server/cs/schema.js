@@ -245,7 +245,7 @@ function migrateR99(db) {
     CREATE INDEX IF NOT EXISTS idx_cs_changes_created ON cs_changes(created_at);
   `);
   addColumnIfMissing(db, 'cs_stores', 'drafting_source', 'TEXT');
-  addColumnIfMissing(db, 'cs_stores', 'va_refund_max_pct', 'INTEGER NOT NULL DEFAULT 50');
+  addColumnIfMissing(db, 'cs_stores', 'va_refund_max_pct', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'cs_stores', 'supplier_whatsapp', 'TEXT');
   addColumnIfMissing(db, 'cs_stores', 'supplier_contact', 'TEXT');
   addColumnIfMissing(db, 'cs_tickets', 'supplier_sent_at', 'TEXT');
@@ -258,6 +258,15 @@ function migrateR99(db) {
   migrateV4(db);
   migrateV5(db);
   migrateV7(db);
+  migrateR119(db);
+}
+
+// R119: refunds are the manager's alone. Set once (marker event); the owner can still give VAs
+// a limit later in Support settings and it is never reset.
+function migrateR119(db) {
+  if (db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'r119_refund_manager_only'`).get()) return;
+  db.prepare('UPDATE cs_stores SET va_refund_max_pct = 0').run();
+  db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('r119_refund_manager_only', 'va_refund_max_pct = 0', ?)`).run(new Date().toISOString());
 }
 
 // v7: the QA manager. One review per draft version (Claude or Grok), questions for the owner,

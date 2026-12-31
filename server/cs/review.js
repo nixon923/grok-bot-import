@@ -11,7 +11,7 @@
 // Never refunds, cancels or edits an order: those stay clicks in the desk.
 import { chargebackRisk } from './approach.js';
 import { cleanEmailText } from './cleanText.js';
-import { attachmentsOf, buildSupplierMessage, edgeFlags, whatsappLink } from './desk.js';
+import { attachmentsOf, edgeFlags, supplierFor, whatsappLink } from './desk.js';
 import { playbookText, upsertPlaybookRule } from './deskSettings.js';
 import { activeOrderCheck } from './orderCheck.js';
 import { photoLinksFor } from './photoLinks.js';
@@ -351,9 +351,9 @@ export function sheetRow(db, ticket, now) {
     supplier: (() => {
       if (ticket.supplier_sent_at) return null;
       const photos = (() => { try { return photoLinksFor(db, ticket.id, { now }); } catch { return []; } })();
-      const msg = buildSupplierMessage({ ticket, facts, store, now, photos, messages });
-      if (!msg && !ticket.claude_supplier_note) return null;
-      return { text: msg?.text || ticket.claude_supplier_note, whatsapp: store?.supplier_whatsapp || null, contact: store?.supplier_contact || null };
+      const msg = supplierFor({ ticket, facts, store, now, photos, messages });
+      if (!msg?.text) return null;
+      return { text: msg.text, whatsapp: store?.supplier_whatsapp || null, contact: store?.supplier_contact || null };
     })(),
   };
 }

@@ -6,8 +6,11 @@ import { cleanEmailText } from './cleanText.js';
 import { gmailAccount, gmailClientConfigured } from './gmail.js';
 import { pollMinutes } from './deskSettings.js';
 import { needsManagerSql } from './workflow.js';
+import { rowTitle } from './title.js';
 import { listCsStores, mailboxSlugFor, storeDisplayName } from './schema.js';
-import { buildSupplierMessage as buildSupplierText, customerText, hasItem, supplierNeeded as supplierNeededText } from './supplierText.js';
+import { buildSupplierMessage as buildSupplierText, customerText, hasItem, supplierCase, supplierNeeded as supplierNeededText, supplierNoteFallback } from './supplierText.js';
+
+export { rowTitle };
 
 const DAY = 86400000;
 const CLOSED = ['sent', 'closed', 'spam'];
@@ -158,6 +161,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       t.order_number, t.last_inbound_at, t.created_at, t.draft_status, t.needs_manager, t.manager_escalated, t.claude_is_spam,
       t.snoozed_until, t.scheduled_send_at, t.assigned_to, t.order_facts_json,
       (SELECT snippet FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS preview,
+      (SELECT direction FROM cs_messages m WHERE m.ticket_id = t.id AND m.direction = 'out' LIMIT 1) AS answered_before,
       (SELECT model FROM cs_drafts d WHERE d.ticket_id = t.id ORDER BY d.version DESC LIMIT 1) AS draft_model,
       (SELECT 1 FROM cs_drafts d WHERE d.ticket_id = t.id LIMIT 1) AS has_draft,
       (SELECT q.verdict || '|' || COALESCE(q.line, '') || '|' || CASE WHEN q.answer IS NULL THEN '' ELSE 'answered' END FROM cs_qa_reviews q
@@ -177,6 +181,9 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       store_slug: row.store_slug,
       customer: row.customer_name || row.customer_email || '',
       subject: row.subject || '',
+      title: rowTitle(row),
+      // They wrote back after one of our replies: an ongoing conversation.
+      ongoing: Boolean(row.answered_before),
       preview: cleanEmailText(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
       status: row.status,
       intent: row.intent || null,
@@ -410,8 +417,25 @@ export function supplierNeeded(args) {
 }
 
 // { reason, problem, text } or null. Pass the thread so the message quotes the customer.
-export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), photos = [], messages = [] }) {
-  return buildSupplierText({ ticket, facts, storeName: store ? storeDisplayName(store) : (ticket?.store_slug || ''), messages, now, photos, returnWindowDays: store?.return_window_days ?? 30 });
+export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), photos = [], messages = [], want = null }) {
+  return buildSupplierText({ want, ticket, facts, storeName: store ? storeDisplayName(store) : (ticket?.store_slug || ''), messages, now, photos, returnWindowDays: store?.return_window_days ?? 30 });
+}
+
+// R119: one answer for every screen and the MCP sheet: { state, reason, problem, want, text }.
+//   state 'ready' has the text; 'wait' = reply first, or (replied) choices holds a text per answer; 'not_covered' = the customer's side.
+export function supplierFor({ ticket, facts, store, now = Date.now(), photos = [], messages = [] }) {
+  const args = { ticket, facts, messages, now, returnWindowDays: store?.return_window_days ?? 30 };
+  const found = supplierCase(args);
+  const msg = found?.state === 'ready' ? buildSupplierMessage({ ticket, facts, store, now, photos, messages }) : null;
+  if (msg) return { ...found, text: msg.text };
+  if (found?.state === 'wait' && found.replied) {
+    // We answered, but their choice is not clear from the words: one tap says which.
+    const choice = (want) => buildSupplierMessage({ ticket, facts, store, now, photos, messages, want })?.text || '';
+    return { ...found, text: '', choices: { replacement: choice('replacement'), refund: choice('refund') } };
+  }
+  if (found) return { ...found, text: '' };
+  const note = supplierNoteFallback(ticket, found);
+  return note ? { state: 'ready', reason: 'note', problem: 'Supplier note', want: null, text: note } : null;
 }
 
 export function whatsappLink(number, text) {

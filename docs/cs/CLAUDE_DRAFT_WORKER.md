@@ -13,6 +13,7 @@ Drain the support drafting queue once. Drafting only: never send, approve, refun
    - If `reviewer_instruction` is set, follow it for style only.
    - Non-English: also write `customer_translation_en` (the customer's latest message in English) and `draft_translation_en` (your reply in English), and set `customer_language`.
    - Flags such as `[ESCALATE]`, `[HIGH RISK]` and the supplier WhatsApp block never go in the email. Use `needs_manager` + `manager_reason`, and `supplier_note`.
+   - `supplier_note` is English only, and only once the customer has answered with what they want (replacement or refund). Before that, reply to the customer and leave it empty. Urgent stops (cancel or address fix before dispatch) don't wait.
    - No `{{placeholders}}` or `[Name]`-style brackets in the body.
 3. Call `cs_submit_draft` with `ticket_id`, `body` and the fields above. A 409 means a human already handled the ticket or a draft was already submitted: skip it.
 4. Report counts: listed, submitted, skipped (with reasons), needs manager.

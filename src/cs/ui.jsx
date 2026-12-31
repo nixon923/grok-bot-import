@@ -40,10 +40,6 @@ export function moneyMap(map) {
   return entries.map(([cur, v]) => money(v, cur).replace(/\.00$/, '')).join(' + ');
 }
 
-export function pct(value) {
-  return value === null || value === undefined ? '—' : `${Math.round(value * 100)}%`;
-}
-
 export function day(iso) {
   if (!iso) return '';
   const d = new Date(iso);
@@ -59,16 +55,6 @@ export function stamp(iso) {
 export function daysSince(iso) {
   const t = Date.parse(iso || '');
   return Number.isFinite(t) ? Math.floor((Date.now() - t) / 86400000) : null;
-}
-
-export function storeHue(index) {
-  return ['#7aa7ff', '#f0b37e', '#8fd6a8', '#d69be6'][index % 4];
-}
-
-export function initials(name) {
-  const parts = String(name || '').replace(/[<>"@].*$/, '').trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return '?';
-  return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
 }
 
 const PATHS = {
@@ -121,23 +107,6 @@ export function Icon({ name, size = 16 }) {
       <path d={PATHS[name] || ''} />
     </svg>
   );
-}
-
-export function Copy({ text, label = 'Copy' }) {
-  const [done, setDone] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setDone(true);
-      setTimeout(() => setDone(false), 1600);
-    } catch { setDone(false); }
-  }
-  return <button type="button" className="sx-btn" onClick={copy}>{done ? 'Copied' : label}</button>;
-}
-
-export function CategoryTag({ category, small = false }) {
-  const cat = CAT[category] || CAT.question;
-  return <span className={`sx-tag sx-tag-${category || 'question'} ${small ? 'sx-tag-sm' : ''}`}><Icon name={cat.icon} size={small ? 11 : 12} />{cat.short}</span>;
 }
 
 // Small product photo with a quiet fallback box when Shopify has none.

@@ -595,8 +595,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     const agent = pickAgentName(random);
     const stamp = nowIso();
     db.prepare(`INSERT INTO cs_stores (store_slug, agent_name, signature, support_email, return_address, refund_policy_url, ships_from_statement,
-        currency, jurisdiction, display_name, locale, mailbox_slug, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        currency, jurisdiction, display_name, locale, mailbox_slug, va_refund_max_pct, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`)
       .run(
         slug, agent, defaultSignature(agent, displayName), body.support_email ? String(body.support_email).trim() : null,
         body.return_address || null, body.refund_policy_url || null, shipsFrom(displayName),

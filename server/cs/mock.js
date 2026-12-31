@@ -85,9 +85,14 @@ export const mockMailboxAdapter = mockGmailAdapter;
 // Same shape as the real order lookup in cs/shopify.js.
 export function mockOrderLookup(storeSlug) {
   const scenarios = loadScenarios().filter((s) => s.store_slug === storeSlug);
-  return async ({ orderNumber, trackingNumber, email, threadId }) => {
+  const suggest = (name) => {
+    const want = String(name || '').trim().toLowerCase();
+    const hit = want.includes(' ') ? scenarios.find((s) => s.name_match && String(s.name_match.name || '').toLowerCase() === want) : null;
+    return hit ? { suggestion: { ...hit.name_match } } : {};
+  };
+  return async ({ orderNumber, trackingNumber, email, name, threadId }) => {
     const byThread = threadId ? scenarios.find((s) => s.thread.id === threadId) : null;
-    if (byThread) return byThread.order ? { ...byThread.order } : { found: false };
+    if (byThread) return byThread.order ? { ...byThread.order } : { found: false, ...suggest(name) };
     const hit = scenarios.find((s) => {
       if (!s.order) return false;
       if (orderNumber && s.order.order_number === orderNumber) return true;
@@ -95,7 +100,7 @@ export function mockOrderLookup(storeSlug) {
       if (email && s.thread.messages.some((m) => m.from.toLowerCase().includes(email))) return true;
       return false;
     });
-    return hit ? { ...hit.order } : { found: false };
+    return hit ? { ...hit.order } : { found: false, ...suggest(name) };
   };
 }
 
