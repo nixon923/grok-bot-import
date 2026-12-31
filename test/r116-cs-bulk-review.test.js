@@ -1,6 +1,5 @@
-// R116: Support → Review all. The desk version of the v7 review sheet: one card per open reply,
-// grouped Good to go / Needs you / Do in the Inbox, ticked by default only when safe, sent in one
-// click with the exact versions the person saw. Works with no AI (code rules) or with Claude QA.
+// R116, R120: Support → Review. One line per open reply (what they said, what we answer, what
+// happens), ticked by default only when safe, sent in one click with the exact versions seen. Works with no AI (code rules) or with Claude QA.
 // Mock mail only: nothing is emailed.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -63,29 +62,28 @@ test('board: no AI needed. Safe replies are ticked by the code rules; money and 
 
   const board = reviewBoard(db, { now: NOW });
   assert.equal(board.total, 5);
-  assert.deepEqual(board.counts, { go: 1, you: 2, desk: 2, money: 0 });
-  assert.match(board.summary, /5 emails waiting\. 1 looks good and is ticked, 2 need you, 2 must be done in the Inbox\./);
-  // Needs you comes first, then Good to go, then the Inbox ones.
-  assert.deepEqual([...new Set(board.cards.map((c) => c.group))], ['you', 'go', 'desk']);
+  assert.deepEqual(board.counts, { send: 2, ask: 0, rewrite: 1, desk: 1, flag: 0, writing: 1 });
 
   const s = card(board, safe);
-  assert.equal(s.group, 'go');
+  assert.equal(s.place, 'send');
   assert.equal(s.checked_by, 'rules');
   assert.equal(s.ticked, true);
-  assert.match(s.order.line, /#AH1452 · \$60\.00 paid · 1x Linen Shirt \(M\) · delivered/);
-  assert.equal(s.thread.messages.at(-1).latest, true);
+  assert.equal(s.order, '#AH1452');
+  assert.equal(s.issue, 'Where is my order');
+  assert.equal(s.answer, 'Says it was delivered');
   assert.equal(s.reply.version, 1);
   assert.ok(s.sig);
 
   const o = card(board, offer);
-  assert.equal(o.group, 'you');
+  assert.equal(o.place, 'send');
   assert.equal(o.kind, 'read');
+  assert.equal(o.issue, 'Too small, wants a refund');
+  assert.equal(o.answer, '30% back');
   assert.equal(o.ticked, false);
   assert.equal(o.can_tick, true);
   assert.equal(o.money.text, 'Offers $18.00 back (30%)');
-  assert.equal(o.warnings[0].level, 'money');
 
-  assert.equal(card(board, chargeback).group, 'desk');
+  assert.equal(card(board, chargeback).place, 'desk');
   assert.equal(card(board, chargeback).can_tick, false);
   assert.match(card(board, chargeback).todo, /chargeback/);
   assert.equal(card(board, stale).kind, 'stale');
@@ -106,13 +104,12 @@ test('board with Claude QA: ok lines go, questions ask, flags need a look; answe
 
   const board = reviewBoard(db, { now: NOW });
   assert.equal(card(board, ok).checked_by, 'Claude');
-  assert.equal(card(board, ok).headline, 'Where is it → delivered Dec 22, check neighbours');
   const a = card(board, ask);
   assert.equal(a.kind, 'ask');
   assert.equal(a.can_tick, false);
   assert.deepEqual(a.question.options.map((x) => x.key), ['A', 'B']);
-  assert.equal(card(board, hold).kind, 'flagged');
-  assert.match(card(board, hold).todo, /Claude flagged it: no tracking/);
+  assert.equal(card(board, hold).kind, 'held');
+  assert.match(card(board, hold).todo, /Claude: no tracking/);
 
   const answered = boardAnswer(db, { ticket_id: ask, answer: 'A) 30% keep it', remember: true, now: NOW });
   assert.equal(answered.card.kind, 'answered');
@@ -135,7 +132,7 @@ test('edits: the code fact check runs; a clean edit counts as checked by you, an
   assert.throws(() => boardEdit(db, { ticket_id: id, draft_version: 1, body: 'x', now: NOW }), /changed while you were editing/);
   const good = boardEdit(db, { ticket_id: id, draft_version: 2, body: `Hi Sam,\n\nOrder #AH1452 was delivered on Dec 22. Please check with neighbours.${SIGN}`, now: NOW });
   assert.equal(good.facts_ok, true);
-  assert.equal(good.card.group, 'go');
+  assert.equal(good.card.place, 'send');
   assert.equal(good.card.checked_by, 'you');
   assert.equal(good.card.reply.version, 3);
 });

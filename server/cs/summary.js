@@ -1,5 +1,6 @@
 // Desk v4 Summary: why customers write, which products cause problems and refunds,
 // and how fast we answer. Pure reads over tickets, order facts and desk refunds.
+import { realItems } from './items.js';
 import { CATEGORIES, categoryOf } from './desk.js';
 import { computeDeskMetrics } from './deskMetrics.js';
 import { INTENT_PLAIN } from './steps.js';
@@ -41,7 +42,7 @@ export function deskSummary(db, { days = 30, store = null, now = Date.now() } = 
 
     const facts = safeJson(t.order_facts_json);
     if (!facts?.found) continue;
-    const items = (facts.line_items || []).filter((i) => i?.title);
+    const items = realItems(facts);
     const deskRefunds = refundsByTicket.get(t.id) || [];
     const shopRefunds = (facts.refunds || []).filter((r) => Number(r.amount) > 0);
     for (const item of items) {

@@ -51,7 +51,9 @@ export function SupplierBox({ text, problem, order = '', whatsappUrl = null, sen
 }
 
 // Every open order's supplier message, newest first, with Copy all.
-export function SupplierList({ store = '', title = 'Supplier messages' }) {
+// fold: a closed folder like a store (Review all).
+export function SupplierList({ store = '', title = 'Supplier messages', fold = false }) {
+  const [open, setOpen] = useState(!fold);
   const [data, setData] = useState(null);
   const load = useCallback(() => {
     const q = store ? `?store=${encodeURIComponent(store)}` : '';
@@ -70,12 +72,15 @@ export function SupplierList({ store = '', title = 'Supplier messages' }) {
     } catch { /* keep it in the list */ }
   }
   return (
-    <section className="wa-list" aria-label={title}>
-      <div className="wa-list-head">
+    <section className={`wa-list ${fold ? 'wa-fold hd-store-box' : ''} ${open ? 'hd-open' : ''}`} aria-label={title}>
+      {fold ? (
+        <button type="button" className="hd-store-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}><Icon name="next" size={13} /><b>{title}</b><span className="hd-count">{list.length}</span></button>
+      ) : null}
+      {open ? <div className="wa-list-head">
         <h3><span className="wa-ic"><Icon name="phone" size={12} /></span>{title} <em>{list.length}</em></h3>
         <CopyButton text={data.all_text} label="Copy all" />
-      </div>
-      {list.map((m) => (
+      </div> : null}
+      {(open ? list : []).map((m) => (
         <SupplierBox key={m.ticket_id} text={m.text} problem={m.problem} order={m.order} whatsappUrl={m.whatsapp_url} onSent={() => sent(m.ticket_id)} compact />
       ))}
     </section>

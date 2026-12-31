@@ -1,3 +1,5 @@
+import { realItems } from './items.js';
+import { groupRows } from './person.js';
 import { stripUrls } from './identify.js';
 import { cleanEmailText } from './cleanText.js';
 // R99 desk core: the Open view, waiting time, the "why is the desk empty" banner,
@@ -136,6 +138,14 @@ export function rowDot(ticket) {
   return 'drafting';
 }
 
+const GROUPED_VIEWS = new Set(['open', 'snoozed']);
+
+// A chargeback threat in an older email of the same person still marks their row.
+function worstMark(list) {
+  if (list.length < 2) return null;
+  return list.map((row) => rowMark(row)).find((mark) => mark?.kind === 'risk') || null;
+}
+
 // Compact list rows for the desk. Paginated.
 // sort: 'newest' | 'oldest' (by their latest email); omitted = oldest first for Open/Escalated, newest elsewhere.
 export function listDeskTickets(db, { view = 'open', store, q, category, sort, limit = 100, offset = 0, now = Date.now() } = {}) {
@@ -155,8 +165,9 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
   const order = oldest ? 't.last_inbound_at ASC, t.id ASC' : 't.last_inbound_at DESC, t.id DESC';
   const cap = Math.min(500, Math.max(1, Math.floor(Number(limit)) || 100));
   const skip = Math.max(0, Math.floor(Number(offset)) || 0);
-  const total = db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${clauses.join(' AND ')}`).get(...args).n;
-  const rows = db.prepare(`
+  // One row per person where work is waiting; Done, Spam and search in them list every email.
+  const grouped = GROUPED_VIEWS.has(view);
+  const found = db.prepare(`
     SELECT t.id, t.store_slug, t.customer_name, t.customer_email, t.subject, t.status, t.intent, t.risk, t.action_type,
       t.order_number, t.last_inbound_at, t.created_at, t.draft_status, t.needs_manager, t.manager_escalated, t.claude_is_spam,
       t.snoozed_until, t.scheduled_send_at, t.assigned_to, t.order_facts_json,
@@ -169,7 +180,10 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
     FROM cs_tickets t
     WHERE ${clauses.join(' AND ')}
     ORDER BY ${order}
-    LIMIT ? OFFSET ?`).all(...args, cap, skip);
+    LIMIT ? OFFSET ?`).all(...args, grouped ? 2000 : cap, grouped ? 0 : skip);
+  const all = grouped ? groupRows(found, (row, list) => ({ ...row, emails: list.length, worst: worstMark(list), flagged: list.some((r) => r.manager_escalated) })) : found;
+  const total = grouped ? all.length : db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${clauses.join(' AND ')}`).get(...args).n;
+  const rows = grouped ? all.slice(skip, skip + cap) : all;
   const storeRows = listCsStores(db);
   const sla = new Map(storeRows.map((s) => [s.store_slug, s.sla_hours]));
   const storeBySlug = new Map(storeRows.map((s) => [s.store_slug, s]));
@@ -182,8 +196,12 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       customer: row.customer_name || row.customer_email || '',
       subject: row.subject || '',
       title: rowTitle(row),
+      // How many open emails this person has here. The row is the newest; the thread shows them all.
+      emails: row.emails || 1,
       // They wrote back after one of our replies: an ongoing conversation.
       ongoing: Boolean(row.answered_before),
+      // Set aside for a person (the flag in Review all, or "Ask the manager").
+      flagged: Boolean(row.flagged || row.manager_escalated),
       preview: cleanEmailText(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
       status: row.status,
       intent: row.intent || null,
@@ -199,7 +217,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       thumb: firstImage(row.order_facts_json),
       qa: qaOf(row.qa_review),
     })).map((t) => (t.qa && ['hold', 'ask'].includes(t.qa.verdict) && !t.qa.answered ? { ...t, safe: false } : t))
-      .map((t, index) => ({ ...t, mark: rowMark({ ...rows[index], qa: t.qa }, t) })),
+      .map((t, index) => ({ ...t, mark: rows[index].worst || rowMark({ ...rows[index], qa: t.qa }, t) })),
   };
 }
 
@@ -208,8 +226,11 @@ export function viewCounts(db, { store, now = Date.now() } = {}) {
   const out = {};
   for (const view of DESK_VIEWS) {
     const where = viewWhere(view, stamp);
-    const sql = `SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${where.sql}${store ? ' AND t.store_slug = ?' : ''}`;
-    out[view] = db.prepare(sql).get(...where.args, ...(store ? [store] : [])).n;
+    const rest = `FROM cs_tickets t WHERE ${where.sql}${store ? ' AND t.store_slug = ?' : ''}`;
+    const args = [...where.args, ...(store ? [store] : [])];
+    out[view] = GROUPED_VIEWS.has(view)
+      ? groupRows(db.prepare(`SELECT t.id, t.store_slug, t.customer_email, t.last_inbound_at, t.created_at ${rest}`).all(...args)).length
+      : db.prepare(`SELECT COUNT(*) AS n ${rest}`).get(...args).n;
   }
   return out;
 }
@@ -370,18 +391,12 @@ export function attachmentsOf(message) {
   }
 }
 
-export function otherOpenCount(db, ticket) {
-  if (!ticket.customer_email) return 0;
-  return db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam')`)
-    .get(ticket.customer_email, ticket.id).n;
-}
-
 // ---- Safety verdict on the reply -----------------------------------------------
 // green: safe to send as is. amber: read once (money, QA warning). red: manager.
 // Risk codes in words a new teammate understands.
 const MONEY_ACTION_RX = /offer_partial_refund|issue_refund|cancel_order/;
 function firstImage(json) {
-  try { return (JSON.parse(json || 'null')?.line_items || []).map((i) => i?.image).find(Boolean) || ''; } catch { return ''; }
+  try { return realItems(JSON.parse(json || 'null')).map((i) => i?.image).find(Boolean) || ''; } catch { return ''; }
 }
 
 export const RISK_PLAIN = {

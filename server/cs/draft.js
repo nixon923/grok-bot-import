@@ -144,7 +144,7 @@ export async function draftReply(db, { store, decision, facts, thread, mockBody,
   const otherStores = otherStoresOpt || (db ? listCsStores(db).filter((row) => row.store_slug !== store.store_slug) : []);
   if (supportMockEnabled()) {
     const body = mockBody || renderFallback({ decision, facts, store });
-    const qa = qaDraft(body, { decision, facts, store, otherStores });
+    const qa = qaDraft(body, { decision, facts, store, otherStores, thread });
     return { ...base, body, model: 'mock', is_mock: 1, draft_source: 'mock', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; ') };
   }
   try {
@@ -153,14 +153,14 @@ export async function draftReply(db, { store, decision, facts, thread, mockBody,
     const user = buildUserPrompt({ decision, facts, store, thread, instruction }) + (translate ? JSON_ASK : '');
     const result = await callWriter(db, { system, user, store });
     const parsed = translate ? parseTranslatedDraft(result.text) : { body: result.text };
-    const qa = qaDraft(parsed.body, { decision, facts, store, otherStores });
+    const qa = qaDraft(parsed.body, { decision, facts, store, otherStores, thread });
     return {
       ...base, body: parsed.body, model: result.model, is_mock: 0, draft_source: result.source || 'gemini', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), tokens: result.tokens,
       customer_translation_en: parsed.customer_translation_en || null, draft_translation_en: parsed.draft_translation_en || null,
     };
   } catch (error) {
     const body = renderFallback({ decision, facts, store });
-    const qa = qaDraft(body, { decision, facts, store, otherStores });
+    const qa = qaDraft(body, { decision, facts, store, otherStores, thread });
     return { ...base, body, model: 'template-fallback', is_mock: 0, draft_source: 'template', qa_ok: qa.ok ? 1 : 0, qa_reasons: qa.reasons.join('; '), error: error.message };
   }
 }

@@ -8,6 +8,7 @@
 // disputes scope, get HTTP 200 + errors[] with the rest of the order intact. We keep
 // the partial data instead of throwing, and report what Shopify refused so the desk
 // can say exactly what to turn on.
+import { isServiceItem, sortItems } from './items.js';
 import { getStore } from '../db.js';
 import { makeGraphqlWithErrors } from '../ads/shopify.js';
 
@@ -80,7 +81,7 @@ export function toFacts(order, { matchedBy = null, warnings = [] } = {}) {
     customer_email: order.customer?.email || '',
     customer_orders_count: order.customer?.numberOfOrders != null ? Number(order.customer.numberOfOrders) : null,
     shipping_address: order.shippingAddress || null,
-    line_items: (order.lineItems?.nodes || []).map((item) => ({
+    line_items: sortItems((order.lineItems?.nodes || []).map((item) => ({
       title: item.title,
       variant: item.variantTitle || '',
       sku: item.sku || '',
@@ -90,7 +91,7 @@ export function toFacts(order, { matchedBy = null, warnings = [] } = {}) {
       product_id: item.product?.id || '',
       handle: item.product?.handle || '',
       refunded: refundedItems.includes(item.title),
-    })),
+    }))),
     tracking: trackingOf(fulfillment),
     trackings: allTracking.length > 1 ? allTracking : undefined,
     delivered_at: fulfillment?.deliveredAt || null,
@@ -262,8 +263,8 @@ export async function lookupCustomerOrders(db, storeSlug, email, { fetchImpl = f
       currency: order.currentTotalPriceSet?.shopMoney?.currencyCode || '',
       financialStatus: String(order.displayFinancialStatus || '').toLowerCase(),
       fulfillmentStatus: String(order.displayFulfillmentStatus || '').toLowerCase(),
-      items: (order.lineItems?.nodes || []).map((i) => i?.title).filter(Boolean),
-      image: order.lineItems?.nodes?.[0]?.image?.url || order.lineItems?.nodes?.[0]?.product?.featuredMedia?.preview?.image?.url || '',
+      items: sortItems(order.lineItems?.nodes).map((i) => i?.title).filter(Boolean),
+      image: (() => { const first = (order.lineItems?.nodes || []).find((i) => !isServiceItem(i)); return first?.image?.url || first?.product?.featuredMedia?.preview?.image?.url || ''; })(),
     }));
   } catch {
     return [];

@@ -14,6 +14,7 @@
 // logged a delivery, even when the customer had the item and said it was too small.
 // A customer who describes the item has it, so it is never "lost".
 
+import { realItems } from './items.js';
 const DAY = 24 * 60 * 60 * 1000;
 
 const RX = {
@@ -164,8 +165,7 @@ export function supplierNeeded({ ticket, facts, messages = [], now = Date.now(),
 }
 
 function itemsLine(facts) {
-  return (facts?.line_items || [])
-    .filter((i) => i?.title && !/shipping protection|route protection|insurance/i.test(i.title))
+  return realItems(facts)
     .map((i) => `${Number(i.qty) > 1 ? `${i.qty}x ` : ''}${i.title}${i.variant ? ` (${i.variant})` : ''}`)
     .join(', ');
 }

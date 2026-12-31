@@ -32,7 +32,7 @@ function writePref(key, value) {
   try { window.localStorage.setItem(key, value); } catch { /* private mode */ }
 }
 
-const UNDO = { close: ['reopen', 'Done'], spam: ['not-spam', 'Moved to spam'], snooze: ['unsnooze', 'Snoozed'] };
+const UNDO = { close: ['reopen', 'Done'], spam: ['reopen', 'Moved to spam'], snooze: ['unsnooze', 'Snoozed'] };
 
 const WRITER_NAME = { claude: 'Claude', grok: 'Grok Bot', claude_api: 'Claude (API)', api: 'Vertex', auto: 'Claude' };
 
@@ -132,8 +132,11 @@ export function SupportPage({ supportLogin = false }) {
       if (!by.has(t.store_slug)) by.set(t.store_slug, { slug: t.store_slug, name: t.store_slug, rows: [] });
       by.get(t.store_slug).rows.push(t);
     }
+    // Risk first, then what was set aside for a person, then the rest by time.
+    const top = (t) => (t.mark?.kind === 'risk' ? 0 : t.flagged ? 1 : 2);
+    if (view === 'open') for (const g of by.values()) g.rows.sort((a, b) => top(a) - top(b));
     return [...by.values()].filter((g) => g.rows.length);
-  }, [list, csStores, gone]);
+  }, [list, csStores, gone, view]);
   const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
@@ -279,6 +282,8 @@ export function SupportPage({ supportLogin = false }) {
       const body = { reviewer: me?.name || 'owner' };
       if (editedBody) body.edited_body = editedBody;
       if (confirmRisk) body.qa_confirm = true;
+      // The other emails of this person that were on screen: answered together.
+      if (detail?.ticket?.id === id) body.covers = detail.covers || [];
       const result = await api(`/api/cs/tickets/${id}/approve-send`, { method: 'POST', body });
       if (result.status === 'qa_hold') {
         flash(canManage ? 'Read the amber line, then send again' : 'The manager checks this one');
@@ -437,7 +442,6 @@ export function SupportPage({ supportLogin = false }) {
     <details className="sx-menu hd-menu">
       <summary className="hd-ic" aria-label="Menu" title="Menu"><Icon name="more" size={18} /></summary>
       <div className="sx-menu-list" onClick={(event) => { if (event.target.closest('button,a')) event.currentTarget.parentElement.open = false; }}>
-        <button type="button" onClick={() => setTab('review')}>Review and send all</button>
         <button type="button" onClick={() => setTab('summary')}>Insights</button>
         <hr />
         {VIEWS.map(([key, label]) => <button type="button" key={key} onClick={() => showView(key)}>{label}{(key === 'snoozed' || key === 'scheduled') && counts[key] ? <em>{counts[key]}</em> : null}</button>)}
@@ -489,6 +493,7 @@ export function SupportPage({ supportLogin = false }) {
               </div>
             ) : null}
             {error ? <p className="hd-quiet hd-pad" role="alert">{error}</p> : null}
+            {view === 'open' && !q && !selecting && rows.length > 1 ? <button type="button" className="hd-btn hd-review" onClick={() => setTab('review')}><Icon name="send" size={14} />Review all</button> : null}
             {list && storeData ? (
               <Inbox groups={groups} openStores={shownStores} onToggleStore={toggleStore} scope={list.scope} openId={openId} picked={picked} selecting={selecting}
                 touch={size === 'narrow' && view === 'open'} onOpen={openTicket} onPick={pick} onSwipe={onSwipe} />

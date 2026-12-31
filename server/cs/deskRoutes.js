@@ -1,9 +1,10 @@
 // R99 desk API. Mounted from mountCs on the admin-gated router. Reads, revisions,
 // human-confirmed refunds, supplier tracking, settings, playbook and the change log.
 // The only send paths stay in routes.js (approve-send, bulk-send, send-later).
+import { caseInputs, foldRepeats, settleCovered } from './person.js';
 import { mockOrderLookup, supportMockEnabled } from './mock.js';
 import {
-  attachmentsOf, CATEGORIES, categoryCounts, categoryOf, deskHealth, edgeFlags, listDeskTickets, otherOpenCount, rowTitle, safety, supplierFor, viewCounts, waiting, whatsappLink,
+  attachmentsOf, CATEGORIES, categoryCounts, categoryOf, deskHealth, edgeFlags, listDeskTickets, rowTitle, safety, supplierFor, viewCounts, waiting, whatsappLink,
 } from './desk.js';
 import { computeDeskMetrics } from './deskMetrics.js';
 import {
@@ -62,7 +63,8 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
   if (!row) return null;
   const ticket = { ...row };
   const store = getCsStore(db, ticket.store_slug);
-  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => {
+  const joined = caseInputs(db, ticket, { now });
+  const messages = foldRepeats(joined.messages).map((m) => {
     const { body_html: html, ...rest } = m;
     // has_html: true / false, or null when an older message was stored before HTML was kept (fetched on demand).
     const hasHtml = html === null || html === undefined ? (m.gmail_message_id ? null : false) : Boolean(String(html).trim());
@@ -71,11 +73,10 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
   });
   const drafts = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 10').all(ticket.id).map((d) => ({ ...d }));
   const draft = drafts[0] || null;
-  const facts = safeJson(ticket.order_facts_json);
-  const others = ticket.customer_email
-    ? db.prepare(`SELECT id, subject, intent, customer_name, order_number, status, last_inbound_at FROM cs_tickets WHERE customer_email = ? AND id != ? AND status NOT IN ('sent', 'closed', 'spam') ORDER BY last_inbound_at DESC LIMIT 5`).all(ticket.customer_email, ticket.id).map((r) => ({ ...r, title: rowTitle(r) }))
-    : [];
-  const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: otherOpenCount(db, ticket) });
+  const { facts } = joined;
+  // Their emails about another order: a separate reply.
+  const others = joined.group.others.slice(0, 5).map(({ order_facts_json: _facts, ...r }) => ({ ...r, title: rowTitle({ ...r, customer_name: ticket.customer_name }) }));
+  const flags = edgeFlags({ ticket, facts, messages, store, now, otherOpen: others.length });
   const supplier = supplierFor({ ticket, facts, store, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
   const lastFallbackError = db.prepare(`SELECT detail, created_at FROM cs_events WHERE ticket_id = ? AND kind IN ('claude_fallback_error', 'revise_failed') ORDER BY id DESC LIMIT 1`).get(ticket.id);
   const draftFailed = draft?.model === 'template-fallback'
@@ -116,23 +117,29 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
       contact: store?.supplier_contact || null,
       ...(supplier.choices ? { choices: Object.fromEntries(Object.entries(supplier.choices).map(([want, text]) => [want, { text, whatsapp_url: whatsappLink(store?.supplier_whatsapp, text) }])) } : {}),
       whatsapp_url: supplier.text ? whatsappLink(store?.supplier_whatsapp, supplier.text) : null,
-      sent_at: ticket.supplier_sent_at || null,
+      sent_at: joined.supplier_sent_at,
       replied_at: ticket.supplier_replied_at || null,
-    } : (ticket.supplier_sent_at ? { state: 'ready', reason: 'manual', problem: 'Supplier note', text: '', sent_at: ticket.supplier_sent_at, replied_at: ticket.supplier_replied_at } : null),
+    } : (joined.supplier_sent_at ? { state: 'ready', reason: 'manual', problem: 'Supplier note', text: '', sent_at: joined.supplier_sent_at, replied_at: ticket.supplier_replied_at } : null),
     other_open: others,
+    // R120: the other open emails this reply answers. They leave the inbox with it.
+    covers: joined.group.covered.map((t) => t.id),
+    primary_id: joined.group.primary_id,
     draft_failed: draftFailed,
     gmail_url: ticket.gmail_thread_id && !String(ticket.gmail_thread_id).startsWith('mock') ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
   };
 }
 
+// Answering the customer does not finish the supplier's part: an order stays on this list for
+// three days after our reply went out, or until someone marks it as sent.
+const SUPPLIER_AFTER_MS = 3 * 86400000;
 export function supplierMessages(db, { store, now = Date.now() } = {}) {
-  const rows = db.prepare(`SELECT * FROM cs_tickets WHERE status NOT IN ('sent', 'closed', 'spam') AND supplier_sent_at IS NULL ${store ? 'AND store_slug = ?' : ''} ORDER BY last_inbound_at DESC LIMIT 100`).all(...(store ? [store] : []));
+  const rows = db.prepare(`SELECT * FROM cs_tickets WHERE (status NOT IN ('sent', 'closed', 'spam') OR (status = 'sent' AND updated_at >= ?)) AND supplier_sent_at IS NULL ${store ? 'AND store_slug = ?' : ''} ORDER BY last_inbound_at DESC LIMIT 100`).all(iso(now - SUPPLIER_AFTER_MS), ...(store ? [store] : []));
   const out = [];
   for (const row of rows) {
     const ticket = { ...row };
     const storeRow = getCsStore(db, ticket.store_slug);
-    const facts = safeJson(ticket.order_facts_json);
-    const messages = db.prepare('SELECT direction, body_text FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m }));
+    const { facts, messages, group, supplier_sent_at: told } = caseInputs(db, ticket, { now });
+    if (told || group.primary_id !== ticket.id) continue;
     const msg = supplierFor({ ticket, facts, store: storeRow, now, messages, photos: safePhotoLinks(db, ticket.id, now) });
     if (!msg?.text) continue;
     const { text } = msg;
@@ -259,6 +266,7 @@ export function mountDesk(api, db, { now = () => Date.now(), lookupFor, refundCl
     db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(iso(now()), ticket.id);
     clearSchedule(db, ticket.id);
     logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'closed_by_desk', detail: actorName(req), now: now() });
+    settleCovered(db, ticket, { now: now() });
     res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
   });
 

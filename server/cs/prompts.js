@@ -1,5 +1,6 @@
 // Support prompts and reply templates, versioned. The model writes words only;
 // amounts, offers and actions arrive pre-decided in the fact bundle.
+import { sortItems } from './items.js';
 import { loadPlaybook } from './playbook.js';
 import { storeDisplayName } from './schema.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
@@ -193,7 +194,7 @@ export function orderSummary(facts, store = null) {
     cancelled: facts.cancelled_at ? String(facts.cancelled_at).slice(0, 10) : null,
     total: facts.paid_total,
     currency: facts.currency,
-    items: (facts.line_items || []).slice(0, 10).map((i) => `${i.qty || 1}x ${i.title}${i.variant ? ` (${i.variant})` : ''}`),
+    items: sortItems(facts.line_items).slice(0, 10).map((i) => `${i.qty || 1}x ${i.title}${i.variant ? ` (${i.variant})` : ''}`),
     tracking: t ? {
       number: t.number, carrier: t.carrier || null, status: t.status || null, shipped_on: String(t.shipped_at || '').slice(0, 10) || null,
       eta: t.eta ? String(t.eta).slice(0, 10) : null,

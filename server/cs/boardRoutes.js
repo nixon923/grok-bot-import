@@ -1,6 +1,6 @@
 // Bulk review board API (Support → Review all). Admin-gated like every /cs route.
 // Sending re-checks each card on the server (board.js); nothing here refunds or cancels.
-import { boardAnswer, boardCard, boardEdit, boardSend, reviewBoard } from './board.js';
+import { boardAnswer, boardCard, boardEdit, boardFlag, boardSend, reviewBoard } from './board.js';
 import { getCsStore } from './schema.js';
 import { isManagerActor } from './workflow.js';
 
@@ -43,6 +43,14 @@ export function mountBoard(api, db, { now = () => Date.now(), gmailFactory, rand
   api.post('/cs/board/:id/edit', (req, res) => {
     try {
       res.json(boardEdit(db, { ticket_id: req.params.id, draft_version: req.body?.draft_version, body: req.body?.body, actor: actorName(req), manager: isManagerActor(req.csActor), now: now() }));
+    } catch (error) {
+      fail(res, error);
+    }
+  });
+
+  api.post('/cs/board/:id/flag', (req, res) => {
+    try {
+      res.json(boardFlag(db, { ticket_id: req.params.id, on: req.body?.on !== false, actorId: req.csActor?.id ?? null, manager: isManagerActor(req.csActor), now: now() }));
     } catch (error) {
       fail(res, error);
     }

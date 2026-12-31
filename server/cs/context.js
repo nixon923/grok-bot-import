@@ -3,6 +3,7 @@
 // back as HTTP 200 with an `error` field so the desk never breaks on Shopify.
 import { getStore } from '../db.js';
 import { supportMockEnabled, mockCustomerOrders, mockOrderLookup } from './mock.js';
+import { arrangeFacts } from './items.js';
 import { buildSupplierNote } from './macros.js';
 import { getCsStore, storeDisplayName } from './schema.js';
 import { lookupCustomerOrders, realOrderLookup } from './shopify.js';
@@ -41,7 +42,7 @@ export function mountContext(api, db, { now = () => Date.now(), lookupFor, order
       const history = ordersFor
         ? await ordersFor(ticket.store_slug, ticket.customer_email)
         : (mock ? mockCustomerOrders(ticket.store_slug, ticket.customer_email) : await lookupCustomerOrders(db, ticket.store_slug, ticket.customer_email));
-      const order = facts?.found ? facts : { found: false, ...(facts?.suggestion ? { suggestion: facts.suggestion } : {}) };
+      const order = facts?.found ? arrangeFacts(facts) : { found: false, ...(facts?.suggestion ? { suggestion: facts.suggestion } : {}) };
       // v4: the live match is saved on the ticket, so drafts and the agent queue use it too.
       const saved = saveFacts(db, ticket, facts, { now: now() });
       let redrafted = false;

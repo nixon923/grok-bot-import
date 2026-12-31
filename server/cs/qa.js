@@ -5,6 +5,8 @@ import { storeDisplayName } from './schema.js';
 
 const POLICY_NUMBERS = ['1', '2', '3', '5', '7', '10', '14', '15', '30', '24', '48'];
 
+const MONEY = /[$£€]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d+\.\d{2}\b/g;
+
 function normalizeAmount(text) {
   return Number(String(text).replace(/[^\d.]/g, '')).toFixed(2);
 }
@@ -39,31 +41,62 @@ export function allowedFactSet({ decision, facts, store }) {
   return { money, codes, percents, vars };
 }
 
-// qaDraft(body, { decision, facts, store }) -> { ok, reasons: [] }
-export function qaDraft(body, { decision, facts, store, otherStores = [] }) {
+// What was already said in the conversation. A code or tracking number anyone wrote may be
+// repeated. An amount or a percentage only when WE wrote it: a customer's "give me 50%" is a
+// request, not a fact, and must never turn into a promise by itself.
+function saidBefore(thread) {
+  const rows = Array.isArray(thread) ? thread : [];
+  const all = Array.isArray(thread) ? rows.map((m) => m?.body_text || '').join('\n') : String(thread || '');
+  const ours = rows.filter((m) => m?.direction === 'out').map((m) => m.body_text || '').join('\n');
+  return {
+    codes: new Set((all.toUpperCase().match(/\b[A-Z][A-Z0-9]{5,}\b/g) || [])),
+    money: new Set((ours.match(MONEY) || []).map(normalizeAmount)),
+    percents: new Set([...ours.matchAll(/(\d{1,3})\s?%/g)].map((m) => m[1])),
+  };
+}
+
+// "We are unable to send prepaid return labels" is a no, not a promise. The "no" has to belong to
+// the label: "if it does not fit we will send a prepaid label" is still a promise.
+function promisesLabel(text) {
+  const label = /pre-?paid (?:return |shipping )?labels?/i;
+  return text.split(/(?<=[.!?])\s+|\n/).some((raw) => {
+    const s = raw.replace(/\b(?:no (?:problem|worries)|don['\u2019]?t worry|not a problem)\b/gi, '');
+    if (!label.test(s)) return false;
+    const before = s.slice(0, s.search(label));
+    const no = [...before.matchAll(/\b(?:not|cannot|unable|never|without|no)\b|n['\u2019]?t\b/gi)].pop();
+    const between = no ? before.slice(no.index) : '';
+    if (no && !/[,;:]/.test(between) && !/\b(?:will|can|we['\u2019]ll|I['\u2019]ll) (?:send|email|provide|give|include)\b/i.test(between)) return false;
+    return !/labels? (?:is|are)(?:n['\u2019]t| not)\b/i.test(s);
+  });
+}
+
+// qaDraft(body, { decision, facts, store, thread }) -> { ok, reasons: [] }
+// thread: the conversation so far (cs_messages rows, or its text).
+export function qaDraft(body, { decision, facts, store, otherStores = [], thread = null }) {
   const text = String(body || '');
   const reasons = [];
   const allowed = allowedFactSet({ decision, facts, store });
+  const said = saidBefore(thread);
 
   // Money amounts: $40, £18.00, 27.50 etc.
-  const moneyMatches = text.match(/[$£€]\s?\d[\d,]*(?:\.\d{1,2})?|\b\d+\.\d{2}\b/g) || [];
+  const moneyMatches = text.match(MONEY) || [];
   for (const raw of moneyMatches) {
     const normalized = normalizeAmount(raw);
-    if (!allowed.money.has(normalized) && !allowed.money.has(String(Number(normalized)))) {
+    if (!allowed.money.has(normalized) && !allowed.money.has(String(Number(normalized))) && !said.money.has(normalized)) {
       reasons.push(`amount ${raw.trim()} is not in the facts`);
     }
   }
 
   // Percentages.
   for (const match of text.matchAll(/(\d{1,3})\s?%/g)) {
-    if (!allowed.percents.has(match[1])) reasons.push(`percentage ${match[1]}% is not in the decision`);
+    if (!allowed.percents.has(match[1]) && !said.percents.has(match[1])) reasons.push(`percentage ${match[1]}% is not in the decision`);
   }
 
   // Discount-code-looking tokens (6+ uppercase alphanumerics with at least one digit).
   for (const match of text.matchAll(/\b([A-Z][A-Z0-9]{5,})\b/g)) {
     const token = match[1];
     if (!/\d/.test(token)) continue;
-    if (!allowed.codes.has(token)) reasons.push(`code or tracking ${token} is not in the facts`);
+    if (!allowed.codes.has(token) && !said.codes.has(token)) reasons.push(`code or tracking ${token} is not in the facts`);
   }
 
   // Outdated wording that must never ship.
@@ -96,9 +129,7 @@ export function qaDraft(body, { decision, facts, store, otherStores = [] }) {
     const cancelAllowed = decision?.action_type === 'cancel_order' && decision?.allowed;
     if (!refunded && !cancelAllowed) reasons.push('claims a refund or cancellation the facts do not show');
   }
-  if (/prepaid (?:return )?label/i.test(text) && !/(?:don'?t|do not|cannot|can'?t|unable to|not able to|won'?t|no) (?:provide|offer|send|issue|include|give).{0,30}prepaid/i.test(text)) {
-    reasons.push('promises a prepaid label');
-  }
+  if (promisesLabel(text)) reasons.push('promises a prepaid label');
 
   return { ok: reasons.length === 0, reasons };
 }

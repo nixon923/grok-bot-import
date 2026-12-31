@@ -84,8 +84,10 @@ function RiskChip({ risk }) {
 }
 
 function Strip({ detail, order, context, size, inboxHidden, onShowInbox, onBack, onPrev, onNext, onSide }) {
-  const first = order?.line_items?.[0];
-  const more = (order?.line_items?.length || 0) - 1;
+  // Shipping protection and the like are not what they bought: never the picture or the title.
+  const items = (order?.line_items || []).filter((item) => !item.service);
+  const first = items[0];
+  const more = items.length - 1;
   const title = first?.title || (order ? order.order_number : context ? 'No order yet' : 'Finding the order…');
   const sub = first ? [first.variant, first.qty > 1 ? `× ${first.qty}` : '', more > 0 ? `+${more} more` : ''].filter(Boolean).join(' · ') : detail.ticket.title;
   return (

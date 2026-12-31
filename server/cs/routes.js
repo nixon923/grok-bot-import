@@ -3,6 +3,7 @@
 // registers via csGmailCallback. The only routes that ever send mail are
 // bulk-send and approve-send, both human clicks, both through send.js, and both
 // only for approved / qa_approved tickets (approve-send holds money/risk for QA).
+import { settleCovered } from './person.js';
 import { getStore } from '../db.js';
 import { maybeAutoSend } from './autoSend.js';
 import { hasManagerFlag } from './desk.js';
@@ -297,7 +298,8 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
       return res.status(400).json({ error: `Cannot approve & send from '${ticket.status}'.` });
     }
     clearSchedule(db, ticket.id); // sending now supersedes any send-later
-    const result = await sendTicket(db, ticket.id, { adapterFor: gmailFactory });
+    const covers = Array.isArray(req.body?.covers) ? req.body.covers : null;
+    const result = await sendTicket(db, ticket.id, { adapterFor: gmailFactory, covers });
     const fresh = getTicket(db, ticket.id);
     if (result.error) return res.status(502).json({ error: result.error, status: fresh.status, sent: false, ticket: fresh });
     res.json({ status: fresh.status, sent: result.sent, ...(result.warning ? { warning: result.warning } : {}), ticket: fresh });
@@ -432,6 +434,7 @@ export function mountCs(api, db, { random = Math.random, gmailFactory = realGmai
     db.prepare(`UPDATE cs_tickets SET status = 'spam', spam_reason = ?, updated_at = ? WHERE id = ?`)
       .run(req.body?.reason || 'marked by reviewer', nowIso(), ticket.id);
     event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'spam' });
+    settleCovered(db, ticket, { status: 'spam', now: now() });
     res.json({ ticket: getTicket(db, ticket.id) });
   });
 

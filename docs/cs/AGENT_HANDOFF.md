@@ -57,7 +57,7 @@ Change one setting (Settings → Who writes replies). Every writer gets the same
 
 ## v7
 
-Claude or Grok is now also the **QA manager**: `cs_qa_batch` → `cs_qa_submit` → `cs_review_sheet` (one line per ticket for the owner) → `cs_send_reviewed` (only what the owner approved, only with `CS_MCP_SEND=1`). Drafting packets carry `customer_trust` when the customer is a repeat refunder or their story does not match the carrier: push back as it says, never mention it. See `docs/cs/CS_V7.md`.
+Claude or Grok is now also the **QA manager**: `cs_qa_batch` → `cs_qa_submit` (exceptions only, see `MANAGER_CHECK.md`) → `cs_review_sheet` (one line per ticket for the owner) → `cs_send_reviewed` (only what the owner approved, only with `CS_MCP_SEND=1`). Drafting packets carry `customer_trust` when the customer is a repeat refunder or their story does not match the carrier: push back as it says, never mention it. See `docs/cs/CS_V7.md`.
 
 ## v6
 

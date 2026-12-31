@@ -71,7 +71,7 @@ For a teammate, the flow is the same. Nothing goes out unless a person says "sen
   - a cancel or address change still waiting for its Shopify click
 - **Chat never moves money.** Refunds and cancellations stay desk clicks. "7: offer 50%" only allows the store's other ladder step, and code works out the amount. Any other amount is a desk decision.
 - **Logged.** Every send from chat is recorded as `mcp_sent` with the draft version.
-- **In the desk, without chat:** Support → **Review all** shows the same lanes as tick boxes, with the whole story per email and one Send button. See `REVIEW_ALL.md`.
+- **In the desk, without chat:** Support → **Review all** shows one short line per email, per store, with ticks and one Send button. See `REVIEW_ALL.md`.
 - **The desk's own Send all** also skips QA holds and open questions. The inbox row shows Claude's one-line summary, with "Question for you" or "QA hold".
 
 ## Supplier photos
@@ -99,20 +99,20 @@ They appear in the ticket's supplier message and in the sheet's combined WhatsAp
 
 **Claude or Grok, on demand.** "Support review" is enough; the tools describe the steps. The full version:
 
-> Use the MOAR Desk connector. Run cs_qa_batch (limit 50) and review every draft with its rules. Call cs_qa_submit once with all verdicts, then cs_review_sheet, and show me its text exactly. When I answer: rewrite what I changed (cs_qa_submit, verdict fixed, owner_offer_pct for another ladder step), save answers with cs_answer_owner (a rule if I say so), show me the new lines, then cs_send_reviewed with the exact ticket_id and draft_version pairs. Report sent and skipped, with reasons.
+> Use the MOAR Desk connector. Run cs_qa_batch (limit 50) and review every draft with its rules. Call cs_qa_submit once with all answers, then cs_review_sheet, and show me its text exactly. When I answer: rewrite what I changed (cs_qa_submit, verdict fixed, owner_offer_pct for another ladder step), save answers with cs_answer_owner (a rule if I say so), show me the new lines, then cs_send_reviewed with the exact ticket_id and draft_version pairs. Report sent and skipped, with reasons.
 
 **Scheduled QA, so the sheet is ready when you open it.** Every 30–60 minutes, with the MOAR Desk connector on:
 
-> Use the MOAR Desk connector. Run cs_qa_batch and cs_qa_submit for every draft. Never send. Report the counts by verdict.
+The prompt is in `MANAGER_CHECK.md`.
 
-Token use: a ticket packet is about 350 tokens, and the rules plus playbook (about 5k tokens) are sent once per batch. Pass `include_playbook: false` on later calls in the same chat. A 30-ticket review costs about 15k tokens in and 3k out.
+Token use: see `MANAGER_CHECK.md`. The playbook is only sent when you ask for it (`include_playbook: true`).
 
 ## MCP tools (v7)
 
 | Tool | What it does |
 | --- | --- |
-| `cs_qa_batch` | Drafts not reviewed yet, as compact packets: order line, decision, last 4 messages, draft, chargeback risk, trust. Also the QA rules, your past answers and the playbook. |
-| `cs_qa_submit` | One verdict per ticket: ok, fixed (new body), hold or ask (question). Plus `line`, which feeds the sheet and the inbox row. |
+| `cs_qa_batch` | Every reply nobody checked yet, as short plain text with the rules, what the order earned and your past answers. See `MANAGER_CHECK.md`. |
+| `cs_qa_submit` | One call, exceptions only: `ok`, `fix` (find/replace), `ask`, `hold`, `no_reply`. The older `reviews` list still works. |
 | `cs_review_sheet` | The numbered sheet, `items` (number to ticket_id and draft_version) and the supplier WhatsApp messages. |
 | `cs_send_reviewed` | Sends the approved pairs. `override: true` only for a line you named outside READY and MONEY. Needs `CS_MCP_SEND=1`. |
 | `cs_answer_owner` | Records your answer. With `rule`, it also saves a playbook rule. |

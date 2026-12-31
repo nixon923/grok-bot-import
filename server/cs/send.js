@@ -3,6 +3,7 @@
 // on human-approved or explicitly opted-in tickets: the send-later tick (scheduledSend.js)
 // and the off-by-default per-store low-risk auto-send (autoSend.js).
 // No poll, run, macro or webhook calls this.
+import { settleCovered } from './person.js';
 import { gmailAccount, realGmailAdapter } from './gmail.js';
 import { isOwnAddress } from './inbox.js';
 import { recordOfferFromSend } from './refunds.js';
@@ -42,13 +43,15 @@ export function sendBody(db, ticketId) {
   return draft?.body || '';
 }
 
-export function recordSend(db, ticket, body, kind, gmailMessageId, fromEmail = null) {
+// covers: the other emails of this person the sender had on screen (null = all this reply answers).
+export function recordSend(db, ticket, body, kind, gmailMessageId, fromEmail = null, { covers = null } = {}) {
   const now = nowIso();
   db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at)
     VALUES (?, 'out', ?, ?, ?, ?, ?, ?)`)
     .run(ticket.id, gmailMessageId, fromEmail, body.slice(0, 160), body, now, now);
-  db.prepare(`UPDATE cs_tickets SET status = 'sent', updated_at = ? WHERE id = ?`).run(now, ticket.id);
+  db.prepare(`UPDATE cs_tickets SET status = 'sent', manager_escalated = 0, updated_at = ? WHERE id = ?`).run(now, ticket.id);
   event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind });
+  try { settleCovered(db, ticket, { only: covers, now: Date.parse(now) }); } catch { /* the reply is out; the other rows stay open */ }
   try { recordOfferFromSend(db, ticket, body); } catch { /* offer tracking never blocks a send */ }
 }
 
@@ -87,7 +90,7 @@ async function threadHeaders(adapter, db, ticket, account) {
 }
 
 // sendTicket(db, ticketId, { adapterFor, mock }) -> { id, sent: 'mock'|true, warning? } | { id, error }
-export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, mock = supportMockEnabled() } = {}) {
+export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, mock = supportMockEnabled(), covers = null } = {}) {
   const id = Number(ticketId);
   const ticket = getTicket(db, id);
   if (!ticket) return { id, error: 'missing' };
@@ -100,7 +103,7 @@ export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, 
     const { mailbox, account, fromEmail, fromName } = senderFor(db, ticket);
     try {
       if (mock) {
-        recordSend(db, ticket, body, 'sent_mock', null, fromEmail || null);
+        recordSend(db, ticket, body, 'sent_mock', null, fromEmail || null, { covers });
         return { id, sent: 'mock' };
       }
       if (!account?.refresh_token_enc) throw new Error('Gmail is not connected.');
@@ -125,7 +128,7 @@ export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, 
           event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'send_from_mismatch', detail: `expected ${fromEmail}; actual ${check.actual}` });
         }
       }
-      recordSend(db, ticket, body, 'sent', sent?.id || null, fromEmail);
+      recordSend(db, ticket, body, 'sent', sent?.id || null, fromEmail, { covers });
       return warning ? { id, sent: true, warning } : { id, sent: true };
     } catch (error) {
       // Failures stay approved and record the error; never silently dropped.

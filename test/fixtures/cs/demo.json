@@ -26,10 +26,88 @@
     "created_at": "2026-10-24T17:05:00Z",
     "financial_status": "paid",
     "fulfillment_status": "fulfilled",
-    "paid_total": 89.99,
+    "paid_total": 93.94,
     "currency": "USD",
     "customer_first_name": "Hannah",
     "line_items": [
+     {
+      "title": "Shipping Protection",
+      "variant": "",
+      "qty": 1,
+      "price": 3.95,
+      "image": ""
+     },
+     {
+      "title": "Whistler Cable Knit Sweater",
+      "variant": "Oatmeal / M",
+      "qty": 1,
+      "price": 89.99,
+      "image": "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%22120%22%20height%3D%22120%22%3E%3Crect%20width%3D%22120%22%20height%3D%22120%22%20rx%3D%2214%22%20fill%3D%22%231f2125%22/%3E%3Crect%20x%3D%2234%22%20y%3D%2218%22%20width%3D%2252%22%20height%3D%2286%22%20rx%3D%2210%22%20fill%3D%22%23c9b79c%22/%3E%3Ctext%20x%3D%2260%22%20y%3D%22114%22%20font-size%3D%229%22%20fill%3D%22%239a9ca3%22%20font-family%3D%22sans-serif%22%20text-anchor%3D%22middle%22%3Esweater%3C/text%3E%3C/svg%3E"
+     }
+    ],
+    "tracking": {
+     "number": "YT2610245566778899",
+     "url": "",
+     "carrier": "YunExpress",
+     "shipped_at": "2026-10-27T03:00:00Z",
+     "status": "in_transit",
+     "eta": "2026-11-18T00:00:00Z",
+     "events": [
+      {
+       "status": "in_transit",
+       "message": "Arrived at destination country",
+       "at": "2026-11-10T14:20:00Z",
+       "place": "Los Angeles, US"
+      },
+      {
+       "status": "in_transit",
+       "message": "Departed origin facility",
+       "at": "2026-10-29T09:00:00Z",
+       "place": "Shenzhen, CN"
+      }
+     ]
+    },
+    "delivered_at": null,
+    "has_open_dispute": false,
+    "photo_provided": false
+   }
+  },
+  {
+   "key": "same-person-again",
+   "store_slug": "adler-house",
+   "thread": {
+    "id": "thr-demo-email-2",
+    "messages": [
+     {
+      "id": "msg-demo-email-2a",
+      "to": "support@adlerhouse.co",
+      "from": "Hannah Brooks <hannah.brooks@example.com>",
+      "subject": "Order update please",
+      "date": "2026-11-12T15:05:00Z",
+      "headers": {},
+      "body": "Hello, second email. Any news about my sweater? The tracking has not moved since Monday.\n\nHannah"
+     }
+    ]
+   },
+   "order": {
+    "found": true,
+    "matched_by": "email",
+    "order_number": "#1066",
+    "order_id": "gid://shopify/Order/5801066",
+    "created_at": "2026-10-24T17:05:00Z",
+    "financial_status": "paid",
+    "fulfillment_status": "fulfilled",
+    "paid_total": 93.94,
+    "currency": "USD",
+    "customer_first_name": "Hannah",
+    "line_items": [
+     {
+      "title": "Shipping Protection",
+      "variant": "",
+      "qty": 1,
+      "price": 3.95,
+      "image": ""
+     },
      {
       "title": "Whistler Cable Knit Sweater",
       "variant": "Oatmeal / M",

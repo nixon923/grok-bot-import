@@ -1,6 +1,6 @@
 # Support help desk: design guide
 
-Read this before changing anything in `src/cs/`. It describes the desk as built in R119. If you change a rule here, change this file in the same commit.
+Read this before changing anything in `src/cs/`. It describes the desk as built in R119 to R121. If you change a rule here, change this file in the same commit.
 
 **The test for every change:** could someone who has never used a help desk clear ten emails on a phone without asking a question? If a change makes that harder, don't ship it.
 
@@ -49,21 +49,26 @@ The layout follows the **desk's own width** (`useDeskSize` in `presence.js`), no
 ## 3. Inbox
 
 - **One folder per store that has email**, collapsed, with a count. A store with nothing waiting is not shown.
-- **A row is a title and a time.** No preview, category, store name or status. Titles come from `server/cs/title.js` (code, no AI): the subject if it says something, otherwise the reason plus the order number.
-- Only two marks may join a row: a red dot (chargeback risk) and ↩ (they answered us; the conversation is ongoing).
+- **A row is a person.** Several open emails from the same person in one store are one row with a small number. One reply answers the ones about the same order and they leave together; another order is its own case, listed under "Also from them". `server/cs/person.js` decides, never the screen.
+- **It shows a title and a time.** No preview, category, store name or status. Titles come from `server/cs/title.js` (code, no AI): the subject if it says something, otherwise the reason plus the order number.
+- **Review all** is the one button above the folders (section 5b).
+- Only three marks may join a row: a red dot (chargeback risk), an amber flag (set aside for a person) and ↩ (they answered us; the conversation is ongoing). Risk is on top, then flags, then the rest by time.
 - No Manager / Legal / Ready / Question groups. Don't bring them back.
 - When a store is cleared, the middle shows a check, "*Store* is clear" and one button to the next store.
-- Snoozed, Scheduled, Done, Spam, Review and send, Insights and Settings live in the "…" menu.
+- Snoozed, Scheduled, Done, Spam, Insights and Settings live in the "…" menu.
 
 ## 4. Thread and reply
 
-- Newest message first and open. Older ones fold behind "⋮ 2 earlier". Opened, each message is its own rounded box joined by three dots.
+- Newest message first and open. Older ones fold behind "⋮ 2 earlier". Opened, every message is its own rounded box: **theirs is filled and full width, ours is an outline, set in from the left and called "Us"**. Between two boxes: three dots and the time that passed ("3 days"), so the story reads at a glance.
+- A long older message shows six lines and "Read all". The same text sent several times shows once: "Sent 3 times". A message from another of their emails says which one.
 - Quoted history folds behind "•••".
 - The reply box sits under the thread and is editable in place. "Change it…" takes a plain instruction; Shorter, Warmer and Firmer appear when it is focused.
 - **Send is blue. It turns amber when a person should look twice** (money, cancel, chargeback, unsure), with one line saying why. Never open a dialog to say it.
 - A customer who answers a finished ticket puts it back in the inbox with ↩.
 
 ## 5. Side: order, refund, supplier
+
+**Items.** Shipping protection, insurance, gift wrap and tips are not products. They never give the picture or the title; they are a grey line at the end of the order. `server/cs/items.js` decides.
 
 **Order.** If the email has no order, the desk looks by order number, then email, then name. A match by name only is offered as "Same name. Their order?" and never linked on its own: two people can share a name, and an order shows an address. Nothing found: a search box, and the reply asks the customer.
 
@@ -82,6 +87,29 @@ The layout follows the **desk's own width** (`useDeskSize` in `presence.js`), no
 | Customer's own choice (size, style, wrong address) | Nothing. The supplier doesn't cover it |
 
 English only. No customer name, email, phone or address, except the new address in an address fix.
+
+## 5b. Review all
+
+The job: up to 500 replies a day, read in seconds each. What each part means: `REVIEW_ALL.md`.
+
+```
+┌ › Adler Bay                                              4 ┐
+├────────────────────────────────────────────────────────────┤
+│ ⌄ Adler House                                           11 │
+│ ✓  Broken zip, wants a refund   Offered 30% back or return ⚑ › │
+│ ✓  Where is my order            Sent tracking link           › │
+│ –  1 to close   $27.00 back                       [ Send 6 ]   │
+└────────────────────────────────────────────────────────────┘
+```
+
+- **One folder per store**, like the inbox, one open at a time. Never group by category, answer or urgency.
+- **One line per email: the issue, the answer.** A few words each, cut with "…", never a second line (a phone stacks the two). No name, order number, time, store, greeting or thank-you. That is all in the opened line.
+- The words come from code (`server/cs/brief.js`). New wording: 2 to 5 plain words, what they want, what we give.
+- **Riskiest on top.** Red dot: chargeback risk. Amber or red text only when it is not a normal send, and it replaces the answer.
+- **Two controls on a line:** the tick (send it) and the flag (a person takes it). With a mouse the flag shows on the line you are on.
+- **Opened: the message and the reply.** Nothing else but "Change it…", "Open in inbox" and "Good, next".
+- A line stays where it is after a change. Nothing jumps until the page reloads.
+- One Send per store. It asks once in the same bar, with the count and the money, and wakes up after half a second.
 
 ## 6. Tokens
 
@@ -149,7 +177,7 @@ One curve: `--hd-ease`. `usePresence` keeps a removed row on screen while it lea
 | `presence.js` | Leave animations, desk size |
 | `desk.css` | Help desk (`hd-*`) |
 | `support.css` | Variables and shared controls (`sx-*`), Insights |
-| `ReviewBoard.jsx`, `board.css` | Review and send |
+| `ReviewBoard.jsx`, `board.css` | Review all (`rv-*`) |
 | `SupportSummary.jsx` | Insights: numbers and names, no charts |
 
 See it with sample data, nothing real is sent:
@@ -163,7 +191,7 @@ Look at the pictures at desktop and phone size before you say it's done.
 ## 11. Don't
 
 - Add a badge, tab, tip, chart or status to the inbox.
-- Add an AI summary or a "what to do" box above the thread.
+- Add an AI summary (anywhere, Review included) or a "what to do" box above the thread.
 - Give a store a colour.
 - Show the same fact twice.
 - Add a second blue button, a border around a card, or a dialog for something Undo can fix.

@@ -148,7 +148,9 @@ function FindOrder({ context, ticket, currency, busy, onPost, onRefresh }) {
 
 function OrderPanel({ detail, order, context, ticket, currency, busy, onPost }) {
   const refunded = context?.refunded_total || (order.refunds || []).reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-  const items = order.line_items || [];
+  // The first product is in the strip. The rest here, then add-ons (shipping protection) as plain lines.
+  const all = order.line_items || [];
+  const items = [...all.filter((item) => !item.service).slice(1), ...all.filter((item) => item.service)];
   const offer = (detail.offers || []).find((o) => o.status === 'offered');
   const closed = ['sent', 'closed', 'spam'].includes(ticket.status);
   const state = order.has_open_dispute ? ['bad', 'Chargeback open'] : order.cancelled_at ? ['bad', 'Cancelled']
@@ -161,11 +163,11 @@ function OrderPanel({ detail, order, context, ticket, currency, busy, onPost }) 
         {state ? <span className={`hd-state hd-tone-${state[0]}`}>{state[1]}</span> : null}
         <span className="hd-total">{money(order.paid_total, currency)}</span>
       </header>
-      {items.length > 1 ? (
+      {items.length ? (
         <ul className="hd-items">
-          {items.slice(1).map((item, i) => (
+          {items.map((item, i) => (
             // eslint-disable-next-line react/no-array-index-key
-            <li key={`${item.title}${i}`}><Thumb src={item.image} alt="" size={32} /><span>{item.title}<small>{[item.variant, item.qty > 1 ? `× ${item.qty}` : ''].filter(Boolean).join(' · ')}</small></span></li>
+            <li key={`${item.title}${i}`} className={item.service ? 'hd-addon' : ''}>{item.service ? null : <Thumb src={item.image} alt="" size={32} />}<span>{item.title}<small>{[item.variant, item.qty > 1 ? `× ${item.qty}` : ''].filter(Boolean).join(' · ')}</small></span></li>
           ))}
         </ul>
       ) : null}

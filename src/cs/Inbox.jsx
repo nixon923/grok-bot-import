@@ -3,8 +3,9 @@ import { Icon, timeAgoShort } from './ui.jsx';
 import { usePresence } from './presence.js';
 
 // The inbox: one folder per store that has email, with a count. Open it to see the emails.
-// A row is a title and a time. Two marks only: a red dot (chargeback risk) and a small arrow
-// (they wrote back to us). Clearing an email folds its row; clearing a store folds the folder.
+// A row is a person: a title and a time. Several emails from them are one row with a small
+// number. Three marks: a red dot (chargeback risk), a flag (set aside for a person) and a small
+// arrow (they wrote back to us). Risk and flags are on top. Clearing an email folds its row; clearing a store folds the folder.
 // On a phone: swipe right = done, swipe left = snooze until tomorrow.
 
 const SWIPE = 88;
@@ -62,7 +63,9 @@ function Row({ t, on, picked, selecting, leaving, touch, onOpen, onPick, onSwipe
           onClick={() => { if (face.current?.dataset.dragged) return; if (selecting) onPick(t.id); else onOpen(t.id); }}>
           {selecting ? <span className={`hd-tick ${picked ? 'hd-tick-on' : ''}`} aria-hidden="true">{picked ? <Icon name="check" size={12} /> : null}</span> : null}
           {t.mark?.kind === 'risk' ? <i className="hd-dot" role="img" aria-label={t.mark.label} title={t.mark.label} /> : null}
+          {t.flagged ? <span className="hd-flag" role="img" aria-label="Set aside for a person" title="Set aside for a person"><Icon name="flag" size={13} /></span> : null}
           <span className="hd-row-title">{t.title || t.subject || 'New message'}</span>
+          {t.emails > 1 ? <span className="hd-stack" aria-label={`${t.emails} emails from the same person`} title={`${t.emails} emails from the same person`}>{t.emails}</span> : null}
           {t.ongoing ? <span className="hd-back" role="img" aria-label="They wrote back" title="They wrote back"><Icon name="return" size={12} /></span> : null}
           <time>{t.wait?.label || timeAgoShort(t.last_inbound_at)}</time>
         </button>

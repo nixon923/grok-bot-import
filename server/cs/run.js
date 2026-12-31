@@ -1,6 +1,7 @@
 // Pull mail, triage, route to a store, look up the order, decide, draft. One run
 // per MAILBOX at a time (a shared Google Workspace inbox can serve several
 // stores). Idempotent by Gmail thread + message id. Never sends anything.
+import { caseInputs, onNewEmail } from './person.js';
 import { autopilotSettings, maybeAutoSend } from './autoSend.js';
 import { enqueueForClaude, shouldQueueForClaude } from './claudeQueue.js';
 import { draftReply } from './draft.js';
@@ -394,8 +395,16 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
     return store.store_slug;
   }
 
-  const text = `${latest.subject || ''}\n${latest.bodyText || ''}`;
-  const threadRows = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY sent_at, id').all(ticket.id);
+  // One person, one reply: what they asked in their other open emails is part of this one (person.js).
+  // updated here so the case is worked out with this email as their newest.
+  db.prepare('UPDATE cs_tickets SET last_inbound_at = ?, order_number = COALESCE(?, order_number) WHERE id = ?').run(isoDate(latest.date, nowIso), facts?.order_number || parsed.order_number || null, ticket.id);
+  ticket = ticketById(db, ticket.id);
+  const joined = caseInputs(db, { ...ticket, order_facts_json: facts ? JSON.stringify(facts) : ticket.order_facts_json }, { now });
+  if (!facts?.found && joined.facts?.found) facts = joined.facts;
+  if (joined.group.primary_id === ticket.id) onNewEmail(db, ticket, { now });
+  const elsewhere = joined.group.covered.length > 0;
+  const text = elsewhere ? joined.text : `${latest.subject || ''}\n${latest.bodyText || ''}`;
+  const threadRows = joined.messages;
   const threadText = threadFromRows(threadRows, ticket, store);
   if (orderCheck && !orderCheck.answered_at) recordOrderCheckReply(db, orderCheck, latest.bodyText || text, { now });
   const decision = decide({ text, facts, store, now, orderCheck, messages: threadRows });
@@ -494,20 +503,19 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
   if (!ticket) throw new Error('Ticket not found.');
   const targetStore = store || getCsStore(db, ticket.store_slug);
   if (!targetStore) throw new Error('Unknown store.');
-  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
-  const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
+  const joined = caseInputs(db, ticket, { now });
+  const { messages, lastIn } = joined;
   const body = lastIn?.body_text || '';
   const nowIso = new Date(now).toISOString();
 
-  let facts = null;
-  try { facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null; } catch { facts = null; }
+  let { facts } = joined;
   if (refetch || !facts?.found) {
     const mock = supportMockEnabled();
     const find = lookup || (mock ? mockOrderLookup(targetStore.store_slug) : realOrderLookup(db, targetStore.store_slug));
     const parsed = identify({ from: lastIn?.from_email || ticket.customer_email, subject: ticket.subject, bodyText: body });
     facts = await find({ orderNumber: ticket.order_number || parsed.order_number, trackingNumber: parsed.tracking_number, email: ticket.customer_email, name: ticket.customer_name, threadId: ticket.gmail_thread_id }).catch(() => null);
   }
-  const text = `${ticket.subject || ''}\n${body}`;
+  const { text } = joined;
   const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
   const threadText = threadFromRows(messages, ticket, targetStore);
   const draft = await writeDraft(db, {

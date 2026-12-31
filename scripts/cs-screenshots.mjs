@@ -1,4 +1,4 @@
-// Support desk screenshots (R119 help desk), modelled on scripts/ads-screenshots.mjs.
+// Support desk screenshots (R119 to R121 help desk), modelled on scripts/ads-screenshots.mjs.
 // Runs the app on a temporary DATA_DIR with SUPPORT_MOCK=1 and drives Chromium.
 // Usage: npm run build && node scripts/cs-screenshots.mjs
 import fs from 'node:fs';
@@ -109,6 +109,21 @@ async function openTicket(page, store, title) {
   await page.waitForTimeout(600);
   await overflowAt(page, 'ticket 390px');
   await shot(page, 'r119-phone-ticket.png');
+  await context.close();
+}
+// 4. Review all: a store open, one line open, phone.
+for (const [width, height, name] of [[1440, 900, 'r121-review.png'], [390, 844, 'r121-phone-review.png']]) {
+  const { context, page } = await openPage(width, height, 'support');
+  await page.locator('.hd-review').click({ timeout: 5000 });
+  await page.locator('.rv .hd-store-head', { hasText: 'Adler House' }).click({ timeout: 5000 });
+  await page.waitForTimeout(500);
+  await overflowAt(page, `review ${width}px`);
+  await shot(page, name);
+  if (width > 1000) {
+    await page.locator('.rv-main', { hasText: 'Broken zip' }).click();
+    await page.waitForTimeout(900);
+    await shot(page, 'r121-review-open.png');
+  }
   await context.close();
 }
 await browser.close();
