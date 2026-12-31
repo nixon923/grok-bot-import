@@ -12,7 +12,8 @@ import { photoLinksFor, photoToken, verifyPhotoToken } from '../server/cs/photoL
 import { decide, threadFacts } from '../server/cs/policy.js';
 import { matchNote } from '../server/cs/prompts.js';
 import { qaDraft } from '../server/cs/qa.js';
-import { answerOwner, qaBatch, qaSubmit, reviewSheet, sendReviewed } from '../server/cs/review.js';
+import { managerBatch } from '../server/cs/manager.js';
+import { answerOwner, qaSubmit, reviewSheet, sendReviewed } from '../server/cs/review.js';
 import { getCsStore } from '../server/cs/schema.js';
 import { customerTrust } from '../server/cs/trust.js';
 
@@ -119,14 +120,12 @@ test('QA flow: batch → verdicts → sheet → send exactly the reviewed versio
   const stale = addTicket(db, { email: 'd@example.com', inbound: ['Where is it?'], draft: `Hi,\n\nOn its way.${SIGN}` });
   const unreviewed = addTicket(db, { email: 'e@example.com', inbound: ['Hello?'], draft: `Hi,\n\nThanks!${SIGN}` });
 
-  const batch = qaBatch(db, { now: NOW });
+  const batch = managerBatch(db, { now: NOW });
   assert.equal(batch.count, 5);
-  assert.ok(batch.rules.includes('Push back') && batch.playbook !== undefined);
-  const p = batch.tickets.find((t) => t.id === ok);
-  assert.match(p.order, /#AH1452 · \$60\.00 paid · 1x Linen Shirt \(M\) · delivered Dec 22/);
-  assert.equal(p.draft.v, 1);
-  assert.ok(JSON.stringify(batch.tickets).length / batch.count < 1500, 'compact packets (~350 tokens each)');
-  assert.equal(qaBatch(db, { now: NOW, includePlaybook: false }).playbook, undefined);
+  assert.match(batch.text, new RegExp(`== ${ok}v1 · Adler House`));
+  assert.match(batch.text, /order: #AH1452 · \$60\.00 paid · 1x Linen Shirt \(M\) · delivered Dec 22/);
+  assert.ok(!/PLAYBOOK/.test(batch.text), 'the playbook is only sent when asked for');
+  assert.match(managerBatch(db, { now: NOW, includePlaybook: true }).text, /PLAYBOOK/);
 
   const saved = qaSubmit(db, {
     reviews: [
@@ -174,7 +173,8 @@ test('QA flow: batch → verdicts → sheet → send exactly the reviewed versio
     const answered = answerOwner(db, { ticket_id: ask, answer: 'A, but only once per customer', rule: { title: 'Keep-it refund once', body: 'Offer keep-it partial refunds once per customer per year.' } });
     assert.equal(answered.answered, true);
     assert.ok(answered.rule_saved);
-    assert.ok(qaBatch(db, { now: NOW }).owner_answers[0].includes('only once per customer'));
+    addTicket(db, { email: 'new@example.com', draft: `Hi,\n\nIt is on its way.${SIGN}` });
+    assert.match(managerBatch(db, { now: NOW }).text, /The owner already decided[^]*only once per customer/);
     const named = await sendReviewed(db, { items: [{ ...item(ask), override: true }].map(({ ticket_id, draft_version, override }) => ({ ticket_id, draft_version, override })) });
     assert.equal(named.sent, 1);
     // "offer 50%": the other ladder step passes the fact check only with the amount code worked out.

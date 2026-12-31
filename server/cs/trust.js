@@ -4,6 +4,7 @@
 //   watch   push back politely: proof first, one ladder step at a time
 //   high    a person decides any money (repeat refunds, story does not match the carrier)
 // Never shown to the customer and never used to accuse anyone.
+import { caseOf } from './person.js';
 import { attachmentsOf } from './desk.js';
 import { newText } from './approach.js';
 
@@ -32,7 +33,11 @@ export function customerTrust(db, ticket, { facts = null, messages = null, now =
       if (refunds.n >= 2) { score += 3; reasons.push(`${refunds.n} refunds before (${money(refunds.s, refunds.c)})`); }
       else if (refunds.n === 1) { score += 1; reasons.push(`1 refund before (${money(refunds.s, refunds.c)})`); }
       if (accepted && !refunds.n) { score += 1; reasons.push(`took a partial refund before`); }
-      if (ids.length >= 3) { score += 1; reasons.push(`${ids.length + 1}th ticket this year`); }
+      // The same question sent three ways is one ticket, not three.
+      const group = caseOf(db, ticket, { now });
+      const same = new Set([...group.covered, ...group.past].map((t) => t.id));
+      const separate = ids.filter((id) => !same.has(id)).length;
+      if (separate >= 3) { score += 1; reasons.push(`${separate + 1}th ticket this year`); }
     }
   }
   const list = messages || db.prepare('SELECT direction, body_text, attachments_json, sent_at, created_at FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);

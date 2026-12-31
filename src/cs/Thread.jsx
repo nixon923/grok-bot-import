@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, apiBlob } from '../api.js';
 import { Icon, stamp } from './ui.jsx';
 
-// The conversation, newest first. Earlier messages are one tap away, each in its own box.
+// The conversation, newest first. Earlier messages are one tap away, each in its own box: theirs
+// on the left, ours set in on the right.
 // Quoted history folds away, photos preview inline, and the eye shows the email exactly
 // as the customer's mail app rendered it (sandboxed).
 
@@ -126,9 +127,22 @@ function HtmlView({ messageId, onClose }) {
   );
 }
 
-// One message, one box.
-function Message({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onFlash }) {
+// "3 days", "5 hours": how long between two messages.
+function gap(a, b) {
+  const ms = Math.abs(Date.parse(a) - Date.parse(b));
+  const h = Math.round(ms / 3600000);
+  if (!Number.isFinite(ms) || h < 1) return '';
+  if (h < 24) return `${h} hour${h === 1 ? '' : 's'}`;
+  const d = Math.round(h / 24);
+  return `${d} day${d === 1 ? '' : 's'}`;
+}
+
+const LONG = 520;
+
+// One message, one box. Theirs on the left, ours set in on the right.
+function Message({ item, ticket, nonEnglish, showOriginal, isLastIn, older, onOpen, onFlash }) {
   const [formatted, setFormatted] = useState(false);
+  const [whole, setWhole] = useState(false);
   if (item.kind === 'note') {
     return (
       <article className="hd-msg hd-msg-note">
@@ -143,21 +157,26 @@ function Message({ item, ticket, nonEnglish, showOriginal, isLastIn, onOpen, onF
   const useEnglish = nonEnglish && inbound && !showOriginal && english;
   const { main, quoted } = splitQuoted(useEnglish ? english : m.body_text);
   const canFormat = inbound && m.has_html !== false && Boolean(m.gmail_message_id || m.has_html);
+  const cut = older && !whole && !formatted && main.length > LONG;
   return (
     <article className={`hd-msg hd-msg-${inbound ? 'in' : 'out'}`}>
       <header>
-        <b>{inbound ? (ticket.customer_name || ticket.customer_email || 'Customer') : 'You'}</b>
+        <b>{inbound ? (ticket.customer_name || ticket.customer_email || 'Customer') : 'Us'}</b>
         <time>{stamp(item.at)}</time>
+        {m.times ? <small>Sent {m.times} times</small> : null}
         {canFormat && !formatted ? <button type="button" className="hd-ghost" onClick={() => setFormatted(true)} title="See the email as they sent it" aria-label="See the email as they sent it"><Icon name="eye" size={14} /></button> : null}
       </header>
-      {formatted ? <HtmlView messageId={m.id} onClose={() => setFormatted(false)} /> : <pre>{main || (m.attachments?.length ? '' : '(empty)')}</pre>}
-      {quoted && !formatted ? <details className="sx-quoted"><summary aria-label="Show quoted text" title="Quoted text">•••</summary><pre>{quoted}</pre></details> : null}
+      {m.other_subject ? <p className="hd-other">Other email: {m.other_subject}</p> : null}
+      {formatted ? <HtmlView messageId={m.id} onClose={() => setFormatted(false)} /> : <pre className={cut ? 'hd-cut' : ''}>{main || (m.attachments?.length ? '' : '(empty)')}</pre>}
+      {cut ? <button type="button" className="hd-ghost hd-whole" onClick={() => setWhole(true)}>Read all</button> : null}
+      {quoted && !formatted && !cut ? <details className="sx-quoted"><summary aria-label="Show quoted text" title="Quoted text">•••</summary><pre>{quoted}</pre></details> : null}
       <Attachments message={m} onOpen={onOpen} onFlash={onFlash} />
     </article>
   );
 }
 
-// Newest first. Closed: everything since their last message. Open: every message in its own box.
+// Newest first. Closed: everything since their last message. Open: the whole story, one box per
+// message, with the time that passed between them.
 export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
   const [showOriginal, setShowOriginal] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -183,9 +202,9 @@ export function Thread({ messages, notes, ticket, nonEnglish, onFlash }) {
     <section className="hd-thread" aria-label="Conversation">
       {visible.map((item, i) => (
         <div className="hd-link" key={item.kind === 'note' ? `n${item.n.id}` : `m${item.m.id}`}>
-          {i > 0 ? <span className="hd-dots" aria-hidden="true"><i /><i /><i /></span> : null}
+          {i > 0 ? <span className="hd-gap"><span className="hd-dots" aria-hidden="true"><i /><i /><i /></span><small>{gap(visible[i - 1].at, item.at)}</small></span> : null}
           <Message item={item} ticket={ticket} nonEnglish={nonEnglish} showOriginal={showOriginal}
-            isLastIn={item.kind === 'msg' && item.m.id === lastInId} onOpen={setLightbox} onFlash={onFlash} />
+            older={i > 0} isLastIn={item.kind === 'msg' && item.m.id === lastInId} onOpen={setLightbox} onFlash={onFlash} />
         </div>
       ))}
       {hidden > 0 || showAll || nonEnglish ? (

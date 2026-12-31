@@ -1,6 +1,7 @@
 // R91 team workflow: agents, assignment, manager queue, snooze, send-later cancel,
 // not-spam and the QA metrics. Nothing here sends mail. The send-later tick lives in
 // scheduledSend.js and always goes through sendTicket.
+import { snoozeCovered } from './person.js';
 import { listCsStores, storeDisplayName } from './schema.js';
 import { SENDABLE } from './send.js';
 
@@ -171,6 +172,7 @@ export function mountWorkflow(api, db, { now = () => Date.now() } = {}) {
     db.prepare('UPDATE cs_tickets SET snoozed_until = ?, snoozed_by = ?, updated_at = ? WHERE id = ?')
       .run(iso(until), req.csActor?.id ?? null, iso(now()), ticket.id);
     logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'snoozed', detail: iso(until), now: now() });
+    snoozeCovered(db, ticket, iso(until), { by: req.csActor?.id ?? null, now: now() });
     res.json({ ticket: getTicket(db, ticket.id) });
   });
 
@@ -179,6 +181,7 @@ export function mountWorkflow(api, db, { now = () => Date.now() } = {}) {
     if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
     db.prepare('UPDATE cs_tickets SET snoozed_until = NULL, snoozed_by = NULL, updated_at = ? WHERE id = ?').run(iso(now()), ticket.id);
     logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'unsnoozed', now: now() });
+    snoozeCovered(db, ticket, null, { now: now() });
     res.json({ ticket: getTicket(db, ticket.id) });
   });
 

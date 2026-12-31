@@ -1,33 +1,32 @@
-// v7: the QA manager. Claude or Grok reviews 20-50 drafted replies in one pass over MCP,
-// leaves a one-line summary per ticket (and fixes or questions), and the owner answers one
-// sheet: "send 1-12, 15 · 7: offer 50% · 17: A". Code still decides money and checks facts.
+// v7, lighter in R120: the customer service manager. Claude or Grok reads the drafted replies in
+// one pass over MCP (manager.js builds the text), and answers with exceptions only. Code still
+// decides money and checks facts.
 //
-//   qaBatch      compact packets to review (~250 tokens each), the QA rules and the playbook
-//   qaSubmit     verdict per ticket: ok | fixed (with the corrected body) | hold | ask (question)
-//   reviewSheet  one numbered line per ticket, grouped by what the owner has to do
+//   qaSubmit     ok | fixed (whole body or find/replace) | hold | ask (question) | no_reply
+//   reviewSheet  one numbered line per ticket for the owner in chat
 //   sendReviewed sends exactly the draft versions the owner saw. Off unless CS_MCP_SEND=1
 //   answerOwner  the owner's answer to a question, optionally saved as a playbook rule
 //
 // Never refunds, cancels or edits an order: those stay clicks in the desk.
+import { caseInputs, onlyPrimaries, settleCovered } from './person.js';
+import { sortItems } from './items.js';
 import { chargebackRisk } from './approach.js';
-import { cleanEmailText } from './cleanText.js';
-import { attachmentsOf, edgeFlags, supplierFor, whatsappLink } from './desk.js';
-import { playbookText, upsertPlaybookRule } from './deskSettings.js';
+import { supplierFor, whatsappLink } from './desk.js';
+import { upsertPlaybookRule } from './deskSettings.js';
 import { activeOrderCheck } from './orderCheck.js';
 import { photoLinksFor } from './photoLinks.js';
 import { decide } from './policy.js';
-import { stripQuoted } from './prompts.js';
 import { qaDraft } from './qa.js';
 import { offersFor } from './refunds.js';
 import { returnWindow } from './returnWindow.js';
-import { insertDraft } from './revise.js';
+import { insertDraft, ladderStep } from './revise.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 import { sendBody, sendTicket } from './send.js';
 import { INTENT_PLAIN } from './steps.js';
 import { customerTrust } from './trust.js';
 import { clearSchedule, logEvent } from './workflow.js';
 
-export const VERDICTS = ['ok', 'fixed', 'hold', 'ask'];
+export const VERDICTS = ['ok', 'fixed', 'hold', 'ask', 'no_reply'];
 export const REVIEWABLE = ['drafted', 'needs_info', 'escalated', 'qa_hold', 'approved', 'qa_approved'];
 const SENDABLE_FROM = new Set(REVIEWABLE);
 export const MONEY_RX = /offer_partial_refund|issue_refund/;
@@ -39,34 +38,18 @@ export class ReviewError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-// The QA checklist the reviewer applies. Short on purpose: it is sent once per batch.
-export const QA_RULES = [
-  'You are the QA manager. For each ticket check the draft against the thread, the order line and the decision. Profit matters: no money we did not decide, no promises we cannot keep.',
-  'ok: answers the LATEST customer message, every fact matches the order line (order #, item, dates, tracking), offers exactly the decision (amount, %), right language and spelling for the store, warm and clear, signed off. Never re-asks for something they gave, never repeats our last reply, never re-offers what they refused.',
-  'fixed: you corrected it. Send the full new body. Keep the decision, amounts, codes and sign-off. Never add money, codes, dates or addresses that are not in the packet.',
-  'hold: wrong and you cannot fix it from the packet. Say why in issues.',
-  'ask: a judgment call only the owner can make (an exception, a goodwill amount, an unclear story, a rule we do not have). One-line question with options: "A) 30% keep it  B) return only". Check owner_answers first: if a past answer covers it, apply it instead of asking.',
-  'Order: if the order is not found or the email has several orders and the message does not say which, the reply MUST ask for the order number (never guess).',
-  'Push back: first reply to a return or refund ask gets no money, it asks what is wrong and for photos. A fault claim needs a photo before any offer. One ladder step at a time (30% keep it, then 50%, then return). A full refund only comes with the item back, except an order that never shipped. trust watch/high: stricter, proof first, never above the decided step. Never mention trust, risk or flags to the customer, never accuse.',
-  'Tracking: give the latest scan and a date for the next update. Delivered but "not received": delivery date, check neighbours and mailbox, then a carrier claim after 48 hours. No refund on a delivered parcel without a manager.',
-  'line: max 90 characters, plain words, what they want → what we reply, with the amount when money is offered. Example: "Too small → keep it with 30% (£12.60) or return to us".',
-].join('\n');
-
-function safeJson(text) {
-  try { return text ? JSON.parse(text) : null; } catch { return null; }
-}
 const iso = (ms) => new Date(ms).toISOString();
-function short(iso8601) {
+export function short(iso8601) {
   const t = Date.parse(iso8601 || '');
   return Number.isFinite(t) ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
 }
-function money(n, currency) {
+export function money(n, currency) {
   const v = Number(n);
   if (!Number.isFinite(v)) return '';
   const sym = { USD: '$', CAD: '$', AUD: '$', GBP: '£', EUR: '€' }[String(currency || '').toUpperCase()] ?? '';
   return `${sym}${v.toFixed(2)}`;
 }
-function clip(text, max) {
+export function clip(text, max) {
   const s = String(text || '').replace(/\s+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
@@ -96,18 +79,27 @@ export function openTickets(db, { store, limit = 50, ids = null } = {}) {
   if (store) { where += ' AND t.store_slug = ?'; args.push(String(store)); }
   if (ids?.length) { where += ` AND t.id IN (${ids.map(() => '?').join(',')})`; args.push(...ids.map(Number)); }
   const cap = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
-  return db.prepare(`SELECT t.* FROM cs_tickets t WHERE ${where} ORDER BY t.last_inbound_at ASC, t.id ASC LIMIT ?`).all(...args, cap).map((r) => ({ ...r }));
+  const rows = db.prepare(`SELECT t.* FROM cs_tickets t WHERE ${where} ORDER BY t.last_inbound_at ASC, t.id ASC LIMIT 500`).all(...args).map((r) => ({ ...r }));
+  return onlyPrimaries(db, rows).slice(0, cap); // one reply per person and order: the newest email
+}
+
+export const otherStoresOf = (db, store) => listCsStores(db).filter((s) => s.store_slug !== store?.store_slug);
+
+// A draft that failed the fact check when it was written is checked again with today's order and
+// the whole conversation: a tracking number that has shown up since is no longer a problem.
+function freshCheck(db, draft, { decision, facts, store, messages }) {
+  if (!draft || draft.qa_ok || draft.model === 'template-fallback') return draft;
+  const again = qaDraft(draft.body, { decision, facts, store, thread: messages, otherStores: otherStoresOf(db, store) });
+  return { ...draft, qa_ok: again.ok ? 1 : 0, qa_reasons: again.reasons.join('; ') || null };
 }
 
 // Everything a reviewer or the sheet needs about one ticket, from the desk's own data.
 export function inputs(db, ticket, now) {
   const store = getCsStore(db, ticket.store_slug);
-  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id).map((m) => ({ ...m }));
-  const facts = safeJson(ticket.order_facts_json);
-  const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
-  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
-  const draft = latestDraft(db, ticket.id);
-  return { store, messages, facts, lastIn, decision, draft };
+  const { messages, facts, lastIn, text, group, supplier_sent_at: told } = caseInputs(db, ticket, { now });
+  const decision = decide({ text, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
+  const draft = freshCheck(db, latestDraft(db, ticket.id), { decision, facts, store, messages });
+  return { store, messages, facts, lastIn, decision, draft, group, told };
 }
 
 // "#AH1452 · $59.99 paid · 1x Linen Shirt (M) · shipped Dec 2 YunExpress · in transit 18d · returns open 12d"
@@ -116,7 +108,7 @@ export function orderLine(facts, store, now = Date.now()) {
   const parts = [`${facts.order_number}`];
   const refunded = (facts.refunds || []).reduce((s, r) => s + (Number(r?.amount) || 0), 0);
   parts.push(`${money(facts.paid_total, facts.currency)} ${facts.financial_status || 'paid'}${refunded > 0 ? ` (refunded ${money(refunded, facts.currency)})` : ''}`);
-  const items = (facts.line_items || []).slice(0, 3).map((i) => `${i.qty || 1}x ${clip(i.title, 40)}${i.variant ? ` (${clip(i.variant, 20)})` : ''}`);
+  const items = sortItems(facts.line_items).slice(0, 3).map((i) => `${i.qty || 1}x ${clip(i.title, 40)}${i.variant ? ` (${clip(i.variant, 20)})` : ''}`);
   if (items.length) parts.push(items.join(', '));
   if (facts.cancelled_at) parts.push(`cancelled ${short(facts.cancelled_at)}`);
   const t = facts.tracking;
@@ -155,80 +147,6 @@ export function decisionLine(decision, facts) {
   }
 }
 
-function threadLines(messages, { max = 4 } = {}) {
-  const list = messages.slice(-max);
-  const older = messages.length - list.length;
-  const lines = list.map((m) => {
-    const who = m.direction === 'out' ? 'us' : 'customer';
-    const files = attachmentsOf(m).length;
-    const text = clip(stripQuoted(cleanEmailText(m.body_text || '')), who === 'us' ? 350 : 700);
-    return { who, at: short(m.sent_at || m.created_at), text, ...(files ? { photos: files } : {}), ...(m.translation_en ? { en: clip(m.translation_en, 500) } : {}) };
-  });
-  return { older, lines };
-}
-
-// One compact packet for the reviewer.
-export function reviewPacket(db, ticket, { now = Date.now() } = {}) {
-  const { store, messages, facts, decision, draft } = inputs(db, ticket, now);
-  const offers = offersFor(db, ticket.id);
-  const risk = chargebackRisk({ ticket, facts, messages, offers, store, now });
-  const trust = customerTrust(db, ticket, { facts, messages, now });
-  const flags = edgeFlags({ ticket, facts, messages, store, now }).map((f) => f.label);
-  const thread = threadLines(messages);
-  const body = draft ? sendBody(db, ticket.id) : '';
-  return {
-    id: ticket.id,
-    store: storeTag(store),
-    lang: store?.locale || 'en-US',
-    agent: store?.agent_name || '',
-    customer: ticket.customer_name || '',
-    wants: INTENT_PLAIN[String(ticket.intent || decision.intent || '').toUpperCase()] || 'Needs a read',
-    order: orderLine(facts, store, now),
-    decision: decisionLine(decision, facts),
-    ...(risk.level !== 'low' ? { chargeback_risk: `${risk.level}${risk.reasons.length ? `: ${risk.reasons.slice(0, 3).join('; ')}` : ''}` } : {}),
-    ...(trust.level !== 'normal' ? { trust: trust.text } : {}),
-    ...(flags.length ? { flags } : {}),
-    ...(thread.older ? { earlier_messages: thread.older } : {}),
-    thread: thread.lines,
-    draft: draft ? {
-      v: draft.version,
-      by: draft.draft_source || draft.model,
-      body: clip(body, 2200),
-      ...(draft.draft_translation_en ? { en: clip(draft.draft_translation_en, 1500) } : {}),
-      code_qa: draft.qa_ok ? 'ok' : (draft.qa_reasons || 'check'),
-    } : null,
-  };
-}
-
-function ownerAnswers(db, limit = 10) {
-  return db.prepare(`SELECT question, answer FROM cs_qa_reviews WHERE answer IS NOT NULL ORDER BY answered_at DESC LIMIT ?`).all(limit)
-    .map((r) => `${clip(r.question, 140)} → ${clip(r.answer, 140)}`);
-}
-
-// Tickets with a draft that no reviewer has looked at in its current version (oldest first).
-export function qaBatch(db, { store, limit = 30, includeReviewed = false, includePlaybook = true, now = Date.now() } = {}) {
-  const cap = Math.min(50, Math.max(1, Math.floor(Number(limit)) || 30));
-  const tickets = [];
-  let waiting = 0;
-  for (const ticket of openTickets(db, { store, limit: 100 })) {
-    if (ticket.draft_status === 'pending_claude') { waiting += 1; continue; }
-    const draft = latestDraft(db, ticket.id);
-    if (!draft) continue;
-    if (!includeReviewed && reviewFor(db, ticket.id, draft.id)) continue;
-    if (tickets.length >= cap) break;
-    tickets.push(reviewPacket(db, ticket, { now }));
-  }
-  return {
-    count: tickets.length,
-    still_writing: waiting,
-    rules: QA_RULES,
-    owner_answers: ownerAnswers(db),
-    ...(includePlaybook ? { playbook: playbookText(db, store ? String(store) : null) } : {}),
-    tickets,
-    next: 'Call cs_qa_submit once with every verdict, then cs_review_sheet and show the owner its text exactly.',
-  };
-}
-
 // The owner said "offer 50%": another rung of the store's own ladder, amount worked out in
 // code on what is still paid. Anything else (a custom amount, 100%) stays a desk decision.
 export function ownerStep(decision, facts, store, pct) {
@@ -236,16 +154,51 @@ export function ownerStep(decision, facts, store, pct) {
   const steps = [Number(store?.ladder_first_pct ?? 30), Number(store?.ladder_label_pct ?? 50)];
   if (!steps.includes(Number(pct))) throw new ReviewError(400, `owner_offer_pct must be one of ${steps.join(', ')} (other amounts: use the desk)`);
   if (!facts?.found) throw new ReviewError(400, 'no order: cannot offer money');
-  const refunded = (facts.refunds || []).reduce((s, x) => s + (Number(x?.amount) || 0), 0);
-  const paid = Math.max(0, (Number(facts.paid_total) || 0) - refunded);
-  const amount = Math.round(paid * Number(pct)) / 100;
-  return { ...decision, action_type: Number(pct) === steps[1] ? 'offer_partial_refund_50' : 'offer_partial_refund_30', action: { ...(decision.action || {}), type: 'offer', pct: Number(pct), amount, currency: facts.currency } };
+  return ladderStep(decision, facts, store, pct);
 }
 
-// reviews: [{ ticket_id, draft_version, verdict, line, body?, issues?, question?, supplier_note? }]
-export function qaSubmit(db, { reviews = [], reviewer = 'claude', now = Date.now() } = {}) {
+// "41v3" -> { ticket_id: 41, draft_version: 3 }. The version is required: a verdict is about one text.
+function ref(value) {
+  const m = String(value ?? '').trim().match(/^#?(\d+)\s*v\s*(\d+)$/i);
+  if (!m) throw new ReviewError(400, `"${clip(value, 20)}" is not a reply id (use the id from cs_qa_batch, like 41v3)`);
+  return { ticket_id: Number(m[1]), draft_version: Number(m[2]) };
+}
+
+// The short form the manager answers with -> the same reviews the long form gives.
+function expand({ ok = [], fix = [], ask = [], hold = [], no_reply: noReply = [], reviews = [] }) {
+  const out = [];
+  const add = (id, build) => { try { out.push({ ...ref(id), ...build() }); } catch (error) { out.push({ bad: String(id), error: error.message }); } };
+  for (const id of ok) add(id, () => ({ verdict: 'ok' }));
+  for (const id of noReply) add(id, () => ({ verdict: 'no_reply' }));
+  for (const h of hold) add(h?.id, () => ({ verdict: 'hold', issues: h.why }));
+  for (const a of ask) add(a?.id, () => ({ verdict: 'ask', question: a.question }));
+  // Several edits of one reply count as one fix.
+  const byId = new Map();
+  for (const f of fix) byId.set(String(f?.id), [...(byId.get(String(f?.id)) || []), f]);
+  for (const [id, edits] of byId) add(id, () => ({ verdict: 'fixed', edits, issues: edits.map((e) => e.why).filter(Boolean).join('; ') || undefined, owner_offer_pct: edits.find((e) => e.owner_offer_pct)?.owner_offer_pct }));
+  return [...out, ...(Array.isArray(reviews) ? reviews : [])];
+}
+
+// Small edits instead of the whole email: find must be in the reply exactly once.
+function applyEdits(body, edits) {
+  let out = String(body || '');
+  for (const e of edits) {
+    if (e.body) { out = String(e.body); continue; }
+    const find = String(e.find || '');
+    if (!find) throw new ReviewError(400, 'a fix needs find and replace (or body)');
+    const n = out.split(find).length - 1;
+    if (n !== 1) throw new ReviewError(400, n ? `"${clip(find, 40)}" is in the reply ${n} times: use a longer piece` : `"${clip(find, 40)}" is not in the reply`);
+    out = out.replace(find, () => String(e.replace ?? ''));
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ok / no_reply: ["41v3"] · fix: [{ id, find, replace }] · ask: [{ id, question }] · hold: [{ id, why }]
+// reviews: the long form, [{ ticket_id, draft_version, verdict, line, body?, issues?, question? }]
+export function qaSubmit(db, { reviewer = 'claude', now = Date.now(), ...input } = {}) {
   const results = [];
-  for (const r of (Array.isArray(reviews) ? reviews : []).slice(0, 60)) {
+  for (const r of expand(input).slice(0, 100)) {
+    if (r.bad) { results.push({ ticket_id: null, error: r.error }); continue; }
     const id = Number(r?.ticket_id);
     try {
       const ticket = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(id);
@@ -259,13 +212,14 @@ export function qaSubmit(db, { reviews = [], reviewer = 'claude', now = Date.now
       let finalVerdict = verdict;
       const issues = [];
       if (r.issues) issues.push(clip(r.issues, 400));
+      const fixedBody = verdict !== 'fixed' ? '' : r.edits ? applyEdits(sendBody(db, id), r.edits) : String(r.body || '').trim();
       if (verdict === 'fixed') {
-        const body = String(r.body || '').trim();
+        const body = fixedBody;
         if (!body) throw new ReviewError(400, 'fixed needs body');
         if (PLACEHOLDER.test(body)) throw new ReviewError(400, 'body has a placeholder or flag');
-        const { store, facts, decision: decided } = inputs(db, { ...ticket }, now);
+        const { store, messages, facts, decision: decided } = inputs(db, { ...ticket }, now);
         const decision = ownerStep(decided, facts, store, r.owner_offer_pct);
-        const qa = qaDraft(body, { decision, facts, store, otherStores: listCsStores(db).filter((s) => s.store_slug !== store?.store_slug) });
+        const qa = qaDraft(body, { decision, facts, store, thread: messages, otherStores: otherStoresOf(db, store) });
         // A fix that fails the fact check never replaces the draft: the review becomes hold.
         if (!qa.ok) {
           finalVerdict = 'hold';
@@ -273,7 +227,7 @@ export function qaSubmit(db, { reviews = [], reviewer = 'claude', now = Date.now
         }
       }
       if (verdict === 'fixed' && finalVerdict === 'fixed') {
-        const body = String(r.body || '').trim();
+        const body = fixedBody;
         const qa = { ok: true, reasons: [] };
         const draftId = insertDraft(db, id, { body: body.slice(0, 8000), model: `qa-${reviewer}`, source: 'claude', qa, translation: r.draft_translation_en || null, now });
         db.prepare(`INSERT INTO cs_revisions (ticket_id, instruction, source, status, from_draft_id, to_draft_id, actor, created_at, done_at)
@@ -300,9 +254,11 @@ export function qaSubmit(db, { reviews = [], reviewer = 'claude', now = Date.now
 }
 
 // Why the owner cannot send this one from chat (or null when they can).
-export function blockerFor(db, ticket, { draft, decision, facts, messages }) {
+export function blockerFor(db, ticket, { draft, decision, facts, messages, group = null }) {
+  if ((group?.primary_id ?? ticket.id) !== ticket.id) return 'they sent a newer email: answer that one, it covers this';
   if (ticket.draft_status === 'pending_claude') return 'still writing';
   if (!draft) return 'no draft yet';
+  if (messages.some((m) => m.direction === 'in' && /@(?:[\w-]+\.)*bbb\.org\b/i.test(m.from_email || ''))) return 'BBB notice: answer it on bbb.org, not by email';
   if (facts?.has_open_dispute) return 'chargeback filed: answer in the desk';
   if (ticket.risk === 'fraud' || decision?.action?.fraud) return 'not their order: cancel + refund in Shopify first';
   if (SHOPIFY_FIRST.has(decision?.action_type) && decision?.allowed !== false && !decision?.action?.needs_address) return 'Shopify step first (cancel / address): do it in the desk';
@@ -315,17 +271,18 @@ export function blockerFor(db, ticket, { draft, decision, facts, messages }) {
 
 // One row of the sheet.
 export function sheetRow(db, ticket, now) {
-  const { store, messages, facts, decision, draft } = inputs(db, ticket, now);
+  const { store, messages, facts, decision, draft, group, told } = inputs(db, ticket, now);
   const review = draft ? reviewFor(db, ticket.id, draft.id) : null;
-  const blocked = blockerFor(db, ticket, { draft, decision, facts, messages });
+  const blocked = blockerFor(db, ticket, { draft, decision, facts, messages, group });
   const trust = customerTrust(db, ticket, { facts, messages, now });
   const risk = chargebackRisk({ ticket, facts, messages, offers: offersFor(db, ticket.id), store, now });
   let lane;
   const fixable = blocked && /^(code QA|draft has a placeholder)/.test(blocked);
   if (fixable) lane = 'hold';
-  else if (blocked) lane = 'desk';
+  else if (blocked && (review?.verdict !== 'no_reply' || facts?.has_open_dispute)) lane = 'desk';
   else if (review?.verdict === 'ask' && !review.answer) lane = 'ask';
   else if (review?.verdict === 'hold') lane = 'hold';
+  else if (review?.verdict === 'no_reply') lane = 'close';
   else if (!review) lane = 'unreviewed';
   else if (MONEY_RX.test(String(decision.action_type || ticket.action_type || ''))) lane = 'money';
   else lane = 'ready';
@@ -349,7 +306,7 @@ export function sheetRow(db, ticket, now) {
     ...(lane === 'ask' ? { question: review.question } : {}),
     ...(lane === 'hold' && !fixable ? { why: clip(review?.issues || 'reviewer could not fix it', 120) } : {}),
     supplier: (() => {
-      if (ticket.supplier_sent_at) return null;
+      if (told) return null;
       const photos = (() => { try { return photoLinksFor(db, ticket.id, { now }); } catch { return []; } })();
       const msg = supplierFor({ ticket, facts, store, now, photos, messages });
       if (!msg?.text) return null;
@@ -361,6 +318,7 @@ export function sheetRow(db, ticket, now) {
 const LANES = [
   ['ready', 'READY: send as written'],
   ['money', 'MONEY: the reply offers money (the refund itself stays a desk click when they accept)'],
+  ['close', 'NO REPLY NEEDED: closed without an email'],
   ['ask', 'ASK YOU: answer with the letter or your words'],
   ['hold', 'HOLD: needs a rewrite (say what to change)'],
   ['unreviewed', 'NOT REVIEWED YET'],
@@ -414,7 +372,7 @@ export function reviewSheet(db, { store, limit = 50, now = Date.now() } = {}) {
     send_enabled: mcpSendEnabled(),
     how: [
       'Show the owner `text` exactly. Keep `items` to map numbers to ticket ids.',
-      '"send all" = every READY and MONEY item; never ASK, HOLD, NOT REVIEWED or IN THE DESK unless the owner names that number.',
+      '"send all" = every READY, MONEY and NO REPLY item; never ASK, HOLD, NOT REVIEWED or IN THE DESK unless the owner names that number.',
       'A change ("7: offer 50%", "4: A", "5: shorter"): rewrite that draft and save it with cs_qa_submit verdict fixed (for another ladder step pass owner_offer_pct; any other amount is a desk decision), then show the owner the new line and send that new draft_version.',
       'When a question is answered, call cs_answer_owner (save_rule when it is a rule for next time).',
       'Then cs_send_reviewed with the exact { ticket_id, draft_version } pairs. Report sent / skipped with the reason.',
@@ -453,11 +411,16 @@ export async function sendReviewed(db, { items = [], actor = 'owner (MCP)', adap
     if (!ticket) { skip('not found'); continue; }
     if (!SENDABLE_FROM.has(ticket.status)) { skip(`ticket is ${ticket.status}`); continue; }
     if (budget <= 0) { skip(`daily cap reached (${sendCap()} from chat)`); continue; }
-    const { decision, facts, messages, draft } = inputs(db, { ...ticket }, now);
+    const { decision, facts, messages, draft, group } = inputs(db, { ...ticket }, now);
     if (!draft || Number(item.draft_version) !== draft.version) { skip(`draft changed (now v${draft?.version ?? '-'}): show the new line first`); continue; }
-    const blocked = blockerFor(db, { ...ticket }, { draft, decision, facts, messages });
-    if (blocked) { skip(blocked); continue; }
     const review = reviewFor(db, id, draft.id);
+    if (review?.verdict === 'no_reply' && !facts?.has_open_dispute) {
+      closeQuietly(db, ticket, { actor, now });
+      results.push({ ticket_id: id, sent: false, closed: true });
+      continue;
+    }
+    const blocked = blockerFor(db, { ...ticket }, { draft, decision, facts, messages, group });
+    if (blocked) { skip(blocked); continue; }
     const reviewedOk = review && ['ok', 'fixed'].includes(review.verdict);
     if (!reviewedOk && !item.override) { skip(review ? `review says ${review.verdict}: needs the owner to name it` : 'not reviewed'); continue; }
     const stamp = iso(now);
@@ -471,7 +434,15 @@ export async function sendReviewed(db, { items = [], actor = 'owner (MCP)', adap
     logEvent(db, { ticketId: id, storeSlug: ticket.store_slug, kind: 'mcp_sent', detail: `draft v${draft.version}${item.override ? ' override' : ''}`, now });
     results.push({ ticket_id: id, sent: true, ...(result.warning ? { warning: result.warning } : {}) });
   }
-  return { sent: results.filter((r) => r.sent).length, skipped: results.filter((r) => !r.sent).length, results };
+  return { sent: results.filter((r) => r.sent).length, closed: results.filter((r) => r.closed).length, skipped: results.filter((r) => !r.sent && !r.closed).length, results };
+}
+
+// A pitch, a notice, a thank-you: out of the inbox without an email. Reopen brings it back.
+export function closeQuietly(db, ticket, { actor = 'owner', now = Date.now() } = {}) {
+  db.prepare(`UPDATE cs_tickets SET status = 'closed', updated_at = ? WHERE id = ?`).run(iso(now), ticket.id);
+  clearSchedule(db, ticket.id);
+  logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'closed_by_desk', detail: `${clip(actor, 40)}: no reply needed`, now });
+  settleCovered(db, ticket, { now });
 }
 
 // The owner's answer to a reviewer question. rule: { title, body, store_slug? } saves it to the

@@ -2,6 +2,8 @@
 // as the other MCP tools. Compact payloads. None of these can issue a refund or cancel an
 // order: those stay human clicks in the desk. One tool sends email (v7 cs_send_reviewed): only
 // the draft versions the owner approved in chat, only with CS_MCP_SEND=1 set on the server.
+import { caseInputs } from './person.js';
+import { sortItems } from './items.js';
 import { activeOrderCheck } from './orderCheck.js';
 import { z } from 'zod';
 import { deskTicket } from './deskRoutes.js';
@@ -20,7 +22,8 @@ import { deskHealth } from './desk.js';
 import { claudeQueueStatus } from './claudeQueue.js';
 import { orderSummary, stripQuoted } from './prompts.js';
 import { supportMockEnabled } from './mock.js';
-import { answerOwner, markSupplierSent, qaBatch, qaSubmit, reviewSheet, sendReviewed } from './review.js';
+import { managerBatch } from './manager.js';
+import { answerOwner, markSupplierSent, qaSubmit, reviewSheet, sendReviewed } from './review.js';
 
 const STORE_KEYS = Object.keys(MANAGER_STORE_FIELDS);
 
@@ -102,7 +105,7 @@ export function csGetTicket(db, id) {
     order: facts.found ? {
       number: facts.order_number, total: facts.paid_total, currency: facts.currency, payment: facts.financial_status, fulfilment: facts.fulfillment_status,
       tracking: facts.tracking?.number || null, delivered: facts.delivered_at || null, dispute: Boolean(facts.has_open_dispute),
-      items: (facts.line_items || []).map((i) => `${i.qty}x ${i.title}`).slice(0, 6),
+      items: sortItems(facts.line_items).map((i) => `${i.qty}x ${i.title}`).slice(0, 6),
     } : null,
     refund_options: full.refund.options.map((o) => o.label),
     revisions: full.revisions.slice(-5).map((r) => ({ instruction: r.instruction, status: r.status })),
@@ -116,12 +119,10 @@ export async function csReviseDraft(db, { ticket_id: ticketId, instruction, body
     if (!ticket) throw new Error('Ticket not found.');
     if (['sent', 'closed', 'spam'].includes(ticket.status)) throw new Error(`Ticket is ${ticket.status}.`);
     const store = getCsStore(db, ticket.store_slug);
-    const facts = ticket.order_facts_json ? JSON.parse(ticket.order_facts_json) : null;
     // v5: decide from the customer's last message (subject alone misread "AH1409 order number").
-    const rows = db.prepare('SELECT direction, body_text, attachments_json FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
-    const lastIn = [...rows].reverse().find((m) => m.direction === 'in');
-    const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, orderCheck: activeOrderCheck(db, ticket.id), messages: rows });
-    const qa = qaDraft(body, { decision, facts, store, otherStores: listCsStores(db).filter((s) => s.store_slug !== store.store_slug) });
+    const { messages: rows, facts, text } = caseInputs(db, { ...ticket });
+    const decision = decide({ text, facts, store, orderCheck: activeOrderCheck(db, ticket.id), messages: rows });
+    const qa = qaDraft(body, { decision, facts, store, thread: rows, otherStores: listCsStores(db).filter((s) => s.store_slug !== store.store_slug) });
     const from = db.prepare('SELECT id FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 1').get(ticket.id);
     const draftId = insertDraft(db, ticket.id, { body: String(body).slice(0, 8000), model: 'mcp', source: 'claude', qa, translation: translation || null });
     db.prepare(`INSERT INTO cs_revisions (ticket_id, instruction, source, status, from_draft_id, to_draft_id, actor, created_at, done_at)
@@ -179,33 +180,46 @@ export function csDeskToolDefs(db) {
       { days: z.number().int().min(1).max(60).optional() },
       wrap(({ days }) => ({ health: deskHealth(db, { mock: supportMockEnabled() }), agent_queue: claudeQueueStatus(db), skipped: listSkips(db, { days: days || 7, limit: 50 }) })),
     ],
-    // v7: the QA manager + one-sheet bulk review. See docs/cs/CS_V7.md.
+    // The manager check: a cheap second pair of eyes before the owner. See docs/cs/MANAGER_CHECK.md.
     cs_qa_batch: [
-      'Customer support QA, step 1: up to 50 drafted replies not yet reviewed, as compact packets (order line, decision, last messages, draft, chargeback risk, customer trust), plus the QA rules, past owner answers and the playbook. Review every draft, then call cs_qa_submit once.',
+      'Customer support manager check, step 1: every drafted reply nobody has checked yet, as short plain text (order, what we earned, plan, conversation, reply) with the rules on top. Read it, then call cs_qa_submit once. Returns "Nothing to check." when there is nothing new.',
       { store: z.string().optional(), limit: z.number().int().min(1).max(50).optional(), include_reviewed: z.boolean().optional(), include_playbook: z.boolean().optional() },
-      wrap(({ store, limit, include_reviewed: inc, include_playbook: pb }) => qaBatch(db, { store, limit, includeReviewed: Boolean(inc), includePlaybook: pb !== false })),
+      async ({ store, limit, include_reviewed: inc, include_playbook: pb } = {}) => {
+        // Plain text, not JSON: no escaping, fewer tokens.
+        try { return { content: [{ type: 'text', text: managerBatch(db, { store, limit, includeReviewed: Boolean(inc), includePlaybook: Boolean(pb) }).text }] }; } catch (e) { return err(e.message); }
+      },
     ],
     cs_qa_submit: [
-      'Customer support QA, step 2: save one verdict per ticket. verdict ok | fixed (send the full corrected body) | hold (issues) | ask (question for the owner, with options). line = max 90 chars, what they want → what we reply. Fixed bodies go through the code fact check; a failed check becomes hold and keeps the old draft. owner_offer_pct: the owner asked for the other ladder step (e.g. 50); the amount must be paid × pct. Never sends.',
+      'Customer support manager check, step 2: one call for the whole batch, by exception. ok: ids that are fine. fix: small edits, find must be an exact piece of the reply (several per id allowed); body replaces the whole email. ask: the owner decides. hold: wrong and not fixable. no_reply: close without an email. Edits go through the code fact check; a failed one becomes hold and keeps the old reply. owner_offer_pct: only when the owner asked for the other ladder step. reviews: the older long form. Never sends.',
       {
+        ok: z.array(z.string()).max(100).optional(),
+        fix: z.array(z.object({ id: z.string(), find: z.string().max(2000).optional(), replace: z.string().max(4000).optional(), body: z.string().max(8000).optional(), why: z.string().max(200).optional(), owner_offer_pct: z.number().int().optional() })).max(100).optional(),
+        ask: z.array(z.object({ id: z.string(), question: z.string().max(500) })).max(60).optional(),
+        hold: z.array(z.object({ id: z.string(), why: z.string().max(400) })).max(60).optional(),
+        no_reply: z.array(z.string()).max(100).optional(),
         reviews: z.array(z.object({
           ticket_id: z.number().int().positive(),
           draft_version: z.number().int().positive(),
-          verdict: z.enum(['ok', 'fixed', 'hold', 'ask']),
-          line: z.string().max(140),
+          verdict: z.enum(['ok', 'fixed', 'hold', 'ask', 'no_reply']),
+          line: z.string().max(140).optional(),
           body: z.string().max(8000).optional(),
           draft_translation_en: z.string().max(8000).optional(),
           issues: z.string().max(500).optional(),
           question: z.string().max(500).optional(),
           supplier_note: z.string().max(2000).optional(),
           owner_offer_pct: z.number().int().optional(),
-        })).min(1).max(60),
+        })).max(60).optional(),
         agent: z.enum(['claude', 'grok']).optional(),
       },
-      wrap(({ reviews, agent }) => qaSubmit(db, { reviews, reviewer: agent || 'claude' })),
+      wrap(({ agent, ...input }) => {
+        const out = qaSubmit(db, { ...input, reviewer: agent || 'claude' });
+        // Only what went wrong comes back; the rest is a number.
+        const problems = out.results.filter((r) => r.error || (r.verdict === 'hold' && /fact check/.test(r.issues || '')));
+        return { saved: out.saved, ...(problems.length ? { problems } : {}) };
+      }),
     ],
     cs_review_sheet: [
-      'Customer support: the owner\'s review sheet. One numbered line per open ticket, grouped READY / MONEY / ASK YOU / HOLD / NOT REVIEWED / IN THE DESK, plus one WhatsApp message per supplier with photo links. Show `text` to the owner exactly; keep `items` to map numbers to ticket ids and draft versions.',
+      'Customer support: the owner\'s review sheet. One numbered line per open ticket, grouped READY / MONEY / NO REPLY / ASK YOU / HOLD / NOT REVIEWED / IN THE DESK, plus one WhatsApp message per supplier with photo links. Show `text` to the owner exactly; keep `items` to map numbers to ticket ids and draft versions.',
       { store: z.string().optional(), limit: z.number().int().min(1).max(100).optional() },
       wrap(({ store, limit }) => reviewSheet(db, { store, limit })),
     ],

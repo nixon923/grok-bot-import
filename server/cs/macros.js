@@ -1,6 +1,7 @@
 // Reply macros: canned text a human drops into the editor. Rendering fills
 // {{vars}} from the ticket's facts and store; a missing value stays as the
 // literal {{var}} so the UI can highlight it. Macros never send anything.
+import { realItems } from './items.js';
 import { localize, templateVars } from './prompts.js';
 import { getCsStore } from './schema.js';
 
@@ -64,7 +65,7 @@ export function buildSupplierNote(facts, intent) {
   const lines = [];
   const order = facts?.order_number || '';
   lines.push(`Order ${order || '(no order matched)'}`);
-  const items = (facts?.line_items || []).map((item) => `${item.qty || 1}x ${item.title}`).filter(Boolean);
+  const items = realItems(facts).map((item) => `${item.qty || 1}x ${item.title}`).filter(Boolean);
   if (items.length) lines.push(`Items: ${items.join(', ')}`);
   if (facts?.tracking?.shipped_at) lines.push(`Shipped: ${String(facts.tracking.shipped_at).slice(0, 10)}`);
   if (facts?.tracking?.number) {

@@ -1,6 +1,7 @@
 // v7: customer photos for the supplier. The desk's attachment route needs a desk login, so a
 // supplier on WhatsApp could not open it. These links are signed (HMAC with the desk key),
 // expire after 60 days, open one image each and carry no customer details.
+import { caseMessages } from './person.js';
 import { timingSafeEqual } from 'node:crypto';
 import { signValue } from '../crypto.js';
 import { attachmentsOf } from './desk.js';
@@ -35,7 +36,8 @@ const isImage = (a) => IMAGE.test(String(a?.mime_type || '')) || IMAGE_NAME.test
 
 // Signed links to every photo the customer sent on this ticket (max 6).
 export function photoLinksFor(db, ticketId, { now = Date.now() } = {}) {
-  const rows = db.prepare(`SELECT id, attachments_json FROM cs_messages WHERE ticket_id = ? AND direction = 'in' ORDER BY id`).all(Number(ticketId));
+  const ticket = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(ticketId));
+  const rows = ticket ? caseMessages(db, { ...ticket }, { now }).filter((m) => m.direction === 'in') : [];
   const out = [];
   for (const row of rows) {
     attachmentsOf(row).forEach((a, index) => {

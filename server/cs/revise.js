@@ -4,6 +4,7 @@
 // Drafting source: claude (queue, API fallback after the window), api (rewrite now),
 // auto (Claude when a Claude session is active, otherwise the API now).
 // Never sends, approves or refunds anything.
+import { caseInputs } from './person.js';
 import { activeOrderCheck } from './orderCheck.js';
 import { enqueueForClaude } from './claudeQueue.js';
 import { apiWriterAvailable, callWriter, parseTranslatedDraft } from './draft.js';
@@ -37,10 +38,6 @@ function latestDraft(db, ticketId) {
   return row ? { ...row } : null;
 }
 
-function safeJson(text) {
-  try { return text ? JSON.parse(text) : null; } catch { return null; }
-}
-
 function nextVersion(db, ticketId) {
   return (db.prepare('SELECT MAX(version) AS v FROM cs_drafts WHERE ticket_id = ?').get(ticketId)?.v || 0) + 1;
 }
@@ -52,12 +49,10 @@ export function insertDraft(db, ticketId, { body, model, source, qa = { ok: true
 }
 
 function inputs(db, ticket, store, now) {
-  const messages = db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
-  const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
-  const facts = safeJson(ticket.order_facts_json);
-  const decision = decide({ text: `${ticket.subject || ''}\n${lastIn?.body_text || ''}`, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
+  const { messages, facts, text } = caseInputs(db, ticket, { now });
+  const decision = decide({ text, facts, store, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
   const thread = threadFromRows(messages, ticket, store);
-  return { facts, decision, thread };
+  return { facts, decision, thread, messages };
 }
 
 export function listRevisions(db, ticketId) {
@@ -120,13 +115,29 @@ function mockRevise(currentBody, instruction, store) {
   return `${head}\n\n(Mock revision: ${instruction})${tail ? `\n\n${tail}` : ''}`;
 }
 
+// "Offer 50%" from a person is another rung of the store's own ladder. Code works out the amount,
+// so the writer has it and the fact check knows it. Any other percentage stays unknown.
+export function ladderStep(decision, facts, store, pct) {
+  const steps = [Number(store?.ladder_first_pct ?? 30), Number(store?.ladder_label_pct ?? 50)];
+  const refunded = (facts?.refunds || []).reduce((s, x) => s + (Number(x?.amount) || 0), 0);
+  const paid = Math.max(0, (Number(facts?.paid_total) || 0) - refunded);
+  const amount = Math.round(paid * Number(pct)) / 100;
+  return { ...decision, action_type: Number(pct) === steps[1] ? 'offer_partial_refund_50' : 'offer_partial_refund_30', action: { ...(decision?.action || {}), type: 'offer', pct: Number(pct), amount, currency: facts?.currency } };
+}
+export function namedStep(decision, facts, store, instruction) {
+  const steps = [Number(store?.ladder_first_pct ?? 30), Number(store?.ladder_label_pct ?? 50)];
+  const said = [...new Set([...String(instruction || '').matchAll(/(\d{1,3})\s?%/g)].map((m) => Number(m[1])))];
+  return facts?.found && said.length === 1 && steps.includes(said[0]) ? ladderStep(decision, facts, store, said[0]) : decision;
+}
+
 // Rewrite now through the API (Vertex/Gemini). `model` is injectable: async ({ system, user }) -> text.
 export async function applyApiRevision(db, ticket, { instruction, now = Date.now(), model, revisionId = null } = {}) {
   const store = getCsStore(db, ticket.store_slug);
   if (!store) throw new ReviseError(404, 'Unknown store.');
   const current = latestDraft(db, ticket.id);
   if (!current) throw new ReviseError(400, 'No draft to revise yet.');
-  const { facts, decision, thread } = inputs(db, ticket, store, now);
+  const { facts, decision: planned, thread, messages } = inputs(db, ticket, store, now);
+  const decision = namedStep(planned, facts, store, instruction);
   const history = listRevisions(db, ticket.id).filter((r) => r.status === 'done').map((r) => r.instruction).slice(-5);
   const translate = isNonEnglishLocale(store.locale);
   let text;
@@ -157,7 +168,7 @@ export async function applyApiRevision(db, ticket, { instruction, now = Date.now
   if (!parsed.body) throw new ReviseError(502, 'The writer returned nothing.');
   const body = keepSignOff(parsed.body, current.body, store);
   const otherStores = listCsStores(db).filter((row) => row.store_slug !== store.store_slug);
-  const qa = qaDraft(body, { decision, facts, store, otherStores });
+  const qa = qaDraft(body, { decision, facts, store, otherStores, thread: messages });
   const draftId = insertDraft(db, ticket.id, { body, model: modelName, source, qa, translation: parsed.draft_translation_en || null, isMock, now });
   if (revisionId) {
     db.prepare(`UPDATE cs_revisions SET status = 'done', to_draft_id = ?, done_at = ?, source = ? WHERE id = ?`).run(draftId, iso(now), source === 'mock' ? 'mock' : 'api', revisionId);

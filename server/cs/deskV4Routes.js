@@ -1,6 +1,7 @@
 // Desk v4 API: attachments + formatted (HTML) mail, inbox coverage (what the desk
 // skipped and why, "find a missing email"), checklist steps and the Summary page.
 // Read-only towards customers: nothing here sends mail or moves money.
+import { reopenCovered } from './person.js';
 import { attachmentsOf } from './desk.js';
 import { realGmailAdapter } from './gmail.js';
 import { mockAttachmentBytes, mockGmailAdapter, supportMockEnabled } from './mock.js';
@@ -146,6 +147,7 @@ export function mountDeskV4(api, db, { now = () => Date.now(), gmailFactory, loo
     const status = hasDraft ? 'drafted' : 'new';
     db.prepare('UPDATE cs_tickets SET status = ?, updated_at = ? WHERE id = ?').run(status, new Date(now()).toISOString(), ticket.id);
     logEvent(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind: 'reopened', detail: ticket.status, now: now() });
+    reopenCovered(db, ticket, { now: now() });
     res.json({ ticket: { ...db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(ticket.id) } });
   });
 

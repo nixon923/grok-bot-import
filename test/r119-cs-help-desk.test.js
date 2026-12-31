@@ -214,7 +214,7 @@ test('row titles: their words when they say something, else what they want and w
   assert.equal(rowTitle({ subject: '', customer_email: 'joe@example.com' }), 'New message · joe');
   const db = tempDb();
   const plain = addTicket(db, { subject: 'Return', intent: 'RETURN_COM' });
-  const back = addTicket(db, { subject: 'Zip broke', messages: [['in', 'Broken'], ['out', 'Sorry!'], ['in', 'Photo']] });
+  const back = addTicket(db, { subject: 'Zip broke', email: 'zoe@example.com', messages: [['in', 'Broken'], ['out', 'Sorry!'], ['in', 'Photo']] });
   const rows = listDeskTickets(db, { now: NOW }).tickets;
   assert.deepEqual([rows.find((r) => r.id === plain).ongoing, rows.find((r) => r.id === back).ongoing], [false, true]);
 });

@@ -3,6 +3,7 @@
 // window (time for a person to stop it), up to a daily cap, and only when every guard below
 // passes: no money, no risk, no manager flag, QA clean, no placeholders, no newer message.
 // Anything else stays a draft for a human. Goes through sendTicket and writes an audit event.
+import { caseFacts, caseInputs } from './person.js';
 import { realGmailAdapter } from './gmail.js';
 import { supportMockEnabled } from './mock.js';
 import { edgeFlags } from './desk.js';
@@ -52,7 +53,7 @@ export function autoSendBlocker(db, ticket, { now = Date.now(), allowMock = fals
   if (ticket.confidence !== null && ticket.confidence !== undefined && Number(ticket.confidence) < MIN_CONFIDENCE) return 'low confidence';
   if (ticket.snoozed_until && Date.parse(ticket.snoozed_until) > now) return 'snoozed';
   if (ticket.scheduled_send_at) return 'scheduled';
-  const facts = safeJson(ticket.order_facts_json);
+  const facts = caseFacts(ticket);
   if (kind === 'tracking' && (!facts?.found || (!facts.tracking?.number && ticket.template_key !== 'track.processing'))) return 'no order or tracking';
   if (kind !== 'info' && !facts?.found) return 'no order';
   const draft = db.prepare('SELECT * FROM cs_drafts WHERE ticket_id = ? ORDER BY version DESC LIMIT 1').get(ticket.id);
@@ -61,15 +62,17 @@ export function autoSendBlocker(db, ticket, { now = Date.now(), allowMock = fals
   if (PLACEHOLDER.test(draft.body)) return 'unresolved placeholder';
   const action = safeJson(ticket.action_json);
   if (action?.type && action.type !== 'none') return 'action needed';
+  // One reply covers all their open emails: judge the whole conversation, not just this thread.
+  const { messages, group } = caseInputs(db, ticket, { now });
+  if (group.primary_id !== ticket.id) return 'they sent a newer email';
+  if (group.others.length) return 'several emails about different orders';
+  const lastIn = messages.filter((m) => m.direction === 'in').pop();
   // A customer message newer than the draft means the draft answers an older question.
-  const lastIn = db.prepare(`SELECT MAX(COALESCE(sent_at, created_at)) AS at FROM cs_messages WHERE ticket_id = ? AND direction = 'in'`).get(ticket.id)?.at;
-  if (lastIn && draft.created_at && String(lastIn) > String(draft.created_at)) return 'newer customer message';
+  if (lastIn && draft.created_at && String(lastIn.sent_at || lastIn.created_at) > String(draft.created_at)) return 'newer customer message';
   // Photos usually mean damage or a wrong item: a person looks.
-  const lastAttach = db.prepare(`SELECT attachments_json FROM cs_messages WHERE ticket_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`).get(ticket.id)?.attachments_json;
-  if (lastAttach && lastAttach !== '[]' && safeJson(lastAttach)?.length) return 'has photos';
+  if (safeJson(lastIn?.attachments_json)?.length) return 'has photos';
   // Anything the desk would flag for a manager (parcel stuck 21+ days, unshipped too long,
   // threats, high-value order) waits for a person.
-  const messages = db.prepare('SELECT direction, body_text, attachments_json, sent_at, created_at FROM cs_messages WHERE ticket_id = ? ORDER BY id').all(ticket.id);
   const flag = edgeFlags({ ticket, facts, messages, store, now }).find((f) => f.manager);
   if (flag) return `needs a person: ${flag.label}`;
   return null;

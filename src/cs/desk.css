@@ -72,6 +72,8 @@ input.hd-input::placeholder { color: var(--sx-ink-3); }
 .hd-inbox-head { display: flex; align-items: center; padding: 0 0 10px 6px; }
 .hd-inbox-head h1, .sx .hd-title-back { flex: 1; font-size: 19px; font-weight: 650; letter-spacing: -.015em; }
 .sx .hd-title-back { display: flex; align-items: center; gap: 4px; border: 0; padding: 0; margin-left: -4px; background: none; cursor: pointer; text-align: left; }
+.sx .hd-review { flex: none; width: 100%; height: 40px; margin-bottom: 12px; border-radius: 13px; }
+.hd[data-size="narrow"] .hd-review { height: 48px !important; }
 .hd-search { width: 100%; margin-bottom: 12px; }
 .hd-health { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--sx-amber) 12%, transparent); font-size: 13px; }
 .hd-health b { font-weight: 550; }
@@ -101,6 +103,8 @@ input.hd-input::placeholder { color: var(--sx-ink-3); }
 .hd-row time { flex: none; color: var(--sx-ink-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .hd-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--sx-red); }
 .hd-back { flex: none; color: var(--sx-ink-3); }
+.hd-stack { flex: none; min-width: 18px; padding: 1px 5px; box-sizing: border-box; border-radius: 6px; background: var(--sx-raise); color: var(--sx-ink-2); font-size: 11.5px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.hd-on .hd-stack { background: color-mix(in srgb, var(--sx-raise) 82%, var(--sx-ink)); }
 .hd-tick { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; box-shadow: inset 0 0 0 1.5px var(--sx-ink-3); }
 .hd-tick-on { background: var(--sx-ink); color: var(--sx-panel); box-shadow: none; }
 
@@ -142,7 +146,13 @@ input.hd-input::placeholder { color: var(--sx-ink-3); }
 .hd-dots { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 0; }
 .hd-dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--sx-ink-3); opacity: .7; }
 .hd-msg { padding: 16px 20px 18px; border-radius: 18px; background: var(--sx-card); }
-.hd-msg-out { background: none; box-shadow: inset 0 0 0 1px var(--sx-line-2); }
+.hd-msg-out { margin-left: 44px; background: none; box-shadow: inset 0 0 0 1px var(--sx-line-2); }
+.hd-gap { position: relative; display: block; }
+.hd-gap > small { position: absolute; top: 50%; left: calc(50% + 14px); transform: translateY(-50%); color: var(--sx-ink-3); font-size: 12.5px; }
+.hd-msg > header small { color: var(--sx-amber); font-size: 13px; }
+.sx .hd-other { margin: -4px 0 8px; color: var(--sx-ink-3); font-size: 13px; }
+.sx .hd-msg > pre.hd-cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+.sx .hd-whole { margin: 6px 0 -6px -8px; }
 .hd-msg-note { background: color-mix(in srgb, var(--sx-amber) 9%, transparent); }
 .hd-msg > header { display: flex; align-items: center; gap: 10px; min-height: 28px; margin-bottom: 6px; }
 .hd-msg > header b { font-weight: 600; }
@@ -207,6 +217,7 @@ input.hd-input::placeholder { color: var(--sx-ink-3); }
 .hd-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .hd-items li { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .hd-items li > span:last-child { min-width: 0; font-size: 13.5px; }
+.sx .hd-items li.hd-addon > span { color: var(--sx-ink-3); }
 .hd-items small, .hd-maybe small { display: block; color: var(--sx-ink-3); font-size: 12.5px; }
 .hd-parcel { display: flex; flex-direction: column; gap: 9px; }
 .hd-parcel-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
@@ -293,6 +304,7 @@ input.hd-input::placeholder { color: var(--sx-ink-3); }
 .sx.hd[data-size="narrow"] .hd-risk { height: 30px; padding: 0 11px; }
 .hd[data-size="narrow"] .hd-scroll { padding: 4px 12px 16px; }
 .hd[data-size="narrow"] .hd-msg, .hd[data-size="narrow"] .hd-reply { padding-left: 16px; padding-right: 16px; }
+.hd[data-size="narrow"] .hd-msg-out { margin-left: 24px; }
 .sx.hd[data-size="narrow"] .hd-msg > pre, .sx.hd[data-size="narrow"] textarea.hd-editor, .sx.hd[data-size="narrow"] input.hd-input, .sx.hd[data-size="narrow"] .hd-ask label input { font-size: 16px; }
 .hd[data-size="narrow"] .hd-bar { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
 .sx.hd[data-size="narrow"] .hd-actions .hd-send { flex: 1; height: 48px; }
