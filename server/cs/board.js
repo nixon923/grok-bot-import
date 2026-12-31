@@ -1,13 +1,12 @@
-// Review and send (R120): read decisions, not emails. One small card per open reply with three
-// things: what they said (their own words), what we answer (our own words, every promise shown)
-// and what happens when you send. Cards sit in piles by answer, so ten "on its way" replies are
-// one look. place says where a card goes on the page:
+// Review all (R121): one short line per open reply, per store. What is wrong, what we answer
+// (server/cs/brief.js, code, no AI), a tick to send it and a flag to hand it to a person.
+// place says what can happen with a card:
 //
-//   send     can go. Ticked when Claude/Grok, a person or the code rules checked it. The rest is
-//            in the same pile, not ticked.
+//   send     can go. Ticked when Claude/Grok, a person or the code rules checked it
 //   ask      a question only the owner can answer
 //   rewrite  needs a new reply first: they wrote again, or a fact is wrong
 //   desk     a Shopify step, a chargeback, not their order: done in the inbox
+//   flag     a person set it aside. Nothing sends it until the flag is off or it is done in the inbox
 //   writing  the reply is still being written
 //
 // Sending re-checks every card on the server: the exact draft version and body the person saw,
@@ -15,14 +14,14 @@
 // refunds, cancels or edits an order.
 import crypto from 'node:crypto';
 import { chargebackRisk } from './approach.js';
-import { edgeFlags, supplierFor, waiting, whatsappLink } from './desk.js';
-import { photoLinksFor } from './photoLinks.js';
-import { askGist, replyGist, sentences, stackOf } from './gist.js';
+import { answerLine, issueLine } from './brief.js';
+import { edgeFlags, waiting } from './desk.js';
+import { sentences } from './gist.js';
 import { qaDraft } from './qa.js';
 import { offersFor } from './refunds.js';
 import { insertDraft, namedStep } from './revise.js';
 import {
-  answerOwner, blockerFor, clip, closeQuietly, inputs, latestDraft, money, MONEY_RX, openTickets, otherStoresOf, PLACEHOLDER, reviewFor, ReviewError,
+  answerOwner, blockerFor, clip, closeQuietly, inputs, isFlagged, latestDraft, money, MONEY_RX, openTickets, otherStoresOf, PLACEHOLDER, reviewFor, ReviewError,
 } from './review.js';
 import { getCsStore, storeDisplayName } from './schema.js';
 import { sendBody, sendTicket } from './send.js';
@@ -60,11 +59,12 @@ export function parseQuestion(question) {
 function plainBlocker(why) {
   const w = String(why || '');
   if (w === 'still writing' || w === 'no draft yet') return { kind: 'writing', place: 'writing', todo: 'The reply is still being written.' };
-  if (w.startsWith('chargeback')) return { kind: 'desk', place: 'desk', todo: 'They filed a chargeback' };
+  if (w.startsWith('flagged')) return { kind: 'flag', place: 'flag', todo: 'Set aside for a person' };
+  if (w.startsWith('chargeback')) return { kind: 'desk', place: 'desk', todo: 'Answer the chargeback in Shopify' };
   if (w.startsWith('BBB')) return { kind: 'desk', place: 'desk', todo: 'BBB notice. Answer it on bbb.org' };
-  if (w.startsWith('not their order')) return { kind: 'desk', place: 'desk', todo: 'Not their order. Cancel and refund in Shopify first' };
-  if (w.startsWith('Shopify step')) return { kind: 'desk', place: 'desk', todo: 'Cancel or change the address in Shopify first' };
-  if (w.startsWith('customer wrote again')) return { kind: 'stale', place: 'rewrite', todo: 'They wrote again after this reply' };
+  if (w.startsWith('not their order')) return { kind: 'desk', place: 'desk', todo: 'Cancel and refund in Shopify first' };
+  if (w.startsWith('Shopify step')) return { kind: 'desk', place: 'desk', todo: 'Do it in Shopify first' };
+  if (w.startsWith('customer wrote again')) return { kind: 'stale', place: 'rewrite', todo: 'They wrote again, needs a new reply' };
   if (w.startsWith('code QA')) return { kind: 'fix', place: 'rewrite', todo: `Not on the order: ${w.replace(/^code QA:\s*/, '')}` };
   if (w.startsWith('draft has a placeholder')) return { kind: 'fix', place: 'rewrite', todo: 'A blank is still open, like [Name]' };
   return { kind: 'desk', place: 'desk', todo: clip(w, 140) || 'Open it in the inbox' };
@@ -86,6 +86,7 @@ function rulesSafe({ ticket, draft, body, offer, decision, flags, trust, risk })
   return true;
 }
 
+const COSTS = /\b(?:back|refund|new one|credit|code|off)\b/i;
 const BACK = /refund|back|keep|reimburse|erstatt|rembours|reembols|terugbetal|rimbors/i;
 // "We will refund you", "a free replacement": it costs us, so the code rules alone never tick it.
 const GIVES_MONEY = /\bfree (?:replacement|of charge)|\b(?:send|sending|ship|shipping|arranging|resend|resending|re-?ship\w*) (?:you |out )?(?:a|the|another) (?:free |new )*(?:replacement|new one|correct|right)\b|\bat no (?:extra )?cost\b|\bfull refund\b|\b(?:will|'ll|\u2019ll|have|can)\s+(?:gladly |happily |now |also )?(?:refund|reimburse)\b|\brefund (?:you|your order|the (?:full|order))\b/i;
@@ -138,7 +139,7 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
   const ticket = typeof ticketOrId === 'object' ? ticketOrId : db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(Number(ticketOrId));
   if (!ticket) return null;
   const t = { ...ticket };
-  const { store, messages, facts, decision, draft, group, told } = inputs(db, t, now);
+  const { store, messages, facts, decision, draft, group } = inputs(db, t, now);
   const review = draft ? reviewFor(db, t.id, draft.id) : null;
   const blocked = blockerFor(db, t, { draft, decision, facts, messages, group });
   const trust = customerTrust(db, t, { facts, messages, now });
@@ -149,7 +150,7 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
   const human = /^person/.test(String(review?.reviewer || ''));
   const reviewer = human ? 'you' : review ? (/grok/i.test(review.reviewer || '') ? 'Grok' : 'Claude') : null;
   // Not a customer: a pitch, a notice, a thank-you. It leaves without an email.
-  const quiet = !facts?.has_open_dispute && (review?.verdict === 'no_reply' || (!review && t.claude_is_spam === 1));
+  const quiet = !isFlagged(t, group) && !facts?.has_open_dispute && (review?.verdict === 'no_reply' || (!review && t.claude_is_spam === 1));
 
   let place = 'send';
   let kind;
@@ -169,7 +170,7 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
     kind = 'answered';
     todo = `You said: ${clip(review.answer, 80)}`;
   } else if (review?.verdict === 'hold') {
-    kind = 'flagged';
+    kind = 'held';
     todo = `${reviewer || 'The check'}: ${clip(review.issues || 'read it once more', 160)}`;
   } else if (review && ['ok', 'fixed'].includes(review.verdict)) {
     kind = offer ? 'money' : 'ready';
@@ -190,14 +191,11 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
   }
 
   const wait = waiting(t, store?.sla_hours, now);
-  const supplier = (() => {
-    if (told) return null;
-    try {
-      const msg = supplierFor({ ticket: t, facts, store, now, messages, photos: photoLinksFor(db, t.id, { now }) });
-      return msg?.text ? { text: msg.text, problem: msg.problem, whatsapp_url: whatsappLink(store?.supplier_whatsapp, msg.text) } : null;
-    } catch { return null; }
-  })();
   const canTick = place === 'send';
+  const care = careLine({ facts, risk, trust, flags, offer: quiet ? null : offer });
+  // One line for the answer. If it gives something the words above did not catch, it says so.
+  let answer = draft && !quiet ? answerLine(draft.draft_translation_en || body, { agent: store?.agent_name || '' }) : '';
+  if (answer && (offer || GIVES_MONEY.test(body)) && !COSTS.test(answer)) answer = `${answer} · gives money back`;
   return {
     id: t.id,
     v: draft?.version ?? null,
@@ -215,32 +213,44 @@ export function boardCard(db, ticketOrId, { now = Date.now(), manager = true } =
     waited: wait.label,
     late: wait.late,
     emails: 1 + group.covered.length,
-    stack: quiet ? 'No reply needed' : stackOf({ decision, offer }),
-    // Column 1 and 2, word for word.
-    ask: askGist(messages) || t.subject || '',
-    say: draft && !quiet ? replyGist(draft.draft_translation_en || body, { agent: store?.agent_name || '' }) : null,
+    issue: issueLine(messages, { subject: t.subject }),
+    answer,
     money: quiet ? null : offer,
-    care: careLine({ facts, risk, trust, flags, offer: quiet ? null : offer }),
+    care,
     question: kind === 'ask' ? parseQuestion(review.question) : null,
     reply: draft ? { body, version: draft.version, en: draft.draft_translation_en || null } : null,
-    supplier,
   };
 }
 
-const PLACES = ['send', 'ask', 'rewrite', 'desk', 'writing'];
+// Order inside a store: the riskiest first, then what needs a person, then what can just go.
+// What was set aside goes last: a person already has it.
+function rank(c) {
+  if (c.place === 'flag') return 9;
+  if (c.care?.level === 'red') return 0;
+  if (c.place === 'ask') return 1;
+  if (c.place === 'desk') return 2;
+  if (c.place === 'rewrite') return 3;
+  if (c.place === 'writing') return 8;
+  if (c.kind === 'noreply') return 7;
+  if (!c.ticked) return 4;
+  return c.money ? 5 : 6;
+}
 
-// The whole board: every open reply, oldest waiting first. The page makes the piles.
-export function reviewBoard(db, { store, limit = 60, now = Date.now(), manager = true } = {}) {
-  const cap = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 60));
+const PLACES = ['send', 'ask', 'rewrite', 'desk', 'flag', 'writing'];
+
+// The whole board: every open reply, riskiest first, then oldest. The page makes one folder per store.
+export function reviewBoard(db, { store, limit = 600, now = Date.now(), manager = true } = {}) {
+  const cap = Math.min(600, Math.max(1, Math.floor(Number(limit)) || 600));
   const cards = [];
   for (const ticket of openTickets(db, { store, limit: cap })) {
     try {
       const card = boardCard(db, ticket, { now, manager });
       if (card) cards.push(card);
     } catch (error) {
-      cards.push({ id: ticket.id, v: null, sig: null, place: 'desk', kind: 'desk', can_tick: false, ticked: false, todo: `Could not read this one (${clip(error.message, 80)})`, store_slug: ticket.store_slug, customer: ticket.customer_name || ticket.customer_email || 'Customer', ask: ticket.subject || '', emails: 1 });
+      cards.push({ id: ticket.id, v: null, sig: null, place: 'desk', kind: 'desk', can_tick: false, ticked: false, todo: `Could not read this one (${clip(error.message, 80)})`, store_slug: ticket.store_slug, customer: ticket.customer_name || ticket.customer_email || 'Customer', issue: ticket.subject || 'New message', answer: '', emails: 1 });
     }
   }
+  cards.sort((a, b) => rank(a) - rank(b)); // stable: oldest first within
   return {
     total: cards.length,
     counts: Object.fromEntries(PLACES.map((p) => [p, cards.filter((c) => c.place === p).length])),
@@ -333,6 +343,28 @@ export function boardEdit(db, { ticket_id: ticketId, draft_version: version, bod
   }
   logEvent(db, { ticketId: id, storeSlug: ticket.store_slug, kind: 'board_edit', detail: qa.ok ? 'edited, facts ok' : `edited, facts: ${qa.reasons.join('; ')}`, now });
   return { card: boardCard(db, id, { now, manager }), changed: true, facts_ok: qa.ok, problems: qa.reasons };
+}
+
+// The flag: set aside for a person. No bulk send, Autopilot or chat sends it while it is on.
+export function boardFlag(db, { ticket_id: ticketId, on = true, actorId = null, manager = true, now = Date.now() } = {}) {
+  const id = Number(ticketId);
+  const ticket = db.prepare('SELECT * FROM cs_tickets WHERE id = ?').get(id);
+  if (!ticket) throw new ReviewError(404, 'Not found.');
+  if (!OPEN_FOR_EDIT.has(ticket.status)) throw new ReviewError(409, `It is ${ticket.status} now.`);
+  const { group } = inputs(db, { ...ticket }, now);
+  const all = [ticket, ...group.covered];
+  if (on) {
+    db.prepare(`UPDATE cs_tickets SET manager_escalated = 1, manager_escalated_by = ?, manager_reason = 'Flagged in Review', manager_resolved_at = NULL,
+      status = 'escalated', updated_at = ? WHERE id = ?`).run(actorId, iso(now), id);
+    clearSchedule(db, id);
+  } else {
+    // A VA takes back their own flag; a manager's (or anyone else's) stays.
+    if (!manager && all.some((t) => t.manager_escalated && t.manager_escalated_by !== actorId)) throw new ReviewError(403, 'A manager takes this flag off.');
+    for (const t of all) db.prepare(`UPDATE cs_tickets SET manager_escalated = 0, manager_resolved_at = ?,
+      status = CASE WHEN status = 'escalated' THEN 'drafted' ELSE status END, updated_at = ? WHERE id = ?`).run(iso(now), iso(now), t.id);
+  }
+  logEvent(db, { ticketId: id, storeSlug: ticket.store_slug, kind: on ? 'escalated_manager' : 'manager_resolved', detail: 'flag in Review', now });
+  return { card: boardCard(db, id, { now, manager }) };
 }
 
 // The person answered the checker's question. remember: save it to the playbook for next time.

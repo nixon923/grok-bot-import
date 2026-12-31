@@ -49,7 +49,7 @@ export function recordSend(db, ticket, body, kind, gmailMessageId, fromEmail = n
   db.prepare(`INSERT INTO cs_messages (ticket_id, direction, gmail_message_id, from_email, snippet, body_text, sent_at, created_at)
     VALUES (?, 'out', ?, ?, ?, ?, ?, ?)`)
     .run(ticket.id, gmailMessageId, fromEmail, body.slice(0, 160), body, now, now);
-  db.prepare(`UPDATE cs_tickets SET status = 'sent', updated_at = ? WHERE id = ?`).run(now, ticket.id);
+  db.prepare(`UPDATE cs_tickets SET status = 'sent', manager_escalated = 0, updated_at = ? WHERE id = ?`).run(now, ticket.id);
   event(db, { ticketId: ticket.id, storeSlug: ticket.store_slug, kind });
   try { settleCovered(db, ticket, { only: covers, now: Date.parse(now) }); } catch { /* the reply is out; the other rows stay open */ }
   try { recordOfferFromSend(db, ticket, body); } catch { /* offer tracking never blocks a send */ }

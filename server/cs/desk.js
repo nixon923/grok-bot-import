@@ -181,7 +181,7 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
     WHERE ${clauses.join(' AND ')}
     ORDER BY ${order}
     LIMIT ? OFFSET ?`).all(...args, grouped ? 2000 : cap, grouped ? 0 : skip);
-  const all = grouped ? groupRows(found, (row, list) => ({ ...row, emails: list.length, worst: worstMark(list) })) : found;
+  const all = grouped ? groupRows(found, (row, list) => ({ ...row, emails: list.length, worst: worstMark(list), flagged: list.some((r) => r.manager_escalated) })) : found;
   const total = grouped ? all.length : db.prepare(`SELECT COUNT(*) AS n FROM cs_tickets t WHERE ${clauses.join(' AND ')}`).get(...args).n;
   const rows = grouped ? all.slice(skip, skip + cap) : all;
   const storeRows = listCsStores(db);
@@ -200,6 +200,8 @@ export function listDeskTickets(db, { view = 'open', store, q, category, sort, l
       emails: row.emails || 1,
       // They wrote back after one of our replies: an ongoing conversation.
       ongoing: Boolean(row.answered_before),
+      // Set aside for a person (the flag in Review all, or "Ask the manager").
+      flagged: Boolean(row.flagged || row.manager_escalated),
       preview: cleanEmailText(row.preview || '').replace(/\s+/g, ' ').trim().slice(0, 120),
       status: row.status,
       intent: row.intent || null,

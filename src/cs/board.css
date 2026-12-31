@@ -1,78 +1,84 @@
-/* Review (R120). Rules: docs/cs/DESIGN.md, "Review". Same surfaces and colours as the desk.
-   One line per reply: issue | reply | action. Container queries, so it follows the page width. */
-.rv { container-type: inline-size; width: 100%; max-width: 1160px; margin: 0 auto; padding: 4px 0 24px; display: flex; flex-direction: column; gap: 24px; font-size: 14px; }
-.rv-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.sx .rv-top h1 { font-size: 26px; font-weight: 650; letter-spacing: -.02em; }
-.rv-stores { display: flex; gap: 6px; }
-.sx .rv .rv-chip-on, .sx .rv .rv-chip-on:hover:not(:disabled) { background: var(--sx-ink); color: var(--sx-panel); }
+/* Review all (R121). Rules: docs/cs/DESIGN.md, 5b. Store folders like the inbox, one line per email:
+   tick | issue | answer | flag | open. Container queries, so it follows the page width. */
+.rv { container-type: inline-size; width: 100%; max-width: 860px; margin: 0 auto; padding: 4px 0 24px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.sx .rv h1 { padding: 0 0 6px 4px; font-size: 26px; font-weight: 650; letter-spacing: -.02em; }
 .rv-left { list-style: none; margin: 0; padding: 14px 18px; border-radius: 16px; background: color-mix(in srgb, var(--sx-amber) 11%, transparent); line-height: 1.7; }
 
-.rv-pile > header { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 16px 8px 20px; }
-.sx .rv-pile h2 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-.rv-pile > header em, .rv-bar em { font-style: normal; color: var(--sx-amber); font-weight: 550; font-variant-numeric: tabular-nums; }
-.rv-pile > ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.hd-store-box { border-radius: 18px; background: var(--sx-panel); box-shadow: var(--sx-shadow); }
+.sx .hd-store-box .hd-store-head { height: 56px; padding: 0 16px 0 18px; border-radius: 18px; }
+.rv-rows { list-style: none; margin: 0; padding: 0 8px 8px; animation: hd-in .24s var(--hd-ease); }
 
-.rv-row { border-radius: 16px; background: var(--sx-panel); box-shadow: var(--sx-shadow); transition: background .2s; }
-.rv-line { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 172px; column-gap: 28px; align-items: start; padding: 16px 16px 16px 20px; }
-.sx .rv-issue, .sx button.rv-say { display: block; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.rv-issue small { display: block; margin-bottom: 4px; color: var(--sx-ink-3); font-size: 12.5px; }
-.rv-issue small b { margin-right: 4px; color: var(--sx-ink); font-weight: 600; font-size: 13.5px; }
-.rv-issue > span, .rv-say { line-height: 1.55; color: var(--sx-ink-2); overflow-wrap: anywhere; }
-.rv-care { display: block; margin-top: 6px; font-style: normal; font-size: 13px; color: var(--sx-amber); }
-.rv-red { color: var(--sx-red); }
-.rv-say .rv-promise { color: var(--sx-ink); }
-.rv-say b { font-weight: 650; color: var(--sx-amber); }
-.rv-say > small { color: var(--sx-ink-3); font-size: 12.5px; }
-.rv-dim { color: var(--sx-ink-3); }
-.rv-q { display: block; color: var(--sx-ink); font-weight: 550; }
-.rv-options { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 8px; }
-.sx .rv-options .hd-btn { height: auto; min-height: 36px; padding: 7px 14px; white-space: normal; text-align: left; }
-.rv-say form { display: flex; gap: 8px; }
-.sx .rv-say form .hd-input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border: 0; border-radius: 11px; background: var(--sx-card); color: var(--sx-ink); font: inherit; }
-.rv-act { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; min-height: 32px; }
-/* Open: the whole email and reply are right below, so the short versions step aside. */
-.rv-open .rv-act { grid-column: -2 / -1; }
-.rv-open button.rv-say, .rv-open .rv-issue > span { display: none; }
-.rv-money { color: var(--sx-amber); font-weight: 600; font-variant-numeric: tabular-nums; }
-.sx .rv-tick { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: inset 0 0 0 1.5px var(--sx-ink-3); color: #fff; cursor: pointer; transition: background .15s, box-shadow .15s, transform .1s; }
-.sx .rv-tick:hover { box-shadow: inset 0 0 0 1.5px var(--sx-ink); }
-.sx .rv-tick-on, .sx .rv-tick-on:hover { background: var(--dk-send); box-shadow: none; }
-.rv-tick i { width: 12px; height: 2px; border-radius: 2px; background: currentColor; }
-.sx .rv-tick:active { transform: scale(.92); }
-.sx .rv-supplier { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--sx-green) 14%, transparent); color: var(--sx-green); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
-.sx .rv-supplier:hover:not(:disabled) { background: color-mix(in srgb, var(--sx-green) 22%, transparent); }
-.sx .rv :focus-visible { outline: 2px solid var(--sx-ink-3); outline-offset: 2px; }
+.rv-row { border-radius: 12px; }
+.rv-line { display: grid; grid-template-columns: 40px minmax(0, 1fr) 34px 30px; align-items: center; min-height: 44px; border-radius: 12px; }
+.rv-line:hover { background: var(--sx-card); }
+.rv-open { margin: 4px 0 8px; background: var(--sx-card); }
+.sx .rv-line button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.sx .rv-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 20px; align-items: center; height: 44px; min-width: 0; padding: 0; text-align: left; }
+.rv-issue { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--sx-ink-2); }
+.rv-issue > span, .rv-answer { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-answer { color: var(--sx-ink); }
+.rv-answer.rv-dim { color: var(--sx-ink-3); }
+.rv-answer.rv-amber { color: var(--sx-amber); }
+.rv-answer.rv-red { color: var(--sx-red); }
+.rv-aside .rv-main { opacity: .55; }
 
-.rv-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 16px; padding: 0 16px 16px; animation: hd-in .24s var(--hd-ease); }
+.sx .rv .rv-tick { display: grid; place-items: center; width: 40px; height: 44px; padding: 0; border: 0; background: none; cursor: pointer; }
+.rv-tick > i { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--sx-ink-3); color: #fff; transition: background .15s, box-shadow .15s; }
+.rv-tick:hover > i { box-shadow: inset 0 0 0 1.5px var(--sx-ink); }
+.rv-tick-on > i, .rv-tick-on:hover > i { background: var(--dk-send); box-shadow: none; }
+.rv-tick b { width: 9px; height: 2px; border-radius: 2px; background: currentColor; }
+.sx .rv-line .rv-flag, .sx .rv-line .rv-more { display: grid; place-items: center; height: 44px; padding: 0; color: var(--sx-ink-3); }
+.sx .rv-line .rv-flag:hover, .sx .rv-line .rv-more:hover { color: var(--sx-ink); }
+.sx .rv-line .rv-flag-on, .sx .rv-line .rv-flag-on:hover { color: var(--sx-amber); }
+.rv-more svg { transition: transform .24s var(--hd-ease); }
+.rv-open .rv-more svg { transform: rotate(90deg); }
+/* With a mouse the flag waits until you are on the line. On a phone it is always there. */
+@media (hover: hover) {
+  .rv-flag:not(.rv-flag-on) { opacity: 0; }
+  .rv-line:hover .rv-flag, .rv-open .rv-flag, .rv-line:focus-within .rv-flag { opacity: 1; }
+}
+.sx .rv :focus-visible { outline: 2px solid var(--sx-ink-3); outline-offset: -2px; border-radius: 10px; }
+
+.rv-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 4px 12px 12px; animation: hd-in .24s var(--hd-ease); }
+.rv-detail .hd-msg { background: var(--sx-panel); }
 .rv-side { display: flex; flex-direction: column; gap: 10px; }
 .rv-side .hd-reply { margin: 0; }
-.rv-side .hd-reply > header small { color: var(--sx-ink-3); }
+.rv-ask { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-radius: 16px; background: var(--sx-raise); }
+.rv-ask b { font-weight: 550; line-height: 1.5; }
+.rv-ask span { display: flex; flex-wrap: wrap; gap: 8px; }
+.sx .rv-ask .hd-btn { height: auto; min-height: 38px; padding: 8px 14px; background: color-mix(in srgb, var(--sx-raise) 88%, var(--sx-ink)); white-space: normal; text-align: left; }
+.sx .rv-ask .hd-input { width: 100%; height: 38px; padding: 0 12px; box-sizing: border-box; border: 0; border-radius: 11px; background: var(--sx-card); color: var(--sx-ink); font: inherit; }
 .sx .rv-side textarea.hd-editor { display: block; width: 100%; min-height: 96px; padding: 0; border: 0; outline: 0 !important; resize: none; overflow: hidden; background: none; box-shadow: none; color: var(--sx-ink); font: inherit; font-size: 15px; line-height: 1.6; }
 .sx .rv-side .hd-ask label input { flex: 1; min-width: 0; height: 34px; border: 0; outline: 0 !important; background: none; box-shadow: none; color: var(--sx-ink); font: inherit; }
-.rv-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.rv-foot { display: flex; align-items: center; gap: 4px; }
 .sx .rv-save { background: var(--dk-send); color: var(--dk-send-ink); }
 .sx .rv-save:hover:not(:disabled) { background: var(--dk-send-hover); }
-.rv-writing { padding-left: 20px; }
 
-.rv-bar { position: sticky; z-index: 20; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; padding: 12px 12px 12px 22px; border-radius: 20px; background: var(--sx-raise); box-shadow: var(--sx-pop); }
-.rv-bar p { flex: 1; min-width: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; }
-.rv-bar p b { font-weight: 600; }
-.rv-bar p span { color: var(--sx-ink-3); }
-.sx .rv-bar .hd-btn { height: 42px; background: color-mix(in srgb, var(--sx-raise) 88%, var(--sx-ink)); }
-.rv-bar .hd-send { min-width: 132px; }
+.rv-bar { position: sticky; z-index: 20; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)) 8px; border-radius: 0 0 18px 18px; background: var(--sx-panel); box-shadow: 0 -1px 0 var(--sx-line); }
+.rv-bar p { flex: 1; min-width: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--sx-ink-3); font-variant-numeric: tabular-nums; }
+.rv-bar p b { color: var(--sx-ink); font-weight: 600; }
+.rv-bar em { font-style: normal; color: var(--sx-amber); font-weight: 550; }
+.sx .rv-bar .hd-btn { height: 42px; }
+.rv-bar .hd-send { min-width: 116px; font-variant-numeric: tabular-nums; }
 
-@container (max-width: 760px) {
-  .rv-line { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; padding: 16px; }
-  .rv-say { grid-column: 1 / -1; padding-left: 12px !important; box-shadow: inset 2px 0 0 var(--sx-line-2) !important; }
-  .rv-issue { grid-row: 1; }
-  .rv-act { grid-row: 1; grid-column: 2; flex-direction: column-reverse; align-items: flex-end; justify-content: flex-end; }
-  .rv-row, .rv-issue, .rv-say { font-size: 15px; }
-  .sx .rv-act .hd-btn, .sx .rv-options .hd-btn, .sx .rv-supplier, .sx .rv-say form .hd-input { min-height: 42px; }
-  .sx .rv-tick { width: 42px; height: 42px; }
-  .sx .rv-say form .hd-input, .sx .rv-side textarea.hd-editor, .sx .rv-side .hd-ask label input { font-size: 16px; }
-  .rv-pile > header { padding: 0 16px 8px; }
+.sx .wa-fold { gap: 6px; padding: 0; }
+.wa-fold.hd-open { padding-bottom: 12px; }
+.wa-fold > :not(.hd-store-head) { margin-left: 12px; margin-right: 12px; }
+.wa-fold .wa-list-head { justify-content: flex-end; }
+.wa-fold .wa-list-head h3 { display: none; }
+
+@container (max-width: 640px) {
+  .rv-line { grid-template-columns: 44px minmax(0, 1fr) 42px; min-height: 60px; }
+  .sx .rv-main { grid-template-columns: minmax(0, 1fr); gap: 2px; align-content: center; height: 60px; font-size: 15px; }
+  .rv-issue { font-size: 13.5px; }
+  .rv-more { display: none !important; }
+  .sx .rv .rv-tick { width: 44px; height: 60px; }
+  .rv-tick > i { width: 24px; height: 24px; }
+  .sx .rv-line .rv-flag { height: 60px; }
+  .rv-rows { padding: 0 4px 8px; }
   .rv-detail { grid-template-columns: minmax(0, 1fr); padding: 0 8px 12px; }
-  .rv-bar { padding-left: 16px; }
+  .sx .rv-ask .hd-btn, .sx .rv-foot .hd-btn { min-height: 44px; }
+  .sx .rv-ask .hd-input, .sx .rv-side textarea.hd-editor, .sx .rv-side .hd-ask label input { font-size: 16px; }
   .sx .rv-bar .hd-btn, .sx .rv-bar .hd-send { height: 48px; }
 }
 @media (prefers-reduced-motion: reduce) { .rv * { animation-duration: .01ms !important; transition-duration: .01ms !important; } }

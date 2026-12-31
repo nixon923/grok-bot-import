@@ -10,7 +10,7 @@ import { openDatabase } from '../server/db.js';
 import { boardAnswer, boardCard, boardEdit, boardSend, reviewBoard } from '../server/cs/board.js';
 import { listDeskTickets, viewCounts } from '../server/cs/desk.js';
 import { supplierMessages } from '../server/cs/deskRoutes.js';
-import { askGist, bodyCore, replyGist, stackOf } from '../server/cs/gist.js';
+import { askGist, bodyCore, stackOf } from '../server/cs/gist.js';
 import { arrangeFacts, isServiceItem, sortItems } from '../server/cs/items.js';
 import { managerBatch, orderMoney } from '../server/cs/manager.js';
 import { csDeskToolDefs } from '../server/cs/mcpDesk.js';
@@ -113,26 +113,10 @@ test('one reply answers all their emails; reopen brings them back together', asy
   } finally { server.close(); }
 });
 
-test('gist: their words and ours, no summary; a promise is never hidden or cut', () => {
-  const body = `Hi Sam,\n\nThank you for writing, and I'm so sorry the shirt is not what you hoped for. We know how much a good fit matters and we hear you. Our team looked at your pictures and at the notes on your order again this morning.\n\nHere is what we can do:\n\n1. Keep the shirt and get 30% back ($18.00) to your card.\n2. Return it to us within 30 days for a full refund once it arrives.\n\nWhich one do you prefer?${SIGN}`;
-  const g = replyGist(body, { agent: 'Clara' });
-  const text = g.parts.map((p) => p.text).join(' ');
-  assert.match(text, /30% back \(\$18\.00\)/);
-  assert.match(text, /within 30 days for a full refund/);
-  assert.ok(!/sorry|Clara|Customer Support|Hi Sam/.test(text));
-  assert.ok(g.left > 0, 'what is left out is counted');
-  for (const s of ['We will refund you.', 'I will open a claim with the carrier.', 'Use code SORRY10 at checkout.', 'You will hear from us by Friday.', 'We are sending a new one free of charge.', "You don't need to send it back, keep it."]) {
-    const long = `${'We understand this is not easy and we appreciate your patience so far. '.repeat(6)}${s}`;
-    assert.ok(replyGist(long).parts.some((p) => p.text === s && p.promise), s);
-  }
+test('gist: an email without its wrapping', () => {
   assert.equal(bodyCore(`Hi Sam,\n\nAll good.\n\nElla\nAdler House Customer Support`), 'All good.');
-  assert.equal(replyGist(`I understand you are disappointed and would like a refund. ${'The parcel is moving again and it is with the local carrier. '.repeat(6)}`).parts.some((p) => p.promise), false, 'repeating their wish is not a promise');
-  assert.equal(replyGist('I understand, and we will refund you.').parts[0].promise, true);
-  assert.equal(askGist([{ direction: 'in', body_text: 'Hi,\nI am wanting to have a status of my\norder please, it has been two weeks.\n\nJo' }]), 'I am wanting to have a status of my order please, it has been two weeks.');
   assert.equal(bodyCore('Hi,\n\nAll good.\n\nClara'), 'All good.');
-  assert.equal(replyGist('Your order left on Dec. 22 and arrives soon.').parts.length, 1, '"Dec. 22" is one sentence');
-  assert.equal(replyGist('Follow it here: https://t.17track.net/en#nums=YT24. Thanks').parts[0].text, 'Follow it here: t.17track.net.');
-
+  assert.equal(askGist([{ direction: 'in', body_text: 'Hi,\nI am wanting to have a status of my\norder please, it has been two weeks.\n\nJo' }]), 'I am wanting to have a status of my order please, it has been two weeks.');
   assert.equal(askGist([{ direction: 'in', body_text: "Hi there,\n\nI still haven't received my parcel. It was a gift.\n\nThanks,\nHannah\n\nOn Mon, Dec 1, 2026 at 9:00 AM Clara wrote:\n> We will refund you" }]).includes('refund'), false, 'quoted mail is not theirs');
   assert.match(askGist([{ direction: 'in', body_text: 'Hello, the zip on my jacket broke the second time.' }, { direction: 'out', body_text: 'A photo please?' }, { direction: 'in', body_text: 'Photo attached.' }]), /zip on my jacket broke.*Photo attached/);
   assert.match(askGist([{ direction: 'in', body_text: 'I love the store. The dress is lovely. It is for a wedding in May. If I do not get my money back I will call my bank.' }]), /call my bank/);
@@ -146,7 +130,7 @@ test('money on the page is the money in the email, and it is never ticked by cod
   const sneaky = add(db, { draft: 'Keep it and we send 50% back ($30.00).', qaOk: 1 });
   const c = card(db, sneaky);
   assert.equal(c.money.amount, 30);
-  assert.equal(c.stack, 'Money back');
+  assert.equal(c.answer, '50% back');
   assert.equal(c.ticked, false);
   assert.equal(card(db, sneaky, { manager: false }).can_tick, false, 'a VA never sends money');
   // 30% of $60 is $18. An email that says $24 shows $24, says so in red, and is not ticked even when checked.
@@ -165,7 +149,7 @@ test('Review: no reply needed closes without an email, and only when it was show
   const flagged = add(db, { inbound: ['Best supplier prices'], facts: null, draft: 'No thanks.', spam: 1 });
   qaSubmit(db, { no_reply: [`${pitch}v1`] });
   const c = card(db, pitch);
-  assert.deepEqual([c.kind, c.stack, c.ticked, c.say], ['noreply', 'No reply needed', true, null]);
+  assert.deepEqual([c.kind, c.ticked, c.answer], ['noreply', true, '']);
   assert.equal(card(db, flagged).ticked, false, 'the writer thinks it is spam: a person ticks it');
   const out = await boardSend(db, { items: [{ ...pick(c), no_reply: false }], now: NOW });
   assert.equal(out.closed, 0);

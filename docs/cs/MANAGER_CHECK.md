@@ -27,7 +27,7 @@ Store and pile, the order, **what we earned on it** (paid, our cost from the sup
 | --- | --- | --- |
 | `ok: ["41v3"]` | Fine | Ticked, "Checked by Claude" |
 | `fix: [{id, find, replace, why}]` | Small edit. Code checks it again; an edit that adds money or facts is refused and the old reply stays | Ticked with the new text |
-| `ask: [{id, question}]` | You decide: "2nd refund this year. A) 30% B) return only" | Your call, with buttons |
+| `ask: [{id, question}]` | You decide: "2nd refund this year. A) 30% B) return only" | "You decide: …", with buttons when opened |
 | `hold: [{id, why}]` | Wrong, and it can't fix it | Not ticked, with the reason |
 | `no_reply: ["50v1"]` | Pitch, notice, thank-you | Ticked to close, no email |
 

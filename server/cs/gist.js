@@ -1,7 +1,5 @@
-// R120: an email in one breath, without AI. The bulk review shows the customer's own words and
-// our own words, never a summary: whole sentences are picked, not rewritten. The rule that makes
-// it safe to send from: a sentence that promises something (money, a percentage, a replacement,
-// a cancel, a deadline, a code) is always shown. What is left out is only counted.
+// An email without its wrapping (R120): no greeting, sign-off, quoted mail or HTML, and the
+// customer's own key sentences. Used by Review all (brief.js) and the manager check (manager.js).
 import { cleanEmailText, decodeEntities } from './cleanText.js';
 import { stripQuoted } from './prompts.js';
 
@@ -62,55 +60,8 @@ export function sentences(text) {
 }
 
 const AMOUNT = /[$£€]\s?\d|\d\s?(?:€|£|usd|gbp|eur|dollars?|pounds?)\b|\d\s?%/i;
-const PROMISE = /\b(?:refund(?:ed|ing)?|money back|reimburse\w*|compensat\w*|replac(?:e|ed|ement|ing)\b|re-?ship\w*|re-?send\w*|send (?:you|out) (?:a|the|another|your) (?:new|correct|right|replacement)|new one|free of charge|at no (?:extra )?cost|cancel(?:led|ed|ling|lation)?|store credit|voucher|discount|prepaid|we(?:'ll| will) (?:cover|pay)|guarantee\w*|keep (?:it|the|them|your))\b/i;
-const CODE = /\bcode\b|\b[A-Z]{4,}\d{1,3}[A-Z]*\b/;
-const DEADLINE = /\b(?:within|in the next|by|in)\s+(?:the next\s+)?(?:\d+|one|two|three|a few|24|48)[\s-]*(?:to|-|–)?\s*\d*\s*(?:business |working )?(?:hours?|days?|weeks?)\b/i;
-const OATH = /\b(?:I|we)(?:'ll|’ll| will)\b[^.!?]*\b(?:open|file|start|send|make|issue|process|arrange|ship|claim|pay|cover|credit|give|email|exchange)\b/i;
-const BY_DATE = /\b(?:by|before|until|no later than)\s+(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\.? \d|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|end of)/i;
-const REQUEST = /\?$|\b(?:please (?:send|reply|share|let us know|confirm|check|tell|give|attach|return|post|ship)|could you|can you|would you|we(?:'d| would)? need|send (?:us|me) (?:a |some |your )?(?:photo|picture|clear))/i;
-const NEWS = /\b(?:delivered|on its way|in transit|shipped|dispatched|preparing|packed|getting (?:it )?ready|left|arriv\w+|customs|tracking|latest (?:scan|update)|estimated|expected|out for delivery|return(?:s|ed)? (?:address|window|to)|outside|not able|unable|can(?:'|no)t|unfortunately)\b/i;
-const WARM = /\b(?:sorry|apolog\w+|thank(?:s| you)|understand|appreciate|frustrat\w+|hope|happy to help|here (?:to help|for you)|let (?:us|me) know|reach out|feel free|any (?:other )?questions|patience|we(?:'re| are) here|looking forward)\b/i;
 
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1).replace(/\s+\S*$/, '')}…` : text);
-
-// replyGist -> { parts: [{ text, promise }], left: sentences not shown }
-// Links are read as their site name; the full link is in the reply.
-const plainLinks = (text) => text.replace(/https?:\/\/[^\s)]+/g, (url) => `${url.replace(/^https?:\/\/(?:www\.)?/, '').split('/')[0]}${url.match(/[.,;!?]+$/)?.[0] || ''}`);
-
-// "I understand you would like a refund" repeats their wish; it gives nothing.
-const HEARD = /^(?:(?:I|we)(?:'m|’m| am|'re|’re| are)? (?:\w+ )?(?:understand|hear|sorry|see)|thank|sorry)\b/i;
-const GIVES = /\b(?:I|we)(?:'ll|’ll|'ve|’ve| will| can| have| are able)\b/i;
-const OPTION = /^\d[.)]\s/; // "1. Keep it": every choice we give is on the page
-const promises = (text) => OPTION.test(text) || AMOUNT.test(text) || CODE.test(text) || OATH.test(text) || ((PROMISE.test(text) || DEADLINE.test(text) || BY_DATE.test(text)) && (!HEARD.test(text) || GIVES.test(text)));
-
-// Left out: sympathy first, then what does not fit.
-export function replyGist(body, { agent = '', max = 320 } = {}) {
-  const list = sentences(bodyCore(body, { agent }));
-  const scored = list.map((text, i) => {
-    const promise = promises(text);
-    let score = 0;
-    if (REQUEST.test(text)) score += 3;
-    if (NEWS.test(text)) score += 2;
-    if (WARM.test(text)) score -= 3;
-    if (text.length < 18) score -= 1;
-    return { text, i, promise, score };
-  });
-  // Short replies are shown whole.
-  const short = list.join(' ').length <= max;
-  const keep = new Set(scored.filter((s) => s.promise || short).map((s) => s.i));
-  let used = scored.filter((s) => s.promise).reduce((n, s) => n + s.text.length, 0);
-  for (const s of [...scored].sort((a, b) => b.score - a.score || a.i - b.i)) {
-    if (keep.has(s.i)) continue;
-    if (keep.size && (used >= max || s.score < 0 || used + s.text.length > max * 1.25)) continue;
-    keep.add(s.i);
-    used += s.text.length;
-  }
-  return {
-    // A promise is never cut short; plain news may be.
-    parts: scored.filter((s) => keep.has(s.i)).map((s) => ({ text: plainLinks(s.promise ? s.text : clip(s.text, max)), promise: s.promise })),
-    left: scored.length - keep.size,
-  };
-}
 
 const WANT = /\b(?:refund|money back|return|exchange|replace\w*|cancel\w*|swap|label|where (?:is|are)|when will|not (?:received|arrived)|(?:never|hasn'?t|haven'?t|didn'?t|still) (?:been |been\s)?(?:received?|arrived?|got|come|waiting|shown)|wrong|brok(?:e|en)|damaged|torn|ripped|defect\w*|faulty|hole|stain\w*|smells?|too (?:small|big|large|tight|long|short)|doesn'?t fit|does not fit|missing|tracking|address|size|colou?r|quality|not as described|change)\b/i;
 const THREAT = /\b(?:charge ?back|dispute|my bank|paypal|lawyer|attorney|legal|small claims|scam|fraud|trading standards|bbb|report you)\b/i;
@@ -146,8 +97,7 @@ export function askGist(messages, { max = 190, again = false } = {}) {
   return clip(text.replace(/[\s,]+$/, ''), max + 40);
 }
 
-// Seven piles at most, by what the reply does. Fewer headings, faster reading; the exact offer
-// or step is in the reply next to it.
+// What the plan does, in two words, for the manager check.
 const PILE = {
   'fault.photo': 'Ask for more', 'track.no_order': 'Ask for more', 'track.which_order': 'Ask for more', 'return.pushback': 'Ask for more', 'exchange.pushback': 'Ask for more',
   'fault.options': 'Replacement', 'fault.replace': 'Replacement', 'exchange.wrong_size': 'Replacement', 'track.lost': 'Replacement',

@@ -78,8 +78,8 @@ export function openTickets(db, { store, limit = 50, ids = null } = {}) {
   args.push(iso(Date.now()));
   if (store) { where += ' AND t.store_slug = ?'; args.push(String(store)); }
   if (ids?.length) { where += ` AND t.id IN (${ids.map(() => '?').join(',')})`; args.push(...ids.map(Number)); }
-  const cap = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 50));
-  const rows = db.prepare(`SELECT t.* FROM cs_tickets t WHERE ${where} ORDER BY t.last_inbound_at ASC, t.id ASC LIMIT 500`).all(...args).map((r) => ({ ...r }));
+  const cap = Math.min(600, Math.max(1, Math.floor(Number(limit)) || 50));
+  const rows = db.prepare(`SELECT t.* FROM cs_tickets t WHERE ${where} ORDER BY t.last_inbound_at ASC, t.id ASC LIMIT 1000`).all(...args).map((r) => ({ ...r }));
   return onlyPrimaries(db, rows).slice(0, cap); // one reply per person and order: the newest email
 }
 
@@ -254,8 +254,12 @@ export function qaSubmit(db, { reviewer = 'claude', now = Date.now(), ...input }
 }
 
 // Why the owner cannot send this one from chat (or null when they can).
+// Set aside for a person, on this email or on another open one of the same case.
+export const isFlagged = (ticket, group) => Boolean(ticket.manager_escalated || group?.covered?.some((t) => t.manager_escalated));
+
 export function blockerFor(db, ticket, { draft, decision, facts, messages, group = null }) {
   if ((group?.primary_id ?? ticket.id) !== ticket.id) return 'they sent a newer email: answer that one, it covers this';
+  if (isFlagged(ticket, group)) return 'flagged: a person has it';
   if (ticket.draft_status === 'pending_claude') return 'still writing';
   if (!draft) return 'no draft yet';
   if (messages.some((m) => m.direction === 'in' && /@(?:[\w-]+\.)*bbb\.org\b/i.test(m.from_email || ''))) return 'BBB notice: answer it on bbb.org, not by email';
@@ -328,7 +332,7 @@ const LANES = [
 // The owner's sheet: one numbered line per ticket. items maps the numbers to ticket ids and
 // draft versions; pass those exact pairs to cs_send_reviewed.
 export function reviewSheet(db, { store, limit = 50, now = Date.now() } = {}) {
-  const rows = openTickets(db, { store, limit }).map((t) => sheetRow(db, t, now));
+  const rows = openTickets(db, { store, limit: Math.min(100, Number(limit) || 50) }).map((t) => sheetRow(db, t, now));
   const manyStores = new Set(rows.map((r) => r.store)).size > 1;
   const items = [];
   const out = [`Support review · ${rows.length} open · ${new Date(now).toISOString().slice(0, 10)}`];

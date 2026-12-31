@@ -1,6 +1,6 @@
 # Support help desk: design guide
 
-Read this before changing anything in `src/cs/`. It describes the desk as built in R119 and R120. If you change a rule here, change this file in the same commit.
+Read this before changing anything in `src/cs/`. It describes the desk as built in R119 to R121. If you change a rule here, change this file in the same commit.
 
 **The test for every change:** could someone who has never used a help desk clear ten emails on a phone without asking a question? If a change makes that harder, don't ship it.
 
@@ -52,7 +52,7 @@ The layout follows the **desk's own width** (`useDeskSize` in `presence.js`), no
 - **A row is a person.** Several open emails from the same person in one store are one row with a small number. One reply answers the ones about the same order and they leave together; another order is its own case, listed under "Also from them". `server/cs/person.js` decides, never the screen.
 - **It shows a title and a time.** No preview, category, store name or status. Titles come from `server/cs/title.js` (code, no AI): the subject if it says something, otherwise the reason plus the order number.
 - **Review all** is the one button above the folders (section 5b).
-- Only two marks may join a row: a red dot (chargeback risk) and ↩ (they answered us; the conversation is ongoing).
+- Only three marks may join a row: a red dot (chargeback risk), an amber flag (set aside for a person) and ↩ (they answered us; the conversation is ongoing). Risk is on top, then flags, then the rest by time.
 - No Manager / Legal / Ready / Question groups. Don't bring them back.
 - When a store is cleared, the middle shows a check, "*Store* is clear" and one button to the next store.
 - Snoozed, Scheduled, Done, Spam, Insights and Settings live in the "…" menu.
@@ -90,24 +90,26 @@ English only. No customer name, email, phone or address, except the new address 
 
 ## 5b. Review all
 
-The job: send 30 good replies in two minutes, as safely as reading them one by one. What each part means: `REVIEW_ALL.md`.
+The job: up to 500 replies a day, read in seconds each. What each part means: `REVIEW_ALL.md`.
 
 ```
-Money back  2  $40.50                                             (–)
-┌ Name · order · wait     │ Keep it and get 30% back   │ $16.50  (✓) ┐
-│ their own words         │ ($18.00). Which one… +2    │             │
-│ one warning, if any     │ our own words              │ Supplier    │
-└─────────────────────────┴────────────────────────────┴─────────────┘
- 8 emails   $16.50 back                                    [ Send 8 ]
+┌ › Adler Bay                                              4 ┐
+├────────────────────────────────────────────────────────────┤
+│ ⌄ Adler House                                           11 │
+│ ✓  Broken zip, wants a refund   Offered 30% back or return ⚑ › │
+│ ✓  Where is my order            Sent tracking link           › │
+│ –  1 to close   $27.00 back                       [ Send 6 ]   │
+└────────────────────────────────────────────────────────────┘
 ```
 
-- **Piles are by answer**, seven at most, money first. Never by urgency, category or store.
-- **Three parts: issue, reply, action.** Air between them, no table lines, no headings. On a phone the reply goes under the issue.
-- **Real sentences only.** Code picks them; it never rewrites. Every promise is shown, whole. What is left out is counted.
-- **The tick is the only state.** Blue: goes out. Empty: waits. The reason to wait is one line under the issue.
-- Open a line: the conversation left, the editable reply right. The short versions step aside.
+- **One folder per store**, like the inbox, one open at a time. Never group by category, answer or urgency.
+- **One line per email: the issue, the answer.** A few words each, cut with "…", never a second line (a phone stacks the two). No name, order number, time, store, greeting or thank-you. That is all in the opened line.
+- The words come from code (`server/cs/brief.js`). New wording: 2 to 5 plain words, what they want, what we give.
+- **Riskiest on top.** Red dot: chargeback risk. Amber or red text only when it is not a normal send, and it replaces the answer.
+- **Two controls on a line:** the tick (send it) and the flag (a person takes it). With a mouse the flag shows on the line you are on.
+- **Opened: the message and the reply.** Nothing else but "Change it…", "Open in inbox" and "Good, next".
 - A line stays where it is after a change. Nothing jumps until the page reloads.
-- One Send. It asks once in the same bar, with the count and the money, and wakes up after half a second.
+- One Send per store. It asks once in the same bar, with the count and the money, and wakes up after half a second.
 
 ## 6. Tokens
 

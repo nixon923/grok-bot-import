@@ -62,22 +62,23 @@ test('board: no AI needed. Safe replies are ticked by the code rules; money and 
 
   const board = reviewBoard(db, { now: NOW });
   assert.equal(board.total, 5);
-  assert.deepEqual(board.counts, { send: 2, ask: 0, rewrite: 1, desk: 1, writing: 1 });
+  assert.deepEqual(board.counts, { send: 2, ask: 0, rewrite: 1, desk: 1, flag: 0, writing: 1 });
 
   const s = card(board, safe);
   assert.equal(s.place, 'send');
   assert.equal(s.checked_by, 'rules');
   assert.equal(s.ticked, true);
   assert.equal(s.order, '#AH1452');
-  assert.equal(s.ask, 'Where is my order?');
-  assert.deepEqual(s.say, { parts: [{ text: 'Your order #AH1452 was delivered on Dec 22.', promise: false }], left: 0 });
+  assert.equal(s.issue, 'Where is my order');
+  assert.equal(s.answer, 'Says it was delivered');
   assert.equal(s.reply.version, 1);
   assert.ok(s.sig);
 
   const o = card(board, offer);
   assert.equal(o.place, 'send');
   assert.equal(o.kind, 'read');
-  assert.equal(o.stack, 'Money back');
+  assert.equal(o.issue, 'Too small, wants a refund');
+  assert.equal(o.answer, '30% back');
   assert.equal(o.ticked, false);
   assert.equal(o.can_tick, true);
   assert.equal(o.money.text, 'Offers $18.00 back (30%)');
@@ -107,7 +108,7 @@ test('board with Claude QA: ok lines go, questions ask, flags need a look; answe
   assert.equal(a.kind, 'ask');
   assert.equal(a.can_tick, false);
   assert.deepEqual(a.question.options.map((x) => x.key), ['A', 'B']);
-  assert.equal(card(board, hold).kind, 'flagged');
+  assert.equal(card(board, hold).kind, 'held');
   assert.match(card(board, hold).todo, /Claude: no tracking/);
 
   const answered = boardAnswer(db, { ticket_id: ask, answer: 'A) 30% keep it', remember: true, now: NOW });

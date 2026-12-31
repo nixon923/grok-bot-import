@@ -5,60 +5,84 @@ import { Thread } from './Thread.jsx';
 import { Icon, money } from './ui.jsx';
 import './board.css';
 
-// Review (R120): read decisions, not emails. Replies with the same answer sit in one pile, and
-// every reply is one line in three parts: what they said, what we answer, what happens.
-//   Your call          a question with buttons. One tap answers it and rewrites the reply
-//   the piles          "Money back", "Parcel news"… a blue tick means it goes out
-//   Needs a new reply  they wrote again, or a fact is wrong
-//   By hand            a Shopify step or a chargeback: opens in the inbox
-// The words are the customer's and ours, picked by code (server/cs/gist.js), never a summary, and
-// every promise is on the page. The server checks each one again before it sends.
+// Review all (R121): one folder per store, one line per email.
+//   (tick)  Broken zip, wants a refund      Offered 30% back or return      flag  open
+// A blue tick goes out with the store's Send button. The flag sets an email aside for a person.
+// Opening a line shows the message and the reply, nothing else. The short lines are made by code
+// (server/cs/brief.js). The server checks each reply again before it sends.
 
-const REST = [
-  ['rewrite', 'Needs a new reply'],
-  ['desk', 'By hand'],
-];
 const CHECKED = { rules: 'Checked by the desk', you: 'Checked by you', Claude: 'Checked by Claude', Grok: 'Checked by Grok' };
-const spotOf = (c) => (c.place === 'send' ? `send:${c.stack}` : c.place);
+const SEND_AT_ONCE = 20; // small batches, so the counter moves and one slow mailbox does not hold up the rest
 
-// "$18.00 · £12.00": what the ticked replies give back.
+// "$18.00 + £12.00": what the ticked replies give back.
 function moneyBack(cards) {
   const by = new Map();
   for (const c of cards) if (c.money?.amount) by.set(c.money.currency, (by.get(c.money.currency) || 0) + c.money.amount);
   return [...by].map(([currency, amount]) => money(amount, currency)).join(' + ');
 }
 
+// What the right side of a line says, and how loud.
+function answerOf(c, busy) {
+  if (busy) return ['Writing…', 'dim'];
+  if (c.place === 'ask') return [`You decide: ${c.question?.options.length ? c.question.options.map((o) => o.text).join(' or ') : c.question?.text || 'open it'}`, 'amber'];
+  if (c.place === 'writing') return ['Being written', 'dim'];
+  if (c.place === 'flag') return ['Set aside for a person', 'dim'];
+  if (c.place !== 'send') return [c.todo, 'amber'];
+  if (c.kind === 'noreply') return ['No reply needed', 'dim'];
+  if (c.money?.wrong) return [c.money.wrong, 'red'];
+  if (c.kind === 'held') return [c.todo, 'amber'];
+  return [c.answer, ''];
+}
+
 export function ReviewBoard({ mock = false, onOpen, onFlash, onSent }) {
   const [cards, setCards] = useState(null);
-  const [ticked, setTicked] = useState(() => new Set());
-  const [openId, setOpenId] = useState(null);
   const [error, setError] = useState('');
-  const [store, setStore] = useState('');
+  const [ticked, setTicked] = useState(() => new Set());
+  const [store, setStore] = useState(''); // the open folder
+  const [openId, setOpenId] = useState(null);
   const [asking, setAsking] = useState(false);
   const [ready, setReady] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [working, setWorking] = useState(() => new Set()); // being rewritten
+  const [sending, setSending] = useState(null); // { done, all }
+  const [working, setWorking] = useState(() => new Set());
   const [left, setLeft] = useState([]); // not sent, with the reason
   const [round, setRound] = useState(0);
   const choices = useRef(new Map()); // id -> { sig, on }: your own ticks survive a reload
+  const root = useRef(null);
+  const first = useRef(true);
 
   const load = useCallback(async () => {
     try {
-      const body = await api('/api/cs/board?limit=100');
-      const list = (body.cards || []).map((c) => ({ ...c, spot: spotOf(c) }));
+      const { cards: list = [] } = await api('/api/cs/board');
       setCards(list);
       setTicked(new Set(list.filter((c) => {
         const mine = choices.current.get(c.id);
         return c.can_tick && (mine && mine.sig === c.sig ? mine.on : c.ticked);
       }).map((c) => c.id)));
       setError('');
+      return list;
     } catch (err) {
       setError(err.message || 'Could not load the emails.');
+      return null;
     }
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  // A reply Claude is still writing shows up by itself, but never while you are reading.
+  const folders = useMemo(() => {
+    const by = new Map();
+    for (const c of cards || []) {
+      if (!by.has(c.store_slug)) by.set(c.store_slug, { slug: c.store_slug, name: c.store_name || c.store_slug, list: [] });
+      by.get(c.store_slug).list.push(c);
+    }
+    return [...by.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [cards]);
+  // One store: nothing to choose, so it is open.
+  useEffect(() => {
+    if (!first.current || !folders.length) return;
+    first.current = false;
+    if (folders.length === 1) setStore(folders[0].slug);
+  }, [folders]);
+
+  // A reply still being written shows up by itself, but never while you are reading.
   const quiet = !openId && !asking && !sending && !working.size;
   const waiting = (cards || []).some((c) => c.place === 'writing');
   useEffect(() => {
@@ -74,21 +98,11 @@ export function ReviewBoard({ mock = false, onOpen, onFlash, onSent }) {
     return () => clearTimeout(timer);
   }, [asking]);
 
-  const all = useMemo(() => cards || [], [cards]);
-  const stores = useMemo(() => [...new Map(all.map((c) => [c.store_slug, c.store_name])).entries()], [all]);
-  const shown = useMemo(() => all.filter((c) => !store || c.store_slug === store), [all, store]);
-  const chosen = shown.filter((c) => c.can_tick && ticked.has(c.id));
-  const letters = chosen.filter((c) => c.kind !== 'noreply');
-  const back = moneyBack(letters);
-  const writing = shown.filter((c) => c.spot === 'writing').length;
-  const calls = shown.filter((c) => c.spot === 'ask');
-  // Piles that give money back first, then the biggest. "No reply needed" last.
-  const piles = useMemo(() => {
-    const by = new Map();
-    for (const c of shown) if (c.spot.startsWith('send:')) by.set(c.spot, [...(by.get(c.spot) || []), c]);
-    const rank = (list) => (list.some((c) => c.money) ? 0 : list[0].kind === 'noreply' ? 2 : 1);
-    return [...by].map(([key, list]) => ({ key, title: key.slice(5), list })).sort((a, b) => rank(a.list) - rank(b.list) || b.list.length - a.list.length);
-  }, [shown]);
+  function toggleStore(slug) {
+    setStore((cur) => (cur === slug ? '' : slug));
+    setOpenId(null);
+    setAsking(false);
+  }
 
   function tick(list, on) {
     setAsking(false);
@@ -100,108 +114,102 @@ export function ReviewBoard({ mock = false, onOpen, onFlash, onSent }) {
     });
   }
 
-  // A changed card stays where it is, so nothing jumps while you read.
-  const replace = useCallback((fresh, on) => {
-    setCards((list) => (list || []).map((c) => (c.id === fresh.id ? { ...fresh, spot: c.spot } : c)));
-    const want = Boolean(on && fresh.can_tick);
-    choices.current.set(fresh.id, { sig: fresh.sig, on: want });
-    setTicked((prev) => { const next = new Set(prev); if (want) next.add(fresh.id); else next.delete(fresh.id); return next; });
-    setAsking(false);
-  }, []);
-  const reloadCard = useCallback(async (id, on = false) => {
-    const { card } = await api(`/api/cs/board/${id}`);
-    replace(card, on);
-    return card;
-  }, [replace]);
-
-  const work = useCallback(async (id, job) => {
+  // A changed line stays where it is, so nothing jumps while you read.
+  function replace(fresh, on) {
+    setCards((list) => (list || []).map((c) => (c.id === fresh.id ? fresh : c)));
+    tick([fresh], on);
+  }
+  const reloadCard = async (id, on = false) => replace((await api(`/api/cs/board/${id}`)).card, on);
+  async function work(id, job) {
     setWorking((prev) => new Set(prev).add(id));
     try { return await job(); } catch (err) { onFlash?.(err.message || 'That did not work'); return null; } finally {
       setWorking((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
-  }, [onFlash]);
-
-  const rewrite = (c) => work(c.id, async () => { await api(`/api/cs/tickets/${c.id}/redraft`, { method: 'POST', body: {} }); await reloadCard(c.id); });
-  async function rewriteAll(list) {
-    for (const c of list) await rewrite(c); // one at a time: the writer has a rate limit
   }
+
+  const flag = (c, on) => work(c.id, async () => {
+    replace((await api(`/api/cs/board/${c.id}/flag`, { method: 'POST', body: { on } })).card, false);
+    if (on) { setOpenId((cur) => (cur === c.id ? null : cur)); onFlash?.('Set aside. It is on top in the inbox'); }
+    onSent?.();
+  });
+  const rewrite = (c) => work(c.id, async () => { await api(`/api/cs/tickets/${c.id}/redraft`, { method: 'POST', body: {} }); await reloadCard(c.id); });
   const change = (c, instruction, current) => work(c.id, async () => {
     const out = await api(`/api/cs/tickets/${c.id}/revise`, { method: 'POST', body: { instruction, current_body: current } });
     await reloadCard(c.id);
-    onFlash?.(out.queued ? 'Claude is rewriting it' : 'Rewritten. Read it, then tick it');
+    onFlash?.(out.queued ? 'It is being rewritten' : 'Rewritten. Read it, then tick it');
   });
   // Your answer is saved first, then the reply is written to match it.
   const answer = (c, value) => work(c.id, async () => {
-    const saved = await api(`/api/cs/board/${c.id}/answer`, { method: 'POST', body: { answer: value } });
-    replace(saved.card, false);
+    replace((await api(`/api/cs/board/${c.id}/answer`, { method: 'POST', body: { answer: value } })).card, false);
     const out = await api(`/api/cs/tickets/${c.id}/revise`, { method: 'POST', body: { instruction: `Follow this decision from the owner: ${value}` } });
     await reloadCard(c.id);
-    if (out.queued) onFlash?.('Saved. Claude is rewriting it');
+    if (out.queued) onFlash?.('Saved. It is being rewritten');
   });
   const save = (c, body) => work(c.id, async () => {
     const out = await api(`/api/cs/board/${c.id}/edit`, { method: 'POST', body: { draft_version: c.v, body } });
     replace(out.card, out.card.can_tick);
     onFlash?.(out.changed && !out.facts_ok ? `Saved, not ready: ${(out.problems || []).join('; ')}` : 'Saved');
-    return out;
-  });
-  const drop = (c) => work(c.id, async () => {
-    await api(`/api/cs/tickets/${c.id}/close`, { method: 'POST', body: {} });
-    setCards((list) => list.filter((x) => x.id !== c.id));
-    setOpenId(null);
-    onFlash?.('Done', async () => {
-      try { await api(`/api/cs/tickets/${c.id}/reopen`, { method: 'POST', body: {} }); await load(); onFlash?.('Back in the list'); } catch (err) { onFlash?.(err.message || 'Could not undo'); }
-    });
-    onSent?.();
   });
 
-  // Reading one by one: this one is good, open the next one that still needs a look.
-  function goodNext(c) {
+  // This one is good: tick it and open the next one that still needs a look.
+  function goodNext(c, list) {
     tick([c], true);
-    const list = [...calls, ...piles.flatMap((p) => p.list)];
     const rest = list.slice(list.findIndex((x) => x.id === c.id) + 1);
-    setOpenId(rest.find((x) => !ticked.has(x.id) && x.kind !== 'noreply')?.id ?? null);
+    setOpenId(rest.find((x) => !ticked.has(x.id) && x.kind !== 'noreply' && ['send', 'ask'].includes(x.place))?.id ?? null);
   }
 
-  async function send() {
+  async function send(folder, chosen) {
     if (!chosen.length || !ready) return;
-    setSending(true);
     setAsking(false);
+    setOpenId(null);
+    setSending({ done: 0, all: chosen.length });
+    const names = new Map(chosen.map((c) => [c.id, c.customer]));
+    const results = [];
+    let stopped = '';
     try {
-      const names = new Map(all.map((c) => [c.id, c.customer]));
-      const out = await api('/api/cs/board/send', { method: 'POST', body: { items: chosen.map((c) => ({ ticket_id: c.id, draft_version: c.v, sig: c.sig, no_reply: c.kind === 'noreply' })) } });
-      setLeft((out.results || []).filter((r) => !r.sent && !r.closed).map((r) => ({ id: r.ticket_id, name: names.get(r.ticket_id), reason: r.reason })));
-      onFlash?.([out.sent ? `${out.sent} sent` : '', out.closed ? `${out.closed} closed` : '', out.not_sent ? `${out.not_sent} not sent` : ''].filter(Boolean).join(' · ') + (mock ? ' (sample, nothing emailed)' : ''));
-      for (const r of out.results || []) choices.current.delete(r.ticket_id);
-      setOpenId(null);
-      setRound((n) => n + 1);
-      onSent?.();
-      await load();
-    } catch (err) {
-      onFlash?.(err.message || 'Sending stopped. Reload to see what went out');
-      await load();
-    } finally {
-      setSending(false);
+      for (let i = 0; i < chosen.length; i += SEND_AT_ONCE) {
+        const items = chosen.slice(i, i + SEND_AT_ONCE).map((c) => ({ ticket_id: c.id, draft_version: c.v, sig: c.sig, no_reply: c.kind === 'noreply' }));
+        const out = await api('/api/cs/board/send', { method: 'POST', body: { items } });
+        results.push(...(out.results || []));
+        setSending({ done: results.length, all: chosen.length });
+      }
+    } catch (err) { stopped = err.message || 'Sending stopped'; }
+    const sent = results.filter((r) => r.sent).length;
+    const closed = results.filter((r) => r.closed).length;
+    const not = results.filter((r) => !r.sent && !r.closed);
+    for (const r of results) choices.current.delete(r.ticket_id);
+    setLeft(not.map((r) => ({ id: r.ticket_id, name: names.get(r.ticket_id), reason: r.reason })));
+    onFlash?.([stopped, sent ? `${sent} sent` : '', closed ? `${closed} closed` : '', not.length ? `${not.length} not sent` : ''].filter(Boolean).join(' · ') + (mock ? ' (sample, nothing emailed)' : ''));
+    setRound((n) => n + 1);
+    onSent?.();
+    const fresh = await load();
+    setSending(null);
+    // Nothing left to decide here: on to the next store.
+    const todo = (slug) => (fresh || []).some((c) => c.store_slug === slug && ['send', 'ask', 'rewrite', 'desk'].includes(c.place));
+    if (fresh && !stopped && !todo(folder.slug)) {
+      const at = folders.findIndex((f) => f.slug === folder.slug);
+      setStore([...folders.slice(at + 1), ...folders.slice(0, at)].find((f) => todo(f.slug))?.slug || '');
     }
   }
 
-  const row = (c) => (
-    <Row key={c.id} card={c} on={ticked.has(c.id)} open={openId === c.id} busy={working.has(c.id)} manyStores={stores.length > 1 && !store}
-      onTick={(value) => tick([c], value)} onToggle={() => setOpenId((cur) => (cur === c.id ? null : c.id))}
-      onAnswer={(value) => answer(c, value)} onRewrite={() => rewrite(c)} onChange={(text, current) => change(c, text, current)} onSave={(body) => save(c, body)}
-      onDrop={() => drop(c)} onGood={() => goodNext(c)} onInbox={() => onOpen?.(c.id)} onFlash={onFlash} />
-  );
+  // Keys: j/k or arrows move, Enter opens, x ticks, f flags.
+  function onKeyDown(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey || /^(?:INPUT|TEXTAREA)$/.test(event.target.tagName)) return;
+    if (event.key === 'Escape' && openId) { setOpenId(null); return; }
+    const down = event.key === 'j' || event.key === 'ArrowDown';
+    if (down || event.key === 'k' || event.key === 'ArrowUp') {
+      const all = [...root.current.querySelectorAll('.rv-main, .hd-store-head')];
+      const at = all.indexOf(event.target.closest('.rv-row')?.querySelector('.rv-main') || event.target);
+      event.preventDefault();
+      all[Math.min(all.length - 1, Math.max(0, at + (down ? 1 : -1)))]?.focus();
+    } else if (event.key === 'x' || event.key === 'f') {
+      event.target.closest('.rv-row')?.querySelector(event.key === 'x' ? '.rv-tick' : '.rv-flag')?.click();
+    }
+  }
 
   return (
-    <div className="rv">
-      <header className="rv-top">
-        <h1>Review</h1>
-        {stores.length > 1 ? (
-          <div className="rv-stores" role="group" aria-label="Store">
-            {[['', 'All'], ...stores].map(([slug, name]) => <button type="button" key={slug || 'all'} className={`hd-chip ${store === slug ? 'rv-chip-on' : ''}`} aria-pressed={store === slug} onClick={() => { setStore(slug); setOpenId(null); setAsking(false); }}>{name}</button>)}
-          </div>
-        ) : null}
-      </header>
-
+    <div className="rv" ref={root} onKeyDown={onKeyDown}>
+      <h1>Review</h1>
       {error ? <p className="hd-quiet" role="alert">{error} <button type="button" className="hd-ghost" onClick={load}>Try again</button></p> : null}
       {left.length ? (
         <ul className="rv-left" role="status">
@@ -210,147 +218,95 @@ export function ReviewBoard({ mock = false, onOpen, onFlash, onSent }) {
         </ul>
       ) : null}
       {cards === null && !error ? <div className="hd-loading"><span /><span /><span /></div> : null}
-      {cards && !shown.length ? <div className="hd-zero"><span className="hd-big-check"><Icon name="check" size={26} /></span><b>All clear</b></div> : null}
+      {cards && !cards.length ? <div className="hd-zero"><span className="hd-big-check"><Icon name="check" size={26} /></span><b>All clear</b></div> : null}
 
-      {calls.length ? <Pile title="Your call" list={calls}>{calls.map(row)}</Pile> : null}
-      {piles.map(({ key, title, list }) => (
-        <Pile key={key} title={title} list={list} back={moneyBack(list)} ticked={ticked} onTick={(on) => tick(list, on)}>{list.map(row)}</Pile>
-      ))}
-      {REST.map(([place, title]) => {
-        const list = shown.filter((c) => c.spot === place);
-        const todo = list.filter((c) => c.place === 'rewrite');
-        return list.length ? (
-          <Pile key={place} title={title} list={list} action={place === 'rewrite' && todo.length > 1 ? <button type="button" className="hd-ghost" disabled={working.size > 0} onClick={() => rewriteAll(todo)}>Rewrite all</button> : null}>{list.map(row)}</Pile>
-        ) : null;
+      {folders.map((folder) => {
+        const open = store === folder.slug;
+        const can = folder.list.filter((c) => c.can_tick);
+        const chosen = can.filter((c) => ticked.has(c.id));
+        return (
+          <section key={folder.slug} className={`hd-store-box ${open ? 'hd-open' : ''}`} aria-label={folder.name}>
+            <button type="button" className="hd-store-head" aria-expanded={open} disabled={Boolean(sending)} onClick={() => toggleStore(folder.slug)}>
+              <Icon name="next" size={13} /><b>{folder.name}</b><span className="hd-count">{folder.list.length}</span>
+            </button>
+            {open ? (
+              <>
+                <ul className="rv-rows">
+                  {folder.list.map((c) => (
+                    <Row key={c.id} card={c} on={ticked.has(c.id)} open={openId === c.id} busy={working.has(c.id)}
+                      onTick={(value) => tick([c], value)} onToggle={() => setOpenId((cur) => (cur === c.id ? null : c.id))} onFlag={(on) => flag(c, on)}
+                      onAnswer={(value) => answer(c, value)} onRewrite={() => rewrite(c)} onChange={(text, current) => change(c, text, current)} onSave={(body) => save(c, body)}
+                      onGood={() => goodNext(c, folder.list)} onInbox={() => onOpen?.(c.id)} onFlash={onFlash} />
+                  ))}
+                </ul>
+                {can.length ? <Bar can={can} chosen={chosen} asking={asking} ready={ready} sending={sending}
+                  onAll={() => tick(can, chosen.length !== can.length)} onAsk={setAsking} onSend={() => send(folder, chosen)} /> : null}
+              </>
+            ) : null}
+          </section>
+        );
       })}
-      {writing ? <p className="hd-quiet rv-writing">{writing} still being written</p> : null}
-      <SupplierList key={`${store}${round}`} store={store} title="Supplier" />
-
-      {shown.some((c) => c.can_tick) ? (
-        <footer className="rv-bar">
-          {asking ? (
-            <>
-              <p><b>Send {letters.length} email{letters.length === 1 ? '' : 's'}?</b>{back ? <em>{back} back to customers</em> : null}{chosen.length > letters.length ? <span>{chosen.length - letters.length} closed without a reply</span> : null}</p>
-              <button type="button" className="hd-btn" onClick={() => setAsking(false)}>Cancel</button>
-              <button type="button" className={`hd-send ${back ? 'hd-send-risk' : ''}`} disabled={!ready} onClick={send}>Yes, send</button>
-            </>
-          ) : (
-            <>
-              <p><b>{letters.length} email{letters.length === 1 ? '' : 's'}</b>{back ? <em>{back} back</em> : null}{chosen.length > letters.length ? <span>{chosen.length - letters.length} to close</span> : null}</p>
-              <button type="button" className="hd-send" disabled={sending || !chosen.length} onClick={() => setAsking(true)}><Icon name="send" size={16} />{sending ? 'Sending…' : letters.length || !chosen.length ? `Send ${letters.length}` : `Close ${chosen.length}`}</button>
-            </>
-          )}
-        </footer>
-      ) : null}
+      <SupplierList key={round} title="Supplier messages" fold />
     </div>
   );
 }
 
-function Tick({ on, mixed = false, label, title, onClick }) {
+function Tick({ on, mixed = false, disabled = false, label, title, onClick }) {
   return (
-    <button type="button" className={`rv-tick ${on || mixed ? 'rv-tick-on' : ''}`} role="checkbox" aria-checked={mixed ? 'mixed' : on} aria-label={label} title={title || label} onClick={onClick}>
-      {on ? <Icon name="check" size={15} /> : mixed ? <i /> : null}
+    <button type="button" className={`rv-tick ${on || mixed ? 'rv-tick-on' : ''}`} role="checkbox" aria-checked={mixed ? 'mixed' : on} aria-label={label} title={title || label} disabled={disabled} onClick={onClick}>
+      <i>{on ? <Icon name="check" size={12} /> : mixed ? <b /> : null}</i>
     </button>
   );
 }
 
-function Pile({ title, list, back = '', ticked = null, onTick, action = null, children }) {
-  const can = ticked ? list.filter((c) => c.can_tick) : [];
-  const n = can.filter((c) => ticked.has(c.id)).length;
+// The store's own Send: how many, what they give back, one confirm.
+function Bar({ can, chosen, asking, ready, sending, onAll, onAsk, onSend }) {
+  const letters = chosen.filter((c) => c.kind !== 'noreply').length;
+  const back = moneyBack(chosen);
+  const word = letters || !chosen.length ? `Send ${letters}` : `Close ${chosen.length}`;
   return (
-    <section className="rv-pile" aria-label={title}>
-      <header>
-        <h2>{title}</h2><span className="hd-count">{list.length}</span>
-        {back ? <em>{back}</em> : null}
-        <span className="hd-grow" />
-        {action}
-        {can.length > 1 ? <Tick on={n === can.length} mixed={n > 0 && n < can.length} label={n === can.length ? `Untick all ${title}` : `Tick all ${title}`} onClick={() => onTick(n !== can.length)} /> : null}
-      </header>
-      <ul>{children}</ul>
-    </section>
+    <footer className="rv-bar">
+      <Tick on={chosen.length === can.length} mixed={chosen.length > 0 && chosen.length < can.length} disabled={Boolean(sending)} label={chosen.length === can.length ? 'Untick all' : 'Tick all'} onClick={onAll} />
+      <p>{asking ? <b>{word}?</b> : null}{letters && chosen.length > letters ? <span>{chosen.length - letters} to close</span> : null}{back ? <em>{back} back</em> : null}</p>
+      {asking ? <button type="button" className="hd-btn" onClick={() => onAsk(false)}>Cancel</button> : null}
+      {asking
+        ? <button type="button" className={`hd-send ${back ? 'hd-send-risk' : ''}`} disabled={!ready} onClick={onSend}>Yes, send</button>
+        : <button type="button" className="hd-send" disabled={Boolean(sending) || !chosen.length} onClick={() => onAsk(true)}>{sending ? `${sending.done} of ${sending.all}` : word}</button>}
+    </footer>
   );
 }
 
-const AMOUNT = /([$£€]\s?\d[\d,]*(?:\.\d{1,2})?|\d{1,3}\s?%)/g;
-function Say({ say }) {
-  return (
-    <>
-      {say.parts.map((p, i) => <span key={i} className={p.promise ? 'rv-promise' : ''}>{p.text.split(AMOUNT).map((bit, j) => (j % 2 ? <b key={j}>{bit}</b> : bit))} </span>)}
-      {say.left ? <small title="More sentences in the full reply">+{say.left}</small> : null}
-    </>
-  );
-}
-
-function Row({ card: c, on, open, busy, manyStores, onTick, onToggle, onAnswer, onRewrite, onChange, onSave, onDrop, onGood, onInbox, onFlash }) {
-  const [own, setOwn] = useState('');
+function Row({ card: c, on, open, busy, onTick, onToggle, onFlag, ...rest }) {
   const box = useRef(null);
   useEffect(() => {
     if (!open || !box.current) return;
     const { top } = box.current.getBoundingClientRect();
     if (top < 60 || top > window.innerHeight * 0.5) window.scrollBy({ top: top - 72, behavior: 'smooth' });
   }, [open]);
-  const meta = [c.order || 'No order', manyStores ? c.store_name : '', c.waited, c.emails > 1 ? `${c.emails} emails` : ''].filter(Boolean).join(' · ');
-  const line = c.care || (c.place === 'send' && c.todo ? { level: 'amber', text: c.todo } : null);
+  const [text, tone] = answerOf(c, busy);
+  const flagged = c.place === 'flag';
   return (
-    <li ref={box} className={`rv-row ${open ? 'rv-open' : ''} ${on ? 'rv-on' : ''}`} aria-busy={busy}>
+    <li ref={box} className={`rv-row ${open ? 'rv-open' : ''} ${flagged ? 'rv-aside' : ''}`} aria-busy={busy}>
       <div className="rv-line">
-        <button type="button" className="rv-issue" onClick={onToggle} aria-expanded={open}>
-          <small><b>{c.customer}</b> {meta}</small>
-          <span>{c.ask}</span>
-          {line ? <em className={`rv-care rv-${line.level}`}>{line.text}</em> : null}
+        {c.can_tick ? <Tick on={on} label={on ? 'Goes out. Tap to hold it back' : 'Tap to send this one'} title={on ? CHECKED[c.checked_by] || 'Goes out' : c.checked_by ? 'Held back' : 'Not checked yet'} onClick={() => onTick(!on)} /> : <span />}
+        <button type="button" className="rv-main" aria-expanded={open} title={c.customer} onClick={onToggle}>
+          <span className="rv-issue">{c.care?.level === 'red' && !c.money?.wrong ? <i className="hd-dot" role="img" aria-label={c.care.text} title={c.care.text} /> : null}<span>{c.issue}</span></span>
+          <span className={`rv-answer ${tone ? `rv-${tone}` : ''}`}>{text}</span>
         </button>
-        {c.question ? (
-          <div className="rv-say">
-            <span className="rv-q">{c.question.text}</span>
-            <span className="rv-options">{c.question.options.map((o) => <button type="button" key={o.key} className="hd-btn" disabled={busy} onClick={() => onAnswer(`${o.key}) ${o.text}`)}>{o.text}</button>)}</span>
-            <form onSubmit={(event) => { event.preventDefault(); if (own.trim()) onAnswer(own.trim()); }}>
-              <input className="hd-input" value={own} maxLength={500} placeholder={c.question.options.length ? 'Something else…' : 'Your answer…'} aria-label="Your answer" onChange={(event) => setOwn(event.target.value)} />
-              {own.trim() ? <button type="submit" className="hd-btn" disabled={busy}>Answer</button> : null}
-            </form>
-          </div>
-        ) : (
-          <button type="button" className="rv-say" onClick={onToggle} tabIndex={-1} aria-hidden={open}>
-            {busy ? <span className="rv-dim">Writing…</span>
-              : c.kind === 'noreply' ? <span className="rv-dim">Close it, no email</span>
-                : c.place !== 'send' ? <span className="rv-dim">{c.todo}</span>
-                  : c.say ? <Say say={c.say} /> : null}
-          </button>
-        )}
-        <span className="rv-act">
-          {c.money?.amount && c.place === 'send' ? <b className="rv-money">{money(c.money.amount, c.money.currency)}</b> : null}
-          {c.supplier?.text ? <SupplierPill id={c.id} text={c.supplier.text} onFlash={onFlash} /> : null}
-          {c.can_tick ? <Tick on={on} label={on ? 'Goes out. Tap to hold it back' : 'Tap to send this one'} title={on ? CHECKED[c.checked_by] || 'Goes out' : c.checked_by ? 'Held back' : 'Not checked yet'} onClick={() => onTick(!on)} />
-            : c.place === 'rewrite' ? <button type="button" className="hd-btn" disabled={busy} onClick={onRewrite}>Rewrite</button>
-              : c.place === 'desk' ? <button type="button" className="hd-btn" onClick={onInbox}>Open</button> : null}
-        </span>
+        <button type="button" className={`rv-flag ${flagged ? 'rv-flag-on' : ''}`} aria-pressed={flagged} disabled={busy} aria-label={flagged ? 'Take the flag off' : 'Set aside for a person'} title={flagged ? 'Take the flag off' : 'Set aside for a person'} onClick={() => onFlag(!flagged)}><Icon name="flag" size={15} /></button>
+        <button type="button" className="rv-more" tabIndex={-1} aria-hidden="true" onClick={onToggle}><Icon name="next" size={14} /></button>
       </div>
-      {open ? <Detail card={c} on={on} busy={busy} onChange={onChange} onSave={onSave} onDrop={onDrop} onGood={onGood} onInbox={onInbox} onFlash={onFlash} /> : null}
+      {open ? <Detail card={c} busy={busy} {...rest} /> : null}
     </li>
   );
 }
 
-// Copy, paste it to the supplier, then tick it off with a second tap.
-function SupplierPill({ id, text, onFlash }) {
-  const [state, setState] = useState('new');
-  async function tap() {
-    try {
-      if (state === 'new') { await navigator.clipboard.writeText(text); setState('copied'); return; }
-      await api(`/api/cs/tickets/${id}/supplier`, { method: 'POST', body: { sent: true } });
-      setState('sent');
-    } catch { onFlash?.(state === 'new' ? 'Could not copy. It is in the list below' : 'Could not mark it as sent'); }
-  }
-  return (
-    <button type="button" className="rv-supplier" disabled={state === 'sent'} onClick={tap} title={state === 'new' ? text : state === 'copied' ? 'Pasted it to the supplier? Mark it as sent' : 'Sent to the supplier'}>
-      <Icon name={state === 'new' ? 'phone' : 'check'} size={13} />{state === 'new' ? 'Supplier' : state === 'copied' ? 'Mark sent' : 'Sent'}
-    </button>
-  );
-}
-
-// The whole story without leaving the page: the conversation, and the reply ready to edit.
-function Detail({ card: c, on, busy, onChange, onSave, onDrop, onGood, onInbox, onFlash }) {
+// The message and the reply.
+function Detail({ card: c, busy, onAnswer, onRewrite, onChange, onSave, onGood, onInbox, onFlash }) {
   const [detail, setDetail] = useState(null);
   const [text, setText] = useState(c.reply?.body || '');
   const [wish, setWish] = useState('');
+  const [own, setOwn] = useState('');
   const area = useRef(null);
   useEffect(() => { setText(c.reply?.body || ''); }, [c.reply?.body]);
   useEffect(() => {
@@ -366,14 +322,25 @@ function Detail({ card: c, on, busy, onChange, onSave, onDrop, onGood, onInbox, 
   }, [text, detail]);
   const edited = text.trim() !== String(c.reply?.body || '').trim();
   const foreign = Boolean(c.reply?.en);
+  // Only what the line above does not already say.
+  const note = c.care && !c.money?.wrong ? c.care.text : '';
   return (
     <div className="rv-detail">
-      <div className="rv-thread">{detail ? <Thread messages={detail.messages} notes={detail.notes} ticket={detail.ticket} nonEnglish={foreign} onFlash={onFlash} /> : <div className="hd-loading"><span /></div>}</div>
+      <div>{detail ? <Thread messages={detail.messages} notes={detail.notes} ticket={detail.ticket} nonEnglish={foreign} onFlash={onFlash} /> : <div className="hd-loading"><span /></div>}</div>
       <div className="rv-side">
+        {c.question ? (
+          <section className="rv-ask" aria-label="You decide">
+            <b>{c.question.text}</b>
+            <span>{c.question.options.map((o) => <button type="button" key={o.key} className="hd-btn" disabled={busy} onClick={() => onAnswer(`${o.key}) ${o.text}`)}>{o.text}</button>)}</span>
+            <form onSubmit={(event) => { event.preventDefault(); if (own.trim()) onAnswer(own.trim()); }}>
+              <input className="hd-input" value={own} maxLength={500} placeholder={c.question.options.length ? 'Something else…' : 'Your answer…'} aria-label="Your answer" onChange={(event) => setOwn(event.target.value)} />
+            </form>
+          </section>
+        ) : null}
         {c.reply && c.kind !== 'noreply' ? (
           <section className="hd-reply" aria-label="Reply">
-            <header><b>Reply</b>{c.checked_by ? <small>{CHECKED[c.checked_by]}</small> : null}</header>
-            {c.place !== 'send' && c.todo ? <p className="hd-note"><i /><span>{c.todo}</span></p> : null}
+            <header><b>Reply</b></header>
+            {note ? <p className="hd-note"><i /><span>{note}</span></p> : null}
             <textarea ref={area} className="hd-editor" value={text} rows={4} spellCheck aria-label="Your reply" onChange={(event) => setText(event.target.value)} />
             {foreign ? <details className="hd-translate"><summary><Icon name="globe" size={13} />In English</summary><pre>{c.reply.en}</pre></details> : null}
             <form className="hd-ask" onSubmit={(event) => { event.preventDefault(); if (wish.trim()) { onChange(wish.trim(), edited ? text : undefined); setWish(''); } }}>
@@ -385,11 +352,11 @@ function Detail({ card: c, on, busy, onChange, onSave, onDrop, onGood, onInbox, 
           </section>
         ) : null}
         <div className="rv-foot">
-          <button type="button" className="hd-ghost" onClick={onInbox}><Icon name="external" size={13} />Open in inbox</button>
-          <button type="button" className="hd-ghost" disabled={busy} onClick={onDrop}>No reply, done</button>
+          <button type="button" className="hd-ghost" onClick={onInbox}>Open in inbox</button>
           <span className="hd-grow" />
           {edited ? <button type="button" className="hd-btn rv-save" disabled={busy || !text.trim()} onClick={() => onSave(text)}>Save</button>
-            : c.can_tick && c.kind !== 'noreply' ? <button type="button" className="hd-btn" disabled={busy} onClick={onGood}><Icon name="check" size={14} />{on ? 'Next' : 'Good, next'}</button> : null}
+            : c.place === 'rewrite' ? <button type="button" className="hd-btn" disabled={busy} onClick={onRewrite}>Write a new reply</button>
+              : c.can_tick ? <button type="button" className="hd-btn" disabled={busy} onClick={onGood}><Icon name="check" size={14} />Good, next</button> : null}
         </div>
       </div>
     </div>

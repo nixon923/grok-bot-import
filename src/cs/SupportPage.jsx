@@ -132,8 +132,11 @@ export function SupportPage({ supportLogin = false }) {
       if (!by.has(t.store_slug)) by.set(t.store_slug, { slug: t.store_slug, name: t.store_slug, rows: [] });
       by.get(t.store_slug).rows.push(t);
     }
+    // Risk first, then what was set aside for a person, then the rest by time.
+    const top = (t) => (t.mark?.kind === 'risk' ? 0 : t.flagged ? 1 : 2);
+    if (view === 'open') for (const g of by.values()) g.rows.sort((a, b) => top(a) - top(b));
     return [...by.values()].filter((g) => g.rows.length);
-  }, [list, csStores, gone]);
+  }, [list, csStores, gone, view]);
   const rows = useMemo(() => groups.flatMap((g) => g.rows), [groups]);
   const groupsRef = useRef(groups);
   groupsRef.current = groups;

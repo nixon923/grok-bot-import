@@ -49,7 +49,7 @@ function ticketsOf(db, ticket) {
   if (!key) return [];
   const [local, domain] = key.split('@');
   const like = GMAIL.has(domain) ? ['%@g%mail.com', `${local}%`] : [`${local}%@${domain}`, '%'];
-  return db.prepare(`SELECT id, store_slug, status, customer_email, subject, intent, order_number, order_facts_json, last_inbound_at, created_at, updated_at, snoozed_until, supplier_sent_at
+  return db.prepare(`SELECT id, store_slug, status, customer_email, subject, intent, order_number, order_facts_json, last_inbound_at, created_at, updated_at, snoozed_until, supplier_sent_at, manager_escalated, manager_escalated_by
       FROM cs_tickets WHERE store_slug = ? AND lower(customer_email) LIKE ? AND replace(lower(customer_email), '.', '') LIKE ? AND id != ?`)
     .all(ticket.store_slug, like[0], GMAIL.has(domain) ? like[1] : '%', ticket.id)
     .filter((t) => personKey(t.customer_email) === key)
@@ -176,7 +176,7 @@ export function settleCovered(db, ticket, { status = 'closed', only = null, now 
   const seen = Array.isArray(only) ? new Set(only.map(Number)) : null;
   const list = caseOf(db, open, { now }).covered.filter((t) => (!seen || seen.has(t.id)) && lastAt(t) <= lastAt(ticket));
   for (const t of list) {
-    db.prepare(`UPDATE cs_tickets SET status = ?, scheduled_send_at = NULL, scheduled_by = NULL, scheduled_draft_id = NULL, updated_at = ? WHERE id = ?`).run(status, stamp, t.id);
+    db.prepare(`UPDATE cs_tickets SET status = ?, manager_escalated = 0, scheduled_send_at = NULL, scheduled_by = NULL, scheduled_draft_id = NULL, updated_at = ? WHERE id = ?`).run(status, stamp, t.id);
     note(db, t, 'answered_together', `#${ticket.id}`, stamp);
   }
   return list.map((t) => t.id);
