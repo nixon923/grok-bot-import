@@ -103,9 +103,10 @@ export function startCsScheduler(db) {
         if (mailboxRunning(mailbox)) continue;
         const connected = db.prepare('SELECT refresh_token_enc FROM cs_gmail_accounts WHERE store_slug = ?').get(mailbox);
         if (!connected?.refresh_token_enc) continue;
-        await runMailbox(db, mailbox, { newerThanDays: 2, poll: true });
+        // One mailbox failing must not stop the others, or the order emails below.
+        try { await runMailbox(db, mailbox, { newerThanDays: 2, poll: true }); } catch (error) { console.error('Support poll failed', mailbox, error?.message || error); }
       }
-      // v5: medium-risk orders get one "did you place this?" email (per-store switch).
+      // v5: medium-risk orders get one "we've received your order" email (per-store switch).
       const { scanOrderChecks } = await import('./orderCheck.js');
       await scanOrderChecks(db);
     } catch (error) {

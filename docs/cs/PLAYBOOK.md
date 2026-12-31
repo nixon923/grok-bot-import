@@ -75,24 +75,26 @@ Whenever the incoming email or store is non-English (e.g., **Ava Greene — Germ
 - **Still processing:** Set expectation (1–5 business days), promise tracking email once shipped.
 - **Marked delivered, not received:** Suggest checking with neighbors/family/building staff and around the delivery area, wait 24–48 hours before escalating.
 - **Long delay (in transit):** Apologize sincerely, share tracking link, offer `THANKS15OFF`.
-- **Stuck >21 days with no scan / lost parcel:** Say sorry and ask what they would like: a free replacement or a refund. Once they answer, the supplier reships or refunds (Section 6).
+- **Stuck >21 days with no scan / lost parcel:** Say sorry and ask what they would like: a replacement or a refund. Once they answer, the supplier reships or refunds (Section 6).
 - **Customs hold / Failed delivery at pickup point:** Use the exact templates below with tracking number and carrier/customs link.
 
 ### Returns, Exchanges & Partial-Refund Ladder
 Always protect margins in this exact priority order:
 1. **30% partial refund (keep the item)** — lead with this first; saves return logistics and most customers accept for convenience.
 2. **50% partial refund (keep the item)** — use when the customer pushes back, asks for a prepaid return label, or threatens a chargeback.
-3. **Exchange** — fastest path is return + place new order for correct size/item.
+3. **Exchange** — the fastest way is to return the item and place a new order in the new size. Otherwise they send it back and we ship the new size once the return has arrived, never before.
 4. **Full refund after return** — last resort only; ship to the Vancouver return address; remind that shipping fees are non-refundable and refunds process within 3–5 business days of receipt.
 
 - **Photo friction rule:** For return, wrong-size, or quality complaints, ask for a clear photo of the item + size label (and packaging/shipping label if damaged or wrong item).
 - **Outside 30 days from delivery:** Politely decline — no exceptions (unless a clear functionality defect warrants manager review).
 - **Never provide prepaid return labels.**
+- **The three options, in this order:** 1. keep it with money back, 2. exchange, 3. return for a refund. Give all three whenever you give options for a size, fit, style or change-of-mind request.
+- **A replacement is not free and not one of these options.** It is only for what the supplier covers: lost parcel, damaged or faulty, wrong item, wrong size sent, missing item (Section 6). Never write "free replacement" or "at no cost".
 
 ### Damaged, Wrong, or Missing Item
 - Apologize warmly, request clear photos of the item, size tag, and shipping label/packaging.
-- First reply: ask for the photo and what they would like, a free replacement or money back. They never send the item back.
-- With a photo: offer a free replacement, or keep it with the **30% partial refund** (**50%** only if they push back).
+- First reply: ask for the photo and what they would like, a replacement or money back. They never send the item back.
+- With a photo: offer a replacement, or keep it with the **30% partial refund** (**50%** only if they push back).
 - The supplier covers these in full. Message them after the customer has answered (Section 6).
 
 ### Chargebacks (Critical)
@@ -221,7 +223,12 @@ Details: [1-line summary + "Customer photo attached" if available]
 > *[Store Name] Customer Support*
 
 ### Returns — Standard 3 options / Persuading toward 30%
-> Hi [Name], I'm sorry to hear it didn't meet expectations. Could you send a photo of the items received (including the size label) so we can understand the issue? If you'd prefer not to return, we'd be happy to offer a 30% partial refund as a goodwill gesture — most customers choose this for convenience. However, if you'd still like to return, send to: [Store Name] Returns, 998-329 Howe St, Vancouver, BC, V6C 3N2, Canada. Refund processed within 3–5 business days of receipt (shipping fees non-refundable).
+> Hi [Name], I'm sorry to hear it didn't meet expectations. Could you send a photo of the items received (including the size label) so we can understand the issue? You have three options:
+> 1. Keep it and get a 30% partial refund — most customers choose this for convenience.
+> 2. Exchange it. The fastest way is to return it and place a new order in the size you need. Or send it back and we'll ship the new size once your return arrives.
+> 3. Return it for a refund, processed within 3–5 business days of receipt (shipping fees non-refundable).
+>
+> For 2 and 3, send it to: [Store Name] Returns, 998-329 Howe St, Vancouver, BC, V6C 3N2, Canada. Return shipping is paid by you.
 >
 > Warmly,
 > [Agent Name]
@@ -249,7 +256,7 @@ Details: [1-line summary + "Customer photo attached" if available]
 > *[Store Name] Customer Support*
 
 ### Exchanges — Fastest way
-> Hi [Name], the quickest way is to return the item to [Store Name] Returns, 998-329 Howe St, Vancouver, BC, V6C 3N2, Canada and place a new order for the correct size/product. This ensures fastest receipt. Alternatively, send it back and we'll ship the replacement once received. Let me know how you'd like to proceed!
+> Hi [Name], the quickest way is to return the item to [Store Name] Returns, 998-329 Howe St, Vancouver, BC, V6C 3N2, Canada and place a new order for the correct size/product. This ensures fastest receipt. Alternatively, send it back and we'll ship the new size once your return has arrived. Let me know how you'd like to proceed!
 >
 > Best regards,
 > [Agent Name]

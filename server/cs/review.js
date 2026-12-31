@@ -287,7 +287,7 @@ export function sheetRow(db, ticket, now) {
   else if (review?.verdict === 'ask' && !review.answer) lane = 'ask';
   else if (review?.verdict === 'hold') lane = 'hold';
   else if (review?.verdict === 'no_reply') lane = 'close';
-  else if (!review) lane = 'unreviewed';
+  else if (!review) lane = decision.intent === 'OUTREACH' ? 'ours' : 'unreviewed'; // R122: written with the owner, nothing to review
   else if (MONEY_RX.test(String(decision.action_type || ticket.action_type || ''))) lane = 'money';
   else lane = 'ready';
   const wants = INTENT_PLAIN[String(ticket.intent || decision.intent || '').toUpperCase()] || 'Needs a read';
@@ -324,6 +324,7 @@ const LANES = [
   ['money', 'MONEY: the reply offers money (the refund itself stays a desk click when they accept)'],
   ['close', 'NO REPLY NEEDED: closed without an email'],
   ['ask', 'ASK YOU: answer with the letter or your words'],
+  ['ours', 'OUR OWN EMAILS: we write first, name the number to send it'],
   ['hold', 'HOLD: needs a rewrite (say what to change)'],
   ['unreviewed', 'NOT REVIEWED YET'],
   ['desk', 'IN THE DESK: needs a Shopify click or is not ready'],
@@ -376,7 +377,7 @@ export function reviewSheet(db, { store, limit = 50, now = Date.now() } = {}) {
     send_enabled: mcpSendEnabled(),
     how: [
       'Show the owner `text` exactly. Keep `items` to map numbers to ticket ids.',
-      '"send all" = every READY, MONEY and NO REPLY item; never ASK, HOLD, NOT REVIEWED or IN THE DESK unless the owner names that number.',
+      '"send all" = every READY, MONEY and NO REPLY item; never ASK, OUR OWN, HOLD, NOT REVIEWED or IN THE DESK unless the owner names that number.',
       'A change ("7: offer 50%", "4: A", "5: shorter"): rewrite that draft and save it with cs_qa_submit verdict fixed (for another ladder step pass owner_offer_pct; any other amount is a desk decision), then show the owner the new line and send that new draft_version.',
       'When a question is answered, call cs_answer_owner (save_rule when it is a rule for next time).',
       'Then cs_send_reviewed with the exact { ticket_id, draft_version } pairs. Report sent / skipped with the reason.',

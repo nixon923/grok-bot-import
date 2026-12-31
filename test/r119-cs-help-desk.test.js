@@ -10,6 +10,7 @@ import { openDatabase } from '../server/db.js';
 import { mountCs } from '../server/cs/routes.js';
 import { ensurePlaybookSeeded, listChanges, listPlaybookRules, playbookText } from '../server/cs/deskSettings.js';
 import { PLAYBOOK_R119 } from '../server/cs/playbookR119.js';
+import { PLAYBOOK_R122 } from '../server/cs/playbookR122.js';
 import { listDeskTickets, supplierFor } from '../server/cs/desk.js';
 import { decide, parcelLost } from '../server/cs/policy.js';
 import { renderFallback } from '../server/cs/prompts.js';
@@ -193,6 +194,8 @@ test('faults and lost parcels: nothing is sent back, the customer picks, QA acce
 test('playbook: the live copy follows the new supplier policy once, logged, custom text left alone', () => {
   const db = tempDb();
   let old = fs.readFileSync(new URL('../docs/cs/PLAYBOOK.md', import.meta.url), 'utf8');
+  // The file is at R122: take it back one step, then to before R119.
+  for (const [from, to] of PLAYBOOK_R122) old = old.replace(to, () => from);
   for (const [, to] of PLAYBOOK_R119) assert.ok(old.includes(to), 'the file carries the new text');
   for (const [from, to] of PLAYBOOK_R119) old = old.replace(to, () => from);
   ensurePlaybookSeeded(db, { text: old, now: NOW });

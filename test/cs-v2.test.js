@@ -665,7 +665,7 @@ test('drafts: locale rules, fallback spelling, QA catches US-isms and the other 
   const fallbackUs = renderFallback({ decision: { ...decision, template_key: 'track.delivered' }, facts: { order_number: '#1', delivered_at: '2026-11-06', currency: 'USD' }, store: house });
   assert.match(fallbackUs, /neighbors/);
   const ladder = renderFallback({ decision: { template_key: 'return.standard', action: { pct: 30, amount: 17.99 }, intent: 'RETURN_COM' }, facts: { order_number: '#2088', paid_total: 59.97, currency: 'GBP' }, store: bay });
-  assert.match(ladder, /30% refund \(£17\.99\)/);
+  assert.match(ladder, /30% back \(£17\.99\)/);
   assert.ok(qaDraft(ladder, { decision: { template_key: 'return.standard', action: { pct: 30, amount: 17.99 } }, facts: { paid_total: 59.97, currency: 'GBP' }, store: bay, otherStores: [house] }).ok);
 
   const base = { decision, facts: { currency: 'GBP' }, otherStores: [house] };

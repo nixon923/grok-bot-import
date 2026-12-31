@@ -612,8 +612,8 @@ function Autopilot({ onError, onSaved }) {
   );
 }
 
-// v5 Order checks: a new order Shopify marks medium (or high) risk gets a short, warm email
-// asking the customer to confirm they placed it. "Not me" goes to a manager to cancel.
+// v5, R122: a new order Shopify marks medium (or high) risk gets a "we've received your order,
+// tell us if you did not place it" email. "Not me" goes to a manager to cancel.
 function OrderChecks({ onError, onSaved }) {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -637,11 +637,11 @@ function OrderChecks({ onError, onSaved }) {
   }
   const c = data.counts || {};
   return (
-    <section className="cs-store" aria-label="Order checks">
+    <section className="cs-store" aria-label="Medium-risk orders">
       <header className="cs-store-head">
         <div>
-          <h2>Order checks</h2>
-          <p className="cs-dim">New orders Shopify marks medium risk get an email asking the customer to confirm they placed it. "Yes" is answered for you; "not me" goes to a manager to cancel. Up to {data.daily_cap} a day per store.</p>
+          <h2>Medium-risk orders</h2>
+          <p className="cs-dim">New orders Shopify marks medium risk get one email: "We've received your order, tell us if you did not place it". Shipping does not wait for an answer. "Not me" goes to a manager. Open the order's email, then More, to copy the proof for a dispute. Up to {data.daily_cap} a day per store.</p>
         </div>
         <button type="button" className="spy2-text" disabled={busy} onClick={() => run('/api/cs/order-checks/scan', 'Checked')}>Check now</button>
       </header>
@@ -660,10 +660,10 @@ function OrderChecks({ onError, onSaved }) {
         ))}
       </div>
       <p className="cs-oc-counts">
-        <span><b>{c.sent || 0}</b> waiting</span>
+        <span><b>{c.sent || 0}</b> sent</span>
         <span><b>{c.confirmed || 0}</b> confirmed</span>
         <span className={c.denied ? 'cs-bad' : ''}><b>{c.denied || 0}</b> not them</span>
-        <span><b>{c.no_reply || 0}</b> no reply</span>
+        <span><b>{c.no_reply || 0}</b> no objection</span>
         {c.failed ? <span className="cs-bad"><b>{c.failed}</b> failed</span> : null}
         <em>last 14 days</em>
       </p>

@@ -241,7 +241,7 @@ const GUIDES = {
   },
   item_problem: {
     title: 'Damaged or wrong item',
-    tips: ['Ask for one photo of the item and the label.', 'Offer to keep it with money back first.', 'Send the supplier the claim.'],
+    tips: ['Ask for one photo of the item and the label.', 'Offer a replacement, or keep it with money back.', 'Send the supplier the claim.'],
   },
   agreed: {
     title: 'They are on board',
@@ -249,7 +249,7 @@ const GUIDES = {
   },
   return: {
     title: 'Return or exchange',
-    tips: ['Lead with keep it and get money back: no trip to the post office.', 'Then the return option, with the address.', 'Past the window: decline kindly, but help with faults.'],
+    tips: ['Lead with keep it and get money back: no trip to the post office.', 'Then exchange: the fastest way is to return it and place a new order, or we ship the new size once the return arrives.', 'Then the return, with the address.', 'Past the window: decline kindly, but help with faults.'],
   },
 };
 

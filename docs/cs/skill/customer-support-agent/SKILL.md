@@ -40,10 +40,10 @@ Answer these from the ticket (MOAR Desk: `order_summary`, `thread`, `flags`, `de
 
 | Situation | What to offer |
 | --- | --- |
-| Change of mind / wrong size, inside 30 days | 1. Keep it with **30%** back. 2. Exchange (return + new order). 3. Full return to the address, refund 3–5 business days after we receive it, shipping not refunded. Ask for a photo of the item + size label. |
+| Change of mind / wrong size, inside 30 days | 1. Keep it with **30%** back. 2. Exchange: fastest is to return it and place a new order in the new size; or they send it back and we ship the new size once the return has arrived. 3. Full return to the address, refund 3–5 business days after we receive it, shipping not refunded. Ask for a photo of the item + size label. |
 | Asks for a return label | We don't provide prepaid labels. Offer **50%** to keep it, or a return at their cost. |
 | Customer proposes 50% to keep it | Accept only if `decision` / the manager allows (50% is the label step; refunds are made by the manager). |
-| Damaged / wrong item / wrong size sent / missing / lost | Our fault, never a return at their cost. Photo of the item and label first (not for lost), then ask: free replacement or refund? Once they answer, message the supplier, who covers it. |
+| Damaged / wrong item / wrong size sent / missing / lost | Our fault, never a return at their cost. Photo of the item and label first (not for lost), then ask: replacement or refund? Only these cases get a replacement; never call it free. Once they answer, message the supplier, who covers it. |
 | Outside 30 days after delivery | Decline kindly; offer help if it is faulty. |
 | Already refunded / cancelled | Confirm what happened. Nothing new. |
 | Not shipped, late | Apologise, flag urgent, update within 24 hours. No offers. Manager: ship with tracking or cancel + full refund. |
@@ -52,8 +52,8 @@ Answer these from the ticket (MOAR Desk: `order_summary`, `thread`, `flags`, `de
 | Cancel / change before shipping | Inside the window: flag to stop / fix it; ask why (cancel). After shipping: can't; return after delivery. |
 | Open chargeback | Neutral and kind: we can't start a return or refund until it's resolved with their bank. |
 | Chargeback threatened | Solve their problem now, best option first, manager confirms. |
-| Order check reply: "yes, it was me" | Thank them; the order is cleared and ships soon. |
-| Order check reply: "not me" | Thank them; we're cancelling so they aren't charged; suggest telling their bank. Manager cancels + refunds first. |
+| Answer to our "we've received your order" email: "yes, it was me" | Thank them; the order is confirmed (not shipped: tracking follows; shipped: give the tracking). |
+| Answer to that email: "not me" | Not shipped: thank them; we're cancelling and refunding in full; suggest telling their bank. Manager cancels + refunds first. Shipped: promise an answer within 24 hours, nothing else. |
 | Only a photo, no words | Thank them for the photo; ask what's wrong (size, damage, return?) before offering anything. |
 | Currency / size label / ships from | Charged in the store currency, the bank converts; label shows international size; ships from our overseas warehouse, Vancouver-based company. |
 

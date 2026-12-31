@@ -89,9 +89,10 @@ test('order check: emails only new medium-risk orders, once each, and reads the 
   assert.equal(ticket.intent, 'ORDER_CHECK');
   assert.equal(ticket.status, 'sent');
   const outMsg = db.prepare(`SELECT body_text FROM cs_messages WHERE ticket_id = ? AND direction = 'out'`).get(ticket.id);
-  assert.match(outMsg.body_text, /medium risk/i);
+  assert.match(outMsg.body_text, /We've received it/);
   assert.match(outMsg.body_text, /#AH1001/);
-  assert.match(outMsg.body_text, /cancel/i);
+  assert.match(outMsg.body_text, /If you did NOT place this order/);
+  assert.doesNotMatch(outMsg.body_text, /risk|flagged/i, 'never on record that we doubted the order and shipped anyway');
 
   // High risk is opt-in per store.
   db.prepare('UPDATE cs_stores SET order_check_high = 1 WHERE store_slug = ?').run('adler-house');
@@ -104,16 +105,16 @@ test('order check: emails only new medium-risk orders, once each, and reads the 
   assert.equal(db.prepare('SELECT status FROM cs_order_checks WHERE id = ?').get(check.id).status, 'confirmed');
 });
 
-test('order check: the email names the risk, and no answer in 48h marks it no_reply', async () => {
+test('order check: one wording for every risk level, and no answer in 48h marks it no_reply', async () => {
   const db = tempDb();
   const store = getCsStore(db, 'adler-house');
   const medium = orderCheckEmail(store, { order_number: '#AH7', first_name: 'Ana', risk_level: 'medium', total: 50, currency: 'USD', items: [] });
   assert.match(medium.subject, /#AH7/);
   assert.match(medium.body, /^Hi Ana/);
-  assert.match(medium.body, /medium risk/i);
+  assert.doesNotMatch(medium.body, /risk/i);
   const high = orderCheckEmail(store, { order_number: '#AH8', first_name: '', risk_level: 'high', total: 50, currency: 'USD', items: [] });
-  assert.doesNotMatch(high.body, /high risk/i, 'high risk is worded as a security check');
-  assert.match(high.body, /security check/i);
+  assert.doesNotMatch(high.body, /risk|security check/i);
+  assert.match(high.body, /If you did NOT place this order/);
 
   await scanOrderChecks(db, { now: NOW, mock: true, ordersFor: async () => [] });
   await scanOrderChecks(db, { now: NOW + 120000, mock: true, ordersFor: async (slug) => (slug === 'adler-house' ? [riskyOrder(2001, 'medium', { created_at: iso(NOW + 90000) })] : []) });

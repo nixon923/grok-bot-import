@@ -2,6 +2,7 @@
 // Every settings or playbook change made here (desk or MCP) is logged with the old
 // and new value and can be undone from the log. Nothing here sends mail or moves money.
 import { PLAYBOOK_R119 } from './playbookR119.js';
+import { EXCHANGE_MACRO_R122, PLAYBOOK_R122 } from './playbookR122.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,7 +97,7 @@ export function draftingSourceFor(db, store) {
 // ---- Change log ----------------------------------------------------------------
 
 export function logChange(db, { actor = null, source = 'desk', entity, entityKey = null, field, oldValue, newValue, undoOf = null, now = Date.now() }) {
-  const text = (v) => (v === undefined || v === null ? null : String(v).slice(0, 8000));
+  const text = (v) => (v === undefined || v === null ? null : String(v).slice(0, 30000));
   return Number(db.prepare(`INSERT INTO cs_changes (actor, source, entity, entity_key, field, old_value, new_value, undo_of, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(actor ? String(actor).slice(0, 80) : null, source, entity, entityKey, field, text(oldValue), text(newValue), undoOf, iso(now)).lastInsertRowid);
@@ -249,20 +250,29 @@ export function ensurePlaybookSeeded(db, { text, now = Date.now() } = {}) {
   return true;
 }
 
-// R119: bring an already seeded playbook in line with the new supplier policy, once. Every edit
-// is logged like any other change, so it shows in the change log and can be undone there.
-export function ensurePlaybookR119(db, { now = Date.now() } = {}) {
-  if (db.prepare(`SELECT 1 FROM cs_events WHERE kind = 'playbook_r119'`).get()) return 0;
+// Bring an already seeded playbook in line with a policy change, once. Every edit is logged like
+// any other change, so it shows in the change log and can be undone there.
+function updatePlaybookOnce(db, kind, actor, pairs, now) {
+  if (db.prepare('SELECT 1 FROM cs_events WHERE kind = ?').get(kind)) return 0;
   let changed = 0;
   for (const row of db.prepare('SELECT * FROM cs_playbook_rules').all()) {
-    const body = PLAYBOOK_R119.reduce((text, [from, to]) => text.replace(from, () => to), row.body);
+    // A new desk is seeded from the current file and has the new texts already: never add them twice.
+    const body = pairs.reduce((text, [from, to]) => (text.includes(to) ? text : text.replace(from, () => to)), row.body);
     if (body === row.body) continue;
     db.prepare('UPDATE cs_playbook_rules SET body = ?, updated_at = ? WHERE id = ?').run(body, iso(now), row.id);
-    logChange(db, { actor: 'update R119', source: 'desk', entity: 'rule', entityKey: String(row.id), field: 'body', oldValue: row.body, newValue: body, now });
+    logChange(db, { actor, source: 'desk', entity: 'rule', entityKey: String(row.id), field: 'body', oldValue: row.body, newValue: body, now });
     changed += 1;
   }
-  db.prepare(`INSERT INTO cs_events (kind, detail, created_at) VALUES ('playbook_r119', ?, ?)`).run(String(changed), iso(now));
+  db.prepare('INSERT INTO cs_events (kind, detail, created_at) VALUES (?, ?, ?)').run(kind, String(changed), iso(now));
   return changed;
+}
+
+// R119: the supplier policy. R122: no free replacements, exchange as one of the three options.
+export function ensurePlaybookUpdates(db, { now = Date.now() } = {}) {
+  updatePlaybookOnce(db, 'playbook_r119', 'update R119', PLAYBOOK_R119, now);
+  if (updatePlaybookOnce(db, 'playbook_r122', 'update R122', PLAYBOOK_R122, now)) {
+    db.prepare('UPDATE cs_macros SET body = ?, updated_at = ? WHERE body = ?').run(EXCHANGE_MACRO_R122[1], iso(now), EXCHANGE_MACRO_R122[0]);
+  }
 }
 
 function publicRule(row) {
@@ -272,7 +282,7 @@ function publicRule(row) {
 // Global rules plus the store's own. A store rule with the same rule_key overrides the global one.
 export function listPlaybookRules(db, { store = null, includeDisabled = true } = {}) {
   ensurePlaybookSeeded(db);
-  ensurePlaybookR119(db);
+  ensurePlaybookUpdates(db);
   const rows = db.prepare('SELECT * FROM cs_playbook_rules WHERE store_slug IS NULL OR store_slug = ? ORDER BY sort, id').all(store || '');
   const byKey = new Map();
   for (const row of rows) {
@@ -297,7 +307,7 @@ export function playbookText(db, storeSlug = null) {
 // Add (no id) or edit a rule. { id?, store_slug?, title?, body?, enabled?, sort? }
 export function upsertPlaybookRule(db, input = {}, { actor, source = 'desk', now = Date.now() } = {}) {
   ensurePlaybookSeeded(db);
-  ensurePlaybookR119(db);
+  ensurePlaybookUpdates(db);
   const storeSlug = input.store_slug ? String(input.store_slug) : null;
   if (storeSlug && !getCsStore(db, storeSlug)) return { error: 'Unknown store.' };
   if (input.id) {
@@ -309,7 +319,7 @@ export function upsertPlaybookRule(db, input = {}, { actor, source = 'desk', now
     }
     const next = { ...row };
     if (input.title !== undefined) next.title = String(input.title).trim().slice(0, 120) || row.title;
-    if (input.body !== undefined) next.body = String(input.body).trim().slice(0, 8000);
+    if (input.body !== undefined) next.body = String(input.body).trim().slice(0, 16000);
     if (input.enabled !== undefined) next.enabled = input.enabled ? 1 : 0;
     if (input.sort !== undefined) next.sort = Number(input.sort) || 0;
     if (!next.body) return { error: 'Rule body is empty.' };
@@ -322,7 +332,7 @@ export function upsertPlaybookRule(db, input = {}, { actor, source = 'desk', now
     return { rule: publicRule(db.prepare('SELECT * FROM cs_playbook_rules WHERE id = ?').get(row.id)) };
   }
   const title = String(input.title || '').trim().slice(0, 120);
-  const body = String(input.body || '').trim().slice(0, 8000);
+  const body = String(input.body || '').trim().slice(0, 16000);
   if (!title || !body) return { error: 'title and body are required.' };
   const key = input.rule_key ? slugify(input.rule_key) : slugify(title);
   const sort = input.sort !== undefined ? Number(input.sort) || 0 : (db.prepare('SELECT MAX(sort) AS s FROM cs_playbook_rules').get().s ?? 0) + 1;

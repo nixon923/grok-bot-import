@@ -70,6 +70,17 @@ function promisesLabel(text) {
   });
 }
 
+// R122: a replacement is never "free", and it is only for lost, damaged, wrong or missing items. For a
+// size or change-of-mind request the new size goes out after the return, never as a replacement.
+function replacementProblems(text, decision) {
+  const said = text.split(/(?<=[.!?])\s+|\n/).filter((s) => !/\b(?:not|cannot|unable|never)\b|n['\u2019]t\b/i.test(s));
+  const out = [];
+  if (said.some((s) => /\bfree (?:replacement|exchange|reship\w*)|\b(?:replacement|exchange|reship\w*)\b[^.!?]{0,60}\b(?:free of charge|for free|at no (?:extra |additional )?cost)/i.test(s))) out.push('calls a replacement free');
+  if (/^(?:return\.|exchange\.)/.test(String(decision?.template_key || ''))
+    && said.some((s) => /\breplacement\b/i.test(s) && !/\b(?:once|after|when|until|return\w*|back)\b/i.test(s))) out.push('offers a replacement for a size or change-of-mind request');
+  return out;
+}
+
 // qaDraft(body, { decision, facts, store, thread }) -> { ok, reasons: [] }
 // thread: the conversation so far (cs_messages rows, or its text).
 export function qaDraft(body, { decision, facts, store, otherStores = [], thread = null }) {
@@ -130,6 +141,7 @@ export function qaDraft(body, { decision, facts, store, otherStores = [], thread
     if (!refunded && !cancelAllowed) reasons.push('claims a refund or cancellation the facts do not show');
   }
   if (promisesLabel(text)) reasons.push('promises a prepaid label');
+  reasons.push(...replacementProblems(text, decision));
 
   return { ok: reasons.length === 0, reasons };
 }

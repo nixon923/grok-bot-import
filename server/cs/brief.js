@@ -145,7 +145,7 @@ export function answerLine(body, { agent = '' } = {}) {
   note(/\boutside (?:of )?(?:this|our|the)\b[^.]{0,30}\b(?:time ?frame|window|period|policy)\b|\bdays of delivery\b[^.]*\b(?:unfortunately|not able|unable)\b|\bnot able to accept a return\b/i, 'too late to return');
   note(/\b(?:order (?:is|has been|was)|it was|we(?:'ve| have)|now) cancel+ed\b/i, 'order cancelled');
   note(/\bwe(?:'re| are) cancel+ing\b/i, 'cancelling the order');
-  note(/\ball cleared\b/i, 'order confirmed');
+  note(/\ball cleared\b|\byour order\b[^.]{0,20}\bis confirmed\b/i, 'order confirmed');
   note(/\b(?:to stop (?:it|the order|before)|stop (?:the|your) order)\b/i, 'stopping the order', /cancel+ed your order/i);
   note(/\bbeing (?:prepared|processed|packed)\b|\bstill (?:being )?process\w*|\b(?:hasn't|has not|not yet|not) (?:been )?shipped\b/i, 'not shipped yet');
   note(/\b(?:was|been|as|shows?|marked(?: as)?|is) delivered\b/i, 'says it was delivered', /\bnot able to accept a return\b/i);

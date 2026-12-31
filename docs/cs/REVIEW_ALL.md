@@ -36,7 +36,7 @@ Keys: `j` `k` or arrows move, `Enter` opens, `x` ticks, `f` flags, `Esc` closes.
 
 ## Safety
 
-- **Code alone never ticks** money, a free replacement, a chargeback risk, a customer on watch or a plain-template reply. Claude, Grok or a person has to.
+- **Code alone never ticks** money, a replacement, a chargeback risk, a customer on watch or a plain-template reply. Claude, Grok or a person has to.
 - **A wrong amount is never ticked**, even when the checker called it fine.
 - **The server checks each reply again before it sends.** It is skipped if the text changed since you looked, they wrote again (from any of their emails), a fact is wrong, it was flagged, or it is a by-hand case. You get the reason for each one.
 - **A double click never sends.** The second button wakes up after half a second.

@@ -17,7 +17,7 @@ export const INTENT_PLAIN = {
   NAD: 'Not as described', DEFECT: 'Damaged / faulty', WRONG_ITEM: 'Wrong item sent', MISSING_ITEM: 'Item missing',
   REFUND_STATUS: 'Where is my refund', DISPUTE: 'Chargeback / dispute', BILLING: 'Billing question', ORIGIN: 'Where it ships from',
   PRESALE: 'Question before buying', DISCOUNT: 'Discount question', PRIVACY: 'Delete my data', LEGAL: 'Legal threat',
-  ABUSE: 'Abusive message', NOISE: 'Not a customer', OTHER: 'Needs a read', ORDER_CHECK: 'Answered our order check',
+  ABUSE: 'Abusive message', NOISE: 'Not a customer', OTHER: 'Needs a read', ORDER_CHECK: 'Answered our order email', OUTREACH: 'We write first',
 };
 
 function shipped(facts) {
@@ -73,8 +73,8 @@ export function buildSteps({ ticket, facts = null, messages = [], refunds = [], 
     if (ticket.risk === 'fraud') {
       add('cancel_fraud', 'Cancel + fully refund the order in Shopify', Boolean(facts?.cancelled_at) || doneRefund);
       add('supplier_cancel', 'Tell the supplier not to ship it', supplier);
-    } else if (ticket.template_key === 'order_check.confirmed') {
-      add('release', 'Order is safe: mark it reviewed / release it in Shopify', null);
+    } else if (String(ticket.template_key || '').startsWith('order_check.confirmed')) {
+      add('release', 'They placed it. If the order is on hold in Shopify, release it', null);
     } else add('read_answer', 'Read their answer and decide', null);
   }
 

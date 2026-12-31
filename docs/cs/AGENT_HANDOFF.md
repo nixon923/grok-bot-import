@@ -55,6 +55,12 @@ Suggested weekly Grok prompt: *"Use the MOAR Desk connector. Run cs_summary for 
 
 Change one setting (Settings → Who writes replies). Every writer gets the same input: the whole thread (customer / us labelled, quotes stripped, attachments listed), the live Shopify order, the decision and the playbook, and every draft passes the same QA (amounts, codes, percentages must match the facts).
 
+## R122: write first
+
+`cs_find_case` (order number, email or name) → `cs_write_email` (saves a draft, returns the preview and the supplier WhatsApp message) → show the owner → `cs_send_reviewed` with `override: true` after their OK. See `docs/cs/WRITE_FIRST.md`.
+
+Also new: a replacement is only for lost, damaged, wrong or missing items and is never called free. Size, fit and change of mind always get the three options: keep it with money back, exchange (return and reorder is fastest; or we ship the new size once the return arrives), return for a refund. The fact check stops a draft that breaks this.
+
 ## v7
 
 Claude or Grok is now also the **QA manager**: `cs_qa_batch` → `cs_qa_submit` (exceptions only, see `MANAGER_CHECK.md`) → `cs_review_sheet` (one line per ticket for the owner) → `cs_send_reviewed` (only what the owner approved, only with `CS_MCP_SEND=1`). Drafting packets carry `customer_trust` when the customer is a repeat refunder or their story does not match the carrier: push back as it says, never mention it. See `docs/cs/CS_V7.md`.

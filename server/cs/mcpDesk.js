@@ -23,6 +23,8 @@ import { claudeQueueStatus } from './claudeQueue.js';
 import { orderSummary, stripQuoted } from './prompts.js';
 import { supportMockEnabled } from './mock.js';
 import { managerBatch } from './manager.js';
+import { findCase, writeCase } from './outreach.js';
+import { SUPPLIER_ASKS } from './supplierText.js';
 import { answerOwner, markSupplierSent, qaSubmit, reviewSheet, sendReviewed } from './review.js';
 
 const STORE_KEYS = Object.keys(MANAGER_STORE_FIELDS);
@@ -108,6 +110,7 @@ export function csGetTicket(db, id) {
       items: sortItems(facts.line_items).map((i) => `${i.qty}x ${i.title}`).slice(0, 6),
     } : null,
     refund_options: full.refund.options.map((o) => o.label),
+    ...(full.order_check ? { order_email: { status: full.order_check.status_text, proof_for_a_dispute: full.order_check.evidence } } : {}),
     revisions: full.revisions.slice(-5).map((r) => ({ instruction: r.instruction, status: r.status })),
   };
 }
@@ -152,7 +155,7 @@ export function csDeskToolDefs(db) {
     cs_get_playbook: ['Customer support: the playbook rules drafting follows (global + store overrides).', { store: z.string().optional() }, wrap(({ store }) => csGetPlaybook(db, { store }))],
     cs_update_playbook_rule: [
       'Customer support: add (no id), edit or disable (enabled:false) a playbook rule. Logged and undoable. Pass store for a store-only override.',
-      { id: z.number().int().positive().optional(), store_slug: z.string().optional(), title: z.string().max(120).optional(), body: z.string().max(8000).optional(), enabled: z.boolean().optional() },
+      { id: z.number().int().positive().optional(), store_slug: z.string().optional(), title: z.string().max(120).optional(), body: z.string().max(16000).optional(), enabled: z.boolean().optional() },
       wrap((input) => csUpdatePlaybookRule(db, input)),
     ],
     cs_list_changes: ['Customer support: the settings/playbook change log, newest first.', { limit: z.number().int().min(1).max(200).optional() }, wrap(({ limit }) => ({ changes: listChanges(db, { limit }) }))],
@@ -227,6 +230,32 @@ export function csDeskToolDefs(db) {
       'Customer support: send the replies the owner approved in chat ("send all", "send 1-9"). Pass the exact { ticket_id, draft_version } pairs from cs_review_sheet items; override: true only for an ASK / HOLD / NOT REVIEWED line the owner named. Skips anything whose draft changed, whose customer wrote again, that fails the code fact check, or that needs a Shopify click first. Off unless CS_MCP_SEND=1. Never refunds or cancels.',
       { items: z.array(z.object({ ticket_id: z.number().int().positive(), draft_version: z.number().int().positive(), override: z.boolean().optional() })).min(1).max(100) },
       wrap(({ items }) => sendReviewed(db, { items })),
+    ],
+    // R122: we write first. Two steps, neither sends. See docs/cs/WRITE_FIRST.md.
+    cs_find_case: [
+      'Customer support, when WE need to write to a customer (an item is missing, a delay, a question about the order), or to look someone up. Finds the live Shopify order by order number, email or full name (all Support stores, or one), who the customer is, their tickets, the "we\'ve received your order" email with a ready text for a payment dispute, and how to sign the email. Read-only.',
+      { order_number: z.string().max(40).optional().describe('e.g. #AH1495 or 1495'), email: z.string().max(200).optional(), name: z.string().max(120).optional().describe('First and last name'), store: z.string().optional().describe('e.g. adler-house; leave out to search all') },
+      wrap((args) => findCase(db, args)),
+    ],
+    cs_write_email: [
+      'Customer support: write an email to a customer, on their open ticket (ticket_id) or as a new case (store + order_number), and get the supplier WhatsApp message with it. Call cs_find_case first. Saves a draft and returns the preview; it NEVER sends. Show the owner the preview; after their OK use cs_send_reviewed. The email: greeting, what happened in plain words, what we do or need from them, a warm close and sign_off from cs_find_case; 60-150 words; only facts from the order. A replacement only for lost, damaged, wrong or missing items, never called free. Never mention the supplier or China returns to the customer.',
+      {
+        ticket_id: z.number().int().positive().optional().describe('An existing ticket: the email continues that conversation'),
+        store: z.string().optional().describe('With order_number: opens a new case (or uses their open ticket about that order)'),
+        order_number: z.string().max(40).optional(),
+        email: z.string().max(200).optional().describe('Only when there is no order, or Shopify hides the address'),
+        subject: z.string().max(150).optional().describe('New case only, e.g. "About your order #AH1495"'),
+        body: z.string().min(1).max(8000).describe('The whole email, plain text, no placeholders'),
+        draft_translation_en: z.string().max(8000).optional().describe('When the email is not in English'),
+        reason: z.string().max(500).optional().describe('Why we write, one line. Internal note, never sent'),
+        supplier: z.object({
+          problem: z.enum(SUPPLIER_ASKS).describe('other = your own message in details'),
+          want: z.enum(['replacement', 'refund']).optional().describe('Only when it is decided; without it the supplier is asked for either'),
+          details: z.string().max(600).optional().describe('English. No customer name, email, phone or address'),
+        }).optional().describe('Add it when the supplier has to do something'),
+        agent: z.enum(['claude', 'grok']).optional(),
+      },
+      wrap((args) => writeCase(db, args)),
     ],
     cs_answer_owner: [
       'Customer support: record the owner\'s answer to a reviewer question (verdict ask). rule { title, body, store_slug? } also saves it to the playbook (logged, undoable) so future drafts and reviews follow it. Then rewrite the draft and cs_qa_submit it as fixed.',

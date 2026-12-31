@@ -238,7 +238,7 @@ function More({ detail, order, context, ticket, currency, onRefresh }) {
     ['Ordered', order?.created_at ? `${day(order.created_at)}${age ? `, ${age} days ago` : ''}` : ''],
     ['Ships to', addr ? [addr.city, addr.province, addr.country].filter(Boolean).join(', ') : ''],
     ['Returns', win ? winLabel(win) : ''],
-    ['Order check', detail.order_check?.status_text],
+    ['Order email', detail.order_check ? `${detail.order_check.status_text}${detail.order_check.sent_at ? ` (${day(detail.order_check.sent_at)})` : ''}` : ''],
     ['Refunds', (detail.refund?.history || []).filter((r) => r.status === 'done').map((r) => `${money(r.amount, r.currency || currency)} ${day(r.created_at)}`).join(', ')],
     ['Other parcels', order?.trackings?.length > 1 ? order.trackings.slice(1).map((x) => x.number).join(', ') : ''],
   ].filter(([, v]) => v);
@@ -259,6 +259,7 @@ function More({ detail, order, context, ticket, currency, onRefresh }) {
       {warnings.length ? <p className="hd-quiet">{warnings.map((w) => lookupHint(w) || w).join(' ')}</p> : null}
       <div className="hd-more-foot">
         {order ? <button type="button" className="hd-ghost" onClick={onRefresh}><Icon name="refresh" size={13} />Refresh from Shopify</button> : null}
+        {detail.order_check?.evidence ? <CopyButton text={detail.order_check.evidence} label="Copy proof for a dispute" className="hd-ghost" /> : null}
         {detail.gmail_url ? <a className="hd-ghost" href={detail.gmail_url} target="_blank" rel="noreferrer"><Icon name="external" size={13} />Open in Gmail</a> : null}
       </div>
     </details>

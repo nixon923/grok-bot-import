@@ -216,6 +216,33 @@ export function supplierCase({ ticket, facts, messages = [], now = Date.now(), r
   return { ...base, want, replied, state: replied && want ? 'ready' : 'wait' };
 }
 
+// R122: a supplier message a person asked for (cs_write_email), built from the order and not from
+// what the customer wrote. details is free text from the agent: English only, and whatever belongs
+// to the customer (name, email, phone, street, postcode, links) is taken out.
+export const SUPPLIER_ASKS = ['wrong_item', 'missing', 'wrong_size', 'damaged', 'quality', 'lost', 'urgent_cancel', 'urgent_address', 'other'];
+export function supplierMessageFor({ facts, orderNumber = '', storeName = '', customerName = '', customerEmail = '', problem = 'other', want = null, details = '', photos = [] }) {
+  if (!SUPPLIER_ASKS.includes(problem)) throw new Error(`supplier.problem must be one of ${SUPPLIER_ASKS.join(', ')}`);
+  let extra = scrub(details);
+  if (/[^\u0000-\u024f\u2000-\u20cf]/.test(extra)) throw new Error('supplier.details must be in English.');
+  const addr = facts?.shipping_address || {};
+  const personal = [addr.address1, addr.address2, addr.zip, addr.phone, addr.name, `${addr.firstName || ''} ${addr.lastName || ''}`, addr.lastName, customerName, facts?.customer_first_name, customerEmail]
+    .map((v) => String(v || '').trim()).filter((v) => v.length > 2).sort((a, b) => b.length - a.length);
+  for (const v of personal) extra = extra.replace(new RegExp(`(?<![\\p{L}\\p{N}])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'giu'), 'the customer');
+  extra = extra.replace(/(?:the customer[\s,]*){2,}/g, 'the customer ').trim().slice(0, 600);
+  if (problem === 'other' && !extra) throw new Error('supplier.details is needed: say what the supplier has to do.');
+  const p = PROBLEMS[problem];
+  const lines = [`Order ${facts?.order_number || orderNumber || '(no order number)'}${storeName ? ` · ${storeName}` : ''}`];
+  const items = itemsLine(facts);
+  if (items) lines.push(`Item: ${items}`);
+  if (p) lines.push(`Problem: ${p.label}`);
+  if (extra) lines.push(`${p ? 'Details' : 'Message'}: ${extra}`);
+  if (want && p?.send) lines.push(`Customer wants: ${want}`);
+  if (facts?.tracking?.number) lines.push(`Tracking: ${facts.tracking.number}`);
+  if (photos.length) lines.push(`Photos: ${photos.join(' ')}`);
+  if (p) lines.push(`Please: ${askLine(p, want)}.`);
+  return lines.join('\n');
+}
+
 function askLine(p, want) {
   if (p.please) return p.please;
   if (want === 'replacement') return `send ${p.send} free of charge and give me the new tracking number`;

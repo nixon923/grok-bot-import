@@ -19,7 +19,7 @@ import { realOrderLookup } from './shopify.js';
 import { clearSchedule, denyVa, isManagerActor, logEvent } from './workflow.js';
 import { INTENT_PLAIN, stepsFor } from './steps.js';
 import { returnWindow, returnWindowText } from './returnWindow.js';
-import { ORDER_CHECK_STATUS, orderCheckFor } from './orderCheck.js';
+import { orderCheckFor, orderCheckForOrder, publicOrderCheck } from './orderCheck.js';
 import { cleanEmailText } from './cleanText.js';
 import { chargebackRisk, handleGuide, moodOf, story } from './approach.js';
 import { draftAsksForOrder } from './facts.js';
@@ -85,7 +85,7 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
   const refundHistory = refundsFor(db, ticket.id);
   const offers = offersFor(db, ticket.id);
   const win = facts?.found ? returnWindow(facts, store, now) : null;
-  const check = orderCheckFor(db, ticket.id);
+  const check = orderCheckFor(db, ticket.id) || orderCheckForOrder(db, ticket.store_slug, facts?.order_number || ticket.order_number);
   const risk = chargebackRisk({ ticket, facts, messages, offers, store, now });
   return {
     // v6: what happened, chargeback risk with reasons, and how to handle this customer.
@@ -94,7 +94,7 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
     guide: handleGuide({ ticket, facts, messages, offers, risk, flags }),
     mood: moodOf(messages),
     return_window: win ? { ...win, text: returnWindowText(win) } : null,
-    order_check: check ? { status: check.status, status_text: ORDER_CHECK_STATUS[check.status] || check.status, risk_level: check.risk_level, order_number: check.order_number, sent_at: check.sent_at, answered_at: check.answered_at } : null,
+    order_check: publicOrderCheck(db, check, { now }),
     ticket: { ...ticket, title: rowTitle(ticket), action: safeJson(ticket.action_json), facts, category: categoryOf(ticket), intent_plain: INTENT_PLAIN[String(ticket.intent || '').toUpperCase()] || 'Needs a read' },
     steps: stepsFor(db, ticket, { facts, messages, refunds: refundHistory, offers, store, now }),
     store: store ? {
@@ -125,7 +125,7 @@ export function deskTicket(db, id, { now = Date.now(), refundRole = 'manager' } 
     covers: joined.group.covered.map((t) => t.id),
     primary_id: joined.group.primary_id,
     draft_failed: draftFailed,
-    gmail_url: ticket.gmail_thread_id && !String(ticket.gmail_thread_id).startsWith('mock') ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
+    gmail_url: ticket.gmail_thread_id && !/^(?:mock|new:)/.test(String(ticket.gmail_thread_id)) ? `https://mail.google.com/mail/u/0/#all/${ticket.gmail_thread_id}` : null,
   };
 }
 

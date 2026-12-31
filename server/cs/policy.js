@@ -137,13 +137,30 @@ function escalate(intent, actionType, reason, extra = {}) {
 // facts: { found, order_number, created_at, paid_total, currency, fulfillment_status,
 //          tracking: {number,url,shipped_at}|null, delivered_at, has_open_dispute,
 //          photo_provided, new_address }
-// v5: replies to our "did you place this order?" email.
-const DENIED_RX = /\b(?:not me|wasn'?t me|was not me|did(?:n'?t| not) (?:place|make|order|buy|authori[sz]e)|never (?:placed|ordered|made|bought)|fraud|don'?t recogni[sz]e|do not recogni[sz]e|unauthori[sz]ed|stolen|hacked|not my order|no,? i did)/i;
-const CONFIRMED_RX = /\b(?:yes|yeah|yep|yup|correct|confirm(?:ed)?|it was me|that was me|it'?s me|i (?:did )?place[d]?|i made|i ordered|my order|legit|genuine|that'?s right|ja|oui|s[ií])\b/i;
-export function classifyOrderCheckReply(text) {
-  const body = String(text || '');
-  if (DENIED_RX.test(body)) return 'denied';
-  if (CONFIRMED_RX.test(body)) return 'confirmed';
+// Replies to our "we've received your order, tell us if you did not place it" email.
+const DENIED_RX = /\b(?:not me|wasn['’]?t me|was not me|did(?:n['’]?t| not|nt) (?:place|make|order|buy|authori[sz]e|do)|(?:have|has)(?:n['’]?t| not) (?:placed|ordered|made|bought)|never (?:placed|ordered|made|bought)|fraud\w*|do(?:n['’]?t| not) recogni[sz]e|unauthori[sz]ed|stolen|hacked|not my order|no,? i did(?:n['’]?t| not)?|(?:do not|don['’]?t) know (?:anything )?about this)/i;
+const PLACED_RX = /\b(?:it was me|that was me|it['’]?s me|i (?:did )?placed? (?:it|this|that|the|my)|(?:order|it|this)(?: is|['’]s) (?:legit|genuine|mine))\b/i;
+const CONFIRMED_RX = /\b(?:yes|yeah|yep|yup|correct|confirm(?:ed)?|i (?:did )?place[d]?|i made|i ordered|my order|legit|genuine|that['’]?s right|ja|oui|s[ií])\b/i;
+const THANKS_RX = /^(?:hi|hello|hey)?[\s,!.]*(?:[\w'’-]+[\s,!.]+){0,2}?(?:ok(?:ay)?|great|perfect|thanks?|thank you|thx|cheers|all good|looks good)\b[^?]{0,60}$/i;
+
+// Only what they typed above our quoted email. Our own words ("if you did NOT place this order")
+// in the quote once turned a "Yes, it was me" into fraud. When they typed below or between the
+// quoted lines, those lines alone are dropped.
+export function replyOnly(text) {
+  const source = String(text || '').replace(/\r\n?/g, '\n');
+  const starts = [/(?:^|\n)[ \t]*On [^\n]{4,200}(?:\n[^\n]{0,120})?wrote:/i, /(?:^|\n)[ \t]*Am [^\n]{4,160}(?:\n[^\n]{0,120})?schrieb[^\n]*:/i, /(?:^|\n)-{2,}\s*Original Message/i, /(?:^|\n)_{6,}[ \t]*\n/, /(?:^|\n)\*?From:\*? [^\n]+\n\*?(?:Sent|Date|To):/i, /(?:^|\n)[ \t]*>/, /Thank you for your order with |Thank you so much for your order #/i];
+  const cut = Math.min(...starts.map((rx) => { const i = source.search(rx); return i < 0 ? source.length : i; }));
+  const above = source.slice(0, cut).replace(/^\s*(?:sent from (?:my|yahoo|outlook|aol)|get outlook for)[^\n]*$/gim, '').trim();
+  if (/[\p{L}\p{N}]/u.test(above)) return above;
+  return source.split('\n').filter((line) => !/^\s*>/.test(line) && !/wrote:\s*$|^\s*On .{4,200}$/i.test(line)).join('\n').trim();
+}
+
+// asked: we asked again "did you place it yourself, yes or no?", so a bare no is an answer.
+export function classifyOrderCheckReply(text, { asked = false } = {}) {
+  const body = replyOnly(text);
+  if (DENIED_RX.test(body)) return PLACED_RX.test(body) && !/\bnot me|(?:n['’]?t|not|never)\b[^.!?\n]{0,12}\b(?:me|plac\w+|order\w*|ma[dk]e|bought|buy|authori\w+|recogni\w+)/i.test(body) ? 'confirmed' : 'denied';
+  if (asked && /^\W*(?:(?:hi|hello|hey)\b[^\n]{0,30}\n+\s*)?no(?:pe)?\b/i.test(body)) return 'denied';
+  if (PLACED_RX.test(body) || CONFIRMED_RX.test(body) || THANKS_RX.test(body)) return 'confirmed';
   return 'unclear';
 }
 
@@ -163,13 +180,28 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
       template_key: 'chargeback.open',
     });
   }
-  // An answer to our order check: "not me / fraud" is a cancel, not a chargeback threat.
+  // R122: we write first (cs_write_email). Nothing to answer, so no offer, cancel or question follows
+  // from the subject line; the person who asked for the email decided what it says.
+  if (facts?.outreach && !(messages || []).some((m) => m?.direction === 'in')) {
+    return { intent: 'OUTREACH', risk: 'none', escalate: false, action_type: 'none', action: { type: 'none' }, template_key: '', reason: 'We write first: check the email, then send it.' };
+  }
+  // An answer to our order email: "not me / fraud" is a cancel, not a chargeback threat.
   if (orderCheck) {
-    const answer = classifyOrderCheckReply(text);
+    const last = (messages || []).filter((m) => m?.direction === 'in').pop();
+    const own = replyOnly(last ? last.body_text : text);
+    const answer = classifyOrderCheckReply(own, { asked: orderCheck.round === 2 });
     const base = { intent: 'ORDER_CHECK', escalate: false, order_check: answer };
-    if (answer === 'confirmed') return { ...base, risk: 'none', action_type: 'none', action: { type: 'none' }, template_key: 'order_check.confirmed', reason: `Customer confirmed they placed ${orderCheck.order_number}. Thank them; release the order in Shopify.` };
-    if (answer === 'denied') return { ...base, risk: 'fraud', escalate: true, action_type: 'cancel_order', action: { type: 'cancel_order', order_number: orderCheck.order_number, fraud: true }, template_key: 'order_check.denied', reason: `Customer says they did NOT place ${orderCheck.order_number}. Cancel and fully refund it in Shopify before sending.` };
-    return { ...base, risk: 'low_confidence', action_type: 'none', action: { type: 'none' }, template_key: 'order_check.unclear', reason: `Reply to the order check for ${orderCheck.order_number} is unclear: read it and decide.` };
+    if (answer === 'denied') {
+      if (isFulfilled(facts)) return { ...base, risk: 'fraud', escalate: true, action_type: 'escalate_other', action: { type: 'escalate_other', order_number: orderCheck.order_number, fraud: true }, template_key: 'order_check.denied_shipped', reason: `Customer says they did NOT place ${orderCheck.order_number}, but it already shipped. A manager decides: stop the parcel if possible, then refund.` };
+      return { ...base, risk: 'fraud', escalate: true, action_type: 'cancel_order', action: { type: 'cancel_order', order_number: orderCheck.order_number, fraud: true }, template_key: 'order_check.denied', reason: `Customer says they did NOT place ${orderCheck.order_number}. Cancel and fully refund it in Shopify before sending.` };
+    }
+    // "Yes, it was me, but please change the address": they need the answer to that, not a thank-you.
+    if (!classifyIntent(own).intent) {
+      if (answer === 'confirmed') return { ...base, risk: 'none', action_type: 'none', action: { type: 'none' }, template_key: isFulfilled(facts) ? 'order_check.confirmed_shipped' : 'order_check.confirmed', reason: `Customer confirmed they placed ${orderCheck.order_number}. Thank them; if the order is on hold in Shopify, release it.` };
+      return { ...base, risk: 'low_confidence', action_type: 'none', action: { type: 'none' }, template_key: 'order_check.unclear', reason: `Reply to the order email for ${orderCheck.order_number} is unclear: read it and decide.` };
+    }
+    const inner = decide({ text: own, facts, store, now, messages });
+    return { ...inner, order_check: answer, reason: `${answer === 'confirmed' ? `They placed ${orderCheck.order_number}. ` : ''}${inner.reason}` };
   }
   // v5: a chargeback THREAT (or a mention) is not an open dispute. Telling a customer "there is an
   // open chargeback" when there isn't one is wrong and makes it worse. Answer their real problem
@@ -293,7 +325,7 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
       // R119: over 21 days and the carrier has gone quiet: treat it as lost. The supplier reships or
       // refunds, so the reply asks which one they would like instead of sending a code.
       if (parcelLost(facts, now)) {
-        return { ...decision, action: { type: 'none', lost: true }, template_key: 'track.lost', reason: `In transit ${Math.floor(transitDays)} days with no carrier update for 10+ days: treat as lost. Ask: free replacement or refund. The supplier covers it.` };
+        return { ...decision, action: { type: 'none', lost: true }, template_key: 'track.lost', reason: `In transit ${Math.floor(transitDays)} days with no carrier update for 10+ days: treat as lost. Ask: replacement or refund. The supplier covers it.` };
       }
       if (code === 'DELAY' && transitDays >= threshold) {
         return {
@@ -363,7 +395,7 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
           action_type: 'offer_partial_refund_30',
           action: { type: 'offer_partial_refund_30', pct, amount: round2((paid * pct) / 100), currency, ask_photo: true },
           template_key: 'exchange.wrong_size',
-          reason: 'Size issue; ladder step 1 plus a size-label photo.',
+          reason: 'Size issue; ladder step 1 plus a size-label photo. Three options: keep it, exchange, return.',
           include_full_return: includeFullReturn,
         };
       }
@@ -384,7 +416,7 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
         action_type: 'offer_partial_refund_30',
         action: { type: 'offer_partial_refund_30', pct, amount: round2((paid * pct) / 100), currency },
         template_key: 'return.standard',
-        reason: 'Eligible change-of-mind; ladder step 1.',
+        reason: 'Eligible change-of-mind; ladder step 1. Three options: keep it, exchange, return.',
         include_full_return: includeFullReturn,
       };
     }
@@ -394,9 +426,9 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
     case 'WRONG_ITEM':
     case 'MISSING_ITEM': {
       // R119: our supplier's fault. No return is ever asked for: a photo first, plus what they would
-      // like (free replacement or money back); then the supplier is messaged with their answer.
+      // like (replacement or money back); then the supplier is messaged with their answer.
       if (!facts.photo_provided) {
-        return { ...decision, action_type: 'ask_photo', action: { type: 'ask_photo', fault: true }, template_key: 'fault.photo', reason: 'Fault claim: ask for a photo and what they would like (free replacement or money back). No return.' };
+        return { ...decision, action_type: 'ask_photo', action: { type: 'ask_photo', fault: true }, template_key: 'fault.photo', reason: 'Fault claim: ask for a photo and what they would like (replacement or money back). No return.' };
       }
       const pct = Number(store?.ladder_first_pct ?? 30);
       return {
@@ -405,7 +437,7 @@ export function decide({ text = '', intent = '', labelRequested = false, facts: 
         action_type: 'offer_partial_refund_30',
         action: { type: 'offer_partial_refund_30', pct, amount: round2((paid * pct) / 100), currency, fault: true },
         template_key: 'fault.options',
-        reason: 'Fault with photo: free replacement, or keep it with a partial refund. No return; the supplier covers it.',
+        reason: 'Fault with photo: replacement, or keep it with a partial refund. No return; the supplier covers it.',
       };
     }
 

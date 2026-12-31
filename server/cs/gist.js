@@ -100,10 +100,10 @@ export function askGist(messages, { max = 190, again = false } = {}) {
 // What the plan does, in two words, for the manager check.
 const PILE = {
   'fault.photo': 'Ask for more', 'track.no_order': 'Ask for more', 'track.which_order': 'Ask for more', 'return.pushback': 'Ask for more', 'exchange.pushback': 'Ask for more',
-  'fault.options': 'Replacement', 'fault.replace': 'Replacement', 'exchange.wrong_size': 'Replacement', 'track.lost': 'Replacement',
+  'fault.options': 'Replacement', 'fault.replace': 'Replacement', 'track.lost': 'Replacement',
   'track.in_transit': 'Parcel news', 'track.overdue': 'Parcel news', 'track.extreme_delay': 'Parcel news', 'track.delivered': 'Parcel news', 'track.processing': 'Parcel news',
   'unique.customs_hold': 'Parcel news', 'unique.failed_delivery': 'Parcel news',
-  'return.standard': 'Returns', 'return.label_request': 'Returns', 'return.outside_window': 'Returns',
+  'return.standard': 'Returns', 'exchange.wrong_size': 'Returns', 'return.label_request': 'Returns', 'return.outside_window': 'Returns',
   'mod.cancel': 'Cancel or change', 'mod.address': 'Cancel or change', 'order.cancelled': 'Cancel or change', 'order.already_refunded': 'Cancel or change',
 };
 export function stackOf({ decision, offer = null }) {

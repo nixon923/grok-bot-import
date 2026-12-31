@@ -10,7 +10,7 @@ import { identify, parseSender } from './identify.js';
 import { isOwnAddress, latestCustomerIndex, routeStore } from './inbox.js';
 import { mockGmailAdapter, mockOrderLookup, supportMockEnabled } from './mock.js';
 import { decide } from './policy.js';
-import { threadFromRows } from './prompts.js';
+import { stripQuoted, threadFromRows } from './prompts.js';
 import { getCsStore, listCsStores, mailboxSlugFor } from './schema.js';
 import { realOrderLookup } from './shopify.js';
 import { classifyNoise } from './spam.js';
@@ -226,6 +226,7 @@ export function resweepOpenNoise(db, slugs, now = Date.now()) {
   const nowIso = new Date(now).toISOString();
   let moved = 0;
   for (const row of rows) {
+    if (row.from_email === null && row.body_text === null) continue; // a case we opened: nobody wrote yet
     const verdict = classifyNoise({ from: row.from_email || '', subject: row.subject || '', bodyText: row.body_text || '', headers: {}, isKnownCustomer: Boolean(row.order_number) });
     if (!verdict.noise || verdict.reason === 'thank-you only') continue;
     db.prepare(`UPDATE cs_tickets SET status = 'spam', intent = 'NOISE', intent_source = 'rules', spam_reason = ?, needs_manager = 0, manager_escalated = 0, updated_at = ? WHERE id = ?`).run(verdict.reason, nowIso, row.id);
@@ -403,7 +404,8 @@ async function ingestThread(db, { stores, adapter, findOrderFor, threadId, fromS
   if (!facts?.found && joined.facts?.found) facts = joined.facts;
   if (joined.group.primary_id === ticket.id) onNewEmail(db, ticket, { now });
   const elsewhere = joined.group.covered.length > 0;
-  const text = elsewhere ? joined.text : `${latest.subject || ''}\n${latest.bodyText || ''}`;
+  // Their own words only: our quoted email must not decide what they want.
+  const text = elsewhere ? joined.text : `${latest.subject || ''}\n${stripQuoted(latest.bodyText)}`;
   const threadRows = joined.messages;
   const threadText = threadFromRows(threadRows, ticket, store);
   if (orderCheck && !orderCheck.answered_at) recordOrderCheckReply(db, orderCheck, latest.bodyText || text, { now });
@@ -517,6 +519,8 @@ export async function redraftTicket(db, ticketId, { store, lookup, now = Date.no
   }
   const { text } = joined;
   const decision = decide({ text, facts, store: targetStore, now, orderCheck: activeOrderCheck(db, ticket.id), messages });
+  // We wrote first and they have not answered: there is nothing to write a reply to.
+  if (decision.intent === 'OUTREACH') throw new Error('This one is our own email: change the text instead.');
   const threadText = threadFromRows(messages, ticket, targetStore);
   const draft = await writeDraft(db, {
     ticket, store: targetStore, decision, facts, threadText,

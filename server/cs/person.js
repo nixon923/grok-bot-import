@@ -131,10 +131,10 @@ export function foldRepeats(messages) {
 // What code decides on: their latest words, plus what they asked in the other emails nobody answered.
 export function caseText(ticket, messages, group) {
   const lastIn = [...messages].reverse().find((m) => m.direction === 'in');
-  const parts = [`${ticket.subject || ''}\n${lastIn?.body_text || ''}`];
+  const parts = [`${ticket.subject || ''}\n${stripQuoted(lastIn?.body_text)}`];
   for (const t of group?.covered || []) {
     const last = messages.filter((m) => m.ticket_id === t.id).pop();
-    if (last?.direction === 'in' && last.id !== lastIn?.id) parts.push(`${t.subject || ''}\n${last.body_text || ''}`);
+    if (last?.direction === 'in' && last.id !== lastIn?.id) parts.push(`${t.subject || ''}\n${stripQuoted(last.body_text)}`);
   }
   return parts.join('\n\n');
 }
@@ -154,12 +154,15 @@ export function caseFacts(ticket, group) {
 export function caseInputs(db, ticket, { now = Date.now() } = {}) {
   const group = caseOf(db, ticket, { now });
   const messages = caseMessages(db, ticket, { now, group });
+  const facts = caseFacts(ticket, group);
+  // R122: a case we opened ourselves, and they have not written yet: nothing to answer (policy.js).
+  const weWriteFirst = ticket.routed_by === 'outreach' && !messages.some((m) => m.direction === 'in');
   return {
     group,
     messages,
     lastIn: [...messages].reverse().find((m) => m.direction === 'in') || null,
     text: caseText(ticket, messages, group),
-    facts: caseFacts(ticket, group),
+    facts: weWriteFirst ? { ...(facts || { found: false }), outreach: true } : facts,
     supplier_sent_at: [ticket, ...group.covered, ...group.past].map((t) => t.supplier_sent_at).filter(Boolean).sort().pop() || null,
   };
 }

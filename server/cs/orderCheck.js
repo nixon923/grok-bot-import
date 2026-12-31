@@ -1,10 +1,12 @@
-// v5 order checks. When Shopify marks a new order as medium risk (high too, if the store
-// turns that on), the desk emails the customer once: "our system flagged your order as
-// medium risk, did you place it?". The email starts a support ticket on the same Gmail
-// thread, so their answer lands in the inbox as "Order check":
-//   yes, it was me  -> a thank-you draft (Autopilot can send it); release the order in Shopify
+// v5 order checks, reworded in R122. When Shopify marks a new order as medium risk (high too, if
+// the store turns that on), the desk emails the customer once: "we have received your order, tell
+// us if you did not place it". We never wait for the answer and never say the order was flagged:
+// the email is our record that the person on the order was told and could object.
+// It starts a support ticket on its own Gmail thread, so an answer lands in the inbox:
+//   yes, it was me  -> a thank-you draft (Autopilot can send it)
 //   not me          -> a manager cancels and refunds in Shopify, then sends the drafted reply
-//   no answer (48h) -> listed as "No reply", the owner decides
+//   no answer (48h) -> "No objection"
+// orderCheckEvidence() turns it into text for a payment dispute.
 // Guards: per store switch (on by default), only orders created after the switch first ran,
 // never cancelled or already shipped orders, one email per order, a daily cap per store.
 import { realGmailAdapter } from './gmail.js';
@@ -12,7 +14,7 @@ import { supportMockEnabled } from './mock.js';
 import { getCsStore, listCsStores, storeDisplayName } from './schema.js';
 import { senderFor } from './send.js';
 import { recentRiskyOrders } from './shopify.js';
-import { classifyOrderCheckReply } from './policy.js';
+import { classifyOrderCheckReply, replyOnly } from './policy.js';
 import { currencySymbol, localize } from './prompts.js';
 
 export const ORDER_CHECK_DAILY_CAP = 40;
@@ -21,11 +23,11 @@ const LOOKBACK_MS = 3 * 86400000;
 const iso = (ms) => new Date(ms).toISOString();
 
 export const ORDER_CHECK_STATUS = {
-  sent: 'Waiting for their answer',
+  sent: 'Sent, no objection so far',
   confirmed: 'Confirmed: it was them',
   denied: 'Said it was not them',
   unclear: 'Answered: read it',
-  no_reply: 'No reply yet',
+  no_reply: 'No objection after 48 hours',
   failed: 'Email failed',
 };
 
@@ -35,33 +37,38 @@ export function orderCheckFor(db, ticketId) {
   return row ? { ...row } : null;
 }
 
-function itemLine(check, store) {
+const ZONES = { 'en-GB': 'Europe/London', 'en-US': 'America/New_York' };
+function longDate(value, store) {
+  const ms = Date.parse(value || '');
+  if (!Number.isFinite(ms)) return '';
+  const locale = ZONES[store?.locale] ? store.locale : 'en-US';
+  return new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: ZONES[locale] }).format(new Date(ms));
+}
+
+function itemsText(check) {
   const items = safeJson(check.items_json) || check.items || [];
-  const first = items[0];
-  if (!first) return '';
-  const more = items.length > 1 ? ` + ${items.length - 1} more` : '';
-  const total = check.total ? `, ${currencySymbol(check.currency || store?.currency)}${Number(check.total).toFixed(2)}` : '';
-  return `${first.title}${first.variant ? ` (${first.variant})` : ''}${more}${total}`;
+  return items.map((i) => `${i.qty || 1}x ${i.title}${i.variant ? ` (${i.variant})` : ''}`).join(', ');
 }
 
 // -> { subject, body }
 export function orderCheckEmail(store, check) {
   const name = storeDisplayName(store);
-  const hi = check.first_name ? `Hi ${check.first_name},` : 'Hi there,';
-  const items = itemLine(check, store);
-  const flagged = check.risk_level === 'high'
-    ? 'Our payment system has flagged this order for a security check.'
-    : 'Our payment system has flagged this order as medium risk.';
+  const placed = longDate(check.order_created_at, store);
+  const items = itemsText(check);
+  const details = [
+    `Order: ${check.order_number}${placed ? `, placed on ${placed}` : ''}`,
+    items ? `Items: ${items}` : '',
+    check.total ? `Total: ${currencySymbol(check.currency || store?.currency)}${Number(check.total).toFixed(2)}` : '',
+  ].filter(Boolean).join('\n');
   const body = [
-    hi,
-    `Thank you so much for your order ${check.order_number} with ${name}${items ? ` (${items})` : ''}. We're so glad you found us!`,
-    `${flagged} This happens from time to time, for example with a new card, a different billing and shipping address, or a VPN, and in most cases everything is completely fine.`,
-    'To keep your order safe, could you simply reply to this email to confirm that you placed it? A quick "Yes, it was me" is perfect.',
-    'If you did not place this order, please let us know right away and we\'ll cancel it so you\'re not charged.',
-    'As soon as we hear from you, we\'ll get your order on its way.',
+    check.first_name ? `Hi ${check.first_name},` : 'Hi there,',
+    `Thank you for your order with ${name}! We've received it, and these are the details:`,
+    details,
+    'If you placed this order, there is nothing you need to do. We\'re getting it ready and will email you the tracking number as soon as it ships. If you have a second, a quick reply of "Yes, it was me" is always welcome.',
+    'If you did NOT place this order, please reply to this email as soon as you can and let us know, so we can stop it before it ships and refund you in full.',
     `Warm regards,\n${store.signature}`,
   ].join('\n\n');
-  return { subject: `Quick check on your order ${check.order_number}`, body: localize(body, store.locale) };
+  return { subject: `We've received your order ${check.order_number}`, body: localize(body, store.locale) };
 }
 
 function safeJson(text) {
@@ -100,7 +107,7 @@ export function eligibleOrder(order, store) {
 export async function sendOrderCheck(db, store, order, { now = Date.now(), adapterFor = realGmailAdapter, mock = supportMockEnabled() } = {}) {
   const check = {
     order_number: order.order_number, first_name: order.first_name, risk_level: order.level,
-    total: order.total, currency: order.currency, items: order.items || [],
+    total: order.total, currency: order.currency, items: order.items || [], order_created_at: order.created_at,
   };
   const { subject, body } = orderCheckEmail(store, check);
   const stamp = iso(now);
@@ -119,7 +126,7 @@ export async function sendOrderCheck(db, store, order, { now = Date.now(), adapt
     } else {
       if (!account?.refresh_token_enc) throw new Error('Gmail is not connected.');
       if (!fromEmail) throw new Error('No From address: set the store support email.');
-      sent = await adapterFor(db, mailbox).send({ to: order.email, subject, body, fromEmail, fromName });
+      sent = await adapterFor(db, mailbox).send({ to: order.email, subject, body, fromEmail, fromName, newThread: true });
     }
     const threadId = sent?.threadId || sent?.id;
     if (!threadId) throw new Error('Gmail did not return a thread id.');
@@ -146,6 +153,19 @@ export async function sendOrderCheck(db, store, order, { now = Date.now(), adapt
   }
 }
 
+// A failed email is tried again on the next passes, three times in all.
+const MAX_TRIES = 3;
+function failedTries(db, slug, orderNumber) {
+  const start = `${orderNumber}: `;
+  return db.prepare(`SELECT COUNT(*) AS n FROM cs_events WHERE store_slug = ? AND kind = 'order_check_failed' AND substr(detail, 1, ?) = ?`).get(slug, start.length, start).n;
+}
+
+// Shopify or Gmail said no: in the log once a day per store, so a silent stop is seen.
+function logScanError(db, slug, message, now) {
+  const seen = db.prepare(`SELECT 1 FROM cs_events WHERE store_slug = ? AND kind = 'order_check_scan_error' AND created_at >= ?`).get(slug, iso(now - 86400000));
+  if (!seen) event(db, { storeSlug: slug, kind: 'order_check_scan_error', detail: message, now });
+}
+
 // One pass over every enabled store. Idempotent. ordersFor(slug, sinceIso) -> risky orders.
 export async function scanOrderChecks(db, { now = Date.now(), ordersFor, adapterFor = realGmailAdapter, mock = supportMockEnabled(), cap = ORDER_CHECK_DAILY_CAP } = {}) {
   const out = {};
@@ -154,7 +174,7 @@ export async function scanOrderChecks(db, { now = Date.now(), ordersFor, adapter
     if (!store.enabled || !store.order_check_enabled) continue;
     const stats = { seen: 0, sent: 0, skipped: 0, failed: 0 };
     out[store.store_slug] = stats;
-    if (!mock && !senderFor(db, { store_slug: store.store_slug }).account?.refresh_token_enc) { stats.error = 'Gmail not connected'; continue; }
+    if (!mock && !senderFor(db, { store_slug: store.store_slug }).account?.refresh_token_enc) { stats.error = 'Gmail not connected'; logScanError(db, store.store_slug, stats.error, now); continue; }
     try {
       const since = Math.max(watermark(db, store.store_slug, now), now - LOOKBACK_MS);
       const find = ordersFor || ((slug, sinceIso) => recentRiskyOrders(db, slug, { sinceIso }));
@@ -163,13 +183,15 @@ export async function scanOrderChecks(db, { now = Date.now(), ordersFor, adapter
         if (Date.parse(order.created_at || '') < since) continue;
         stats.seen += 1;
         if (eligibleOrder(order, store)) { stats.skipped += 1; continue; }
-        if (db.prepare('SELECT 1 FROM cs_order_checks WHERE store_slug = ? AND order_id = ?').get(store.store_slug, order.order_id)) continue;
+        const before = db.prepare('SELECT status FROM cs_order_checks WHERE store_slug = ? AND order_id = ?').get(store.store_slug, order.order_id);
+        if (before && (before.status !== 'failed' || failedTries(db, store.store_slug, order.order_number) >= MAX_TRIES)) continue;
         if (sentToday(db, store.store_slug, now) >= cap) { stats.capped = true; break; }
         const result = await sendOrderCheck(db, store, order, { now, adapterFor, mock });
         if (result.ok) stats.sent += 1; else stats.failed += 1;
       }
     } catch (error) {
       stats.error = String(error.message || error).slice(0, 200);
+      logScanError(db, store.store_slug, stats.error, now);
     }
   }
   return out;
@@ -187,7 +209,7 @@ export function markNoReply(db, now = Date.now()) {
 
 // The customer answered: remember what they said. Returns the answer.
 export function recordOrderCheckReply(db, check, text, { now = Date.now() } = {}) {
-  const answer = classifyOrderCheckReply(text);
+  const answer = classifyOrderCheckReply(text, { asked: check.round === 2 });
   db.prepare('UPDATE cs_order_checks SET status = ?, answered_at = ? WHERE id = ?').run(answer, iso(now), check.id);
   event(db, { ticketId: check.ticket_id, storeSlug: check.store_slug, kind: `order_check_${answer}`, detail: check.order_number, now });
   return answer;
@@ -211,12 +233,53 @@ export function storeForCheck(db, check) {
   return getCsStore(db, check.store_slug);
 }
 
-// The check decides the draft only for the customer's first answer to it. Later messages
-// (say, "where is my order?" a week on) are ordinary tickets again.
+// The check decides the draft only for the customer's first answer to it, plus one more when that
+// first answer was unclear and we asked again. Later messages (say, "where is my order?" a week
+// on) are ordinary tickets again.
 export function activeOrderCheck(db, ticketId) {
   const check = orderCheckFor(db, ticketId);
   if (!check) return null;
   const inbound = db.prepare(`SELECT COUNT(*) AS n FROM cs_messages WHERE ticket_id = ? AND direction = 'in' AND (sent_at IS NULL OR sent_at >= ?)`)
     .get(Number(ticketId), check.sent_at || '').n;
-  return inbound <= 1 ? check : null;
+  if (inbound <= 1) return check;
+  const askedAgain = inbound === 2 && db.prepare(`SELECT 1 FROM cs_events WHERE ticket_id = ? AND kind = 'order_check_unclear'`).get(Number(ticketId));
+  return askedAgain ? { ...check, round: 2 } : null;
+}
+
+// The check for an order, whichever ticket the customer writes on.
+export function orderCheckForOrder(db, storeSlug, orderNumber) {
+  if (!storeSlug || !orderNumber) return null;
+  const row = db.prepare('SELECT * FROM cs_order_checks WHERE store_slug = ? AND order_number = ? ORDER BY id DESC LIMIT 1').get(storeSlug, orderNumber);
+  return row ? { ...row } : null;
+}
+
+const minute = (value) => (value ? `${String(value).slice(0, 16).replace('T', ' ')} UTC` : '');
+
+// Plain text to paste into a payment dispute: what we sent, when, to whom, and what came back.
+// Only facts from the desk. null when no email went out for this order.
+export function orderCheckEvidence(db, check, { now = Date.now() } = {}) {
+  if (!check?.sent_at || check.status === 'failed') return null;
+  const messages = check.ticket_id ? db.prepare('SELECT * FROM cs_messages WHERE ticket_id = ? ORDER BY COALESCE(sent_at, created_at), id').all(check.ticket_id) : [];
+  const ours = messages.find((m) => m.direction === 'out');
+  const replies = messages.filter((m) => m.direction === 'in' && String(m.sent_at || m.created_at) >= String(check.sent_at));
+  const quote = (m) => `${minute(m.sent_at || m.created_at)}, from ${m.from_email || check.email}: "${replyOnly(m.body_text).replace(/\s+/g, ' ').slice(0, 400)}"`;
+  return [
+    `Order ${check.order_number}: customer contacted about this order`,
+    check.order_created_at ? `Order placed: ${minute(check.order_created_at)}` : '',
+    check.total ? `Order total: ${Number(check.total).toFixed(2)} ${check.currency || ''}`.trim() : '',
+    `Email sent: ${minute(check.sent_at)}, to ${check.email}${ours?.from_email ? `, from ${ours.from_email}` : ''}`,
+    'It confirmed the order details and asked the customer to reply if they did not place the order.',
+    ...(replies.length ? ['Customer replied:', ...replies.slice(0, 5).map(quote)] : [`No reply or objection received as of ${minute(iso(now))}.`]),
+    ours?.gmail_message_id && !String(ours.gmail_message_id).startsWith('mock') ? `Gmail message ID: ${ours.gmail_message_id}` : '',
+    ours?.body_text ? `\nThe email we sent:\n${ours.body_text}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+// What the desk and MCP show about a check.
+export function publicOrderCheck(db, check, { now = Date.now() } = {}) {
+  if (!check) return null;
+  return {
+    status: check.status, status_text: ORDER_CHECK_STATUS[check.status] || check.status, risk_level: check.risk_level, order_number: check.order_number,
+    sent_at: check.sent_at, answered_at: check.answered_at, evidence: orderCheckEvidence(db, check, { now }),
+  };
 }

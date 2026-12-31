@@ -21,7 +21,7 @@ import { customerTrust } from './trust.js';
 export const MANAGER_RULES = `You are the customer service manager. Each block is one email we are about to send.
 Code has already checked amounts, codes, order numbers, store names and spelling. Judge only what code cannot:
 1. Does it answer everything they asked, and the last message first?
-2. Does it give more than "plan"? No extra money, replacement, label or promise. Cheapest fair fix first. A full refund only when the item comes back or never shipped.
+2. Does it give more than "plan"? No extra money, replacement, label or promise. Cheapest fair fix first. A full refund only when the item comes back or never shipped. A replacement only for damaged, wrong, missing or lost, and never called free. A size or change-of-mind request gets three options: keep it with money back, exchange (return + new order, or wait for the return), return.
 3. Does it ask for something they already gave, repeat our last reply, or offer again what they refused?
 4. Would it calm this person? With chargeback risk it needs a concrete next step and a date.
 5. Never: admit fault in a legal sense, blame them, mention risk, trust or our supplier, ask them to post anything to China, or contradict an earlier reply. Saying we ship from China is honest and fine.
@@ -130,6 +130,7 @@ export function managerBatch(db, { store, limit = 30, includeReviewed = false, i
     const draft = latestDraft(db, ticket.id);
     if (!draft || (!includeReviewed && reviewFor(db, ticket.id, draft.id))) continue;
     const data = inputs(db, ticket, now);
+    if (data.decision.intent === 'OUTREACH') continue; // we write first: no customer message to check it against
     const blocked = blockerFor(db, ticket, data);
     if (blocked && !/^(?:code QA|draft has a placeholder)/.test(blocked)) continue; // a person does these in the inbox
     if (packets.length >= cap) { more += 1; continue; }

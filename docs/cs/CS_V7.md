@@ -117,6 +117,7 @@ Token use: see `MANAGER_CHECK.md`. The playbook is only sent when you ask for it
 | `cs_send_reviewed` | Sends the approved pairs. `override: true` only for a line you named outside READY and MONEY. Needs `CS_MCP_SEND=1`. |
 | `cs_answer_owner` | Records your answer. With `rule`, it also saves a playbook rule. |
 | `cs_mark_supplier_sent` | Marks the supplier message as sent. |
+| `cs_find_case`, `cs_write_email` | R122: write to a customer first, with the supplier message. See `WRITE_FIRST.md`. |
 
 ## Tony: to do
 

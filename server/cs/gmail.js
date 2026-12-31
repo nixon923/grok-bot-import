@@ -218,8 +218,8 @@ function wrap76(base64) {
 }
 
 // Build the raw MIME for a reply. Exported so the format can be unit-tested.
-export function buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName }) {
-  const finalSubject = /^re:/i.test(subject || '') ? subject : `Re: ${subject || ''}`.trim();
+export function buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName, newThread = false }) {
+  const finalSubject = newThread || /^re:/i.test(subject || '') ? String(subject || '') : `Re: ${subject || ''}`.trim();
   const name = displayName(fromName);
   const from = name ? `${encodeHeaderText(name).startsWith('=?') ? encodeHeaderText(name) : `"${name}"`} <${fromEmail}>` : String(fromEmail);
   const headerLines = [
@@ -332,9 +332,9 @@ export function realGmailAdapter(db, storeSlug, fetchImpl = fetch) {
       return verifySentFrom(token, messageId, expectedEmail, fetchImpl);
     },
     // Real send: only ever called from an explicit human-click send path.
-    async send({ threadId, to, subject, body, inReplyTo, references, fromEmail, fromName }) {
+    async send({ threadId, to, subject, body, inReplyTo, references, fromEmail, fromName, newThread }) {
       const token = await getAccessToken(db, storeSlug, fetchImpl);
-      const raw = b64url(buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName }));
+      const raw = b64url(buildMime({ to, subject, body, inReplyTo, references, fromEmail, fromName, newThread }));
       return gmailFetch(token, '/messages/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

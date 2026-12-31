@@ -11,6 +11,18 @@ export const PROMPT_VERSION = 'v7';
 export const DRAFT_MODEL = 'gemini-2.5-flash';
 export const CLASSIFY_MODEL = 'gemini-2.5-flash-lite';
 
+// R122: the three options for a size, fit, style or change-of-mind request. An exchange is a return
+// plus a new order, or a wait until the return is back. A replacement is never one of them.
+const THREE_OPTIONS = [
+  'You have three options:',
+  '',
+  '1. Keep it and get {{offer_pct}}% back ({{offer_amount}}). Nothing to send back.',
+  '2. Exchange it. The fastest way is to return it and place a new order in the size you need. Or send it back and we\'ll ship the new size once your return arrives.',
+  '3. Return it for a refund once we receive it (the original shipping isn\'t refunded).',
+  '',
+  'For 2 and 3, the address is: {{return_address}}. Return shipping is paid by you. Just reply with 1, 2 or 3. Details: {{refund_policy_url}}.',
+].join('\n');
+
 // Wording guides. Placeholders in {{braces}} come from facts/store settings only.
 export const TEMPLATES = {
   'track.no_order': 'Thanks so much for reaching out! I\'d love to help — could you reply with your order number (it starts with #, from your confirmation email)? I\'ll take a look right away.',
@@ -21,9 +33,9 @@ export const TEMPLATES = {
   'track.extreme_delay': 'I\'m really sorry your order {{order_number}} is taking longer than usual. Here\'s the latest tracking: {{tracking_number}} — {{tracking_url}}. As a thank-you for your patience, you can use code {{delay_code}} for {{delay_code_pct}}% off a next order.',
   'mod.cancel': 'If allowed: we\'ve flagged order {{order_number}} to stop before it ships — may I ask why, for our records? If not allowed: I\'m sorry, your order has already shipped so we can\'t cancel it, but you can return it once it arrives — see {{refund_policy_url}}.',
   'mod.address': 'We can fix that. If no new address was given: please send the full corrected address and a phone number. If given: confirm the new address from the facts and note our team will apply it before shipping.',
-  'return.standard': 'I\'m sorry it didn\'t meet expectations. You have three options: keep it with a {{offer_pct}}% refund ({{offer_amount}}); exchange by returning it to {{return_address}} and placing a new order; or return it to that address for a full refund once we receive it (original shipping isn\'t refunded). Details: {{refund_policy_url}}.',
+  'return.standard': `I'm sorry it didn't meet expectations. ${THREE_OPTIONS}`,
   'return.label_request': 'We don\'t provide prepaid return labels — return shipping is paid by the customer. If you\'d rather skip the trip to the post office, I can offer a {{offer_pct}}% refund ({{offer_amount}}) and you keep the item. Policy: {{refund_policy_url}}.',
-  'exchange.wrong_size': 'Sorry the fit isn\'t right! Options: keep it with a {{offer_pct}}% refund ({{offer_amount}}); or the fastest exchange — return it to {{return_address}} and place a new order in your size; or a full return to that address. Policy: {{refund_policy_url}}.',
+  'exchange.wrong_size': `I'm sorry the fit isn't right! ${THREE_OPTIONS}`,
   'general.currency': 'Our prices are charged in {{currency}} at checkout. Your bank or wallet converts that to your local currency at its own rate, which is why the statement amount can differ slightly.',
   'general.size_label': 'The sewn-in label can show an international size — the size you ordered is the store-chart size, so a label reading M can be the XS you bought. If it still doesn\'t fit, I\'m happy to sort out an exchange or refund.',
   'general.ships_from': '{{ships_from_statement}}',
@@ -35,14 +47,16 @@ export const TEMPLATES = {
   'order.already_refunded': 'I\'ve checked your order {{order_number}}, and I can confirm a full refund of {{refunded_amount}} was issued on {{refunded_on}}. Refunds usually take 5–10 business days to show on your statement, depending on your bank. If it still hasn\'t appeared after that, just reply here and I\'ll look into it with you.',
   'order.cancelled': 'I\'ve checked your order {{order_number}}: it was cancelled on {{cancelled_on}}{{cancel_refund_note}}. Nothing else is needed from you. If you\'d still like the item, you\'re very welcome to place a new order any time.',
   'return.outside_window': 'I\'ve checked your order {{order_number}}: it was delivered on {{delivered_at}}, and our return policy allows returns within {{return_window_days}} days of delivery, so unfortunately we\'re not able to accept a return on this one. I\'m really sorry I can\'t help more with that. If something is faulty or not working as it should, please send me a photo and I\'ll gladly take a look.',
-  'order_check.confirmed': 'Thank you so much for confirming! Your order {{order_number}} is all cleared now and will be on its way soon. You\'ll get a tracking email as soon as it ships.',
-  'order_check.denied': 'Thank you for letting us know straight away. We\'re cancelling order {{order_number}} so you won\'t be charged, and you\'ll get a cancellation confirmation by email shortly. If you notice any other charges you don\'t recognise, please also let your bank or card provider know.',
+  'order_check.confirmed': 'Thank you so much for confirming! Your order {{order_number}} is confirmed, and you don\'t need to do anything else. You\'ll get a tracking email as soon as it ships.',
+  'order_check.confirmed_shipped': 'Thank you so much for confirming! Your order {{order_number}} is already on its way. Tracking number: {{tracking_number}}. You can follow it here: {{tracking_url}}.',
+  'order_check.denied': 'Thank you for letting us know straight away. We\'re cancelling order {{order_number}} and refunding it in full, and you\'ll get a confirmation by email shortly. The money usually takes 5–10 business days to show, depending on your bank. If you notice any other charges you don\'t recognise, please let your bank or card provider know.',
+  'order_check.denied_shipped': 'Thank you for letting us know. Order {{order_number}} has already left our warehouse, so I\'ve passed this to our team right away and will come back to you within 24 hours with the next step. In the meantime, could you check whether someone in your household may have placed it?',
   'order_check.unclear': 'Thank you for getting back to us! Just so I get this right: did you place order {{order_number}} yourself? A quick "yes" or "no" is all I need, and then I\'ll take care of the rest.',
   // R119: our fault or a lost parcel. We cover it; nothing is ever sent back.
-  'fault.photo': 'I\'m so sorry about this, that\'s not what you should have received. Could you reply with a photo of the item and its size label? And tell me what you\'d prefer: a free replacement, or money back. You don\'t need to send anything back. As soon as I have both, I\'ll get it sorted for you.',
-  'fault.options': 'Thank you for the photo, and I\'m so sorry about this. You don\'t need to send anything back. Which would you prefer: 1. a free replacement, sent out to you at no cost; or 2. keep the item and get {{offer_pct}}% back ({{offer_amount}})? Just reply with 1 or 2 and I\'ll take care of the rest.',
-  'fault.replace': 'Thank you for letting me know, and I\'m so sorry about the mix-up. I\'m arranging a free replacement for you now, and you don\'t need to send anything back. I\'ll email you the new tracking number as soon as it\'s on its way.',
-  'track.lost': 'I\'m so sorry, your order {{order_number}} is taking far too long. The tracking ({{tracking_number}}, {{tracking_url}}) hasn\'t moved, so I don\'t want to keep you waiting. Which would you prefer: 1. a free replacement, sent out to you at no cost; or 2. a refund? Just reply with 1 or 2 and I\'ll take care of it right away.',
+  'fault.photo': 'I\'m so sorry about this, that\'s not what you should have received. Could you reply with a photo of the item and its size label? And tell me what you\'d prefer: a replacement, or money back. You don\'t need to send anything back. As soon as I have both, I\'ll get it sorted for you.',
+  'fault.options': 'Thank you for the photo, and I\'m so sorry about this. You don\'t need to send anything back. Which would you prefer: 1. a replacement, sent out to you; or 2. keep the item and get {{offer_pct}}% back ({{offer_amount}})? Just reply with 1 or 2 and I\'ll take care of the rest.',
+  'fault.replace': 'Thank you for letting me know, and I\'m so sorry about the mix-up. I\'m arranging a replacement for you now, and you don\'t need to send anything back. I\'ll email you the new tracking number as soon as it\'s on its way.',
+  'track.lost': 'I\'m so sorry, your order {{order_number}} is taking far too long. The tracking ({{tracking_number}}, {{tracking_url}}) hasn\'t moved, so I don\'t want to keep you waiting. Which would you prefer: 1. a replacement, sent out to you; or 2. a refund? Just reply with 1 or 2 and I\'ll take care of it right away.',
   // v7
   'track.which_order': 'Thanks so much for reaching out! I can see a few orders on your email ({{order_list}}). Could you tell me which order this is about (the order number starts with # and is in your confirmation email)? Then I\'ll sort it out for you right away.',
   'return.pushback': 'I\'m sorry it isn\'t quite right, and I\'d love to help. Could you tell me a little more about what\'s wrong, and reply with a couple of photos of the item (including the size label and tags)? As soon as I have them, I\'ll come back with the best options for you.',
@@ -66,8 +80,10 @@ Rules:
 - Read the WHOLE thread. Never ask for something the customer already gave (order number, photo, address). Never repeat a reply we already sent; move the conversation forward. If they wrote more than once without an answer, thank them for their patience and say sorry for the wait.
 - If they quote our policy back, answer what they quoted directly and kindly.
 - NEVER ask the customer to post anything to China, and never mention returns to China, the supplier or who pays the supplier. The only return address is the one in STORE.
-- Damaged, wrong, missing or wrong-size-sent items and lost parcels are on us: say sorry, never ask for the item back, and ask what they would like (free replacement or money back). Say a replacement or refund WILL be arranged once they choose, never that it is already on its way.
-- Their own size, style or address mistake: kind help with the keep-it offer first; a return is the last option and at their own postage.
+- Damaged, wrong, missing or wrong-size-sent items and lost parcels are on us: say sorry, never ask for the item back, and ask what they would like (a replacement or money back). Say a replacement or refund WILL be arranged once they choose, never that it is already on its way.
+- A replacement is ONLY for those cases (damaged or faulty, wrong item, wrong size sent, missing, lost). Never offer one for a size, fit, style or change-of-mind request. Never call a replacement or an exchange "free" or "at no cost".
+- Their own size, fit or style choice, or they changed their mind: when DECISION has an offer, give exactly three numbered options in this order: 1. keep it with that money back; 2. exchange it: the fastest way is to return it and place a new order in the new size, otherwise they send it back and we ship the new size once the return has arrived (never before); 3. return it for a refund once we receive it. The return address goes with 2 and 3, return postage is theirs. When DECISION only asks for photos or details, do not list the options yet.
+- Their own address mistake: kind help with the keep-it offer first; a return is the last option and at their own postage.
 - Angry or upset: open with one sincere, specific sorry, agree with the feeling (not the blame), then plain facts and one clear next step with a time. No excuses (supplier, holidays, volume). Short sentences.
 - Objections, handled kindly and firmly:
   - "I want a full refund, not a partial": a full refund comes with a return (give the address); the keep-it offer stays open if they would rather skip the post office. Never raise the offer unless DECISION does.
@@ -210,13 +226,18 @@ export function orderSummary(facts, store = null) {
 // Long quoted history makes every message repeat the last one: keep the new part.
 export function stripQuoted(text) {
   const source = String(text || '');
-  const markers = [/\n-{4,}\s*Forwarded message\s*-{2,}/i, /\nBegin forwarded message:/i, /\n\s*On .{6,120}wrote:\s*\n?/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\n(?:Sent|Date): /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
+  // "Yes" plus our quoted email: a reply marker counts from the first word on. A forward needs some
+  // text above it, or the forwarded mail itself would be lost.
+  const replies = [/\n\s*On [^\n]{6,160}(?:\n[^\n]{0,80})?wrote:\s*\n?/i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
+  const markers = [/\n-{4,}\s*Forwarded message\s*-{2,}/i, /\nBegin forwarded message:/i, /\n\s*On [^\n]{6,160}(?:\n[^\n]{0,80})?wrote:\s*\n?/i, /\n-{2,}\s*Original Message\s*-{2,}/i, /\n_{6,}\s*\n/, /\nFrom: .+\n(?:Sent|Date): /i, /\nAm .{6,80}schrieb .{0,80}:\s*\n/i, /\n>.*\n>/];
   let cut = -1;
   for (const rx of markers) {
     const m = source.match(rx);
     if (m && (cut < 0 || m.index < cut)) cut = m.index;
   }
-  return (cut > 20 ? source.slice(0, cut) : source).trim();
+  if (cut > 20) return source.slice(0, cut).trim();
+  const at = replies.map((rx) => source.search(rx)).filter((i) => i > 0).sort((a, b) => a - b)[0];
+  return (at && /[\p{L}\p{N}]/u.test(source.slice(0, at)) ? source.slice(0, at) : source).trim();
 }
 
 // The conversation as the model should read it: who said what, when, newest last.

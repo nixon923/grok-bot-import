@@ -1,4 +1,5 @@
 // Support queue tables. Additive only: new cs_* tables, no changes to existing ones.
+import { EXCHANGE_MACRO_R122 } from './playbookR122.js';
 import { defaultSignature, pickAgentName } from './names.js';
 
 const SEED_STORES = [
@@ -380,6 +381,7 @@ function migrateR90(db) {
   addColumnIfMissing(db, 'cs_tickets', 'needs_manager', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'cs_tickets', 'manager_reason', 'TEXT');
   addColumnIfMissing(db, 'cs_tickets', 'claude_supplier_note', 'TEXT');
+  addColumnIfMissing(db, 'cs_tickets', 'supplier_note_pinned', 'INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'cs_drafts', 'draft_source', 'TEXT');
   addColumnIfMissing(db, 'cs_drafts', 'draft_translation_en', 'TEXT');
   addColumnIfMissing(db, 'cs_stores', 'claude_drafting', 'INTEGER NOT NULL DEFAULT 1');
@@ -490,7 +492,7 @@ export const SEED_MACROS = [
   ['Where\'s my refund', 'I\'ve checked on your refund for order {{order_number}}. Once a refund is issued it can take 5-10 business days to show on your statement, depending on your bank. If it hasn\'t appeared after that, reply here and I\'ll look into it right away.'],
   ['Offer 30% keep item', 'If you\'d prefer to keep the item, I can offer a 30% refund on order {{order_number}} and you keep it - no need to send anything back. Just let me know if you\'d like me to go ahead.'],
   ['Offer 50% keep item', 'Since you\'d rather not return it by post, I can offer a 50% refund on order {{order_number}} and you keep the item. Just let me know and I\'ll go ahead.'],
-  ['Exchange (return & reorder)', 'The fastest way to exchange is to return the item to {{return_address}} and place a new order for the size or colour you need. Once the return arrives we can sort out the rest. Return shipping is paid by the customer. Details: {{refund_policy_url}}.'],
+  ['Exchange (return & reorder)', EXCHANGE_MACRO_R122[1]],
   ['Full return (after received)', 'You\'re welcome to return the item to {{return_address}} for a full refund once we receive it. The original shipping cost isn\'t refunded for a change of mind. Details: {{refund_policy_url}}.'],
   ['Ask for photos (item + size label)', 'I\'m sorry about that! Could you reply with a clear photo of the item and a photo of the size label sewn inside? That lets me get this sorted for you quickly.'],
   ['Currency/bank conversion', 'Our prices are charged in the store currency at checkout. Your bank or wallet converts that to your local currency at its own rate, which is why the amount on your statement can differ slightly.'],

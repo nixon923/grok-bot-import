@@ -11,7 +11,7 @@ Thank you so much for getting in touch, and I'm sorry the jacket didn't fit your
 I've found your order #AH1409 for the Jonathan Cotton Plaid Lined Casual Jacket. Since it's still new and in its bag, here are your options:
 
 1. Keep it with a 30% refund ($30.00). No need to send anything back.
-2. Exchange it: return the jacket and place a new order in his size, so the new one is on its way sooner.
+2. Exchange it. The fastest way is to return the jacket and place a new order in his size. Or send it back and we'll ship the new size once your return arrives.
 3. Return it for a full refund: send it to MOAR BRANDS CORP, 998-329 Howe St, Vancouver, BC, V6C 3N2, Canada. We'll refund you within 3–5 business days of receiving it (return shipping is paid by the customer, and the original shipping fee isn't refundable).
 
 Could you reply with the option you prefer and a quick photo of the jacket with its size label? Then I'll take care of the rest.
@@ -123,28 +123,28 @@ Warm regards,
 Clara
 *Adler House Customer Support*
 
-## Order check (we emailed first)
+## Medium-risk order (we email first)
 
-Subject: Quick check on your order #AH1501
+Subject: We've received your order #AH1501
 
 Hi Jordan,
 
-Thank you so much for your order #AH1501 with Adler House (Léa Classic Moto Vegan Leather Jacket (Black / M), $129.99). We're so glad you found us!
+Thank you for your order with Adler House! We've received it, and these are the details:
 
-Our payment system has flagged this order as medium risk. This happens from time to time, for example with a new card, a different billing and shipping address, or a VPN, and in most cases everything is completely fine.
+Order: #AH1501, placed on December 25, 2026
+Items: 1x Léa Classic Moto Vegan Leather Jacket (Black / M)
+Total: $129.99
 
-To keep your order safe, could you simply reply to this email to confirm that you placed it? A quick "Yes, it was me" is perfect.
+If you placed this order, there is nothing you need to do. We're getting it ready and will email you the tracking number as soon as it ships. If you have a second, a quick reply of "Yes, it was me" is always welcome.
 
-If you did not place this order, please let us know right away and we'll cancel it so you're not charged.
-
-As soon as we hear from you, we'll get your order on its way.
+If you did NOT place this order, please reply to this email as soon as you can and let us know, so we can stop it before it ships and refund you in full.
 
 Warm regards,
 Clara
 *Adler House Customer Support*
 
-Reply "yes": "Thank you so much for confirming! Your order #AH1501 is all cleared now and will be on its way soon. You'll get a tracking email as soon as it ships."
-Reply "not me": "Thank you for letting us know straight away. We're cancelling order #AH1501 so you won't be charged, and you'll get a cancellation confirmation by email shortly. If you notice any other charges you don't recognise, please also let your bank or card provider know."
+Reply "yes": "Thank you so much for confirming! Your order #AH1501 is confirmed, and you don't need to do anything else. You'll get a tracking email as soon as it ships."
+Reply "not me", not shipped: "Thank you for letting us know straight away. We're cancelling order #AH1501 and refunding it in full, and you'll get a confirmation by email shortly. If you notice any other charges you don't recognise, please let your bank or card provider know."
 
 ## Delivered but not received
 
@@ -161,6 +161,7 @@ Clara
 ## Codes and policy
 
 - `THANKS15OFF`: 15% off a next order, only for long delays when the decision says so.
+- Replacement: only for lost, damaged, wrong or missing items. Never write "free replacement".
 - Returns: within 30 days of delivery; customer pays return shipping; no prepaid labels; refund 3–5 business days after we receive it; original shipping not refunded.
 - Processing: 1–5 business days before shipping.
 - Ships from our overseas warehouse; the company is based in Vancouver, Canada.

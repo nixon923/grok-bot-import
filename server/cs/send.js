@@ -55,6 +55,11 @@ export function recordSend(db, ticket, body, kind, gmailMessageId, fromEmail = n
   try { recordOfferFromSend(db, ticket, body); } catch { /* offer tracking never blocks a send */ }
 }
 
+function startThread(db, ticket, threadId) {
+  db.prepare('UPDATE cs_tickets SET gmail_thread_id = ? WHERE id = ?').run(String(threadId), ticket.id);
+  ticket.gmail_thread_id = String(threadId);
+}
+
 // The address and display name a reply to this ticket goes out from.
 export function senderFor(db, ticket) {
   const store = getCsStore(db, ticket.store_slug);
@@ -102,7 +107,9 @@ export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, 
     if (!body) return { id, error: 'no draft body' };
     const { mailbox, account, fromEmail, fromName } = senderFor(db, ticket);
     try {
+      const fresh = String(ticket.gmail_thread_id || '').startsWith('new:'); // R122: a case we opened, no Gmail thread yet
       if (mock) {
+        if (fresh) startThread(db, ticket, `mock-${ticket.gmail_thread_id}`);
         recordSend(db, ticket, body, 'sent_mock', null, fromEmail || null, { covers });
         return { id, sent: 'mock' };
       }
@@ -110,9 +117,9 @@ export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, 
       if (!fromEmail) throw new Error('No From address: set the store support email.');
       if (!ticket.customer_email) throw new Error('Ticket has no customer email.');
       const adapter = adapterFor(db, mailbox);
-      const headers = await threadHeaders(adapter, db, ticket, account);
+      const headers = fresh ? { newThread: true } : await threadHeaders(adapter, db, ticket, account);
       const sent = await adapter.send({
-        threadId: ticket.gmail_thread_id,
+        ...(fresh ? {} : { threadId: ticket.gmail_thread_id }),
         to: ticket.customer_email,
         subject: ticket.subject || '',
         body,
@@ -120,6 +127,8 @@ export async function sendTicket(db, ticketId, { adapterFor = realGmailAdapter, 
         fromName,
         ...headers,
       });
+      // Before anything else can fail: their answer comes back on this thread id.
+      if (fresh && (sent?.threadId || sent?.id)) startThread(db, ticket, sent.threadId || sent.id);
       let warning;
       if (sent?.id && typeof adapter.verifySentFrom === 'function') {
         const check = await adapter.verifySentFrom(sent.id, fromEmail);

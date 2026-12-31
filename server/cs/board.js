@@ -88,8 +88,8 @@ function rulesSafe({ ticket, draft, body, offer, decision, flags, trust, risk })
 
 const COSTS = /\b(?:back|refund|new one|credit|code|off)\b/i;
 const BACK = /refund|back|keep|reimburse|erstatt|rembours|reembols|terugbetal|rimbors/i;
-// "We will refund you", "a free replacement": it costs us, so the code rules alone never tick it.
-const GIVES_MONEY = /\bfree (?:replacement|of charge)|\b(?:send|sending|ship|shipping|arranging|resend|resending|re-?ship\w*) (?:you |out )?(?:a|the|another) (?:free |new )*(?:replacement|new one|correct|right)\b|\bat no (?:extra )?cost\b|\bfull refund\b|\b(?:will|'ll|\u2019ll|have|can)\s+(?:gladly |happily |now |also )?(?:refund|reimburse)\b|\brefund (?:you|your order|the (?:full|order))\b/i;
+// "We will refund you", "a replacement": it costs us, so the code rules alone never tick it.
+const GIVES_MONEY = /\bfree (?:replacement|of charge)|\b(?:send|sending|ship|shipping|arranging|resend|resending|re-?ship\w*) (?:you |out )?(?:a|the|another) (?:free |new )*(?:replacement|new one|correct|right)\b|\b(?:a|your|the) replacement\b|\bat no (?:extra )?cost\b|\bfull refund\b|\b(?:will|'ll|\u2019ll|have|can)\s+(?:gladly |happily |now |also )?(?:refund|reimburse)\b|\brefund (?:you|your order|the (?:full|order))\b/i;
 
 // What the reply itself offers wins over the plan: a person or the manager may have moved one
 // ladder step (30% to 50%), and the number on this page has to be the number in the email.

@@ -439,6 +439,8 @@ export function buildSupplierMessage({ ticket, facts, store, now = Date.now(), p
 // R119: one answer for every screen and the MCP sheet: { state, reason, problem, want, text }.
 //   state 'ready' has the text; 'wait' = reply first, or (replied) choices holds a text per answer; 'not_covered' = the customer's side.
 export function supplierFor({ ticket, facts, store, now = Date.now(), photos = [], messages = [] }) {
+  // R122: a message a person asked for (cs_write_email) wins over what the thread suggests.
+  if (ticket?.supplier_note_pinned && ticket.claude_supplier_note) return { state: 'ready', reason: 'note', problem: 'Supplier message', want: null, text: ticket.claude_supplier_note };
   const args = { ticket, facts, messages, now, returnWindowDays: store?.return_window_days ?? 30 };
   const found = supplierCase(args);
   const msg = found?.state === 'ready' ? buildSupplierMessage({ ticket, facts, store, now, photos, messages }) : null;

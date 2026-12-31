@@ -42,7 +42,7 @@ export const WORKER_INSTRUCTIONS = [
   'Reply in the store/customer language; follow the playbook and the decision. Never change the offer, amounts, codes or dates.',
   'For non-English tickets fill customer_translation_en and draft_translation_en.',
   'Flags like [ESCALATE]/[HIGH RISK] and the supplier WhatsApp block never go in the email: use needs_manager, manager_reason and supplier_note (supplier_note in English only; the desk writes the supplier message itself once the customer has answered).',
-  'Never ask the customer to post anything to China or mention the supplier. Damaged, wrong, missing or lost: nothing is sent back; ask for a photo (not for lost parcels) and whether they want a free replacement or money back.',
+  'Never ask the customer to post anything to China or mention the supplier. Damaged, wrong, missing or lost: nothing is sent back; ask for a photo (not for lost parcels) and whether they want a replacement or money back. Only then: a replacement is never offered for a size, fit, style or change-of-mind request, and never called free. Those get three options: keep it with money back, exchange (fastest: return it and place a new order; otherwise we ship the new size once the return has arrived), or return for a refund.',
   'Drafts are for human approval only. Never send, refund or approve anything. Pass agent: "grok" in cs_submit_draft if you are Grok Bot.',
 ].join(' ');
 

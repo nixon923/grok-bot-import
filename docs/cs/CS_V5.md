@@ -14,19 +14,26 @@ What changed, and the few things Tony has to do.
 
 ## Order checks (medium-risk orders)
 
-New orders that Shopify marks **medium risk** get a short, warm email:
+New orders that Shopify marks **medium risk** get one email (R122 wording):
 
-> "Your order #AH1234 is showing as medium risk in our payment check… Did you place this order? Just reply 'Yes, it was me'… If you did not place this order, let us know right away and we'll cancel it…"
+> "We've received your order #AH1234 … If you placed this order, there is nothing you need to do … If you did NOT place this order, please reply to this email as soon as you can and let us know, so we can stop it before it ships and refund you in full."
 
-- **On by default** for each store. Turn it off in Settings → Order checks. "Also high risk" is a separate switch (off by default). High risk is worded as a "security check".
-- Only orders placed **after the first run** are checked. Old orders are never emailed. Each order gets at most one email, and each store sends at most **40 a day**.
+It lists the order number, date, items and total. It never mentions risk or a payment check, for any risk level: a dispute reviewer reads this email too.
+
+- **On by default** for each store set up in Support. Turn it off in Settings → Medium-risk orders. "Also high risk" is a separate switch (off by default).
+- Only orders placed **after the first run** are checked. Old orders are never emailed. Each order gets at most one email, and each store sends at most **40 a day**. A send that fails is tried again, 3 times in all.
 - It needs the store's Gmail connected. Skipped: shipped or cancelled orders, and orders with no email.
+- **Shipping never waits for an answer.** Silence is the normal case ("No objection after 48 hours").
 - **Answers:**
-  - **"Yes"**: Claude writes a thank-you, and Autopilot can send it ("Order check" kind).
-  - **"Not me"**: the ticket goes to a manager with *cancel and fully refund it in Shopify first*. It is never treated as a chargeback.
-  - **Anything else**: marked "read it".
-  - **No answer in 48h**: marked "No reply". Decide in Shopify.
+  - **"Yes"**: a thank-you is written, and Autopilot can send it.
+  - **"Not me", not shipped**: a manager cancels and fully refunds it in Shopify first. It is never treated as a chargeback.
+  - **"Not me", already shipped**: a manager decides. The reply promises nothing but an answer within 24 hours.
+  - **A question in the answer** ("yes, but please cancel it"): the question is answered.
+  - **Unclear**: we ask once more, yes or no.
+  - Only their own words count. The quoted copy of our email under their reply is ignored.
 - The desk never cancels or refunds by itself. That stays a human click.
+
+**Proof for a dispute.** Open any email about that order → More → **Copy proof for a dispute**: when the email went out, to which address, its full text, and their answer, or that no objection came. Over MCP: `order_check.evidence` in `cs_find_case`, `order_email` in `cs_get_ticket`. It helps an "I didn't order this" case; it does not guarantee a win.
 
 ## Autopilot (makes a VA optional)
 

@@ -17,7 +17,7 @@ const MIN_CONFIDENCE = 0.85;
 // What Autopilot may answer on its own. Each kind is a list of (intent, template) pairs.
 export const AUTOPILOT_KINDS = {
   tracking: { label: 'Where is my order (tracking found or still processing)', intents: ['WISMO', 'DELAY'], templates: ['track.in_transit', 'track.delivered', 'track.processing'] },
-  order_check: { label: 'Order check: customer confirmed it was them', intents: ['ORDER_CHECK'], templates: ['order_check.confirmed'] },
+  order_check: { label: 'Order check: customer confirmed it was them', intents: ['ORDER_CHECK'], templates: ['order_check.confirmed', 'order_check.confirmed_shipped'] },
   confirm: { label: 'Already refunded / cancelled: confirm it', intents: null, templates: ['order.already_refunded', 'order.cancelled'] },
   info: { label: 'Simple questions (currency, size label, ships from)', intents: ['BILLING', 'SIZE_LABEL', 'ORIGIN'], templates: ['general.currency', 'general.size_label', 'general.ships_from'] },
 };

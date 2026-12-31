@@ -21,7 +21,7 @@ Read this before changing anything in `src/cs/`. It describes the desk as built 
 | Order number, total, parcel, refund | Order card |
 | What to tell the supplier | Green WhatsApp card |
 | Why to look twice | One line above Send |
-| Rarely needed (history, notes, details) | "More", folded |
+| Rarely needed (history, notes, details, the proof text of the order email) | "More", folded |
 
 ## 2. Layout
 
