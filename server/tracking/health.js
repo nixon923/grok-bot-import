@@ -35,6 +35,26 @@ export function isHashedOnlySent(row) {
   return HASHED_ONLY_SENT.has(String(row.status || ''));
 }
 
+// Google Ads books a sale on the day of the ad CLICK, not the order day. Shoppers come back on
+// the same link for days, so the first time we saw that click id is the day to look at.
+// → Map(queue row id → 'YYYY-MM-DD' in the ads time zone). One query for the whole page.
+export function googleClickDays(db, slug, rows, timeZone = 'America/Vancouver') {
+  const out = new Map();
+  const withClick = (rows || []).filter((r) => r.click_id && (!r.event_type || r.event_type === 'conversion'));
+  if (!withClick.length) return out;
+  const ids = [...new Set(withClick.map((r) => r.click_id))];
+  const first = new Map(db.prepare(
+    `SELECT click_id, MIN(ts) AS ts FROM tracking_touchpoints
+     WHERE store_slug = ? AND ts > 0 AND click_id IN (${ids.map(() => '?').join(',')}) GROUP BY click_id`,
+  ).all(slug, ...ids).map((r) => [r.click_id, Number(r.ts)]));
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  for (const r of withClick) {
+    const seen = [first.get(r.click_id), Number(r.click_ts)].filter((t) => Number.isFinite(t) && t > 0);
+    if (seen.length) out.set(r.id, fmt.format(new Date(Math.min(...seen))));
+  }
+  return out;
+}
+
 function isBraidRow(row) {
   if (row?.click_id_type === 'gbraid' || row?.click_id_type === 'wbraid') return true;
   return sourcesOf(row).some((s) => /^fallback_from:(gbraid|wbraid)$/.test(s));
@@ -60,7 +80,7 @@ export function classifyMissReason(row, { reconReason = '' } = {}) {
       resendable: false,
     };
   }
-  if (status === 'accepted') return { category: 'accepted', label: 'Sent', explanation: 'Accepted by Google.', resendable: false };
+  if (status === 'accepted') return { category: 'accepted', label: 'Sent', explanation: 'Accepted by Google. Google Ads shows it on the day of the ad click, not the order day.', resendable: false };
   if ((status === 'queued' || status === 'validated') && isHashedOnlySent(row)) {
     return {
       category: 'hashed_only', hashed_only: true, label: 'Sending hashed-only',

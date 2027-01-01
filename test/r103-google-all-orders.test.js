@@ -248,7 +248,9 @@ describe('R103: orders/paid webhook', () => {
 
 // ── 3. Upload status: unmatched hashed-only is accepted ─────────────────────
 describe('R103: status of hashed-only uploads', () => {
-  function fakeComposio({ validate = {}, live = {}, throwLive = '' } = {}) {
+  // What Google really answers for an accepted live conversion: one filled result per row.
+  const GOOGLE_OK = { results: [{ conversion_action: 'customers/1234567890/conversionActions/999', conversion_date_time: '2026-12-15 10:00:00-08:00' }] };
+  function fakeComposio({ validate = {}, live = GOOGLE_OK, throwLive = '' } = {}) {
     const calls = [];
     const fetchImpl = async (_url, init) => {
       const body = JSON.parse(init.body);
