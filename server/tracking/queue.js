@@ -93,6 +93,27 @@ export function partialFailureText(data) {
   return String(msg || '').slice(0, 400);
 }
 
+// Google already has this exact order: a re-send changed nothing. Counts as sent.
+// ORDER_ID_ALREADY_IN_USE and CLICK_CONVERSION_ALREADY_EXISTS are what a re-upload really gets.
+export const ALREADY_SENT_RE = /DUPLICATE_ORDER_ID|ORDER_ID_ALREADY_IN_USE|CLICK_CONVERSION_ALREADY_EXISTS|CONVERSION_ALREADY_RETRACTED|RESTATEMENT_ALREADY_EXISTS|already exists|order ID that was previously recorded/i;
+
+// Google upload errors (ConversionUploadError, v26) that waiting never fixes. Logged as rejected
+// at once with Google's message, instead of "temporary, retrying" for days.
+// Left out on purpose: TOO_RECENT_*, CLICK_NOT_FOUND and CONVERSION_PRECEDES_EVENT (retried).
+export const PERMANENT_UPLOAD_RE = new RegExp(`\\b(?:${[
+  'UNPARSEABLE_GCLID', 'UNPARSEABLE_GBRAID', 'UNPARSEABLE_WBRAID', 'GBRAID_WBRAID_BOTH_SET',
+  'EXPIRED_EVENT', 'EVENT_NOT_FOUND', 'CONVERSION_EXPIRED',
+  'UNAUTHORIZED_CUSTOMER', 'INVALID_CUSTOMER_FOR_CLICK',
+  'NO_CONVERSION_ACTION_FOUND', 'INVALID_CONVERSION_ACTION', 'INVALID_CONVERSION_ACTION_TYPE',
+  'CONVERSION_TRACKING_NOT_ENABLED_AT_IMPRESSION_TIME', 'CONVERSION_NOT_COMPLIANT_WITH_ATT_POLICY',
+  'CUSTOMER_NOT_ACCEPTED_CUSTOMER_DATA_TERMS', 'CUSTOMER_DATA_POLICY_PROHIBITS_ENHANCED_CONVERSIONS',
+  'CUSTOMER_NOT_ENABLED_ENHANCED_CONVERSIONS_FOR_LEADS', 'INVALID_USER_IDENTIFIER', 'ORDER_ID_CONTAINS_PII',
+].join('|')})\\b`);
+
+// The click itself is unusable, so the order may still be sent once by hashed email / phone.
+// Never for consent, policy, account or setup refusals: those stay rejected.
+const DEAD_CLICK_RE = /\b(?:UNPARSEABLE_GCLID|EXPIRED_EVENT|EVENT_NOT_FOUND|INVALID_CUSTOMER_FOR_CLICK|UNAUTHORIZED_CUSTOMER)\b/;
+
 // Check partial_failure_error in Composio response data.
 // Returns 'accepted' (duplicate), 'rejected' (permanent), 'retrying' (transient) or null.
 function checkPartialFailure(data) {
@@ -101,13 +122,14 @@ function checkPartialFailure(data) {
   const pfe = obj.partial_failure_error || obj.partialFailureError;
   if (!pfe) return null;
   const msg = typeof pfe === 'string' ? pfe : JSON.stringify(pfe);
-  // DUPLICATE_ORDER_ID / "already exists" → treat as accepted (safe dedupe)
-  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) return 'accepted';
+  // Google already has the order → treat as accepted (safe dedupe)
+  if (ALREADY_SENT_RE.test(msg)) return 'accepted';
   // TOO_RECENT_CLICK / CLICK_NOT_FOUND are transient
   if (/TOO_RECENT_CLICK|CLICK_NOT_FOUND/i.test(msg)) return 'retrying';
   // CONVERSION_PRECEDES_EVENT → fixable, retry
   if (/CONVERSION_PRECEDES_EVENT/i.test(msg)) return 'retrying';
   // Permanent errors.
+  if (PERMANENT_UPLOAD_RE.test(msg)) return 'rejected';
   if (/INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED/i.test(msg)) {
     return 'rejected';
   }
@@ -138,7 +160,7 @@ function stripOptionalFields(msg, cfg) {
 // Errors that say nothing about the click (account / action / transport) never trigger the fallback.
 // R88: only real conversion-action config errors (not found / not enabled / removed) — the
 // one-per-click braid refusal mentions "conversion actions" but is fixable by hashed-only.
-const CONFIG_ERROR_RE = /PERMISSION_DENIED|UNAUTHENTICATED|SLUG_BLOCKED|NO_KEY|CUSTOMER_NOT|NOT_ADS_USER|AUTHORIZATION|INVALID_CONVERSION_ACTION|CONVERSION_ACTION_NOT_(FOUND|ENABLED)|conversion[_ ]?action[^.]*?(not found|not enabled|disabled|removed|does not exist)/i;
+const CONFIG_ERROR_RE = /PERMISSION_DENIED|UNAUTHENTICATED|SLUG_BLOCKED|NO_KEY|CUSTOMER_NOT|NOT_ADS_USER|AUTHORIZATION|INVALID_CONVERSION_ACTION|NO_CONVERSION_ACTION_FOUND|CONVERSION_ACTION_NOT_(FOUND|ENABLED)|conversion[_ ]?action[^.]*?(not found|not enabled|disabled|removed|does not exist)/i;
 const CLICK_ERROR_RE = /gbraid|wbraid|gclid|click|UNPARSEABLE|EXPIRED_EVENT|INVALID_CLICK/i;
 // R88: "Conversion actions that use one-per-click counting can't be used with gbraid or wbraid parameters."
 export const ONE_PER_CLICK_BRAID_RE = /one[- ]per[- ]click/i;
@@ -227,6 +249,8 @@ function partialFailureRetry(db, row, msg, now) {
 function partialFailureReject(db, row, msg, now) {
   if (canFallbackToHashedOnly(row, msg, 'braid_counting')) return convertToHashedOnly(db, row, msg, now);
   if (canFallbackToHashedOnly(row, msg, 'permanent')) return convertToHashedOnly(db, row, msg, now);
+  // A dead gclid used to reach this same hashed-only fallback after five pointless retries.
+  if (DEAD_CLICK_RE.test(msg) && canFallbackToHashedOnly(row, msg, 'cap')) return convertToHashedOnly(db, row, msg, now);
   return markRejected(db, row, msg, now);
 }
 
@@ -354,6 +378,9 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch, { vali
       return partialFailureRetry(db, row, `partial_failure in live upload: ${partialFailureText(result)}`, now);
     }
 
+    // Neither a result nor an error: not proof of an upload. Retry (Google dedupes by order id).
+    if (!pfOutcome && !confirmedRows(result)) return partialFailureRetry(db, row, NO_CONFIRMATION, now);
+
     const responseText = typeof result === 'object' ? JSON.stringify(result).slice(0, 1000) : String(result || '').slice(0, 1000);
 
     db.prepare(`UPDATE tracking_upload_queue SET status='accepted', google_response=?, error='', retries=?, updated_at=? WHERE id=?`)
@@ -362,7 +389,7 @@ export async function processQueueRow(db, row, config, fetchImpl = fetch, { vali
   } catch (err) {
     const msg = String(err?.message || err);
     // DUPLICATE_ORDER_ID → treat as accepted even when thrown as error
-    if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+    if (ALREADY_SENT_RE.test(msg)) {
       db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
         .run(row.retries || 0, now, row.id);
       return 'accepted';
@@ -391,8 +418,9 @@ function isPermError(msg) {
   if (/TOO_RECENT_CLICK|CLICK_NOT_FOUND/i.test(msg)) return false;
   // CONVERSION_PRECEDES_EVENT is fixable (see fixConversionPrecedesEvent)
   if (/CONVERSION_PRECEDES_EVENT/i.test(msg)) return false;
-  // DUPLICATE_ORDER_ID / "already exists" → treat as accepted
-  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) return false;
+  // Google already has the order → treat as accepted
+  if (ALREADY_SENT_RE.test(msg)) return false;
+  if (PERMANENT_UPLOAD_RE.test(msg)) return true;
   return /INVALID_ARGUMENT|PERMISSION_DENIED|NOT_FOUND|UNAUTHENTICATED|SLUG_BLOCKED|conversion_action.*not found/i.test(msg);
 }
 
@@ -436,11 +464,14 @@ export function batchWaitMs(db = null) {
 }
 
 // Google's partial_failure_error → Map(index → message) for one list field
-// ('conversions' or 'conversion_adjustments'), plus any text it could not place.
+// ('conversions' or 'conversion_adjustments'), plus any text it could not place on a row.
+// `unmapped` can be set next to a filled map: some errors placed, others not.
 export function partialFailureByIndex(data, listField = 'conversions') {
   const obj = asObject(data);
   const pfe = obj?.partial_failure_error ?? obj?.partialFailureError;
   const map = new Map();
+  const loose = [];
+  const fields = new Set([listField, listField.replace(/_([a-z])/g, (_, c) => c.toUpperCase())]);
   if (pfe == null || pfe === '') return { map, unmapped: '', present: false };
   const add = (i, msg) => {
     if (!Number.isInteger(i) || i < 0) return;
@@ -451,17 +482,19 @@ export function partialFailureByIndex(data, listField = 'conversions') {
   for (const d of details) {
     for (const e of (Array.isArray(d?.errors) ? d.errors : [])) {
       const loc = e?.location?.fieldPathElements || e?.location?.field_path_elements || [];
-      const el = (Array.isArray(loc) ? loc : []).find((x) => (x?.fieldName || x?.field_name) === listField);
+      const el = (Array.isArray(loc) ? loc : []).find((x) => fields.has(x?.fieldName || x?.field_name));
       const code = e?.errorCode || e?.error_code || {};
       const codeName = typeof code === 'object' ? Object.values(code).filter(Boolean).join(' ') : String(code || '');
       const msg = `${codeName ? `${codeName}: ` : ''}${e?.message || ''}`.trim();
-      if (el && el.index != null) add(Number(el.index), msg || JSON.stringify(e).slice(0, 400));
+      const text = msg || JSON.stringify(e).slice(0, 400);
+      if (el && Number.isInteger(Number(el.index ?? NaN))) add(Number(el.index), text);
+      else loose.push(text);
     }
   }
   if (!map.size) {
     // Text form: "..., at conversions[3].gclid, ... at conversions[7]".
     const text = typeof pfe === 'string' ? pfe : String(pfe?.message || JSON.stringify(pfe));
-    const re = new RegExp(`${listField}\\[(\\d+)\\]`, 'g');
+    const re = new RegExp(`(?:${[...fields].join('|')})\\[(\\d+)\\]`, 'g');
     let last = 0;
     let m;
     while ((m = re.exec(text))) {
@@ -471,8 +504,17 @@ export function partialFailureByIndex(data, listField = 'conversions') {
     }
     if (!map.size) return { map, unmapped: text.slice(0, 400), present: true };
   }
-  return { map, unmapped: '', present: true };
+  return { map, unmapped: loose.join('; ').slice(0, 400), present: true };
 }
+
+// Google returns one result per conversion, in order, and an EMPTY one for a row it refused.
+// → array of booleans (true = Google confirmed the row), or null when there is no result list.
+export function confirmedRows(data) {
+  const list = asObject(data)?.results;
+  if (!Array.isArray(list)) return null;
+  return list.map((r) => Boolean(r && typeof r === 'object' && Object.keys(r).length));
+}
+export const NO_CONFIRMATION = 'no_confirmation: Google sent neither a result nor an error for this order';
 
 function markOk(db, row, status, cfg, response, now) {
   db.prepare(`UPDATE tracking_upload_queue SET status=?, google_response=?, error=?, retries=?, next_retry_at='', updated_at=? WHERE id=?`)
@@ -483,7 +525,7 @@ function markOk(db, row, status, cfg, response, now) {
 // One row's Google error inside a batch. Returns the outcome, or 'strip' when an optional
 // field (cart / address) caused it and a stripped re-send could fix it.
 function handleRowError(db, row, msg, { liveMode, isAdjustment, cfg, now }) {
-  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+  if (ALREADY_SENT_RE.test(msg)) {
     db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
       .run(row.retries || 0, now, row.id);
     return 'accepted';
@@ -557,13 +599,28 @@ async function sendBatch(db, rows, config, cfg, { liveMode, isAdjustment, fetchI
   }
   const responseText = JSON.stringify(data || {}).slice(0, 1000);
   const toStrip = [];
+  const unconfirmed = [];
+  // A row without an error is only "accepted" when nothing contradicts it: an error Google did
+  // not tie to a row, an empty result next to filled ones, or no result list at all.
+  const confirmed = liveMode ? confirmedRows(data) : null;
+  const doubt = liveMode && (Boolean(unmapped) || (!present && !confirmed) || Boolean(confirmed?.some(Boolean)));
   rows.forEach((row, i) => {
     const msg = map.get(i);
+    if (!msg && doubt && !confirmed?.[i]) { unconfirmed.push(row); return; }
     if (!msg) { tally(markOk(db, row, okStatus, cfg, responseText, now)); return; }
     const o = handleRowError(db, row, msg, { liveMode, isAdjustment, cfg, now });
     if (o === 'strip') toStrip.push(row);
     else tally(o);
   });
+  if (unconfirmed.length) {
+    console.warn(`[tracking] ${unconfirmed.length} row(s) without a Google confirmation${unmapped ? ` (${unmapped.slice(0, 160)})` : ''}`);
+    for (const row of unconfirmed) {
+      // Alone in a call, Google's answer can only be about this row. One row already alone: retry later.
+      tally(rows.length === 1
+        ? partialFailureRetry(db, row, NO_CONFIRMATION, now)
+        : await processQueueRow(db, row, config, fetchImpl, { validateFirst: false }));
+    }
+  }
   if (toStrip.length) {
     const stripped = stripOptionalFields(map.get(rows.indexOf(toStrip[0])) || '', cfg) || { ...cfg, _stripped: true };
     // Strip everything Google might refuse on these rows in one go: one extra call, never more.
@@ -576,7 +633,7 @@ async function sendBatch(db, rows, config, cfg, { liveMode, isAdjustment, fetchI
 
 // A thrown (whole call) error for one row: same rules as the single-row live path.
 function handleThrown(db, row, msg, now) {
-  if (/DUPLICATE_ORDER_ID|already exists/i.test(msg)) {
+  if (ALREADY_SENT_RE.test(msg)) {
     db.prepare(`UPDATE tracking_upload_queue SET status='accepted', error='duplicate', retries=?, updated_at=? WHERE id=?`)
       .run(row.retries || 0, now, row.id);
     return 'accepted';

@@ -100,7 +100,9 @@ function insertRow(db, overrides = {}) {
 }
 
 // Fake Composio REST: validate / live responses chosen per call.
-function fakeComposio({ validate = {}, live = {} } = {}) {
+// What Google really answers for an accepted live conversion: one filled result per row.
+const GOOGLE_OK = { results: [{ conversion_action: 'customers/1234567890/conversionActions/999' }] };
+function fakeComposio({ validate = {}, live = GOOGLE_OK } = {}) {
   const calls = [];
   const fetchImpl = async (_url, init) => {
     const body = JSON.parse(init.body);
@@ -288,7 +290,7 @@ describe('enhanced conversions', () => {
     const row = insertRow(db, { click_id_type: 'gclid', click_id: GCLID, user_data_hash_json: JSON.stringify(hashes) });
     const validate = (args) => (args.conversions[0].user_identifiers.some((u) => u.address_info)
       ? { partial_failure_error: 'INVALID_ARGUMENT: user_identifiers[2].address_info is not supported' } : {});
-    const { fetchImpl, calls } = fakeComposio({ validate, live: {} });
+    const { fetchImpl, calls } = fakeComposio({ validate });
     assert.equal(await processQueueRow(db, row, cfg(db), fetchImpl), 'accepted');
     const liveCall = calls.find((c) => !c.validate);
     assert.ok(liveCall.args.conversions[0].user_identifiers.some((u) => u.hashed_email));
@@ -471,7 +473,7 @@ describe('live and kill switch', () => {
     const db = tempDb();
     db.prepare(`UPDATE tracking_config SET live = 0 WHERE store_slug = 'adler-house'`).run();
     const row = insertRow(db, { click_id_type: 'gclid', click_id: GCLID });
-    const { fetchImpl, calls } = fakeComposio({ validate: {}, live: {} });
+    const { fetchImpl, calls } = fakeComposio({ validate: {} });
     assert.equal(await processQueueRow(db, row, cfg(db), fetchImpl), 'validated');
     assert.equal(calls.length, 1);
     assert.equal(calls[0].validate, true);

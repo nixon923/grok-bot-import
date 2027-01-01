@@ -1050,8 +1050,12 @@ export function TrackingPage() {
                     <td style={{ padding: '5px 8px 5px 0', color: '#8b949e', fontSize: 11 }}>
                       {row.consent_ad_user_data !== 'UNSPECIFIED' ? row.consent_ad_user_data : '—'}
                     </td>
-                    <td style={{ padding: '5px 8px 5px 0' }}><StatusBadge status={row.status} /></td>
-                    <td style={{ padding: '5px 8px 5px 0', color: row.unmatched ? '#8b949e' : '#f85149', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <td style={{ padding: '5px 8px 5px 0' }}><StatusBadge status={row.status} />
+                      {row.status === 'accepted' && row.google_day && row.google_day !== row.conversion_time?.slice(0, 10) && (
+                        <div style={{ color: '#8b949e', fontSize: 11, marginTop: 2 }}>in Google Ads on {row.google_day} (ad click)</div>
+                      )}
+                    </td>
+                    <td title={row.error || ''} style={{ padding: '5px 8px 5px 0', color: row.unmatched ? '#8b949e' : '#f85149', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {row.unmatched ? 'not matched to an ad' : row.error ? row.error.slice(0, 80) : ''}
                     </td>
                   </tr>

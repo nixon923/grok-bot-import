@@ -59,7 +59,10 @@ function insertRow(db, overrides = {}) {
     .get('adler-house', r.order_id, r.event_type);
 }
 
-function fakeComposio({ validate = {}, live = {} } = {}) {
+// What Google really answers for an accepted live conversion: one filled result per row.
+const GOOGLE_OK = { results: [{ conversion_action: 'customers/1234567890/conversionActions/999', conversion_date_time: '2026-12-15 10:00:00-08:00' }] };
+
+function fakeComposio({ validate = {}, live = GOOGLE_OK } = {}) {
   const calls = [];
   const fetchImpl = async (_url, init) => {
     const body = JSON.parse(init.body);
@@ -110,7 +113,6 @@ describe('no address_info', () => {
     let n = 0;
     const { fetchImpl, calls } = fakeComposio({
       validate: () => (n++ === 0 ? { partial_failure_error: UNSUPPORTED } : {}),
-      live: {},
     });
     const outcome = await quiet(() => processQueueRow(db, row, cfg(db), fetchImpl));
     assert.equal(outcome, 'accepted');
@@ -169,7 +171,7 @@ describe('gbraid/wbraid refused by one-per-click', () => {
       assert.equal(after.click_id, '');
 
       // Next pass: hashed-only, no braid, no address_info → accepted.
-      const { fetchImpl: f2, calls } = fakeComposio({ validate: {}, live: {} });
+      const { fetchImpl: f2, calls } = fakeComposio({ validate: {} });
       assert.equal(await quiet(() => processQueueRow(db, after, cfg(db), f2)), 'accepted');
       const conv = calls.find((c) => !c.validate).args.conversions[0];
       assert.equal(conv.gbraid, undefined);

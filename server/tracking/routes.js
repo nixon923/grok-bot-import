@@ -13,9 +13,9 @@ import { runBackfill, clampBackfillDays, runRepair } from './backfill.js';
 import { ALLOW_LIST, executeTracking, buildMutateConversionActionArgs } from './composio.js';
 import { STORE_GOOGLEADS_COMPOSIO_DEFAULTS, strictComposioGoogleAdsAccount } from '../ads/composioMcp.js';
 import { buildPixelJs, handlePixelPost, PIXEL_LOADER_ONELINER } from './pixel.js';
-import { runRecon } from './recon.js';
+import { runRecon, storeTimeZone } from './recon.js';
 import { trackingSummary, trackingSummaryAll } from './summary.js';
-import { buildReconciliation, buildHealth, holdReason } from './health.js';
+import { buildReconciliation, buildHealth, holdReason, googleClickDays } from './health.js';
 import { runConsentRepairFull } from './consentRepair.js';
 import { unansweredConsentMode, UNANSWERED_MODES } from './ingest.js';
 import { sendMetaTestEvent, goLive as metaGoLive, metaStatus, runMetaQueue, resolveMetaSettings } from './metaCapi.js';
@@ -657,15 +657,19 @@ export function mountTracking(api, db, opts = {}) {
       `SELECT id, order_id, order_name, event_type, refund_id, click_id_type, click_source,
               conversion_time, value, currency, status, retries, error,
               consent_ad_user_data, consent_ad_personalization, user_data_hash_json,
-              consent_basis, consent_decision, consent_source,
+              consent_basis, consent_decision, consent_source, click_id, click_ts,
               created_at, updated_at
        FROM tracking_upload_queue WHERE store_slug = ? ORDER BY created_at DESC LIMIT ? OFFSET ?`,
     ).all(slug, limit, offset);
+    const account = db.prepare(`SELECT * FROM ads_accounts WHERE store_slug = ? AND channel = 'google'`).get(slug);
+    const clickDays = googleClickDays(db, slug, rows, storeTimeZone(slug, account, db));
 
     // Add payload_hash (SHA-256 of user_data_hash_json — no raw PII).
     // R100: + consent decision and hold reason (no raw customer data).
-    const enriched = rows.map((row) => ({
+    // The raw click id never leaves the server.
+    const enriched = rows.map(({ click_id: _clickId, click_ts: _clickTs, ...row }) => ({
       ...row,
+      google_day: clickDays.get(row.id) || '',
       hold_reason: row.status === 'no_consent' ? holdReason(row) : '',
       click_only: row.consent_basis === 'click_only',
       // R103: no click, sent (or queued) by hashed email / phone.
