@@ -7,7 +7,7 @@
 // from the Shopify Payments disputes cache (store_disputes, refreshed with the
 // snapshots). Card chargebacks can arrive up to 120 days after the order, so a month
 // is only final once its last order is 120 days old.
-import { dayInZone } from '../../ads/shopify.js';
+import { reportingToday } from '../../lib/reportingDay.js';
 import { getStoreConfig } from '../config.js';
 import { addDays, monthDays } from './grid.js';
 import { orderKey } from './ledger.js';
@@ -143,7 +143,7 @@ export function riskMonth(db, slug, month, { today, disputes, checks } = {}) {
 /** The month and the month before. */
 export function riskOutcomes(db, slug, month, { nowIso = new Date().toISOString() } = {}) {
   const cfg = getStoreConfig(slug, db);
-  const today = dayInZone(nowIso, cfg.timezone || 'UTC');
+  const today = reportingToday(db, nowIso);
   const disputes = disputesByOrder(db, slug);
   const checks = orderChecks(db, slug);
   const fetched = safeAll(db, 'SELECT MAX(fetched_at) AS at, MAX(amounts_available) AS amounts FROM store_disputes WHERE store_slug = ?', [slug])[0] || {};

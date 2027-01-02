@@ -111,6 +111,19 @@ export function ensurePnlDeskSchema(db) {
       synced_at TEXT NOT NULL DEFAULT '',
       PRIMARY KEY (store_slug, channel, date)
     );
+    -- Google spend by day on another clock than the Ads account's (hourly GAQL), one row
+    -- per time zone. Only written when the zones differ.
+    CREATE TABLE IF NOT EXISTS ads_clock_daily (
+      store_slug TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'google',
+      tz TEXT NOT NULL,
+      date TEXT NOT NULL,
+      spend_ads REAL NOT NULL DEFAULT 0,
+      clicks INTEGER NOT NULL DEFAULT 0,
+      ads_currency TEXT NOT NULL DEFAULT 'CAD',
+      synced_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (store_slug, channel, tz, date)
+    );
     -- Order ledger (R108): one row per Shopify order, synced incrementally by
     -- updated_at (usually one Admin call per refresh). Revenue, refunds, fees and
     -- per-order COGS for the P&L are computed from here in SQLite.

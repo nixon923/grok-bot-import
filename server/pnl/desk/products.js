@@ -189,7 +189,7 @@ export async function syncProductStatus(db, slug, { graphql, nowIso = new Date()
 }
 
 /**
- * Products for a store over [from, to] (shop days). The high / low lists only
+ * Products for a store over [from, to] (reporting days). The high / low lists only
  * hold ACTIVE products (or products whose status is not known yet): a draft or
  * archived product is not losing money on new sales.
  */
@@ -224,7 +224,7 @@ export function readCatalog(db, slug) {
 const INACTIVE = ['DRAFT', 'ARCHIVED', 'DELETED', 'UNLISTED'];
 export const isActive = (p) => !INACTIVE.includes(String(p.status || '').toUpperCase());
 
-/** Products for a store over [from, to] (shop days). Suggestions list active products only. */
+/** Products for a store over [from, to] (reporting days). Suggestions list active products only. */
 export function productCogs(db, slug, from, to, settings = getSettings(db, slug), metrics = {}) {
   let orders = [];
   let lines = [];

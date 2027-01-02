@@ -81,12 +81,13 @@ export function missingFromSnapshot(known, snapOrders, readMs) {
 }
 
 /**
- * When a store-day's Shopify numbers were last read. The snapshot can be rebuilt from an
- * older Shopify read, so orders between that read and the snapshot must still count as live.
+ * When a day's Shopify numbers were last read. The snapshot can be rebuilt from an older
+ * Shopify read, so orders between that read and the snapshot must still count as live.
+ * `row` = the snapshot row: it says itself when it was read. Older rows are looked up.
  */
-export function shopReadAt(db, slug, day, syncedAt) {
-  let fetched = null;
-  try { fetched = db.prepare('SELECT fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?').get(slug, day)?.fetched_at || null; } catch { /* none */ }
+export function shopReadAt(db, slug, day, syncedAt, row = null) {
+  let fetched = row?.shop_read_at || null;
+  if (!fetched && !row?.tz) try { fetched = db.prepare('SELECT fetched_at FROM metrics_shop_daily WHERE store_slug = ? AND date = ?').get(slug, day)?.fetched_at || null; } catch { /* none */ }
   if (fetched && syncedAt) return Date.parse(fetched) < Date.parse(syncedAt) ? fetched : syncedAt;
   return syncedAt || null;
 }

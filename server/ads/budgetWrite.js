@@ -7,8 +7,7 @@ import { composioTransport, execute, searchGaql } from './composio.js';
 import { mcpExecuteTool, strictComposioGoogleAdsAccount } from './composioMcp.js';
 import { adsToolArgs, digits } from './googleAdsArgs.js';
 import { getAccount } from './sync.js';
-import { dayInZone } from './shopify.js';
-import { getStoreConfig } from '../pnl/config.js';
+import { reportingToday } from '../lib/reportingDay.js';
 
 export const WRITE_SLUG = 'GOOGLEADS_MUTATE_CAMPAIGN_BUDGETS';
 // Guards: at most double, at most halve, a hard ceiling per day, and no double-taps.
@@ -139,9 +138,7 @@ export async function setCampaignBudget(db, body = {}, deps = {}) {
   await mutate({ ...args, validate_only: true }, { fetchImpl: deps.fetchImpl || fetch });
   await mutate({ ...args, validate_only: false }, { fetchImpl: deps.fetchImpl || fetch });
 
-  let tz = 'UTC';
-  try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
-  const date = dayInZone(nowIso, tz);
+  const date = reportingToday(db, nowIso); // the day the reports show it on
   const note = String(body.note || 'Command Center').slice(0, 300);
   db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value, note, author, source, ext_id, changed_at, created_at)
     VALUES (?, ?, 'google', 'budget', ?, ?, ?, ?, 'desk', 'desk-live', ?, ?, ?)`)

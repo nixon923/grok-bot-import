@@ -1,6 +1,7 @@
 // Aggregates SQLite daily rows into per-parent product rows, filters, sorts, totals.
 // Conversions between currencies happen per day with that day's stored rate, then sum.
 import { presetById } from './presets.js';
+import { getReportingTz, tzLabel } from '../lib/reportingDay.js';
 import { getAccount, yesterdayIn } from './sync.js';
 import { TO_USD } from '../spy/fx.js';
 
@@ -241,7 +242,8 @@ export function queryProducts(db, params = {}) {
   const storeCur = storeCurRow?.currency || '';
 
   const bounds = storedDateBounds(db, slug);
-  const defaultTo = bounds.max || yesterdayIn(account.ads_time_zone);
+  const clockTz = getReportingTz(db);
+  const defaultTo = bounds.max || yesterdayIn(clockTz);
   const to = params.to || defaultTo;
   const from = params.from || shiftDays(to, -29);
   const windows = {
@@ -358,6 +360,7 @@ export function queryProducts(db, params = {}) {
     facets,
     currencies: { ads: adsCur, store: storeCur },
     range: { from, to },
+    clock: { mode: 'reporting', tz: clockTz, label: tzLabel(clockTz) },
     windows: { d7: windows.d7, d14: windows.d14, d30: windows.d30 },
     thresholds: { red_below: account.roas_red_below ?? 1.5, green_from: account.roas_green_from ?? 3 },
     last_synced_at: account.last_synced_at || '',

@@ -8,7 +8,7 @@ export const BASE_DEFAULTS = {
   ads_fx_mode: 'daily',         // 'daily' (ECB CAD→store) | 'fixed'
   ads_fx_fixed: null,           // CAD → store currency when fixed (or no daily rate yet)
   ads_fx_fee_pct: 0,            // card / bank foreign-transaction fee on Ads charges
-  ads_day: 'shop',              // 'shop' = Google spend re-bucketed into the shop day (hourly) | 'ads'
+  ads_day: 'shop',              // store time only: 'shop' = Google spend moved onto the store's day (hourly) | 'ads'
   hist_fee_pct: 0.029,          // fees on imported/historic days: (rev + shop) × pct + fixed / day
   hist_fee_fixed: 0.3,
   profit_minus_refunds: true,   // the old sheet did not subtract refunds (D); the desk does by default

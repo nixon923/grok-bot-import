@@ -14,6 +14,7 @@ import { Icon } from '../ui.jsx';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { ChannelMark } from '../brand.jsx';
 import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
+import { ClockLabel, StoreTime } from '../metricsUi.jsx';
 import { CogsPanel, ChangesPanel, FixedPanel, ImportPanel, SettingsPanel, VariablePanel } from './PnlPanels.jsx';
 import { OrdersVsInvoices, ProductPrices } from './CostViews.jsx';
 
@@ -110,7 +111,7 @@ function columns(cur, adsCur, channels = ['google']) {
 }
 
 const SRC_TITLE = {
-  manual: 'Typed in the desk', ledger: 'Shopify orders', live: 'Live sync', shopday: 'Google spend in the shop day',
+  manual: 'Typed in the desk', ledger: 'Shopify orders', live: 'Live sync', shopday: 'Google spend on the store\'s own day',
   sheet: 'Old Google Sheet', invoice: 'Supplier invoices (exact)', shopify: 'Shopify product cost', topup: 'Top-up % for the month', est: 'Estimate',
 };
 
@@ -774,12 +775,14 @@ export function PnlDesk() {
     }).catch((e) => setErr(e.message));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const [storeTime, setStoreTime] = useState(false); // one store on its own Shopify days, to match Shopify admin
+  const ownDays = storeTime && !isAll;
   const load = useCallback(async () => {
     if (!store || !month) return;
     setErr('');
-    try { setData(await api(`/api/pnl/desk/month?store=${encodeURIComponent(store)}&month=${month}`)); }
+    try { setData(await api(`/api/pnl/desk/month?store=${encodeURIComponent(store)}&month=${month}${ownDays ? '&clock=store' : ''}`)); }
     catch (e) { setErr(e.message); }
-  }, [store, month]);
+  }, [store, month, ownDays]);
   useEffect(() => { load(); }, [load]);
   // Any shared Refresh (here, Command Center, Attribution, Performance, the bell) reloads this page.
   useEffect(() => {
@@ -874,12 +877,14 @@ export function PnlDesk() {
             <span>{monthTitle(month)}</span>
             <button type="button" aria-label="Next month" onClick={() => setMonth(addMonth(month, 1))}>›</button>
           </div>
+          <ClockLabel clock={data?.clock} />
+          {!isAll && store ? <StoreTime on={ownDays} onChange={(on) => { setStoreTime(on); if (on) setEditing(false); }} /> : null}
           <Seg value={view} options={[['overview', 'Overview'], ['weeks', 'Weekly'], ['days', 'Monthly']]} onChange={setView} label="View" />
         </div>
         <div className="pnl-bar-r">
-          {refreshMsg || busy ? <span className="pnl-meta" title={data ? `Shop day: ${data.store.shop_tz}` : undefined}>{busy ? 'Rebuilding month…' : refreshMsg}</span> : null}
+          {refreshMsg || busy ? <span className="pnl-meta" title={data?.clock ? `Days: ${data.clock.tz}` : undefined}>{busy ? 'Rebuilding month…' : refreshMsg}</span> : null}
           {store ? <CopyButtons store={store} month={month} /> : null}
-          {view === 'days' && !isAll ? (
+          {view === 'days' && !isAll && !ownDays ? (
             <button type="button" className={`pnl-btn${editing ? ' on' : ''}`} aria-pressed={editing} onClick={() => setEditing(!editing)}>{editing ? 'Done' : 'Edit'}</button>
           ) : null}
           {/* The one shared Refresh: every store, every metrics page. "Rebuild whole month" stays in the menu. */}

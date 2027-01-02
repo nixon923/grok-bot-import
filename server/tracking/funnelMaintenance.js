@@ -3,7 +3,8 @@
 
 import { classifyTouch, deriveAttrFields } from './attribution.js';
 import { dayInZone } from '../ads/shopify.js';
-import { getStoreInfo, writeSyncState } from '../metrics/entities.js';
+import { writeSyncState } from '../metrics/entities.js';
+import { getReportingTz } from '../lib/reportingDay.js';
 import { getStores } from '../pnl/config.js';
 
 const DAY_MS = 86_400_000;
@@ -275,7 +276,7 @@ export const EFFECTIVE_CAMPAIGN = (t) => `COALESCE(NULLIF(${t}.utm_campaign, '')
 
 export function rollupFunnelDaily(db, slug, from, to) {
   try {
-    const { timezone } = getStoreInfo(db, slug);
+    const timezone = getReportingTz(db); // visits by day, for the reports only
     const startMs = new Date(`${from}T00:00:00Z`).getTime() - DAY_MS;
     const endMs = new Date(`${to}T00:00:00Z`).getTime() + 2 * DAY_MS;
     const touches = db.prepare(
@@ -377,7 +378,7 @@ export function pruneRawFunnel(db, { retentionDays = 120, now = Date.now(), roll
         results[slug] = { rolled: false, deletedTouchpoints: 0, deletedEvents: 0 };
         continue;
       }
-      const { timezone } = getStoreInfo(db, slug);
+      const timezone = getReportingTz(db);
       const from = addDays(dayInZone(new Date(Number(span.min_ts)).toISOString(), timezone), -1);
       // +1 day margin; the cutoff day itself is re-rolled so its remaining rows stay counted
       const to = addDays(dayInZone(new Date(Number(cutoff)).toISOString(), timezone), 1);
@@ -449,7 +450,7 @@ export async function runFunnelBoot(db) {
   out.rollup = {};
   for (const slug of listFunnelStores(db)) {
     try {
-      const { timezone } = getStoreInfo(db, slug);
+      const timezone = getReportingTz(db);
       const today = dayInZone(new Date().toISOString(), timezone);
       // today-119 is the oldest day the 120-day prune can never have cut into,
       // so re-rolling never overwrites a pruned day with partial counts.
@@ -469,7 +470,7 @@ export async function runFunnelHourly(db, state = {}) {
   try { out.campaigns = backfillMissingCampaigns(db); } catch (err) { out.campaigns = { error: shortErr(err) }; }
   for (const slug of maintenanceStores(db)) {
     try {
-      const { timezone } = getStoreInfo(db, slug);
+      const timezone = getReportingTz(db);
       const today = dayInZone(new Date().toISOString(), timezone);
       out.rollup[slug] = rollupFunnelDaily(db, slug, addDays(today, -2), today);
     } catch (err) {

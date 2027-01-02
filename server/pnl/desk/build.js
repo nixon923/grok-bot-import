@@ -2,7 +2,7 @@
 // invoices, top-ups, change log). Never calls Composio, Google, Shopify or Meta.
 import { getStoreConfig, getStores } from '../config.js';
 import { getAccount } from '../../ads/sync.js';
-import { dayInZone } from '../../ads/shopify.js';
+import { clockFor, dayOf, getReportingTz, tzLabel } from '../../lib/reportingDay.js';
 import { readSnapshots, latestSyncedAt } from '../../metrics/snapshots.js';
 import { getSettings } from './settings.js';
 import { addDays, assembleMonth, buildMonth, monthDays, resolveDay, weekRange, MONEY_SUM, rederive } from './grid.js';
@@ -143,13 +143,18 @@ function usdPerStore(db, slug, currency, month) {
   return currency === 'GBP' ? GBP_USD_FALLBACK : 1;
 }
 
-/** Load raw inputs per date (no top-up %, filled later). */
-function loadInputs(db, slug, from, to, settings) {
+/**
+ * Load raw inputs per date (no top-up %, filled later). Dates are reporting days; clock 'store'
+ * reads sales, refunds and Google spend on the store's own days. Typed cells, changes and
+ * invoice lines keep their saved date.
+ */
+function loadInputs(db, slug, from, to, settings, clock = null) {
+  const storeTime = clock?.mode === 'store';
   const meta = storeMeta(db, slug);
   const inputs = new Map();
   const get = (d) => { if (!inputs.has(d)) inputs.set(d, { manual: {}, actions: [] }); return inputs.get(d); };
 
-  for (const s of readSnapshots(db, slug, from, to)) get(s.date).live = s;
+  for (const s of readSnapshots(db, slug, from, to, clock?.mode)) get(s.date).live = s;
   for (const [d, rows] of rowsBy(db, 'SELECT date, field, value, text FROM pnl_desk_import WHERE store_slug = ? AND date BETWEEN ? AND ?', [slug, from, to])) {
     const sheet = {};
     for (const r of rows) {
@@ -161,7 +166,8 @@ function loadInputs(db, slug, from, to, settings) {
   for (const [d, rows] of rowsBy(db, 'SELECT date, field, value FROM pnl_desk_overrides WHERE store_slug = ? AND date BETWEEN ? AND ?', [slug, from, to])) {
     for (const r of rows) get(d).manual[r.field] = r.value;
   }
-  try {
+  // Google spend on the store's own days: only with store time.
+  if (storeTime) try {
     for (const r of db.prepare(`SELECT date, spend_ads, clicks FROM pnl_ads_shopday WHERE store_slug = ? AND channel = 'google' AND date BETWEEN ? AND ? AND complete = 1`).all(slug, from, to)) {
       get(r.date).adsShop = r;
     }
@@ -171,7 +177,7 @@ function loadInputs(db, slug, from, to, settings) {
     get(d).actionDetail = rows.map((e) => ({ channel: e.channel, kind: e.kind, campaign: e.campaign, text: actionText({ ...e, campaign: '' }), source: e.source }));
   }
   // R108 order ledger: exact revenue / refunds / fees / per-order COGS where it covers the day.
-  const { days: led } = ledgerDays(db, slug, from, to, settings);
+  const { days: led } = ledgerDays(db, slug, from, to, settings, storeTime ? { tz: clock.tz } : {});
   for (const [d, l] of led) get(d).ledger = l;
   const fixed = fixedByDay(db, slug, from, to, meta.currency);
   for (const [d, f] of fixed) get(d).fixed = f;
@@ -251,11 +257,12 @@ export function topupMonthPct(db, slug, months, settings, meta) {
   return out;
 }
 
-/** The full month payload for the desk. */
-export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOString() } = {}) {
+/** The full month payload for the desk. clock: 'store' = the store's own Shopify days. */
+export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOString(), clock: mode = 'reporting' } = {}) {
   const settings = getSettings(db, slug);
   const { from, to } = weekRange(month);
-  const { inputs, meta } = loadInputs(db, slug, from, to, settings);
+  const clock = clockFor(db, storeMeta(db, slug).shop_tz, mode);
+  const { inputs, meta } = loadInputs(db, slug, from, to, settings, clock);
   const months = [...new Set([from.slice(0, 7), month, to.slice(0, 7)])];
   const topups = topupMonthPct(db, slug, months, settings, meta);
   for (let d = from; d <= to; d = addDays(d, 1)) {
@@ -266,7 +273,7 @@ export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOStrin
     inp.topupPct = t.pct;
     inputs.set(d, inp);
   }
-  const today = dayInZone(nowIso, meta.shop_tz);
+  const today = dayOf(nowIso, clock.tz);
   const out = buildMonth({ month, settings, inputs, today });
   const ledger = ledgerState(db, slug);
   const fixedList = fixedBreakdown(db, slug, month, meta.currency);
@@ -276,6 +283,7 @@ export function buildDeskMonth(db, slug, month, { nowIso = new Date().toISOStrin
   const variableList = variableBreakdown(db, slug, month, meta.currency, out.total, { disputeFee });
   return {
     store: meta,
+    clock,
     settings,
     today,
     topup: topups.get(month) || null,
@@ -368,6 +376,7 @@ export function buildAllStoresMonth(db, month, { nowIso = new Date().toISOString
   return {
     all_stores: true,
     store: { slug: 'all', name: 'All stores', currency: 'USD', ads_currency: 'CAD', shop_tz: 'per store' },
+    clock: { mode: 'reporting', tz: getReportingTz(db), label: tzLabel(getReportingTz(db)) },
     stores: per.map((m) => ({
       slug: m.store.slug, name: m.store.name, currency: m.store.currency,
       usd_rate: Math.round(fxRate(db, m.store.currency, 'USD', month) * 10000) / 10000,

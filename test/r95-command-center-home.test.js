@@ -141,16 +141,16 @@ function addOrder(db, slug, id, iso, returning) {
     VALUES (?, ?, ?, 50, ?, 'google', 'google')`).run(slug, id, new Date(iso).getTime(), returning ? 1 : 0);
 }
 
-test('5 blended CAC = ad spend ÷ new customers, store-timezone days; 0 new → null', async () => {
+test('5 blended CAC = ad spend ÷ new customers, reporting days; 0 new → null', async () => {
   assert.equal(blendedCac(100, 0), null);
   assert.equal(blendedCac(100, 4), 25);
   const db = setup();
-  // 2026-12-17 21:30 Pacific = 2026-12-18 05:30 UTC → still Dec 17 for adler-house.
+  // 2026-12-17 22:30 in Vancouver = 2026-12-18 05:30 UTC → still Dec 17 for adler-house.
   addOrder(db, 'adler-house', 'late', '2026-12-18T05:30:00Z', false);
   addOrder(db, 'adler-house', 'a', '2026-12-17T18:00:00Z', false);
   addOrder(db, 'adler-house', 'b', '2026-12-17T18:10:00Z', true);
-  // 2026-12-17 07:00 UTC = Dec 16 23:00 Pacific → not today.
-  addOrder(db, 'adler-house', 'early', '2026-12-17T07:00:00Z', false);
+  // 2026-12-17 06:30 UTC = Dec 16 23:30 in Vancouver → not today.
+  addOrder(db, 'adler-house', 'early', '2026-12-17T06:30:00Z', false);
   assert.equal(newCustomers(db, 'adler-house', '2026-12-17', '2026-12-17', 'America/Los_Angeles'), 2);
   const h = await buildCommandHome(db, { range: 'today' }, { nowIso: NOW });
   const house = h.stores.find((s) => s.slug === 'adler-house');

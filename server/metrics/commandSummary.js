@@ -1,6 +1,9 @@
 // R79 Command Center: all-stores summary built on buildStoreDays.
+// Every date is a reporting day (server/lib/reportingDay.js), the same one for all stores.
+// ?clock=store shows ONE store in its own Shopify time zone, to reconcile with Shopify admin.
 import { getStores, getStoreConfig } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
+import { clockFor, clockMode, dayOf, getReportingTz, tzLabel } from '../lib/reportingDay.js';
 import { fetchFxRates } from './sources.js';
 import { buildStoreDays, dateAdd, dateRange, daysBetween } from './storeDays.js';
 import { channelRollups, loadMetaSpend } from './channels.js';
@@ -40,7 +43,9 @@ export function parseCommandQuery(query = {}, db = null) {
       try { return getStoreConfig(slug, db); } catch { throw new CommandQueryError(`Unknown store: ${slug}`); }
     });
   }
-  return { preset, from: cFrom, to: cTo, stores: cfgs, nocache: nocache === '1' || nocache === 'true' };
+  const clock = clockMode(query.clock);
+  if (clock === 'store' && cfgs.length !== 1) throw new CommandQueryError('Store time shows one store at a time');
+  return { preset, from: cFrom, to: cTo, stores: cfgs, clock, nocache: nocache === '1' || nocache === 'true' };
 }
 
 /** Resolve a preset/custom range for a store given its today. */
@@ -182,10 +187,21 @@ export function dayStartMs(date, tz) {
   return base;
 }
 
-function loadFunnel(db, slug, shopTz, from, to, today, purchases) {
+function loadFunnel(db, slug, tz, from, to, today, purchases, rolledUp = true) {
   const out = { sessions: 0, atc: 0, ic: 0, purchases: purchases || 0 };
   try {
     const pastTo = to < today ? to : dateAdd(today, -1);
+    // The daily rollup is on the reporting clock; store time counts the raw visits.
+    if (!rolledUp) {
+      const a = dayStartMs(from, tz);
+      const b = dayStartMs(dateAdd(to, 1), tz);
+      out.sessions = db.prepare('SELECT COUNT(*) c FROM tracking_touchpoints WHERE store_slug = ? AND ts >= ? AND ts < ?').get(slug, a, b)?.c || 0;
+      for (const e of db.prepare(
+        `SELECT event, COUNT(*) c FROM tracking_funnel_events
+         WHERE store_slug = ? AND ts >= ? AND ts < ? AND event IN ('atc','ic') GROUP BY event`,
+      ).all(slug, a, b)) { if (e.event === 'atc') out.atc = e.c; else out.ic = e.c; }
+      return out;
+    }
     if (from <= pastTo) {
       const r = db.prepare(
         `SELECT SUM(sessions) s, SUM(atc) a, SUM(ic) i FROM tracking_funnel_daily
@@ -194,8 +210,8 @@ function loadFunnel(db, slug, shopTz, from, to, today, purchases) {
       out.sessions += r?.s || 0; out.atc += r?.a || 0; out.ic += r?.i || 0;
     }
     if (from <= today && today <= to) {
-      const a = dayStartMs(today, shopTz);
-      const b = dayStartMs(dateAdd(today, 1), shopTz);
+      const a = dayStartMs(today, tz);
+      const b = dayStartMs(dateAdd(today, 1), tz);
       out.sessions += db.prepare(
         'SELECT COUNT(*) c FROM tracking_touchpoints WHERE store_slug = ? AND ts >= ? AND ts < ?',
       ).get(slug, a, b)?.c || 0;
@@ -266,7 +282,8 @@ export function seriesPoints(lites, from, to, rateByDate = null) {
 async function buildOneStore(db, cfg, q, deps, nowIso) {
   const slug = cfg.slug;
   const shopTz = cfg.timezone || 'UTC';
-  const today = dayInZone(nowIso, shopTz);
+  const clock = clockFor(db, shopTz, q.clock);
+  const today = dayOf(nowIso, clock.tz);
   const { from, to } = resolveRange(q.preset, q.from, q.to, today);
   const bsd = deps.buildStoreDays ?? buildStoreDays;
   const sd = await bsd(db, cfg, {
@@ -275,6 +292,7 @@ async function buildOneStore(db, cfg, q, deps, nowIso) {
     zeroFillAds: true,
     nocache: q.nocache,
     nowIso,
+    clockTz: clock.tz,
     deps,
   });
 
@@ -313,7 +331,7 @@ async function buildOneStore(db, cfg, q, deps, nowIso) {
     if (usdMom) usdMom.google = nullMomentum();
   }
 
-  const funnel = loadFunnel(db, slug, shopTz, from, to, today, native.orders);
+  const funnel = loadFunnel(db, slug, clock.tz, from, to, today, native.orders, clock.mode !== 'store');
   const sync = loadSync(db, slug, nowIso);
   if (sync.status === 'stale') addW('sync_stale');
   if (sync.status === 'error') addW('sync_error');
@@ -326,11 +344,12 @@ async function buildOneStore(db, cfg, q, deps, nowIso) {
     name: storeName(db, slug),
     currency: cfg.currency,
     timezone: shopTz,
+    clock,
     range: { from, to, today },
     totals: { native, usd },
     momentum: { native: nativeMom, usd: usdMom },
     series: { native: seriesPoints(lites, from, to), usd: usdOk ? seriesPoints(lites, from, to, rateByDate) : null },
-    channels: channelsFor(db, slug, from, to, sd.tz),
+    channels: channelsFor(db, slug, from, to, clock.tz),
     funnel,
     sync,
     ad_status: { google: googleOk ? 'ok' : 'unavailable', meta: metaRows.length ? 'ok' : 'no_data' },
@@ -363,12 +382,13 @@ function snapLite(r) {
 /** Read-only store build from metrics_daily_snapshot (zero external calls). */
 function buildOneStoreFromSnapshots(db, cfg, q, nowIso) {
   const slug = cfg.slug;
-  const tz = cfg.timezone || 'UTC';
-  const today = dayInZone(nowIso, tz);
+  const clock = clockFor(db, cfg.timezone || 'UTC', q.clock);
+  const { tz } = clock;
+  const today = dayOf(nowIso, tz);
   const { from, to } = resolveRange(q.preset, q.from, q.to, today);
   const readFrom = from < dateAdd(today, -6) ? from : dateAdd(today, -6);
   const readTo = to > today ? to : today;
-  const all = readSnapshots(db, slug, readFrom, readTo);
+  const all = readSnapshots(db, slug, readFrom, readTo, clock.mode);
   const inRange = all.filter((r) => r.date >= from && r.date <= to);
   const lites = all.map(snapLite);
   const warnings = [];
@@ -389,7 +409,7 @@ function buildOneStoreFromSnapshots(db, cfg, q, nowIso) {
     if (usdMom) usdMom.google = nullMomentum();
   }
 
-  const funnel = loadFunnel(db, slug, tz, from, to, today, native.orders);
+  const funnel = loadFunnel(db, slug, tz, from, to, today, native.orders, clock.mode !== 'store');
   const sync = loadSync(db, slug, nowIso);
   if (sync.status === 'stale') warnings.push('sync_stale');
   if (sync.status === 'error') warnings.push('sync_error');
@@ -400,7 +420,8 @@ function buildOneStoreFromSnapshots(db, cfg, q, nowIso) {
     slug,
     name: storeName(db, slug),
     currency: cfg.currency,
-    timezone: tz,
+    timezone: cfg.timezone || 'UTC', // the store's own zone; the numbers use `clock`
+    clock,
     range: { from, to, today },
     totals: { native, usd },
     momentum: { native: nativeMom, usd: usdMom },
@@ -422,7 +443,7 @@ const caches = new WeakMap();
 
 export async function buildCommandSummary(db, query = {}, deps = {}) {
   const q = parseCommandQuery(query, db);
-  const key = [q.preset || '', q.from || '', q.to || '', q.stores.map((s) => s.slug).join(',')].join('|');
+  const key = [getReportingTz(db), q.clock, q.preset || '', q.from || '', q.to || '', q.stores.map((s) => s.slug).join(',')].join('|');
   let cache = caches.get(db);
   if (!cache) { cache = new Map(); caches.set(db, cache); }
   if (!q.nocache && typeof deps.buildStoreDays === 'function') {
@@ -478,6 +499,7 @@ export async function buildCommandSummary(db, query = {}, deps = {}) {
     generated_at: nowIso,
     synced_at: legacy ? null : latestSyncedAt(db, q.stores.map((c) => c.slug)),
     range: { preset: q.preset, ...(q.from ? { from: q.from, to: q.to } : {}) },
+    clock: q.clock === 'store' ? clockFor(db, q.stores[0].timezone, 'store') : { mode: 'reporting', tz: getReportingTz(db), label: tzLabel(getReportingTz(db)) },
     warnings,
     all: {
       currency: 'USD',

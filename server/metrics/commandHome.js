@@ -2,16 +2,16 @@
 // Every money number comes from buildCommandSummary (metrics_daily_snapshot), so
 // the home page can never disagree with Command Center. Zero external calls.
 import { dayInZone } from '../ads/shopify.js';
+import { getReportingTz } from '../lib/reportingDay.js';
 import { buildCommandSummary, parseCommandQuery } from './commandSummary.js';
 import { channelRollups } from './channels.js';
 import { dateAdd, daysBetween } from './storeDays.js';
 import { computeAlerts } from '../tracking/queue.js';
 import { computeSla } from '../cs/inbox.js';
 import { readSnapshots } from './snapshots.js';
-import { getStoreInfo } from './entities.js';
 import { loadCampaignMap, resolvePath } from '../tracking/campaignMap.js';
 import { budgetMove, BOOSTER_DAILY_USD, MOVES } from './budgetRules.js';
-import { getStoreConfig } from '../pnl/config.js';
+import { getStoreConfig, getStores } from '../pnl/config.js';
 import { canWriteBudgets } from '../ads/budgetWrite.js';
 import { shopCac } from '../pnl/desk/ledger.js';
 import { getSettings } from '../pnl/desk/settings.js';
@@ -34,12 +34,12 @@ export function blendedCac(adCost, newCustomers) {
   return r2(adCost / newCustomers);
 }
 
-/** New customers (is_returning = 0) in the store-timezone window, bucketed like channelRollups(). */
+/** New customers (is_returning = 0) on days of `tz`, bucketed like channelRollups(). */
 export function newCustomers(db, slug, from, to, tz) {
   return trackedCustomers(db, slug, from, to, tz).new;
 }
 
-/** Tracked orders split new / returning (tracking_order_attribution, store-timezone days). */
+/** Tracked orders split new / returning (tracking_order_attribution, days of `tz`). */
 export function trackedCustomers(db, slug, from, to, tz) {
   try {
     const lc = channelRollups(db, slug, from, to, tz).last_click;
@@ -73,10 +73,10 @@ const ratio = (v, s) => (s > 0 ? r4(v / s) : null);
  * (server-tracked Google value ÷ Google spend), each for the day, trailing 3d and 7d.
  * Ends at `end`, `n` days long, newest first. Store currency + USD-converted CPC.
  */
-export function roasDays(db, slug, end, n = 7) {
+export function roasDays(db, slug, end, n = 7, clock = 'reporting') {
   const first = dateAdd(end, -(n - 1));
   const readFrom = dateAdd(first, -6);
-  const snaps = new Map(readSnapshots(db, slug, readFrom, end).map((r) => [r.date, r]));
+  const snaps = new Map(readSnapshots(db, slug, readFrom, end, clock).map((r) => [r.date, r]));
   const plat = new Map();
   try {
     for (const r of db.prepare(
@@ -133,9 +133,9 @@ export function roasDays(db, slug, end, n = 7) {
  * Average Google CPC over [from, to]: Σ Google spend ÷ Σ clicks (snapshots), store currency
  * and USD (per-day rate). No clicks → null.
  */
-export function avgCpc(db, slug, from, to, currency = '') {
+export function avgCpc(db, slug, from, to, currency = '', clock = 'reporting') {
   let spend = 0; let usd = 0; let clicks = 0; let usdOk = true;
-  for (const r of readSnapshots(db, slug, from, to)) {
+  for (const r of readSnapshots(db, slug, from, to, clock)) {
     const sp = r.google_spend || 0;
     spend += sp;
     clicks += r.google_clicks || 0;
@@ -186,7 +186,7 @@ export function storeBudget(db, slug, days, today) {
 }
 
 /**
- * Server-tracked Google value per campaign per store day (store currency), net of refunds:
+ * Server-tracked Google value per campaign per day of `tz` (store currency), net of refunds:
  * last-paid Google orders in tracking_order_attribution, each resolved to its Google
  * campaign ID (campaignMap.js), the same orders the Attribution table counts.
  * -> { byCampaign: Map(id -> Map(date -> value)), orders: Map(date -> count) }
@@ -246,7 +246,7 @@ const MOVE_PCT = { double: [1, 1], scale_hard: [0.5, 1], scale_steady: [0.2, 0.3
  * snapshot's FX rate. The last logged daily budget (P&L change log) gives the
  * suggested new budget.
  */
-export function campaignMoves(db, slug, end, tz = getStoreInfo(db, slug).timezone) {
+export function campaignMoves(db, slug, end, tz = getReportingTz(db)) {
   const readFrom = dateAdd(end, -13);
   let rows = [];
   try {
@@ -338,8 +338,8 @@ export function campaignMoves(db, slug, end, tz = getStoreInfo(db, slug).timezon
 
 // ── ROAS windows (snapshot + Google entities, one source of truth) ────────────
 
-function windowRows(db, slug, from, to) {
-  const snaps = readSnapshots(db, slug, from, to);
+function windowRows(db, slug, from, to, clock) {
+  const snaps = readSnapshots(db, slug, from, to, clock);
   const plat = new Map();
   try {
     for (const r of db.prepare(
@@ -355,7 +355,7 @@ function windowRows(db, slug, from, to) {
  * the P&L ledger costs the store's Shop CAC (P&L settings: e.g. $30, or $16.50 for small orders).
  * Shopify reports no Shop ad spend, so this is the estimate the P&L desk uses too.
  */
-export function shopAdsByDay(db, slug, from, to) {
+export function shopAdsByDay(db, slug, from, to, storeTz = null) {
   const out = new Map();
   let settings;
   try { settings = getSettings(db, slug); } catch { return out; }
@@ -363,17 +363,19 @@ export function shopAdsByDay(db, slug, from, to) {
   let rows = [];
   try {
     rows = db.prepare(
-      `SELECT day, net FROM pnl_orders WHERE store_slug = ? AND channel = 'shop' AND test = 0 AND cancelled_at = '' AND day BETWEEN ? AND ?`,
-    ).all(slug, from, to);
+      `SELECT day, net, created_at FROM pnl_orders WHERE store_slug = ? AND channel = 'shop' AND test = 0 AND cancelled_at = '' AND day BETWEEN ? AND ?`,
+    ).all(slug, storeTz ? dateAdd(from, -1) : from, storeTz ? dateAdd(to, 1) : to);
   } catch { return out; }
+  // Saved days are reporting days; store time reads the order's own time.
+  if (storeTz) rows = rows.map((r) => ({ ...r, day: r.created_at ? dayInZone(r.created_at, storeTz) : r.day })).filter((r) => r.day >= from && r.day <= to);
   for (const r of rows) out.set(r.day, (out.get(r.day) || 0) + shopCac(r.net, settings));
   return out;
 }
 
 /** Σ for [from, to]: blended (net revenue ÷ ad spend), Google (Ads value ÷ cost), Server (server value ÷ Google spend). */
-export function sumWindow(db, slug, from, to, { usd = false } = {}) {
-  const { snaps, plat } = windowRows(db, slug, from, to);
-  const shop = shopAdsByDay(db, slug, from, to);
+export function sumWindow(db, slug, from, to, { usd = false, clock = null } = {}) {
+  const { snaps, plat } = windowRows(db, slug, from, to, clock?.mode);
+  const shop = shopAdsByDay(db, slug, from, to, clock?.mode === 'store' ? clock.tz : null);
   const t = { rev: 0, ad: 0, profit: 0, gSpend: 0, sVal: 0, pSpend: 0, pVal: 0, ok: true, plat: false };
   for (const r of snaps) {
     const rate = usd ? r.usd_fx_rate : 1;
@@ -421,13 +423,13 @@ export function roasForSelection(wins, single) {
   return { mode: 'day', blended: pick('blended'), google: pick('google'), server: pick('server'), poas: pick('poas') };
 }
 
-function storeWindows(db, slug, from, to, usd) {
+function storeWindows(db, slug, from, to, usd, clock) {
   const single = from === to;
-  if (!single) return { range: sumWindow(db, slug, from, to, { usd }) };
+  if (!single) return { range: sumWindow(db, slug, from, to, { usd, clock }) };
   return {
-    d1: sumWindow(db, slug, to, to, { usd }),
-    d3: sumWindow(db, slug, dateAdd(to, -2), to, { usd }),
-    d7: sumWindow(db, slug, dateAdd(to, -6), to, { usd }),
+    d1: sumWindow(db, slug, to, to, { usd, clock }),
+    d3: sumWindow(db, slug, dateAdd(to, -2), to, { usd, clock }),
+    d7: sumWindow(db, slug, dateAdd(to, -6), to, { usd, clock }),
   };
 }
 
@@ -443,8 +445,8 @@ function addLive(wins, live, today, from, to, rate = 1) {
  * Profit before ads per unit of revenue, for orders not in a snapshot yet: today's own
  * (net profit + ad spend + MB fee) ÷ net revenue, else 1 − COGS % − fee % from the store config.
  */
-function contributionRate(db, slug, today) {
-  const r = readSnapshots(db, slug, today, today)[0];
+function contributionRate(db, slug, today, clock) {
+  const r = readSnapshots(db, slug, today, today, clock)[0];
   if (r?.net_revenue > 0) {
     return ((r.net_profit || 0) + (r.google_spend || 0) + (r.meta_spend || 0) + (r.mb_fee || 0)) / r.net_revenue;
   }
@@ -584,23 +586,24 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
   const cpcAll = { usd: 0, clicks: 0, ok: true };
   for (const st of main.stores) {
     if (st.error) { stores.push({ slug: st.slug, error: st.error }); continue; }
-    const tz = st.timezone || 'UTC';
+    const { clock } = st;
+    const { tz } = clock;
     const { from, to } = st.range;
     const today = st.range.today || dayInZone(nowIso, tz);
     const single = from === to;
     if (!single) allSingle = false;
 
     // Today: paid orders that arrived by webhook since the last sync go straight into the numbers.
-    const todaySnap = readSnapshots(db, st.slug, today, today)[0];
-    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, shopReadAt(db, st.slug, today, todaySnap?.synced_at), todaySnap ? todaySnap.orders : null) : null;
-    const live = raw && raw.orders > 0 ? { ...raw, profit: r2(raw.revenue * contributionRate(db, st.slug, today)) } : null;
+    const todaySnap = readSnapshots(db, st.slug, today, today, clock.mode)[0];
+    const raw = from <= today && today <= to ? liveSinceSync(db, st.slug, today, tz, shopReadAt(db, st.slug, today, todaySnap?.synced_at, todaySnap), todaySnap ? todaySnap.orders : null) : null;
+    const live = raw && raw.orders > 0 ? { ...raw, profit: r2(raw.revenue * contributionRate(db, st.slug, today, clock.mode)) } : null;
     const included = main.all.stores_included.includes(st.slug);
     const fxToday = st.currency === 'USD' ? 1 : (todaySnap?.usd_fx_rate > 0 ? todaySnap.usd_fx_rate : null);
     // Shop app orders cost a Shop CAC each (no Shop ad spend from Shopify).
     let shopCost = 0;
-    const shopDays = shopAdsByDay(db, st.slug, from, to);
+    const shopDays = shopAdsByDay(db, st.slug, from, to, clock.mode === 'store' ? tz : null);
     if (shopDays.size) {
-      const rates = new Map(readSnapshots(db, st.slug, from, to).map((x) => [x.date, x.usd_fx_rate]));
+      const rates = new Map(readSnapshots(db, st.slug, from, to, clock.mode).map((x) => [x.date, x.usd_fx_rate]));
       for (const [day, c] of shopDays) {
         shopCost += c;
         const rate = st.currency === 'USD' ? 1 : (rates.get(day) > 0 ? rates.get(day) : fxToday);
@@ -612,11 +615,11 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       liveUsd.revenue += live.revenue * fxToday; liveUsd.profit += live.profit * fxToday; liveUsd.orders += live.orders;
     }
 
-    const wins = addLive(storeWindows(db, st.slug, from, to, false), live, today, from, to);
+    const wins = addLive(storeWindows(db, st.slug, from, to, false, clock), live, today, from, to);
     const r = roasForSelection(wins, single);
     const roas = single ? { today: r.blended.d1, p3d: r.blended.d3, p7d: r.blended.d7 } : { range: r.blended.range };
     if (included) {
-      const uw = addLive(storeWindows(db, st.slug, from, to, true), fxToday ? live : null, today, from, to, fxToday || 1);
+      const uw = addLive(storeWindows(db, st.slug, from, to, true, clock), fxToday ? live : null, today, from, to, fxToday || 1);
       allWins = allWins
         ? Object.fromEntries(Object.keys(uw).map((k) => [k, addWin(allWins[k] || ZERO_WIN, uw[k])]))
         : uw;
@@ -625,20 +628,20 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     const nc = estimateNewCustomers(nat.orders || 0, tracked);
     if (nc != null && included) { newAll.main += nc; newAll.known = true; }
 
-    const cpc = avgCpc(db, st.slug, from, to, st.currency);
+    const cpc = avgCpc(db, st.slug, from, to, st.currency, clock.mode);
     if (included && cpc.clicks > 0) {
       if (cpc.spend_usd == null) cpcAll.ok = false;
       else { cpcAll.usd += cpc.spend_usd; cpcAll.clicks += cpc.clicks; }
     }
 
     // Moves are for the last day selected (today by default).
-    const days = roasDays(db, st.slug, to, 2);
+    const days = roasDays(db, st.slug, to, 2, clock.mode);
     const budget = storeBudget(db, st.slug, days, to);
     moves[budget.id] = (moves[budget.id] || 0) + 1;
-    // R118: campaign rows are Google Ads days. When the shop's day runs ahead of the Ads
-    // account (Adler Bay: London vs Vancouver), read the campaigns on Google's today.
-    const adsToday = dayInZone(nowIso, getStoreInfo(db, st.slug).timezone || tz);
-    const campaigns = campaignMoves(db, st.slug, to > adsToday ? adsToday : to, tz);
+    // Campaign moves stay on the reporting clock, also in store time.
+    const reportTz = getReportingTz(db);
+    const reportToday = dayInZone(nowIso, reportTz);
+    const campaigns = campaignMoves(db, st.slug, to > reportToday ? reportToday : to, reportTz);
     for (const [k, v] of Object.entries(campaigns.counts)) campaignCounts[k] = (campaignCounts[k] || 0) + v;
 
     stores.push({
@@ -646,7 +649,8 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
       name: st.name,
       currency: st.currency,
       market: marketOf(db, st.slug),
-      timezone: tz,
+      timezone: st.timezone,
+      clock,
       range: st.range,
       inactive: !((nat.orders || 0) > 0 || (nat.ad_cost || 0) > 0),
       sync: { status: st.sync?.status || 'never', last_ran_at: st.sync?.last_ran_at || null },
@@ -683,6 +687,8 @@ export async function buildCommandHome(db, query = {}, deps = {}) {
     generated_at: nowIso,
     synced_at: main.synced_at,
     range: main.range,
+    clock: main.clock,
+    available_stores: getStores(db).map((s) => ({ slug: s.slug, name: db.prepare('SELECT name FROM stores WHERE slug = ?').get(s.slug)?.name || s.slug })),
     warnings: main.warnings,
     all: {
       currency: 'USD',

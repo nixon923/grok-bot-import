@@ -1,6 +1,7 @@
 // R99 desk metrics: a few numbers, read-only. Revenue and Shopify refunds come
 // from metrics_daily_snapshot (the Command Center table); refunds issued from the
 // desk are already inside Shopify's refund total, so they are never added on top.
+import { dayOf, dayRange, getReportingTz, reportingToday } from '../lib/reportingDay.js';
 import { listCsStores, storeDisplayName } from './schema.js';
 import { viewWhere, waiting } from './desk.js';
 import { computeQaMetrics } from './workflow.js';
@@ -49,9 +50,10 @@ function snapshotTotals(db, slug, fromDate, toDate) {
 export function computeDeskMetrics(db, { days = 7, store = null, now = Date.now() } = {}) {
   const span = [1, 7, 30].includes(Number(days)) ? Number(days) : Math.min(90, Math.max(1, Math.floor(Number(days)) || 7));
   const until = iso(now);
-  const since = iso(span === 1 ? Date.parse(`${until.slice(0, 10)}T00:00:00Z`) : now - span * DAY);
-  const fromDate = since.slice(0, 10);
-  const toDate = until.slice(0, 10);
+  // Days are reporting days (server/lib/reportingDay.js), like every other report.
+  const toDate = reportingToday(db, now);
+  const since = iso(span === 1 ? dayRange(toDate, getReportingTz(db)).startMs : now - span * DAY);
+  const fromDate = dayOf(since, getReportingTz(db));
   const stores = listCsStores(db).filter((s) => !store || s.store_slug === store);
   const sc = store ? 'AND store_slug = ?' : '';
   const sa = store ? [store] : [];

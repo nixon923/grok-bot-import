@@ -37,6 +37,7 @@ curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
 - `cogs_pct` — 0–1 (default from store config, usually 0.33). Pass your sheet's COGS % if you have actuals.
 - `fx` — `daily` (default, ECB via fx_daily table) or `fixed` (uses config fallback; Adler Bay returns 400 until set).
 - `nocache=1` — bypass the 5-min GAQL cache.
+- `tz` — optional. An IANA zone, or `reporting` for the desk's one clock (Settings → Reporting time zone). Without it nothing changes: shop data by shop day, ads by Ads-account day. With it, every number is on that zone's days and `shop_day_tz` / `ads_day_tz` say so. Unknown zone = 400. Google spend can only move where the desk saved it by hour (the reporting zone and the store's own zone); otherwise `ads_day_tz` stays the Ads zone with the warning `ads_spend_on_ads_account_day`. Google's own conversions stay on the Ads account's day.
 
 ### GET /metrics/v1/report
 Quick-reference summary for all stores. Returns one object per store with today's key numbers.
@@ -48,6 +49,7 @@ curl -H "Authorization: Bearer $METRICS_API_TOKEN" \
 
 **Query params**
 - `date` — YYYY-MM-DD. Defaults to yesterday in Ads timezone.
+- `tz` — optional, as above. The response then carries `tz`.
 
 **Response shape**
 ```json
@@ -95,6 +97,8 @@ Shop timezone and Ads timezone are **separate** and may differ:
 - **Ads data** (spend, conversions, ROAS) is bucketed by **ads account timezone** (from Google Ads).
 - These are intentionally different; `shop_day_tz` and `ads_day_tz` are both returned in the response.
 - Adler Bay: `fx=daily` required; `fx=fixed` returns 400 (no CAD→GBP fallback configured).
+
+**The desk's own pages are different.** Command Center, Attribution, Performance, Pulse, P&L, `/widget` and `/media-buyer` use one reporting clock for every store (`server/lib/reportingDay.js`, default `America/Vancouver`), so spend and sales share a day. `/metrics/v1/:store` and `/report` keep the days above unless you pass `tz`.
 
 ## Shop data timing (R67/R70/R71)
 

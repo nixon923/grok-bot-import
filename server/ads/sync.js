@@ -6,6 +6,7 @@ import { mcpShoppingDays, NOT_CONFIGURED_CONNECTION } from './composioMcp.js';
 import { ensureFx } from './fx.js';
 import { adsMockEnabled, mockFetch } from './mock.js';
 import { makeGraphql, fetchShop, fetchProducts, fetchOrders, dayInZone } from './shopify.js';
+import { dayOf, getReportingTz, shiftDay } from '../lib/reportingDay.js';
 
 const locks = new Map(); // store_slug -> run id
 
@@ -48,6 +49,57 @@ export function lastFullSyncThrough(db, slug) {
     const row = db.prepare(`SELECT days FROM ads_sync_runs WHERE store_slug = ? AND channel = 'google' AND status = 'ok' AND kind != 'refresh' ORDER BY id DESC LIMIT 1`).get(slug);
     return String(row?.days || '').split('..')[1] || '';
   } catch { return ''; }
+}
+
+/** Product sales per reporting day (the Ads account's clock), replacing the saved days [from, to]. */
+async function pullShopSales(db, slug, graphql, { from, to, currency }) {
+  const sales = await fetchOrders(graphql, { from, to, timeZone: getReportingTz(db), currency });
+  const nowIso = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    db.prepare('DELETE FROM ads_shop_daily WHERE store_slug = ? AND date >= ? AND date <= ?').run(slug, from, to);
+    const insertSale = db.prepare(
+      `INSERT INTO ads_shop_daily (store_slug, date, product_id, variant_id, qty, revenue, refund_qty, refunds, currency, fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const row of sales) {
+      insertSale.run(slug, row.date, row.product_id, row.variant_id, row.qty, row.revenue, row.refund_qty, row.refunds, row.currency, nowIso);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return sales.length;
+}
+
+// Shopify lets most tokens read 60 days of orders: older product days keep what they have.
+const SALES_REBUILD_DAYS = 55;
+
+/**
+ * Re-read saved product sales once per reporting time zone, so older days sit on the same
+ * clock as the spend next to them. Shopify only, no Google calls. Never throws.
+ */
+export async function rebuildShopSales(db, slug, { graphql, nowIso = new Date().toISOString() } = {}) {
+  const key = `ads_shop_clock:${slug}`;
+  const tz = getReportingTz(db);
+  try {
+    if (db.prepare('SELECT detail FROM metrics_backfill_state WHERE key = ?').get(key)?.detail === tz) return { status: 'current' };
+    const saved = db.prepare('SELECT MIN(date) a, MAX(date) b FROM ads_shop_daily WHERE store_slug = ?').get(slug);
+    if (saved?.a) {
+      const first = shiftDay(dayOf(nowIso, tz), -SALES_REBUILD_DAYS);
+      const from = saved.a > first ? saved.a : first;
+      const store = getStore(db, slug);
+      const gql = graphql || (store?.shopify_domain ? makeGraphql(db, store) : null);
+      if (!gql) return { status: 'skipped', reason: 'no_shopify' };
+      const currency = db.prepare("SELECT currency FROM ads_shop_daily WHERE store_slug = ? AND currency != '' LIMIT 1").get(slug)?.currency || '';
+      if (from <= saved.b) await pullShopSales(db, slug, gql, { from, to: saved.b, currency });
+    }
+    db.prepare('INSERT OR REPLACE INTO metrics_backfill_state (key, done_at, detail) VALUES (?, ?, ?)').run(key, nowIso, tz);
+    return { status: 'ok' };
+  } catch (err) {
+    return { status: 'error', reason: String(err?.message || err).slice(0, 200) };
+  }
 }
 
 /**
@@ -188,24 +240,7 @@ export async function syncStore(db, slug, { days, backfill = false, kind, fetchI
     }
 
     // 4. Shopify orders and refunds; rebuild ads_shop_daily for the synced days only.
-    const sales = await fetchOrders(graphql, { from, to: end, timeZone: shop.ianaTimezone, currency: storeCurrency });
-    let rowsShop = 0;
-    db.exec('BEGIN');
-    try {
-      db.prepare('DELETE FROM ads_shop_daily WHERE store_slug = ? AND date >= ? AND date <= ?').run(slug, from, end);
-      const insertSale = db.prepare(
-        `INSERT INTO ads_shop_daily (store_slug, date, product_id, variant_id, qty, revenue, refund_qty, refunds, currency, fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const row of sales) {
-        insertSale.run(slug, row.date, row.product_id, row.variant_id, row.qty, row.revenue, row.refund_qty, row.refunds, row.currency, nowIso);
-        rowsShop += 1;
-      }
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
+    const rowsShop = await pullShopSales(db, slug, graphql, { from, to: end, currency: storeCurrency });
 
     const finished = new Date().toISOString();
     db.prepare(`UPDATE ads_sync_runs SET finished_at = ?, status = 'ok', days = ?, rows_ads = ?, rows_shop = ?, composio_calls = ?, detail = ? WHERE id = ?`)

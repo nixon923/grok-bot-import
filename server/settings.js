@@ -3,6 +3,7 @@ import { secretHint } from './crypto.js';
 import { getSetting, setSetting } from './db.js';
 import { parseServiceAccount } from './vertexAuth.js';
 import { DEFAULT_CLAUDE_MODEL } from './claude.js';
+import { defaultReportingTz, getReportingTz, setReportingTz, tzLabel } from './lib/reportingDay.js';
 import { applyCopyQueueSettings, presentCopyQueueSettings } from './copyQueue.js';
 
 function fromEnvOrStore(db, envNames, settingKey) {
@@ -170,6 +171,9 @@ export function presentSettings(db, req) {
     claude_model: claude.model,
     claude_model_source: (process.env.CLAUDE_COPY_MODEL || '').trim() ? 'env' : 'settings',
     copy_mode: copyMode(db),
+    reporting_tz: getReportingTz(db),
+    reporting_tz_label: tzLabel(getReportingTz(db)),
+    reporting_tz_default: defaultReportingTz(),
     ...presentCopyQueueSettings(db),
     public_base_url: getSetting(db, 'public_base_url'),
     suggested_base_url: req ? `${req.protocol}://${req.get('host')}` : '',
@@ -183,6 +187,10 @@ export function applySettings(db, body) {
     throw new Error('Settings body must be a JSON object.');
   }
   const warnings = [];
+  if (body.reporting_tz !== undefined) {
+    const before = getReportingTz(db);
+    if (setReportingTz(db, body.reporting_tz) !== before) warnings.push('Reports are moving to the new time zone. Past days update over the next few minutes.');
+  }
   if (body.rotate_bot_key) {
     if ((process.env.BOT_API_KEY || '').trim()) {
       throw new Error('BOT_API_KEY is set in the environment. Change it there.');

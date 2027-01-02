@@ -6,9 +6,14 @@
 // net revenue (after discounts, ex tax), refunds by refund day, cancellation and
 // fulfilment (for "cancelled before ship = no COGS"), Shopify unit cost and real
 // Shopify Payments fees.
+//
+// `day` is the order's (or refund's) day on the reporting clock (server/lib/reportingDay.js);
+// desk/clock.js recomputes it from created_at when that time zone changes.
 import { dayInZone, makeGraphql } from '../../ads/shopify.js';
+import { dayOf, dayStart, firstFullDay, getReportingTz } from '../../lib/reportingDay.js';
 import { getStore } from '../../db.js';
 import { getStoreConfig } from '../config.js';
+import { ensureSavedDays } from './clock.js';
 
 export const LEDGER_START = '2026-08-01T00:00:00Z';
 const PAGE_SIZE = 20; // query cost stays under Shopify's 1000-point cap
@@ -192,7 +197,7 @@ function writeState(db, slug, state) {
     .run(`ledger:${slug}`, JSON.stringify(state), new Date().toISOString());
 }
 
-/** { synced, covered_from, since, last_run } — covered_from is the first shop day the ledger is complete for. */
+/** { synced, covered_from, since, last_run } — covered_from is the first day the ledger is complete for. */
 export function ledgerState(db, slug) {
   const s = readState(db, slug);
   return { ...s, ready: Boolean(s.backfill_done && s.covered_from) };
@@ -205,7 +210,8 @@ export function ledgerState(db, slug) {
  */
 export async function syncLedger(db, slug, opts = {}) {
   const cfg = getStoreConfig(slug, db);
-  const tz = cfg.timezone || 'UTC';
+  const tz = getReportingTz(db);
+  ensureSavedDays(db); // every saved day on one clock before new ones are added
   let graphql = opts.graphql;
   if (!graphql) {
     const store = getStore(db, slug);
@@ -294,8 +300,9 @@ export async function syncLedger(db, slug, opts = {}) {
     next.backfill_done = true;
     // Orders older than Shopify lets this token read (60 days without read_all_orders)
     // never arrive: trust the ledger only from the first day it actually holds.
-    const start = dayInZone(LEDGER_START, tz);
+    const start = firstFullDay(LEDGER_START, tz);
     next.covered_from = earliestDay && earliestDay > start ? earliestDay : start;
+    next.covered_at = new Date(dayStart(next.covered_from, tz)).toISOString();
   }
   writeState(db, slug, next);
   return { status: 'ok', pages, orders, refunds, done, backfill: !next.backfill_done ? 'in_progress' : (next.reread_until ? 'rereading' : 'done'), fees: withFees ? 'real' : 'estimate' };
@@ -433,25 +440,32 @@ export function aggregateLedger({ orders = [], refunds = [], settings = {}, cfg 
   return days;
 }
 
-/** Ledger day map for [from, to] (only days the ledger fully covers). */
-export function ledgerDays(db, slug, from, toIn, settings = {}) {
+/**
+ * Ledger day map for [from, to] (only days the ledger fully covers). Days are reporting days;
+ * `tz` reads the same orders on another clock ("Store time").
+ */
+export function ledgerDays(db, slug, from, toIn, settings = {}, { tz: clock = null } = {}) {
   let to = toIn;
   const st = ledgerState(db, slug);
   if (!st.ready) return { days: new Map(), state: st };
   const f = from > st.covered_from ? from : st.covered_from;
   // Days after the last sync are unknown, not zero.
-  let tz = 'UTC';
-  try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
+  const savedTz = getReportingTz(db);
+  const tz = clock || savedTz;
+  const moved = tz !== savedTz;
   const lastDay = st.last_run ? dayInZone(st.last_run, tz) : to;
   if (lastDay < to) to = lastDay;
   if (f > to) return { days: new Map(), state: st };
   let orders = [];
   let refunds = [];
+  const lo = moved ? prevDay(f) : f;
+  const hi = moved ? nextDay(to) : to;
   try {
     orders = db.prepare('SELECT * FROM pnl_orders WHERE store_slug = ? AND (day BETWEEN ? AND ? OR order_id IN (SELECT order_id FROM pnl_order_refunds WHERE store_slug = ? AND day BETWEEN ? AND ?))')
-      .all(slug, f, to, slug, f, to);
+      .all(slug, lo, hi, slug, lo, hi);
     refunds = db.prepare('SELECT * FROM pnl_order_refunds WHERE store_slug = ? AND order_id IN (SELECT order_id FROM pnl_orders WHERE store_slug = ? AND (day BETWEEN ? AND ? OR order_id IN (SELECT order_id FROM pnl_order_refunds WHERE store_slug = ? AND day BETWEEN ? AND ?)))')
-      .all(slug, slug, f, to, slug, f, to);
+      .all(slug, slug, lo, hi, slug, lo, hi);
+    if (moved) for (const r of [...orders, ...refunds]) r.day = dayOf(r.created_at, tz) || r.day;
   } catch { return { days: new Map(), state: st }; }
   const cfg = getStoreConfig(slug, db);
   const paid = paidChannelByOrder(db, slug);
@@ -469,9 +483,10 @@ function emptyDay() {
     cogs_shopify: 0, cogs_est: 0, orders_invoiced: 0, orders_costed: 0, cancelled: 0, cancelled_lost: 0, shop_ads: 0, google_rev: 0, meta_rev: 0, email_rev: 0, uninvoiced_shipped: 0, refund_count: 0,
   };
 }
+function prevDay(d) { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() - 1); return x.toISOString().slice(0, 10); }
 function nextDay(d) { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }
 
-/** Order key → shop day from the ledger (for matching invoice lines). */
+/** Order key → reporting day from the ledger (for matching invoice lines). */
 export function ledgerOrderDays(db, slug, keys) {
   const out = new Map();
   try {

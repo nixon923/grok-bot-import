@@ -1,16 +1,19 @@
-// R92: DB-backed daily snapshots. One row per store per store-timezone day in
-// `metrics_daily_snapshot`. Writers run in the background scheduler (or the 60 s
+// R92: DB-backed daily snapshots. One row per store per REPORTING day (one clock for every
+// store, server/lib/reportingDay.js) in `metrics_daily_snapshot`. A store whose Shopify days
+// differ also gets its own days in `metrics_daily_snapshot_store` ("Store time"). Writers run in the background scheduler (or the 60 s
 // cooldown-guarded refresh route). Readers (Command Center, Attribution, widget, MCP)
 // never call Composio / Google Ads / Shopify.
 import { getStoreConfig, getStores } from '../pnl/config.js';
 import { getAccount } from '../ads/sync.js';
 import { searchGaql } from '../ads/composio.js';
-import { dayInZone } from '../ads/shopify.js';
+import { dayOf, getReportingTz, sameDay, sameDays } from '../lib/reportingDay.js';
 import { fetchFxRates } from './sources.js';
 import { buildStoreDays, dateAdd, dateRange } from './storeDays.js';
 
 export const SNAPSHOT_START = '2026-11-01';
 export const SNAPSHOT_BACKFILL_KEY = 'daily_snapshot_v1';
+// detail = the reporting time zone the saved history was built on.
+export const SNAPSHOT_CLOCK_KEY = 'daily_snapshot_clock';
 const DISPUTE_CACHE_MS = 30 * 60 * 1000;
 const FALLBACK_GBP_PER_USD = 0.79;
 
@@ -135,7 +138,7 @@ function entitySpendByDate(db, slug, from, to) {
   return out;
 }
 
-function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso, shopDay = null) {
+function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso, tz) {
   const shop = day.shop || {};
   const online = shop.online || null;
   const app = shop.shop_app || null;
@@ -165,14 +168,9 @@ function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso, shopDay
     fees = netRev * (cfg.feePct ?? 0.035) + orders * fixed + gross * (cfg.payoutFxFeePct ?? 0);
   }
 
-  // R118: when the shop and the Ads account keep different days (Adler Bay: London vs
-  // Vancouver), use Google spend re-bucketed into the shop's own day (pnl_ads_shopday,
-  // hourly). Otherwise the shop's "today" starts hours before Google's and shows no spend.
-  const shopDayRate = Number(day.fx?.rate) > 0 ? Number(day.fx.rate) : null;
-  const useShopDay = gaqlOk && shopDay && shopDay.spend_ads != null && shopDayRate != null;
+  // Spend is already on this row's clock (buildStoreDays), the same one as the sales.
   let google;
-  if (useShopDay) google = r2(num(shopDay.spend_ads) * shopDayRate) ?? 0;
-  else if (gaqlOk && day.spend_store != null) google = day.spend_store;
+  if (gaqlOk && day.spend_store != null) google = day.spend_store;
   else if (entitySpend.has(day.date)) google = entitySpend.get(day.date);
   else google = prior?.google_spend ?? 0;
   const meta = num(day.meta_spend_store);
@@ -195,7 +193,7 @@ function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso, shopDay
     usd_fx_rate: usdRate ?? null,
     google_server_value: r2(num(day.server?.net_value)) ?? 0,
     meta_server_value: r2(num(day.meta?.server_value)) ?? 0,
-    google_clicks: Math.round(num(useShopDay && shopDay.clicks != null ? shopDay.clicks : day.ads?.clicks)),
+    google_clicks: Math.round(num(day.ads?.clicks)),
     google_impressions: Math.round(num(day.ads?.impressions)),
     // R107 (PNL desk): channel split + raw Ads-currency spend and its FX rate.
     online_gross: r2(grossPost) ?? 0,
@@ -206,6 +204,8 @@ function buildRow(cfg, day, usdRate, prior, entitySpend, gaqlOk, nowIso, shopDay
     ads_fx_rate: day.fx?.rate ?? null,
     provisional: day.provisional || !hasShop ? 1 : 0,
     synced_at: nowIso,
+    tz,
+    shop_read_at: shop.fetched_at ?? null,
   };
 }
 
@@ -215,25 +215,40 @@ const COLS = [
   'google_spend', 'meta_spend', 'net_profit', 'usd_fx_rate', 'google_server_value', 'meta_server_value', 'google_clicks',
   'google_impressions', 'provisional', 'synced_at',
   'online_gross', 'online_refunds', 'shop_app_gross', 'shop_app_refunds', 'google_spend_ads', 'ads_fx_rate',
+  'tz', 'shop_read_at',
 ];
 
-export function upsertSnapshot(db, row) {
+const TABLES = { reporting: 'metrics_daily_snapshot', store: 'metrics_daily_snapshot_store' };
+const tableFor = (mode) => TABLES[mode] || TABLES.reporting;
+
+export function upsertSnapshot(db, row, mode = 'reporting') {
   db.prepare(
-    `INSERT OR REPLACE INTO metrics_daily_snapshot (${COLS.join(',')}) VALUES (${COLS.map(() => '?').join(',')})`,
-  ).run(...COLS.map((c) => row[c] ?? null));
+    `INSERT OR REPLACE INTO ${tableFor(mode)} (${COLS.join(',')}) VALUES (${COLS.map(() => '?').join(',')})`,
+  ).run(...COLS.map((c) => row[c] ?? (c === 'tz' ? '' : null)));
 }
 
 // ── Writer ───────────────────────────────────────────────────────────────────
 
 /**
- * Recompute and upsert snapshot rows for [from, to]. Background use only.
+ * Recompute and upsert snapshot rows for the reporting days [from, to], plus the same dates
+ * in the store's own time zone when its days differ ("Store time"). Background use only.
  * deps: { searchGaql, fetchImpl, fxFetchImpl, makeGraphql, makeGraphqlWithErrors, loadDisputesForStore, buildStoreDays }
  */
 export async function refreshDailySnapshots(db, slug, { from, to, deps = {}, nowIso = new Date().toISOString() } = {}) {
   const cfg = getStoreConfig(slug, db);
   const account = getAccount(db, slug);
+  const reportTz = getReportingTz(db);
+  const shopTz = cfg.timezone || 'UTC';
+  // Store time first: its run refreshes Shopify's own day totals, the reporting run's last resort.
+  const passes = [{ mode: 'reporting', tz: reportTz, from, to }];
+  const storeToday = dayOf(nowIso, shopTz);
+  const storeTo = to >= dayOf(nowIso, reportTz) || to > storeToday ? storeToday : to;
+  if (from <= storeTo && !sameDays(from, storeTo, shopTz, reportTz)) passes.unshift({ mode: 'store', tz: shopTz, from, to: storeTo });
+  const gaqlFrom = passes.map((p) => dateAdd(p.from <= dateAdd(p.to, -8) ? p.from : dateAdd(p.to, -8), -8)).sort()[0];
+  const gaqlTo = passes.map((p) => p.to).sort().pop();
   let gaqlOk = false;
   let gaqlCalls = 0;
+  let fetched = null; // one Google read serves both clocks
   // R101: reuse the account's daily spend from this run's campaign query when it covers the range.
   const pre = deps.googleDaily;
   const gaql = async (acct, f, t) => {
@@ -243,63 +258,63 @@ export async function refreshDailySnapshots(db, slug, { from, to, deps = {}, now
       gaqlOk = true;
       return { spendByDay, purchasesByDay: new Map(), purchasesByPurchaseDateByDay: new Map(), warnings: [], queryCount: 0 };
     }
-    gaqlCalls += 1;
-    const out = await fetchGoogleDailySpendSingleQuery(acct, f, t, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl });
+    if (!fetched) {
+      gaqlCalls += 1;
+      fetched = fetchGoogleDailySpendSingleQuery(acct, gaqlFrom < f ? gaqlFrom : f, gaqlTo > t ? gaqlTo : t, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl });
+    }
+    const out = await fetched;
     gaqlOk = true;
     return out;
   };
   const sourceLoader = deps.loadDisputesForStore ?? (await import('./sources.js')).loadDisputesForStore;
   const bsd = deps.buildStoreDays ?? buildStoreDays;
-  const sd = await bsd(db, cfg, {
-    from, to, zeroFillAds: true, nowIso,
+  const build = (pass) => bsd(db, cfg, {
+    from: pass.from, to: pass.to, zeroFillAds: true, nowIso, clockTz: pass.tz,
     deps: {
       ...deps,
       fetchGaql: gaql,
       loadDisputesForStore: (d, s, dd) => disputesWithLongCache(d, s, dd, sourceLoader),
     },
   });
-  const rates = await usdRates(db, cfg, from, to, deps);
-  const entity = entitySpendByDate(db, slug, from, to);
-  const prior = new Map();
-  try {
-    for (const r of db.prepare('SELECT date, google_spend FROM metrics_daily_snapshot WHERE store_slug = ? AND date BETWEEN ? AND ?').all(slug, from, to)) prior.set(r.date, r);
-  } catch { /* none */ }
+  const rates = await usdRates(db, cfg, from, gaqlTo, deps);
+  const entity = entitySpendByDate(db, slug, from, gaqlTo);
 
-  const shopDays = new Map();
-  try {
-    for (const r of db.prepare(`SELECT date, spend_ads, clicks, ads_currency FROM pnl_ads_shopday WHERE store_slug = ? AND channel = 'google' AND complete = 1 AND date BETWEEN ? AND ?`).all(slug, from, to)) {
-      if (!account?.ads_currency || !r.ads_currency || String(r.ads_currency).toUpperCase() === String(account.ads_currency).toUpperCase()) shopDays.set(r.date, r);
+  let written = 0;
+  let adsOk = false;
+  for (const pass of passes) {
+    const table = tableFor(pass.mode);
+    const sd = await build(pass);
+    const prior = new Map();
+    try {
+      for (const r of db.prepare(`SELECT date, google_spend FROM ${table} WHERE store_slug = ? AND date BETWEEN ? AND ?`).all(slug, pass.from, pass.to)) prior.set(r.date, r);
+    } catch { /* none */ }
+    adsOk = gaqlOk && sd.adsValid;
+    db.exec('BEGIN');
+    try {
+      for (const day of sd.days) {
+        if (day.date < pass.from || day.date > pass.to) continue;
+        upsertSnapshot(db, buildRow(cfg, day, rates.get(day.date) ?? null, prior.get(day.date), entity, adsOk, nowIso, pass.tz), pass.mode);
+        if (pass.mode === 'reporting') written += 1;
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
     }
-  } catch { /* table missing */ }
-
-  const written = [];
-  db.exec('BEGIN');
-  try {
-    for (const day of sd.days) {
-      if (day.date < from || day.date > to) continue;
-      const row = buildRow(cfg, day, rates.get(day.date) ?? null, prior.get(day.date), entity, gaqlOk && sd.adsValid, nowIso, shopDays.get(day.date));
-      upsertSnapshot(db, row);
-      written.push(row);
-    }
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
   }
-  return { slug, from, to, rows: written.length, gaql_calls: gaqlCalls, google: gaqlOk && sd.adsValid ? 'ok' : (account ? 'fallback' : 'no_account') };
+  return { slug, from, to, rows: written, gaql_calls: gaqlCalls, google: adsOk ? 'ok' : (account ? 'fallback' : 'no_account') };
 }
 
 export function snapshotStoreSlugs(db) {
   return getStores(db).map((s) => s.slug);
 }
 
-/** Refresh [today-lookback .. today] for every store; one failing store never stops the rest. */
+/** Refresh [reporting today − lookback .. today] for every store; one failing store never stops the rest. */
 export async function refreshRecentSnapshots(db, { lookbackDays = 1, deps = {}, nowIso = new Date().toISOString(), slugs = null } = {}) {
   const out = [];
+  const today = dayOf(nowIso, getReportingTz(db));
   for (const slug of slugs || snapshotStoreSlugs(db)) {
     try {
-      const cfg = getStoreConfig(slug, db);
-      const today = dayInZone(nowIso, cfg.timezone || 'UTC');
       out.push(await refreshDailySnapshots(db, slug, { from: dateAdd(today, -lookbackDays), to: today, deps, nowIso }));
     } catch (err) {
       out.push({ slug, error: String(err?.message || err).slice(0, 200) });
@@ -308,17 +323,38 @@ export async function refreshRecentSnapshots(db, { lookbackDays = 1, deps = {}, 
   return out;
 }
 
-/** One-time idempotent backfill (metrics_backfill_state 'daily_snapshot_v1'). Never throws. */
+/** Ads account in another zone than the reports: move its spend onto the reporting days first. */
+async function hourlySpendFor(db, slug, from, to, tz, deps, nowIso) {
+  const account = getAccount(db, slug);
+  if (!account?.ads_time_zone || sameDays(from, to, tz, account.ads_time_zone)) return;
+  const { refreshAdsShopDays } = await import('../pnl/desk/googleSync.js');
+  await refreshAdsShopDays(db, slug, from, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl, nowIso });
+}
+
+function marker(db, key) {
+  return db.prepare('SELECT detail FROM metrics_backfill_state WHERE key = ?').get(key) || null;
+}
+
+/** True when the saved history was built on another clock than today's reporting time zone. */
+export function snapshotClockStale(db) {
+  try { return marker(db, SNAPSHOT_CLOCK_KEY)?.detail !== getReportingTz(db); } catch { return false; }
+}
+
+/**
+ * Idempotent backfill (metrics_backfill_state 'daily_snapshot_v1'). Runs once, and again
+ * when the reporting time zone changes: every saved day must be on the same clock. Never throws.
+ */
 export async function backfillDailySnapshots(db, { deps = {}, nowIso = new Date().toISOString(), from = SNAPSHOT_START, force = false } = {}) {
   try {
-    if (!force && db.prepare('SELECT 1 FROM metrics_backfill_state WHERE key = ?').get(SNAPSHOT_BACKFILL_KEY)) return { status: 'done_already' };
+    const tz = getReportingTz(db);
+    if (!force && marker(db, SNAPSHOT_BACKFILL_KEY) && !snapshotClockStale(db)) return { status: 'done_already' };
     let failed = 0; let rows = 0;
     for (const slug of snapshotStoreSlugs(db)) {
       try {
-        const cfg = getStoreConfig(slug, db);
-        const today = dayInZone(nowIso, cfg.timezone || 'UTC');
+        const today = dayOf(nowIso, tz);
         for (let start = from; start <= today; start = dateAdd(start, 31)) {
           const end = dateAdd(start, 30) < today ? dateAdd(start, 30) : today;
+          await hourlySpendFor(db, slug, start, end, tz, deps, nowIso);
           const res = await refreshDailySnapshots(db, slug, { from: start, to: end, deps, nowIso });
           rows += res.rows;
         }
@@ -327,6 +363,8 @@ export async function backfillDailySnapshots(db, { deps = {}, nowIso = new Date(
     if (!failed) {
       db.prepare('INSERT OR REPLACE INTO metrics_backfill_state (key, done_at, detail) VALUES (?, ?, ?)')
         .run(SNAPSHOT_BACKFILL_KEY, nowIso, `rows=${rows}`);
+      db.prepare('INSERT OR REPLACE INTO metrics_backfill_state (key, done_at, detail) VALUES (?, ?, ?)')
+        .run(SNAPSHOT_CLOCK_KEY, nowIso, tz);
     }
     return { status: failed ? 'partial' : 'ok', rows, failed };
   } catch (err) {
@@ -336,10 +374,22 @@ export async function backfillDailySnapshots(db, { deps = {}, nowIso = new Date(
 
 // ── Readers (pure SQLite) ────────────────────────────────────────────────────
 
-export function readSnapshots(db, slug, from, to) {
-  try {
-    return db.prepare('SELECT * FROM metrics_daily_snapshot WHERE store_slug = ? AND date BETWEEN ? AND ? ORDER BY date').all(slug, from, to);
-  } catch { return []; }
+/** mode 'store' = the store's own Shopify days (days that are the same on both clocks come from the main table). */
+export function readSnapshots(db, slug, from, to, mode = 'reporting') {
+  const read = (m) => {
+    try {
+      return db.prepare(`SELECT * FROM ${tableFor(m)} WHERE store_slug = ? AND date BETWEEN ? AND ? ORDER BY date`).all(slug, from, to);
+    } catch { return []; }
+  };
+  if (mode !== 'store') return read('reporting');
+  const own = read('store');
+  let shopTz = 'UTC';
+  try { shopTz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
+  const byDate = new Map(own.map((r) => [r.date, r]));
+  for (const r of read('reporting')) {
+    if (sameDay(r.date, shopTz, r.tz || shopTz) && (!byDate.has(r.date) || byDate.get(r.date).synced_at < r.synced_at)) byDate.set(r.date, r);
+  }
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
 export function latestSyncedAt(db, slugs = null) {
@@ -457,10 +507,9 @@ function compact(b, withMargin) {
 /** USD blocks per store for a preset. */
 export function usdRangeBlocks(db, preset, { store = null, nowIso = new Date().toISOString() } = {}) {
   const stores = [];
+  const { from, to } = presetRange(preset, dayOf(nowIso, getReportingTz(db)));
   for (const cfg of getStores(db)) {
     if (store && cfg.slug !== store) continue;
-    const today = dayInZone(nowIso, cfg.timezone || 'UTC');
-    const { from, to } = presetRange(preset, today);
     const rows = readSnapshots(db, cfg.slug, from, to);
     const block = sumSnapshotRows(rows, { useUsd: true }) || sumSnapshotRows([], { useUsd: true });
     stores.push({ slug: cfg.slug, name: storeName(db, cfg.slug), currency: cfg.currency, block, active: rows.length > 0 && (block.orders > 0 || block.ad_cost > 0) });
@@ -497,6 +546,7 @@ export function buildRangeSummary(db, range, { store = null, nowIso = new Date()
   return {
     synced_at: latestSyncedAt(db, store ? [store] : null),
     range,
+    reporting_tz: getReportingTz(db),
     currency: 'USD',
     total: compact(addBlocks(per.map((s) => s.block)), true),
     stores: per.map((s) => ({ slug: s.slug, name: s.name, currency: s.currency, ...compact(s.block, true) })),

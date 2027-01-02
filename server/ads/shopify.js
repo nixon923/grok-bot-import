@@ -1,6 +1,7 @@
 // Shopify Admin GraphQL readers for the ads dashboard, plus (later) setDraft / setExcluded.
 // Uses shopifyAdminFetch for auth in live mode; in mock mode a plain fetch to a fake domain.
 import { shopifyAdminFetch, scopeGranted } from '../shopifyAuth.js';
+import { dayRange } from '../lib/reportingDay.js';
 
 export const ADS_API_VERSION = '2024-10'; // same version string as server/shopify.js
 export const ADS_REQUIRED_SCOPES = ['read_orders'];
@@ -154,9 +155,11 @@ export function dayInZone(iso, timeZone) {
   }
 }
 
-// Sales and refunds bucketed per (date, product, variant) in shop time, for days in [from, to].
+// Sales and refunds bucketed per (date, product, variant) in `timeZone`, for days in [from, to].
 export async function fetchOrders(graphql, { from, to, timeZone, currency }) {
-  const q = `updated_at:>='${from}T00:00:00Z'`;
+  // East of UTC the day starts before UTC midnight.
+  const { start } = dayRange(from, timeZone || 'UTC');
+  const q = `updated_at:>='${start < `${from}T00:00:00` ? start : `${from}T00:00:00Z`}'`;
   const buckets = new Map(); // date|product|variant -> row
   function bucket(date, productId, variantId) {
     const key = `${date}|${productId}|${variantId}`;

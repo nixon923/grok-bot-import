@@ -5,7 +5,25 @@ import { importSeed } from './desk/importer.js';
 const SNAPSHOT_COLS = [
   ['online_gross', 'REAL'], ['online_refunds', 'REAL'], ['shop_app_gross', 'REAL'], ['shop_app_refunds', 'REAL'],
   ['google_spend_ads', 'REAL'], ['ads_fx_rate', 'REAL'],
+  // The clock the row was built on ('' = before the reporting clock: the shop's own day),
+  // and when its Shopify numbers were read.
+  ['tz', "TEXT NOT NULL DEFAULT ''"], ['shop_read_at', 'TEXT'],
 ];
+
+/**
+ * "Store time" rows (one store in its own Shopify time zone, to reconcile with Shopify admin)
+ * live in their own table, so nothing that sums metrics_daily_snapshot counts a day twice.
+ * Rows written before the reporting clock were shop days: keep a copy here.
+ */
+function ensureStoreTimeSnapshots(db) {
+  const sql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'metrics_daily_snapshot'").get()?.sql || '';
+  db.exec(sql.replace(/^CREATE TABLE\s+(IF NOT EXISTS\s+)?"?metrics_daily_snapshot"?/i, 'CREATE TABLE IF NOT EXISTS metrics_daily_snapshot_store'));
+  const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name);
+  const have = cols('metrics_daily_snapshot_store');
+  for (const [name, type] of SNAPSHOT_COLS) if (!have.includes(name)) db.exec(`ALTER TABLE metrics_daily_snapshot_store ADD COLUMN ${name} ${type}`);
+  const list = cols('metrics_daily_snapshot').join(',');
+  db.exec(`INSERT OR IGNORE INTO metrics_daily_snapshot_store (${list}) SELECT ${list} FROM metrics_daily_snapshot WHERE tz = ''`);
+}
 
 export function ensurePnlSchema(db) {
   db.exec(`
@@ -55,6 +73,7 @@ export function ensurePnlSchema(db) {
       for (const [name, type] of SNAPSHOT_COLS) {
         if (!cols.includes(name)) db.exec(`ALTER TABLE metrics_daily_snapshot ADD COLUMN ${name} ${type}`);
       }
+      ensureStoreTimeSnapshots(db);
     }
   } catch { /* table missing in isolated tests */ }
   // R107: the old Google Sheets history, once (re-import from the desk any time).

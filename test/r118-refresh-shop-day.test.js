@@ -1,5 +1,5 @@
-// R118 — Command Center uses the shop's own day for Google spend (Adler Bay: London vs
-// Vancouver Ads), and the shared Refresh also pulls Performance (yesterday + today).
+// R118 — the shared Refresh also pulls Performance (yesterday + today). Google spend is on
+// the reporting day (the Ads account's, Vancouver); the shop's own day is Store time only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -44,16 +44,19 @@ const deps = {
   loadDisputesForStore: async () => ({ list: [], count: 0, amounts_available: true }),
 };
 
-test('snapshot Google spend follows the shop day when it is stored; Ads-day spend kept beside it', async () => {
+test('snapshot Google spend is on the reporting day; the shop-day spend is used only in Store time', async () => {
   const db = setup();
   // London 17 Dec started 7 hours before Google's 17 Dec: 4 CAD so far in the shop's day.
   db.prepare(`INSERT INTO pnl_ads_shopday (store_slug, channel, date, spend_ads, clicks, ads_currency, complete, synced_at)
     VALUES ('adler-bay', 'google', '2026-12-17', 4, 3, 'CAD', 1, ?)`).run(NOW);
   await refreshDailySnapshots(db, 'adler-bay', { from: '2026-12-16', to: '2026-12-17', deps, nowIso: NOW });
   const [d16, d17] = readSnapshots(db, 'adler-bay', '2026-12-16', '2026-12-17');
-  assert.equal(d16.google_spend, 5.5, 'no shop-day row: Ads day (10 CAD × 0.55)');
-  assert.equal(d17.google_spend, 2.2, 'shop day: 4 CAD × 0.55');
-  assert.equal(d17.google_clicks, 3);
+  assert.equal(d16.google_spend, 5.5, '10 CAD × 0.55');
+  assert.equal(d17.google_spend, 5.5, 'the same clock as the sales, never the shop-day 4 CAD');
+  assert.equal(d17.google_clicks, 6);
+  const [own] = readSnapshots(db, 'adler-bay', '2026-12-17', '2026-12-17', 'store');
+  assert.equal(own.google_spend, 2.2, 'Store time: 4 CAD × 0.55');
+  assert.equal(own.google_clicks, 3);
   assert.equal(d17.google_spend_ads, 10, 'Ads-day spend unchanged (Attribution reconciles against it)');
 });
 

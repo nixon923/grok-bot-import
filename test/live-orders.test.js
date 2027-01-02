@@ -84,18 +84,18 @@ test('Live Pulse: agrees with Command Center, counts lagging orders, no double c
   assert.equal(body.feed[0].city, 'Seattle', 'webhook location kept for the newest order');
 });
 
-test('Live Pulse: a store-day split by the viewer clock counts the real orders inside the window', () => {
+test('Live Pulse: today is the reporting day for a UK store too, whatever clock the viewer is on', () => {
   const db = tmpDb();
-  // Adler Bay (London). Viewer in Los Angeles: "today" starts 08:00 London time.
+  // Adler Bay (London). The reporting day (Vancouver) starts 07:00 UTC; the snapshot is on it.
   const now = Date.parse('2026-12-24T20:00:00Z');
   db.prepare(`INSERT OR REPLACE INTO metrics_daily_snapshot (store_slug, date, currency, orders, net_revenue, synced_at)
-              VALUES ('adler-bay', '2026-12-24', 'GBP', 3, 300, '2026-12-24T19:00:00.000Z')`).run();
+              VALUES ('adler-bay', '2026-12-24', 'GBP', 2, 200, '2026-12-24T19:00:00.000Z')`).run();
   const t = (id, iso, v) => db.prepare(`INSERT INTO tracking_order_attribution (store_slug, order_id, order_ts, value, currency, is_returning)
     VALUES ('adler-bay', ?, ?, ?, 'GBP', 0)`).run(id, Date.parse(iso), v);
-  t('1', '2026-12-24T02:00:00Z', 100); // before the viewer's midnight
+  t('1', '2026-12-24T02:00:00Z', 100); // still Dec 23 in Vancouver
   t('2', '2026-12-24T12:00:00Z', 100);
   t('3', '2026-12-24T15:00:00Z', 100);
-  const body = buildPulse(db, { window: 'today', currency: 'GBP', store: 'adler-bay', tz: 'America/Los_Angeles' }, { nowMs: now });
+  const body = buildPulse(db, { window: 'today', currency: 'GBP', store: 'adler-bay', tz: 'Europe/London' }, { nowMs: now });
   assert.equal(body.orders, 2);
   assert.equal(body.revenue, 200);
 });

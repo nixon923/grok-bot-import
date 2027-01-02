@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, fmtInt, fmtRoas } from './ads/format.js';
 import { AlertStrip, Banner, Icon, RoasPill, Skeleton } from './ui.jsx';
-import { RangeBar, RANGE_IDS, cacheGet, cachePut } from './metricsUi.jsx';
+import { ClockLabel, RangeBar, RANGE_IDS, cacheGet, cachePut } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { ChannelMark, GoogleMark, MetaMark, ServerMark } from './brand.jsx';
 import { AdEditor, BudgetCell } from './AdControl.jsx';
@@ -326,6 +326,7 @@ export function AttributionPage() {
           onChange={pickRange}
           custom={{ from, to, onApply: (f, tt) => { setFrom(f); setTo(tt); setRange('custom'); } }}
         />
+        <ClockLabel clock={data?.clock} />
         {single ? (
           <div className="mx-seg" role="radiogroup" aria-label="Currency">
             {[['native', storeCur], ['USD', 'USD']].map(([id, text]) => (
