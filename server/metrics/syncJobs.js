@@ -13,12 +13,15 @@ import { getStore } from '../db.js';
 import { syncProductCatalog } from '../pnl/desk/products.js';
 import { fetchMetaSpend, resolveMetaAdAccount } from './channels.js';
 import { getStoreInfo, writeSyncState, syncMetaEntities, syncGoogleEntities, chunkRange } from './entities.js';
-import { refreshDailySnapshots, backfillDailySnapshots, SNAPSHOT_START } from './snapshots.js';
+import { refreshDailySnapshots, backfillDailySnapshots, snapshotClockStale, SNAPSHOT_START } from './snapshots.js';
+import { ensureSavedDays } from '../pnl/desk/clock.js';
 import { refreshAdsShopDays, syncGoogleChanges } from '../pnl/desk/googleSync.js';
 import { syncLedger } from '../pnl/desk/ledger.js';
 import { syncPayouts } from '../pnl/desk/payouts.js';
 import { ensureBocRates } from '../pnl/desk/bocfx.js';
 import { adsMockEnabled } from '../ads/mock.js';
+import { rebuildShopSales } from '../ads/sync.js';
+import { dayOf, getReportingTz } from '../lib/reportingDay.js';
 
 export const SYNC_JOBS = ['meta_spend', 'meta_entities', 'google_entities', 'funnel_rollup', 'daily_snapshot'];
 const DEFAULT_JOBS = ['meta_spend', 'meta_entities', 'google_entities'];
@@ -30,12 +33,13 @@ function addDays(date, n) {
   return d.toISOString().slice(0, 10);
 }
 
-/** Yesterday (store tz) .. max(today store tz, today UTC). */
+/** Yesterday .. today, wide enough for the reporting clock, the Ads account's day and UTC. */
 export function defaultSyncWindow(db, slug, now = new Date()) {
   const { timezone } = getStoreInfo(db, slug);
-  const todayStore = dayInZone(now.toISOString(), timezone);
-  const todayUtc = now.toISOString().slice(0, 10);
-  return { from: addDays(todayStore, -1), to: todayStore > todayUtc ? todayStore : todayUtc };
+  const iso = now.toISOString();
+  const local = [dayInZone(iso, timezone), dayOf(iso, getReportingTz(db))].sort();
+  const todayUtc = iso.slice(0, 10);
+  return { from: addDays(local[0], -1), to: local[1] > todayUtc ? local[1] : todayUtc };
 }
 
 export async function runMetaSpendSync(db, slug, { from, to, fetchImpl, fxFetchImpl } = {}) {
@@ -189,11 +193,15 @@ export const DAILY_SYNC_KEY = 'metrics_daily_sync';
 export const DAILY_SYNC_TZ = 'America/Vancouver';
 const GOOGLE_ALL_LEVELS = ['campaign', 'adset', 'ad'];
 
-/** Google range the snapshot writer will ask for: (storeToday − lookback, capped at −8) − 8 .. today. */
-function snapshotGoogleRange(storeToday, lookbackDays, adsToday) {
-  const from = addDays(storeToday, -lookbackDays);
-  const computeFrom = from <= addDays(storeToday, -8) ? from : addDays(storeToday, -8);
-  return { from: addDays(computeFrom, -8), to: adsToday > storeToday ? adsToday : storeToday };
+/**
+ * Google range the snapshot writer will ask for, on both clocks (reporting day and store day):
+ * (today − lookback, capped at −8) − 8 .. today.
+ */
+function snapshotGoogleRange(today, storeToday, lookbackDays, adsToday) {
+  const first = today < storeToday ? today : storeToday;
+  const from = addDays(today, -lookbackDays);
+  const computeFrom = from <= addDays(first, -8) ? from : addDays(first, -8);
+  return { from: addDays(computeFrom, -8), to: [today, storeToday, adsToday].sort().pop() };
 }
 
 /**
@@ -241,8 +249,9 @@ export async function syncStoreRecent(db, slug, opts = {}) {
 
   let storeCfg = null;
   try { storeCfg = getStoreConfig(slug, db); } catch { storeCfg = null; }
+  const today = storeCfg ? dayOf(nowIso, getReportingTz(db)) : win.to; // the reporting day
   const storeToday = storeCfg ? dayInZone(nowIso, storeCfg.timezone || 'UTC') : win.to;
-  const gRange = snapshotGoogleRange(storeToday, lookbackDays, win.to);
+  const gRange = snapshotGoogleRange(today, storeToday, lookbackDays, win.to);
 
   let googleDaily = null;
   if (googleLevels.length) {
@@ -265,8 +274,8 @@ export async function syncStoreRecent(db, slug, opts = {}) {
     try { backfillMissingCampaigns(db, slug); } catch { /* runs hourly too */ }
   }
 
-  // R107 PNL desk: Google spend in the shop's own day (only when the zones differ,
-  // e.g. Adler Bay London vs Vancouver Ads) and, once a day, budget/status changes.
+  // R107 PNL desk: Google spend by hour, moved onto any clock the Ads account does not keep
+  // (the store's own day for "Store time"), and, once a day, budget/status changes.
   // R108 P&L order ledger: incremental Shopify read (usually one call) so every refresh keeps the P&L exact.
   if (storeCfg && !(adsMock ?? adsMockEnabled()) && opts.pnlDesk !== false && opts.ledger !== false) {
     try {
@@ -291,11 +300,11 @@ export async function syncStoreRecent(db, slug, opts = {}) {
   }
   if (storeCfg && googleLevels.length && !(adsMock ?? adsMockEnabled()) && opts.pnlDesk !== false) {
     try {
-      const r = await refreshAdsShopDays(db, slug, addDays(storeToday, -lookbackDays - 1), storeToday, { searchGaqlImpl, fetchImpl, nowIso });
+      const r = await refreshAdsShopDays(db, slug, addDays(today, -lookbackDays - 1), today, { searchGaqlImpl, fetchImpl, nowIso });
       if (r.status !== 'skipped') results.pnl_ads_shopday = r;
     } catch (err) { results.pnl_ads_shopday = { ok: false, status: 'error', reason: shortErr(err) }; }
     if (catchUp) {
-      try { results.pnl_changes = await syncGoogleChanges(db, slug, addDays(storeToday, -7), storeToday, { searchGaqlImpl, fetchImpl }); }
+      try { results.pnl_changes = await syncGoogleChanges(db, slug, addDays(today, -7), today, { searchGaqlImpl, fetchImpl }); }
       catch (err) { results.pnl_changes = { ok: false, status: 'error', reason: shortErr(err) }; }
     }
   }
@@ -307,7 +316,7 @@ export async function syncStoreRecent(db, slug, opts = {}) {
     const shopifyDeps = !injected && !snapshotDeps.makeGraphql ? await liveShopifyDeps() : {};
     try {
       results.daily_snapshot = await refreshDailySnapshots(db, slug, {
-        from: addDays(storeToday, -lookbackDays), to: storeToday, nowIso,
+        from: addDays(today, -lookbackDays), to: today, nowIso,
         deps: {
           searchGaql: searchGaqlImpl, fetchImpl, fxFetchImpl, ...shopifyDeps, ...snapshotDeps, shopMaxAgeMs: 60_000,
           ...(googleDaily ? { googleDaily } : {}),
@@ -389,6 +398,43 @@ export async function maybeRunDailySync(db, { nowIso = new Date().toISOString(),
   return { status: 'ran', results };
 }
 
+let rebuilding = null;
+/**
+ * Put the saved history on the current reporting clock: orders and refunds from their exact
+ * times, then the daily snapshots and the visit rollup. Does nothing when it already is.
+ * Runs at boot and after the reporting time zone changes. One at a time.
+ */
+export function rebuildReportingHistory(db, opts = {}) {
+  const run = async () => {
+    const days = ensureSavedDays(db);
+    const moved = snapshotClockStale(db);
+    // Product sales (Performance) re-read per store; each store remembers the clock it is on.
+    const sales = {};
+    if (!process.env.NODE_TEST_CONTEXT || opts.salesGraphql) {
+      for (const slug of listSyncStores(db)) sales[slug] = await rebuildShopSales(db, slug, { graphql: opts.salesGraphql, ...(opts.nowIso ? { nowIso: opts.nowIso } : {}) });
+    }
+    const deps = opts.deps || {};
+    const snapshots = await backfillDailySnapshots(db, { deps, ...(opts.nowIso ? { nowIso: opts.nowIso } : {}) });
+    if (moved && snapshots.status === 'ok') {
+      const today = dayOf(opts.nowIso || Date.now(), getReportingTz(db));
+      for (const slug of listSyncStores(db)) {
+        try {
+          // Only days whose raw visits are all still here (the prune keeps 120 days).
+          const first = db.prepare(`SELECT MIN(ts) t FROM (SELECT MIN(ts) ts FROM tracking_touchpoints WHERE store_slug = ? UNION ALL SELECT MIN(ts) FROM tracking_funnel_events WHERE store_slug = ?)`).get(slug, slug)?.t;
+          if (!first) continue;
+          const from = [addDays(dayOf(Number(first), getReportingTz(db)), 1), addDays(today, -100)].sort().pop();
+          if (from <= today) rollupFunnelDaily(db, slug, from, today);
+        } catch { /* the hourly rollup keeps recent days right */ }
+      }
+    }
+    return { days, snapshots, sales };
+  };
+  const next = (rebuilding || Promise.resolve()).catch(() => {}).then(run);
+  rebuilding = next;
+  next.catch(() => {}).finally(() => { if (rebuilding === next) rebuilding = null; });
+  return next;
+}
+
 export function startMetricsSyncScheduler(db) {
   if (process.env.NODE_ENV === 'test') return { stop() {} };
   if ((process.env.METRICS_SYNC_CRON || '').trim() === '0') return { stop() {} };
@@ -406,11 +452,14 @@ export function startMetricsSyncScheduler(db) {
       running = false;
     }
   }
+  // Orders, refunds and changes on the reporting clock right away (SQLite only).
+  const days = ensureSavedDays(db);
+  if (days.status === 'error') console.warn(`[metrics-sync] reporting days: ${days.reason}`);
   // Checks are local (SQLite only); Composio is called at most once per Vancouver day.
   const boot = setTimeout(check, 45_000);
   boot.unref?.();
   const bootBackfill = setTimeout(() => {
-    backfillDailySnapshots(db).catch((err) => console.warn(`[metrics-sync] snapshot backfill failed: ${shortErr(err)}`));
+    rebuildReportingHistory(db).catch((err) => console.warn(`[metrics-sync] snapshot backfill failed: ${shortErr(err)}`));
   }, 60_000);
   bootBackfill.unref?.();
   const timer = setInterval(check, 10 * 60 * 1000);

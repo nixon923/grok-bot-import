@@ -2,6 +2,8 @@
 // P&L order ledger (pnl_orders + pnl_order_lines). Google units come from the
 // order attribution table (last paid channel). SQLite only, no external calls.
 
+import { reportingToday, shiftDay } from '../lib/reportingDay.js';
+
 function hasTable(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
 }
@@ -20,11 +22,6 @@ function orderKey(name) {
   return String(name || '').toUpperCase().replace(/[#\s]/g, '');
 }
 
-function sinceDay(days, now) {
-  const d = new Date(now);
-  d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
-}
 
 /**
  * Per store: { ready, byHandle: Map(handle → stats), byTitle: Map(titleKey → stats) }.
@@ -34,7 +31,7 @@ function sinceDay(days, now) {
 export function feedSales(db, slugs, { days = 30, now = Date.now() } = {}) {
   const out = new Map();
   if (!hasTable(db, 'pnl_orders') || !hasTable(db, 'pnl_order_lines')) return out;
-  const since = sinceDay(days, now);
+  const since = shiftDay(reportingToday(db, now), -days);
   const hasAttr = hasTable(db, 'tracking_order_attribution');
   const hasCatalog = hasTable(db, 'pnl_products');
   const hasIndex = hasTable(db, 'product_link_index');

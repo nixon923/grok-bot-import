@@ -1,14 +1,17 @@
 // R107: the two Google reads the PNL desk adds. Both are single GAQL queries
 // per store and run only inside the existing sync (Refresh / daily) or on the
 // desk's own Refresh — never on page load.
-//   1. Hourly spend → re-bucketed into the SHOP's day (Adler Bay: London vs the
-//      Vancouver Ads account is 8 hours apart, so "Dec 20" spend otherwise
-//      pairs with the wrong revenue). Skipped when both zones share offsets.
+//   1. Hourly spend → days on another clock than the Ads account's own. Reports use one
+//      clock (server/lib/reportingDay.js) and the Ads accounts keep the same zone, so this
+//      fills: the store's own day for "Store time" (pnl_ads_shopday), and the reporting
+//      day (ads_clock_daily) for an Ads account in a different zone than the reports.
+//      Skipped when the zones share offsets.
 //   2. change_event → budget / tROAS / status changes into the change log.
 import crypto from 'node:crypto';
 import { searchGaql } from '../../ads/composio.js';
 import { getAccount } from '../../ads/sync.js';
 import { dayInZone } from '../../ads/shopify.js';
+import { dayOf, getReportingTz } from '../../lib/reportingDay.js';
 import { getStoreConfig } from '../config.js';
 import { addDays } from './grid.js';
 
@@ -41,7 +44,7 @@ export function zonesDiffer(shopTz, adsTz, nowMs = Date.now()) {
   return false;
 }
 
-/** Pure: hourly rows (Ads day + hour) → Map(shopDay → {spend_ads, clicks}). */
+/** Pure: hourly rows (Ads day + hour) → Map(day in shopTz → {spend_ads, clicks}). */
 export function rebucketHourly(rows, adsTz, shopTz) {
   const out = new Map();
   for (const row of rows || []) {
@@ -62,7 +65,9 @@ export function rebucketHourly(rows, adsTz, shopTz) {
 }
 
 /**
- * Refresh pnl_ads_shopday for shop days [from, to]. One GAQL query.
+ * Refresh Google spend on every clock that differs from the Ads account's: the store's own
+ * days and the reporting days, for the dates [from, to]. One GAQL query for both.
+ * A range that ends on the reporting today also covers the store's today.
  * Returns { status, rows, queries }.
  */
 export async function refreshAdsShopDays(db, slug, from, to, opts = {}) {
@@ -71,21 +76,41 @@ export async function refreshAdsShopDays(db, slug, from, to, opts = {}) {
   const cfg = getStoreConfig(slug, db);
   const shopTz = cfg.timezone || 'UTC';
   const adsTz = account.ads_time_zone || shopTz;
-  if (!opts.force && !zonesDiffer(shopTz, adsTz)) return { status: 'skipped', reason: 'same_offsets', queries: 0 };
+  const reportTz = getReportingTz(db);
+  const wantShop = opts.force || zonesDiffer(shopTz, adsTz);
+  const wantReport = Boolean(account.ads_time_zone) && zonesDiffer(reportTz, adsTz);
+  if (!wantShop && !wantReport) return { status: 'skipped', reason: 'same_offsets', queries: 0 };
   const impl = opts.searchGaqlImpl || searchGaql;
   const q = 'SELECT segments.date, segments.hour, metrics.cost_micros, metrics.clicks FROM customer '
     + `WHERE segments.date BETWEEN '${addDays(from, -1)}' AND '${addDays(to, 1)}'`;
   const rows = await impl(q, account, opts.fetchImpl || fetch);
-  const byDay = rebucketHourly(rows, adsTz, shopTz);
   const now = new Date().toISOString();
-  const today = dayInZone(opts.nowIso || now, shopTz);
-  const up = db.prepare(`INSERT OR REPLACE INTO pnl_ads_shopday (store_slug, channel, date, spend_ads, clicks, ads_currency, complete, synced_at)
-    VALUES (?, 'google', ?, ?, ?, ?, 1, ?)`);
+  const at = opts.nowIso || now;
+  const reportToday = dayOf(at, reportTz);
+  const cur = String(account.ads_currency || 'CAD');
+  const save = (tz, run) => {
+    const byDay = rebucketHourly(rows, adsTz, tz);
+    const today = dayOf(at, tz);
+    const end = to >= reportToday || to > today ? today : to;
+    let n = 0;
+    for (let d = from; d <= end; d = addDays(d, 1)) {
+      const v = byDay.get(d) || { spend_ads: 0, clicks: 0 };
+      run(d, v);
+      n += 1;
+    }
+    return n;
+  };
   let n = 0;
-  for (let d = from; d <= to && d <= today; d = addDays(d, 1)) {
-    const v = byDay.get(d) || { spend_ads: 0, clicks: 0 };
-    up.run(slug, d, v.spend_ads, v.clicks, String(account.ads_currency || 'CAD'), now);
-    n += 1;
+  if (wantShop) {
+    const up = db.prepare(`INSERT OR REPLACE INTO pnl_ads_shopday (store_slug, channel, date, spend_ads, clicks, ads_currency, complete, synced_at)
+      VALUES (?, 'google', ?, ?, ?, ?, 1, ?)`);
+    n = save(shopTz, (d, v) => up.run(slug, d, v.spend_ads, v.clicks, cur, now));
+  }
+  if (wantReport) {
+    const up = db.prepare(`INSERT OR REPLACE INTO ads_clock_daily (store_slug, channel, tz, date, spend_ads, clicks, ads_currency, synced_at)
+      VALUES (?, 'google', ?, ?, ?, ?, ?, ?)`);
+    const m = save(reportTz, (d, v) => up.run(slug, reportTz, d, v.spend_ads, v.clicks, cur, now));
+    n = Math.max(n, m);
   }
   return { status: 'ok', rows: n, queries: 1 };
 }
@@ -160,7 +185,7 @@ export async function syncGoogleChanges(db, slug, from, to, opts = {}) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   let added = 0;
   for (const row of rows || []) {
-    const e = parseChangeEvent(row, { names, adsTz, shopTz: cfg.timezone || 'UTC' });
+    const e = parseChangeEvent(row, { names, adsTz, shopTz: getReportingTz(db) });
     if (!e || e.date < from || e.date > to) continue;
     const info = ins.run(slug, e.date, e.channel, e.kind, e.campaign, e.from_value ?? null, e.to_value ?? null, e.note, e.author, e.source, e.ext_id, e.changed_at, now);
     added += Number(info.changes || 0);

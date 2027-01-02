@@ -3,7 +3,10 @@
 //   mountMetrics(app, db, deps)
 // Endpoints:
 //   GET /metrics/v1/stores
-//   GET /metrics/v1/:store?from=&to=&cogs_pct=&fx=&nocache=
+//   GET /metrics/v1/:store?from=&to=&cogs_pct=&fx=&nocache=&tz=
+// Days: shop data by the SHOP's day and ads by the Ads account's day, as always, unless the
+// caller passes tz (an IANA zone, or 'reporting' for the desk's one clock): then everything
+// sits on that zone's days.
 import { keysMatch } from '../crypto.js';
 import { getStores, getStoreConfig } from '../pnl/config.js';
 import { getAccount, yesterdayIn } from '../ads/sync.js';
@@ -21,6 +24,8 @@ import {
 import { computeDayFields, buildRollups } from './compute.js';
 import { buildStoreDays, dateAdd, daysBetween, dateRange, isProvisional, zonedMidnightToUtc } from './storeDays.js';
 import { buildWidgetPayload } from './snapshots.js';
+import { loadClockShopData, loadClockSpend } from './clockDays.js';
+import { getReportingTz, isValidTz, sameDay } from '../lib/reportingDay.js';
 import { channelRollups, channelRoas, loadMetaSpend, fetchMetaSpend, sumMetaSpendStore } from './channels.js';
 
 /**
@@ -55,6 +60,14 @@ function metricsAuth(req, res, next) {
 
 function noStore(res) {
   res.setHeader('Cache-Control', 'no-store');
+}
+
+/** ?tz= → null (the default days), a zone, or undefined when it is not a zone. */
+function clockParam(db, value) {
+  const v = String(value ?? '').trim();
+  if (!v) return null;
+  if (v === 'reporting') return getReportingTz(db);
+  return isValidTz(v) ? v : undefined;
 }
 
 // ── Main mount function ───────────────────────────────────────────────────────
@@ -130,12 +143,15 @@ export function mountMetrics(app, db, deps = {}) {
   app.get('/metrics/v1/report', async (req, res) => {
     noStore(res);
     const nowIso = new Date().toISOString();
+    const clockTz = clockParam(db, req.query.tz);
+    if (clockTz === undefined) return res.status(400).json({ error: 'tz must be an IANA time zone or "reporting"' });
     const storesResult = [];
 
     for (const cfg of getStores(db)) {
       try {
         const account = getAccount(db, cfg.slug);
-        const tz = account?.ads_time_zone || cfg.timezone || 'America/Vancouver';
+        const adsTz = account?.ads_time_zone || cfg.timezone || 'America/Vancouver';
+        const tz = clockTz || adsTz;
         const qDate = req.query.date;
         const toDate = qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) ? qDate : yesterdayIn(tz);
         const computeFrom2 = dateAdd(toDate, -8);
@@ -154,9 +170,11 @@ export function mountMetrics(app, db, deps = {}) {
         let fxMap2 = new Map();
         try { fxMap2 = await fetchFxRates(db, 'CAD', cfg.currency, computeFrom2, toDate, { fetchImpl: deps.fetchImpl }); } catch {}
 
-        const { shopByDay: shopByDay2 } = await loadShopData(db, cfg.slug, computeFrom2, toDate, {
-          deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl }, storeCfg: cfg,
-        });
+        const shopOpts2 = { deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl }, storeCfg: cfg };
+        const { shopByDay: shopByDay2 } = clockTz
+          ? await loadClockShopData(db, cfg.slug, computeFrom2, toDate, clockTz, { ...shopOpts2, nowIso })
+          : await loadShopData(db, cfg.slug, computeFrom2, toDate, shopOpts2);
+        const moved2 = clockTz ? loadClockSpend(db, cfg.slug, { tz: clockTz, adsTz, shopTz: cfg.timezone || 'UTC', from: computeFrom2, to: toDate, currency: account?.ads_currency }) : new Map();
         const sm2 = loadServerMatched(db, cfg.slug, computeFrom2, toDate, tz);
         const sg2 = loadServerGoogle(db, cfg.slug, computeFrom2, toDate, tz);
         const tp2 = loadTrueProfit(db, cfg.slug, computeFrom2, toDate);
@@ -173,8 +191,8 @@ export function mountMetrics(app, db, deps = {}) {
           const shop = shopByDay2.get(date) || { gross: null, refunds: null, qty: null, orders: null };
           const serverMatched = sm2.get(date) || { orders_paid: 0, orders_with_click: 0, value: 0, refunded_orders: 0, capture_rate_pct: 0, by_status: {} };
           const serverGoogle = sg2.get(date) || null;
-          const trueProfit = tp2.get(date) || { available: false };
-          const spendEntry = gaqlData2?.spendByDay.get(date);
+          const trueProfit = (!clockTz || sameDay(date, clockTz, cfg.timezone || 'UTC') ? tp2.get(date) : null) || { available: false };
+          const spendEntry = moved2.has(date) && gaqlData2 ? { impressions: 0, ...(gaqlData2.spendByDay.get(date) || {}), ...moved2.get(date) } : gaqlData2?.spendByDay.get(date);
           const purchasesEntry = gaqlData2?.purchasesByDay.get(date);
           const ads = adsValid2 && spendEntry ? { spend_cad: spendEntry.spend_cad, clicks: spendEntry.clicks, impressions: spendEntry.impressions } : { spend_cad: null, clicks: null, impressions: null };
           const purchases = adsValid2 && purchasesEntry ? purchasesEntry : { conversions: null, value_cad: null, by_action: [] };
@@ -240,9 +258,9 @@ export function mountMetrics(app, db, deps = {}) {
       }
     }
 
-    const defaultTz = 'America/Vancouver';
+    const defaultTz = clockTz || 'America/Vancouver';
     const reportDate = req.query.date && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : yesterdayIn(defaultTz);
-    res.json({ date: reportDate, generated_at: nowIso, stores: storesResult });
+    res.json({ date: reportDate, generated_at: nowIso, ...(clockTz ? { tz: clockTz } : {}), stores: storesResult });
   });
 
   // GET /metrics/v1/:store
@@ -278,7 +296,9 @@ export function mountMetrics(app, db, deps = {}) {
     // adsTz / tz = Google Ads account tz (used for GAQL day alignment)
     const shopTz = cfg.timezone || 'UTC';
     const adsTz = account?.ads_time_zone || shopTz || 'America/Vancouver';
-    const tz = adsTz; // alias: used throughout for GAQL / provisional / server-matched bucketing
+    const clockTz = clockParam(db, req.query.tz);
+    if (clockTz === undefined) return res.status(400).json({ error: 'tz must be an IANA time zone or "reporting"' });
+    const tz = clockTz || adsTz; // used throughout for provisional / server-matched bucketing
 
     // Default dates
     const yesterday = yesterdayIn(tz);
@@ -313,7 +333,16 @@ export function mountMetrics(app, db, deps = {}) {
     const {
       computeFrom, days, requestedDays, rollups, finalThrough, shopByDay, disputesResult,
       hasRefundLog, serverProvisional, warnings, sourceStatus,
-    } = await buildStoreDays(db, cfg, { from: fromDate, to: toDate, cogsPct, fxMode, nocache, nowIso, deps });
+    } = await buildStoreDays(db, cfg, { from: fromDate, to: toDate, cogsPct, fxMode, nocache, nowIso, deps, clockTz });
+
+    // Google spend moves to another zone from saved hourly reads. Where a day has none, the
+    // spend is still on the Ads account's day: say so instead of naming the wrong zone.
+    let adsDayTz = adsTz;
+    if (clockTz) {
+      const moved = loadClockSpend(db, cfg.slug, { tz: clockTz, adsTz, shopTz, from: fromDate, to: toDate, currency: account?.ads_currency });
+      if (dateRange(fromDate, toDate).every((d) => sameDay(d, clockTz, adsTz) || moved.has(d))) adsDayTz = clockTz;
+      else warnings.push('ads_spend_on_ads_account_day');
+    }
 
     // Top-level ROAS shortcuts (spec: roas_3d / roas_7d = settled rollups)
     const roas3d = rollups.d3_final?.ratios?.roas_google ?? null;
@@ -470,8 +499,8 @@ export function mountMetrics(app, db, deps = {}) {
       store_currency: cfg.currency,
       ads_currency: account?.ads_currency || 'CAD',
       timezone: tz,
-      shop_day_tz: shopTz,   // R67: explicit shop timezone
-      ads_day_tz: adsTz,     // R67: explicit ads timezone
+      shop_day_tz: clockTz || shopTz,   // R67: the days shop data is on
+      ads_day_tz: adsDayTz,     // R67: the days ads data is on
       from: fromDate,
       to: toDate,
       generated_at: nowIso,

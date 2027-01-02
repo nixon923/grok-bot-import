@@ -4,7 +4,7 @@
 // change sync — both behind a 60 s cooldown per store.
 import express from 'express';
 import { getStoreConfig } from '../config.js';
-import { dayInZone } from '../../ads/shopify.js';
+import { clockMode, reportingToday } from '../../lib/reportingDay.js';
 import { refreshDailySnapshots } from '../../metrics/snapshots.js';
 import { buildAllStoresMonth, buildDeskMonth, deskMonths, listDeskStores } from './build.js';
 import { mediaBuyerReport } from './report.js';
@@ -62,7 +62,8 @@ export function mountPnlDesk(api, db, deps = {}) {
     // R109: store=all → every store in USD (same shape).
     if (String(req.query.store || '') === 'all') return res.json(buildAllStoresMonth(db, month, { nowIso: nowIso() }));
     const slug = storeOr400(db, res, req.query.store); if (!slug) return;
-    res.json(buildDeskMonth(db, slug, month, { nowIso: nowIso() }));
+    // clock=store: this store in its own Shopify time zone (to reconcile with Shopify admin).
+    res.json(buildDeskMonth(db, slug, month, { nowIso: nowIso(), clock: clockMode(req.query.clock) }));
   }));
 
   // R110 CFO books bridge (read-only; posting to QuickBooks is Claude + the owner).
@@ -396,8 +397,7 @@ export function mountPnlDesk(api, db, deps = {}) {
     const last = cool.get(slug) || 0;
     if (nowMs - last < COOLDOWN_MS) return { status: 'cooldown', retry_after_sec: Math.ceil((COOLDOWN_MS - (nowMs - last)) / 1000) };
     cool.set(slug, nowMs);
-    const cfg = getStoreConfig(slug, db);
-    const today = dayInZone(nowIso(), cfg.timezone || 'UTC');
+    const today = reportingToday(db, nowIso());
     const days = monthDays(month);
     const mFrom = days[0];
     const mTo = days[days.length - 1] < today ? days[days.length - 1] : today;
@@ -439,7 +439,7 @@ export function mountPnlDesk(api, db, deps = {}) {
     const to = mTo;
     if (from <= to) {
       const sd = deps.snapshotDeps || {};
-      // Shop-day Google spend first: the snapshot reads it (R118).
+      // Hourly Google spend first: the snapshots read it for any clock the Ads account does not keep.
       try { out.ads_shopday = await refreshAdsShopDays(db, slug, from, to, { searchGaqlImpl: deps.searchGaql, fetchImpl: deps.fetchImpl, nowIso: nowIso() }); out.calls += out.ads_shopday.queries || 0; }
       catch (e) { out.ads_shopday = err(e); }
       try { out.snapshots = await (deps.refreshDailySnapshots || refreshDailySnapshots)(db, slug, { from, to, deps: sd, nowIso: nowIso() }); }
@@ -467,12 +467,11 @@ export function invoiceOverviewFor(db, id, nowIso = new Date().toISOString()) {
 }
 
 export function reportFor(db, slug, kind, monthIn, nowIso) {
-  const cfg = getStoreConfig(slug, db);
-  const today = dayInZone(nowIso, cfg.timezone || 'UTC');
+  const today = reportingToday(db, nowIso);
   const y = addDays(today, -1);
   const month = MONTH.test(monthIn) ? monthIn : (kind === 'month' ? today.slice(0, 7) : y.slice(0, 7));
   const m = buildDeskMonth(db, slug, month, { nowIso });
-  // The month view's "today" is the shop's real today; daily blocks use the day before it.
+  // The month view's "today" is the real (reporting) today; daily blocks use the day before it.
   const before = addDays(y, -1);
   const prev = before.slice(0, 7) !== month ? buildDeskMonth(db, slug, before.slice(0, 7), { nowIso }) : null;
   return mediaBuyerReport(m, { kind, prev });

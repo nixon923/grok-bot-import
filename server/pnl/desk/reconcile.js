@@ -107,7 +107,7 @@ export function toCsv(rows, unmatched = []) {
   return `${out.join('\n')}\n`;
 }
 
-/** Orders of a store whose shop day is in [from, to], reconciled against every invoice line on file. */
+/** Orders of a store whose reporting day is in [from, to], reconciled against every invoice line on file. */
 export function reconcileOrders(db, slug, from, to, { nowIso = new Date().toISOString() } = {}) {
   const settings = getSettings(db, slug);
   let cfg = {};

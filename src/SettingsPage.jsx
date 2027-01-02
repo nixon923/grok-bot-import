@@ -5,6 +5,9 @@ import { BackgroundPicker } from './ProductPanel.jsx';
 import { StoreSetupPage } from './StoreSetupPage.jsx';
 import { resetStoresCache } from './useStores.js';
 
+const ZONES = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return []; } })();
+const zonesWith = (...extra) => [...new Set([...ZONES, 'UTC', ...extra.filter(Boolean)])].sort();
+
 function slugify(text) {
   return String(text || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 }
@@ -381,6 +384,21 @@ export function SettingsPage({ route = [] } = {}) {
     }
   }
 
+  async function saveReportingTz(zone) {
+    setBusy('reporting-tz');
+    setError('');
+    setNotice('');
+    try {
+      const data = await api('/api/settings', { method: 'PUT', body: { reporting_tz: zone } });
+      setSettings(data.settings);
+      setNotice(data.warnings?.[0] || 'Saved.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  }
+
   async function toggleClaude(next) {
     setBusy('claude');
     setError('');
@@ -625,6 +643,15 @@ export function SettingsPage({ route = [] } = {}) {
       </section>
       {!settings ? <p className="muted">Loading settings…</p> : (
         <>
+          <section className="panel">
+            <h2>Reporting time zone</h2>
+            <p className="muted">One clock for every store and every report. Keep it the same as your Google Ads accounts.</p>
+            <Field label="Time zone">
+              <select value={settings.reporting_tz} disabled={busy === 'reporting-tz'} onChange={(event) => saveReportingTz(event.target.value)}>
+                {zonesWith(settings.reporting_tz, settings.reporting_tz_default).map((zone) => <option key={zone} value={zone}>{zone.replace(/_/g, ' ')}</option>)}
+              </select>
+            </Field>
+          </section>
           <section className="panel">
             <header className="row">
               <h2>Claude writes copy</h2>

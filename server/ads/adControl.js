@@ -12,11 +12,10 @@ import {
   BudgetWriteError, LIMITS, budgetWritesEnabled, canWriteBudgets, checkChange, setCampaignBudget,
 } from './budgetWrite.js';
 import { normStatus } from './campaignSettings.js';
-import { dayInZone } from './shopify.js';
+import { reportingToday } from '../lib/reportingDay.js';
 import { getAccount } from './sync.js';
 import { metaAccess, metaRequest, metaUnit, META_NOT_CONNECTED } from '../meta/access.js';
 import { resolveMetaAdAccount } from '../metrics/channels.js';
-import { getStoreConfig } from '../pnl/config.js';
 
 export const STATUS_SLUG = 'GOOGLEADS_MUTATE_CAMPAIGNS';
 const fail = (m, code, status) => { throw new BudgetWriteError(m, code, status); };
@@ -53,11 +52,9 @@ function parseTarget(body) {
 }
 
 function logChange(db, { slug, channel, kind, name, from = null, to = null, note, extId, nowIso }) {
-  let tz = 'UTC';
-  try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
   db.prepare(`INSERT INTO pnl_change_log (store_slug, date, channel, kind, campaign, from_value, to_value, note, author, source, ext_id, changed_at, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'desk', 'desk-live', ?, ?, ?)`)
-    .run(slug, dayInZone(nowIso, tz), channel, kind, name, from, to, String(note || 'Attribution').slice(0, 300), extId, nowIso, nowIso);
+    .run(slug, reportingToday(db, nowIso), channel, kind, name, from, to, String(note || 'Attribution').slice(0, 300), extId, nowIso, nowIso);
 }
 
 const patchSaved = (db, t, col, value) => db.prepare(

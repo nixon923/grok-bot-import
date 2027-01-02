@@ -126,7 +126,10 @@ test('5 shop day: Google hourly spend re-bucketed from Vancouver into London', a
   assert.equal(r.queries, 1);
   assert.match(queries[0], /segments\.hour.*FROM customer.*'2026-12-19' AND '2026-12-22'/);
   snap(db, 'adler-bay', '2026-12-20', { google_spend_ads: 10, ads_fx_rate: 0.55 });
-  const day = buildDeskMonth(db, 'adler-bay', '2026-12', { nowIso: NOW }).days.find((x) => x.date === '2026-12-20');
+  const shared = buildDeskMonth(db, 'adler-bay', '2026-12', { nowIso: NOW }).days.find((x) => x.date === '2026-12-20');
+  assert.equal(shared.v.gads_ads, 10, 'the reporting day is the Ads account day');
+  db.prepare("INSERT OR REPLACE INTO metrics_daily_snapshot_store SELECT * FROM metrics_daily_snapshot WHERE store_slug = 'adler-bay'").run();
+  const day = buildDeskMonth(db, 'adler-bay', '2026-12', { nowIso: NOW, clock: 'store' }).days.find((x) => x.date === '2026-12-20');
   assert.equal(day.src.gads_ads, 'shopday');
   assert.equal(day.v.gads_ads, 4);
   assert.equal(day.v.gads_store, 2.2); // daily 0.55 for Bay

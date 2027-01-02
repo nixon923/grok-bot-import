@@ -124,16 +124,19 @@ test('2 GBP converts the $0.21 fixed fee; real COGS flips cogs_is_estimate', asy
   assert.equal(row.cogs_is_estimate, 1);
   assert.equal(row.fees_is_estimate, 1);
 
+  // True P&L runs are per Shopify day, so they only replace days with the same hours: Store
+  // time here, or the shared clock when it has the shop's hours.
   ensureTrueSchema(db);
   db.prepare(`INSERT INTO pnl_true_runs (store, date, mode, status, row_json) VALUES ('adler-bay', '2026-12-16', 'live', 'ok', ?)`)
     .run(JSON.stringify({ netCogs: 41.5, spFees: 6.25 }));
   await refreshDailySnapshots(db, 'adler-bay', { from: '2026-12-15', to: '2026-12-16', deps, nowIso: NOW });
-  const real = readSnapshots(db, 'adler-bay', '2026-12-16', '2026-12-16')[0];
+  const real = readSnapshots(db, 'adler-bay', '2026-12-16', '2026-12-16', 'store')[0];
+  assert.equal(readSnapshots(db, 'adler-bay', '2026-12-16', '2026-12-16')[0].cogs_is_estimate, 1);
   assert.equal(real.cogs, 41.5); assert.equal(real.cogs_is_estimate, 0);
   assert.equal(real.payment_fees, 6.25); assert.equal(real.fees_is_estimate, 0);
-  const est = readSnapshots(db, 'adler-bay', '2026-12-15', '2026-12-15')[0];
+  const est = readSnapshots(db, 'adler-bay', '2026-12-15', '2026-12-15', 'store')[0];
   assert.equal(est.cogs_is_estimate, 1);
-  const summary = await buildCommandSummary(db, { range: 'yesterday', stores: 'adler-bay' }, { nowIso: NOW });
+  const summary = await buildCommandSummary(db, { range: 'yesterday', stores: 'adler-bay', clock: 'store' }, { nowIso: NOW });
   assert.equal(summary.stores[0].totals.native.cogs_is_estimate, false);
 });
 

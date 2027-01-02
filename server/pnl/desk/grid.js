@@ -1,5 +1,5 @@
 // R107 PNL desk — pure math. No DB, no network.
-// One row per shop-timezone day, the same columns as the old Google Sheet, with
+// One row per day on the reporting clock, the same columns as the old Google Sheet, with
 // each input cell tagged by where it came from:
 //   manual  typed in the desk (always wins)
 //   live    metrics_daily_snapshot (Shopify + Google + Meta, saved by the sync)

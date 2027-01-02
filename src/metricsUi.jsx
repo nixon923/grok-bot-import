@@ -46,23 +46,48 @@ export function Chip({ value, band, digits = 2, suffix = '' }) {
   return <span className={`mx-chip ${tone || 'mid'}`}>{value == null ? '—' : `${Number(value).toFixed(digits)}${suffix}`}</span>;
 }
 
+/** The reports' clock, by the date picker: "Vancouver time". `clock` comes with every payload. */
+export function ClockLabel({ clock }) {
+  const label = clock?.label || 'Vancouver time';
+  return <span className={`mx-clock${clock?.mode === 'store' ? ' store' : ''}`} title={clock?.mode === 'store' ? `One store on its own Shopify days (${clock.tz}), to match Shopify admin` : `Every store uses the same day: ${clock?.tz || 'America/Vancouver'}. Change it in Settings.`}>{label}</span>;
+}
+
+/** Off by default. On = one store in its own Shopify time zone, only to match Shopify admin. */
+export function StoreTime({ on, onChange }) {
+  return <button type="button" className={`mx-store-time${on ? ' on' : ''}`} aria-pressed={on} title="One store on its own Shopify days, to match Shopify admin" onClick={() => onChange(!on)}>Store time</button>;
+}
+
 // Last answer per query, so a page paints at once and then refreshes in the background.
-// Only reused the same local day and for a few hours, so "Today" never shows another day.
+// Only reused the same reporting day, on the same clock, and for a few hours, so "Today" never shows another day.
 const mem = new Map();
 const PREFIX = 'mx.cache.';
 const MAX_AGE = 6 * 3600_000;
-const localDay = () => new Date().toLocaleDateString('en-CA');
+const TZ_KEY = 'mx.tz';
+let reportTz = 'America/Vancouver';
+try { reportTz = localStorage.getItem(TZ_KEY) || reportTz; } catch { /* private mode */ }
+/** Remember the reporting zone the server answered with (part of every cache key). */
+function noteClock(v) {
+  const tz = v?.clock?.mode === 'reporting' ? v.clock.tz : '';
+  if (!tz || tz === reportTz) return;
+  reportTz = tz;
+  try { localStorage.setItem(TZ_KEY, tz); } catch { /* private mode */ }
+}
+/** Today (YYYY-MM-DD) on the reporting clock. */
+export function reportDay() {
+  try { return new Date().toLocaleDateString('en-CA', { timeZone: reportTz }); } catch { return new Date().toLocaleDateString('en-CA'); }
+}
 export function cacheGet(key) {
   let e = mem.get(key);
   if (!e) {
     try { e = JSON.parse(localStorage.getItem(PREFIX + key) || 'null'); } catch { e = null; }
   }
-  if (!e || e.day !== localDay() || Date.now() - e.at > MAX_AGE) return null;
+  if (!e || e.tz !== reportTz || e.day !== reportDay() || Date.now() - e.at > MAX_AGE) return null;
   mem.set(key, e);
   return e.v;
 }
 export function cachePut(key, value) {
-  const e = { at: Date.now(), day: localDay(), v: value };
+  noteClock(value);
+  const e = { at: Date.now(), tz: reportTz, day: reportDay(), v: value };
   mem.set(key, e);
   try {
     const text = JSON.stringify(e);

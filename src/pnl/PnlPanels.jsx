@@ -85,7 +85,7 @@ export function SettingsPanel({ store, settings, currency, onSaved }) {
           <Row label="Fixed rate (CAD → store)">{numIn('ads_fx_fixed')}</Row>
           <Row label="Card FX fee %" hint="Bank fee on CAD Ads charges">{pctIn('ads_fx_fee_pct')}</Row>
           <Row label="Ads day">
-            <select value={s.ads_day} onChange={set('ads_day')}><option value="shop">Shop timezone (hourly)</option><option value="ads">Ads account day</option></select>
+            <select value={s.ads_day} onChange={set('ads_day')}><option value="shop">Store's own day (hourly)</option><option value="ads">Ads account day</option></select>
           </Row>
           <Row label="PayPal fixed fee">{numIn('paypal_fee_fixed')}</Row>
           <Row label="Local currency fee %" hint="Estimate only — real Shopify fees include it">{pctIn('local_fx_fee_pct')}</Row>

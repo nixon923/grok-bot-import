@@ -4,6 +4,7 @@
 // campaigns carry their current budget + status (ads_entity_settings).
 import { getStores } from '../pnl/config.js';
 import { dayInZone } from '../ads/shopify.js';
+import { dayOf, getReportingTz, tzLabel } from '../lib/reportingDay.js';
 import { fetchFxRates } from './sources.js';
 import { getStoreInfo } from './entities.js';
 import { RANGE_PRESETS, resolveRange, CommandQueryError, dayStartMs } from './commandSummary.js';
@@ -162,10 +163,7 @@ function reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor) {
     for (const r of snaps) {
       const rate = rateFor(r.date);
       if (rate == null) continue;
-      // Campaign rows keep Google's own day; the snapshot's google_spend can be the shop's
-      // day (R118), so compare against the Ads-day spend when the snapshot has it.
-      const adsDay = field === 'google_spend' && r.google_spend_ads != null && r.ads_fx_rate > 0 ? r.google_spend_ads * r.ads_fx_rate : null;
-      target += (adsDay ?? (r[field] || 0)) * rate;
+      target += (r[field] || 0) * rate;
     }
     const ch = ctx.channels.get(channel);
     const have = ch?.acc.spend || 0;
@@ -183,14 +181,14 @@ function reconcileSpendWithSnapshots(db, slug, from, to, ctx, rateFor) {
   }
 }
 
-/** Earliest tracked order day (store tz) across stores, or null. */
+/** Earliest tracked order day (reporting tz) across stores, or null. */
 function earliestTrackedDay(db, slugs) {
   let best = null;
   for (const slug of slugs) {
     try {
       const row = db.prepare('SELECT MIN(order_ts) m FROM tracking_order_attribution WHERE store_slug = ?').get(slug);
       if (!row?.m) continue;
-      const day = dayInZone(new Date(row.m).toISOString(), getStoreInfo(db, slug).timezone);
+      const day = dayInZone(new Date(row.m).toISOString(), getReportingTz(db));
       if (best == null || day < best) best = day;
     } catch { /* skip */ }
   }
@@ -339,8 +337,8 @@ function loadFunnel(db, slug, tz, from, to, today, ctx) {
 
 async function buildStore(db, slug, q, deps, nowIso) {
   const info = getStoreInfo(db, slug);
-  const tz = info.timezone;
-  const today = dayInZone(nowIso, tz);
+  const tz = getReportingTz(db); // one clock for every store
+  const today = dayOf(nowIso, tz);
   const { from, to } = resolveRange(q.preset, q.from, q.to, today);
   const warnings = [];
   const warn = (code) => { if (!warnings.includes(code)) warnings.push(code); };
@@ -483,7 +481,7 @@ export function clearAttributionCache(db) { caches.delete(db); }
 export async function buildAttributionTable(db, query = {}, deps = {}) {
   const q = parseAttributionQuery(query, db);
   const nowIso = typeof deps.nowIso === 'function' ? deps.nowIso() : (deps.nowIso || new Date().toISOString());
-  const key = JSON.stringify({ ...q, nocache: undefined, nowIso: deps.nowIso ? nowIso : undefined });
+  const key = JSON.stringify({ ...q, tz: getReportingTz(db), nocache: undefined, nowIso: deps.nowIso ? nowIso : undefined });
   let cache = caches.get(db);
   if (!cache) { cache = new Map(); caches.set(db, cache); }
   if (!q.nocache) {
@@ -547,6 +545,7 @@ export async function buildAttributionTable(db, query = {}, deps = {}) {
     coverage_warning: coverageWarning,
     store: q.store,
     model: q.model,
+    clock: { mode: 'reporting', tz: getReportingTz(db), label: tzLabel(getReportingTz(db)) },
     currency: currency || (q.currency === 'USD' ? 'USD' : (getStoreInfo(db, q.store).currency)),
     range: { preset: q.preset, ...(q.preset ? {} : { from: q.from, to: q.to }), per_store: perStore },
     warnings,

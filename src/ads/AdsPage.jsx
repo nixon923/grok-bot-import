@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStores } from '../useStores.js';
 import { RefreshButton, METRICS_REFRESHED } from '../RefreshButton.jsx';
+import { ClockLabel } from '../metricsUi.jsx';
 import { api } from '../api.js';
 import { Seg, Sheet } from '../Sheet.jsx';
 import { AdsCards } from './AdsCards.jsx';
@@ -272,6 +273,7 @@ export function AdsPage() {
             {fmtRange(data?.range?.from, data?.range?.to)}
           </button>
         ) : null}
+        {hasData ? <ClockLabel clock={data?.clock} /> : null}
         {hasData ? (
           <button
             type="button"

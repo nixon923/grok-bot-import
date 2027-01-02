@@ -39,7 +39,7 @@ export function registerPnlDeskTools(server, db, opts = {}) {
 
   server.tool(
     'pnl_month',
-    'PNL desk: one store, one month, per shop-timezone day (Revenue, Refunds, Google CAD + store currency, ROAS, Shop, COGS + source, fees, profit, POAS, ACTION) plus totals, BEROAS/TROAS targets and data quality (live vs sheet vs manual, invoiced vs estimated COGS). Zero external calls.',
+    'PNL desk: one store, one month, per day on the one reporting clock (Vancouver by default, same for every store) (Revenue, Refunds, Google CAD + store currency, ROAS, Shop, COGS + source, fees, profit, POAS, ACTION) plus totals, BEROAS/TROAS targets and data quality (live vs sheet vs manual, invoiced vs estimated COGS). Zero external calls.',
     {
       store: z.string().describe('Store slug, e.g. adler-house, adler-bay'),
       month: z.string().regex(/^\d{4}-\d{2}$/).describe('YYYY-MM'),

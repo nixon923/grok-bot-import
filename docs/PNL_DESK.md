@@ -1,6 +1,6 @@
 # P&L desk (R107 → R112)
 
-The per-store P&L (sidebar → Ads → P&L). One row per **shop-timezone day**. Three views of the same month:
+The per-store P&L (sidebar → Ads → P&L). One row per **reporting day** (one clock for every store, default Vancouver; Settings → Reporting time zone). **Store time** shows one store on its own Shopify days, only to match Shopify admin. Three views of the same month:
 
 - **Overview** (default) — net profit month to date, run-rate for the month, revenue / ad spend / ROAS vs break-even / MER, daily profit bars, where the money went (% of revenue), channels (reported vs actual ROAS), up to 3 alerts.
 - **Weekly** — the old weekly ROAS grid.
@@ -26,7 +26,7 @@ From the ledger, per order:
 | Cell | Sources |
 | --- | --- |
 | Revenue, Refunds, Fees, Orders | manual → order ledger → live snapshot (`metrics_daily_snapshot`) → imported sheet |
-| GAds CAD, Clicks | manual → Google spend re-bucketed into the shop day (hourly) → live snapshot → sheet |
+| GAds CAD, Clicks | manual → live snapshot (reporting day) → sheet. In Store time: Google spend on the store's own day (hourly) first |
 | Shop Rev | manual → order ledger → sheet → live Shop channel gross |
 | Shop Ads | manual → sheet → Shop orders × CAC |
 | VA | manual |
@@ -43,7 +43,8 @@ Every cell shows its source (corner tick: amber manual, grey sheet, green invoic
 - ROAS colours: red < 1, amber < break-even, plain, green ≥ 2, **solid green ≥ 3** (Settings).
 - Channels: *Reported* = server-tracked conversion value sent to Google / Meta; *Actual* = ledger orders whose last paid click was that channel (`tracking_order_attribution`).
 - Google spend is billed in CAD. CAD → store currency is fixed (Adler House 0.71) or daily ECB (Adler Bay), plus an optional card FX fee.
-- Shop day vs Ads day: Google Ads days are America/Vancouver, which is **UTC−7 all year since Nov 2026**. Adler House (Los Angeles) is an hour off in winter, Adler Bay (London) 8 hours. One hourly GAQL query per store per refresh moves spend into the shop’s own day (`pnl_ads_shopday`).
+- Days: every saved order, refund and ad change keeps its exact time; its `day` is that time on the reporting clock (`desk/clock.js` recomputes them when the zone changes). Google Ads days are America/Vancouver, **UTC−7 all year since March 2026**, so spend and sales already share the day. In winter Adler House (Los Angeles) is an hour off Vancouver, Adler Bay (London) 7 hours. Payouts stay on the shop's day.
+- Store time only: One hourly GAQL query per store per refresh moves spend into the shop’s own day (`pnl_ads_shopday`).
 - Fees on live days come from the snapshot (real Shopify Payments fees when known, else the estimate incl. the 1.5% payout conversion for GBP). Imported days use the sheet formula (Rev + Shop) × 2.9% + $0.30.
 - MB fee: Adler House 10% from 2026-10-14.
 - BEROAS / TROAS = (1 + MB%) ÷ (1 − COGS% − fee% − refund% − margin), shown at the target COGS and at the month’s actual COGS.

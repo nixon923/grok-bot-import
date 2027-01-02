@@ -1,4 +1,8 @@
 import fs from 'node:fs';
+import { getReportingTz } from './lib/reportingDay.js';
+import { ensureSavedDays } from './pnl/desk/clock.js';
+import { rebuildReportingHistory } from './metrics/syncJobs.js';
+import { clearAttributionCache } from './metrics/attributionTable.js';
 import { defaultStore } from './storeFeatures.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1636,7 +1640,14 @@ export function createApp(db, opts = {}) {
   });
   api.put('/settings', (req, res) => {
     try {
+      const clock = getReportingTz(db);
       const warnings = applySettings(db, req.body || {});
+      if (getReportingTz(db) !== clock) {
+        ensureSavedDays(db); // orders, refunds and changes: at once, from their exact times
+        clearAttributionCache(db);
+        // Snapshots and visits rebuild in the background (reads Google / Shopify).
+        if (!process.env.NODE_TEST_CONTEXT) rebuildReportingHistory(db).catch((err) => console.warn('[reporting-tz] rebuild failed:', err?.message || err));
+      }
       res.json({ ok: true, warnings, settings: presentSettings(db, req) });
     } catch (error) {
       knownError(res, error);

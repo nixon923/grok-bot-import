@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
 import { fmtMoney, timeAgo } from './ads/format.js';
 import { Banner, Icon, Skeleton } from './ui.jsx';
-import { Chip, RangeBar, RANGE_IDS, cacheGet, cachePut, roasBand, poasBand } from './metricsUi.jsx';
+import { Chip, ClockLabel, RangeBar, RANGE_IDS, StoreTime, cacheGet, cachePut, reportDay, roasBand, poasBand } from './metricsUi.jsx';
 import { RefreshButton, METRICS_REFRESHED } from './RefreshButton.jsx';
 import { Flag, GoogleMark, ServerMark } from './brand.jsx';
 import { hasNew, sectionSeenAt } from './route.js';
@@ -54,12 +54,9 @@ function budget(v, cur) {
   if (!budFormats.has(cur)) budFormats.set(cur, new Intl.NumberFormat('en-US', { style: 'currency', currency: cur, currencyDisplay: 'symbol', maximumFractionDigits: 0 }));
   return budFormats.get(cur).format(Number(v));
 }
-/** The store's own clock ("9:14 pm"), so "Today" is never ambiguous across time zones. */
+/** The store's own clock ("9:14 pm"). Only a clock: the numbers use the reporting day. */
 function localTime(tz) {
   try { return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit' }).format(new Date()).toLowerCase(); } catch { return ''; }
-}
-function storeToday(tz) {
-  try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); } catch { return new Date().toISOString().slice(0, 10); }
 }
 function QuickTile({ id, label, icon, href, fresh }) {
   return (
@@ -280,7 +277,7 @@ function CampaignRow({ c, store, onLogged }) {
         await api('/api/pnl/desk/changes', {
           method: 'POST',
           body: {
-            store: store.slug, date: storeToday(store.timezone), channel: 'google', kind: 'budget', campaign: c.name,
+            store: store.slug, date: reportDay(), channel: 'google', kind: 'budget', campaign: c.name,
             from_value: from, to_value: to, note, author: 'desk',
           },
         });
@@ -375,7 +372,7 @@ function StoreCard({ s, onLogged }) {
         <button type="button" className="cx-store" onClick={() => openAttribution(s.slug)} title="Open attribution">{s.name}</button>
         {syncBad ? <i className={`cx-sync ${s.sync.status}`} title={`Sync ${s.sync.status}${s.sync.last_ran_at ? ` · ${timeAgo(s.sync.last_ran_at)}` : ''}`} /> : null}
         {s.live_orders > 0 ? <span className="cx-live" title="Paid orders since the last Shopify read, counted live">+{s.live_orders} live</span> : null}
-        <span className="cx-clock" title={`Store time · ${s.timezone}`}>{localTime(s.timezone)}</span>
+        <span className="cx-clock" title={`Local time in ${s.timezone}`}>{localTime(s.timezone)}</span>
       </header>
       <div className="cx-card-hero">
         <Kpi label="Net Profit" value={money(s.profit, cur)} tone={profitTone} sub={s.revenue_net > 0 ? `${fmtPct(s.margin_pct)} margin` : null} />
@@ -441,7 +438,9 @@ export function CommandCenter() {
   });
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const query = range === 'custom' ? (from && to ? `from=${from}&to=${to}` : '') : `range=${range}`;
+  const [storeTime, setStoreTime] = useState(''); // '' = the reporting clock; a slug = that store in its own time
+  const dates = range === 'custom' ? (from && to ? `from=${from}&to=${to}` : '') : `range=${range}`;
+  const query = dates && storeTime ? `${dates}&clock=store&stores=${encodeURIComponent(storeTime)}` : dates;
   const [data, setData] = useState(() => (query ? cacheGet(`cc:${query}`) : null));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -455,20 +454,20 @@ export function CommandCenter() {
   const load = useCallback(async () => {
     if (!query) return;
     const id = ++seq.current;
-    const cached = cacheGet(`cc:${query}`);
+    const cached = storeTime ? null : cacheGet(`cc:${query}`);
     if (cached) setData(cached);
     setLoading(true);
     try {
       const res = await api(`/api/command/home?${query}`);
       if (id !== seq.current) return;
       setData(res); setError(''); lastLoad.current = Date.now();
-      cachePut(`cc:${query}`, res);
+      if (!storeTime) cachePut(`cc:${query}`, res);
     } catch (e) {
       if (id === seq.current) setError(e.message || String(e));
     } finally {
       if (id === seq.current) setLoading(false);
     }
-  }, [query]);
+  }, [query, storeTime]);
   loadRef.current = load;
 
   useEffect(() => { load(); }, [load]);
@@ -496,6 +495,7 @@ export function CommandCenter() {
 
   const qa = data?.quick_access || {};
   const stores = data?.stores || [];
+  const available = data?.available_stores || [];
 
   return (
     <div className={`hub-page mx cx${loading && data ? ' mx-updating' : ''}`}>
@@ -505,6 +505,13 @@ export function CommandCenter() {
           onChange={pickRange}
           custom={{ from, to, onApply: (f, t) => { setFrom(f); setTo(t); setRange('custom'); } }}
         />
+        <ClockLabel clock={data?.clock} />
+        <StoreTime on={Boolean(storeTime)} onChange={(on) => setStoreTime(on ? (available[0]?.slug || '') : '')} />
+        {storeTime && available.length > 1 ? (
+          <select className="ux-select mx-time-store" aria-label="Store time: store" value={storeTime} onChange={(e) => setStoreTime(e.target.value)}>
+            {available.map((s) => <option key={s.slug} value={s.slug}>{s.name}</option>)}
+          </select>
+        ) : null}
         <span className="mx-grow" />
         {loading && data ? <span className="mx-dot" title="Updating" /> : null}
         {/* R101: the one Refresh, shared by every metrics page; POSTs /api/metrics/refresh for all stores. */}

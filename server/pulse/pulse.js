@@ -4,7 +4,7 @@
 import { listStores } from '../db.js';
 import { TO_USD } from '../spy/fx.js';
 import { getStoreConfig } from '../pnl/config.js';
-import { startOfDayMs } from '../metrics/shopDay.js';
+import { dayRange, getReportingTz, tzLabel } from '../lib/reportingDay.js';
 import { centroid } from './geo.js';
 import { knownOrders, missingFromSnapshot, orderKey, shopReadAt } from '../metrics/liveOrders.js';
 
@@ -101,13 +101,6 @@ export function convert(amount, from, to) {
   return (a * (TO_USD[f] ?? 1)) / (TO_USD[t] ?? 1);
 }
 
-function validTz(tz) {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz });
-    return tz;
-  } catch { return 'UTC'; }
-}
-
 function localDate(ms, tz) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
 }
@@ -122,9 +115,9 @@ function shiftDate(date, days) {
 export function pulseRange(window, nowMs, tz) {
   if (window === 'today') {
     const today = localDate(nowMs, tz);
-    const from = startOfDayMs(today, tz);
-    const end = startOfDayMs(shiftDate(today, 1), tz);
-    const prevFrom = startOfDayMs(shiftDate(today, -1), tz);
+    const from = dayRange(today, tz).startMs;
+    const end = dayRange(today, tz).endMs;
+    const prevFrom = dayRange(shiftDate(today, -1), tz).startMs;
     return { from, to: nowMs, axisEnd: end, prevFrom, prevTo: from, label: 'today', prevLabel: 'yesterday' };
   }
   const span = window === '48h' ? 2 * DAY : DAY;
@@ -188,8 +181,8 @@ function adSpend(db, stores, from, to, nowMs, cur) {
     for (let d = localDate(from, s.tz); d <= localDate(to - 1, s.tz); d = shiftDate(d, 1)) {
       const row = db.prepare('SELECT google_spend, meta_spend, currency, synced_at FROM metrics_daily_snapshot WHERE store_slug = ? AND date = ?').get(s.slug, d);
       if (!row) continue;
-      const a = startOfDayMs(d, s.tz);
-      const b = startOfDayMs(shiftDate(d, 1), s.tz);
+      const a = dayRange(d, s.tz).startMs;
+      const b = dayRange(d, s.tz).endMs;
       // Today's spend is "so far", so it counts against the elapsed part of the day.
       const dayEnd = Math.min(b, nowMs);
       const overlap = Math.max(0, Math.min(to, dayEnd) - Math.max(from, a));
@@ -208,9 +201,9 @@ function adSpend(db, stores, from, to, nowMs, cur) {
  * All revenue, every channel (email, Meta, Google, direct, …): Shopify's own daily sales
  * (the snapshot Command Center uses) plus the paid orders it has not counted yet
  * (liveOrders.js: placed after the Shopify read, or not yet in Shopify's day count).
- * A store-day with no snapshot uses the orders we hold. A day only partly inside the
- * window (viewer and store in different time zones, "yesterday at this time") counts the
- * actual orders inside it, and the matching share of the day's sales.
+ * A day with no snapshot uses the orders we hold. A day only partly inside the window
+ * (last 24 hours, "yesterday at this time") counts the actual orders inside it, and the
+ * matching share of the day's sales. Days are reporting days for every store.
  */
 export function allRevenue(db, stores, from, to, nowMs, cur) {
   const hasSnap = tableExists(db, 'metrics_daily_snapshot');
@@ -219,21 +212,21 @@ export function allRevenue(db, stores, from, to, nowMs, cur) {
   for (const s of stores) {
     const val = (o) => convert(o.value, o.currency || s.currency, cur);
     for (let d = localDate(from, s.tz); d <= localDate(to - 1, s.tz); d = shiftDate(d, 1)) {
-      const a = startOfDayMs(d, s.tz);
-      const b = startOfDayMs(shiftDate(d, 1), s.tz);
+      const a = dayRange(d, s.tz).startMs;
+      const b = dayRange(d, s.tz).endMs;
       const dayEnd = Math.min(b, nowMs);
       const lo = Math.max(from, a);
       const hi = Math.min(to, dayEnd);
       if (hi <= lo) continue;
       const known = knownOrders(db, s.slug, a, dayEnd);
       const inWin = known.filter((o) => o.ts >= lo && o.ts < hi);
-      const row = hasSnap ? db.prepare('SELECT net_revenue, orders, currency, synced_at FROM metrics_daily_snapshot WHERE store_slug = ? AND date = ?').get(s.slug, d) : null;
+      const row = hasSnap ? db.prepare('SELECT * FROM metrics_daily_snapshot WHERE store_slug = ? AND date = ?').get(s.slug, d) : null;
       if (!row) {
         revenue += inWin.reduce((t, o) => t + val(o), 0);
         count += inWin.length;
         continue;
       }
-      const readMs = Date.parse(shopReadAt(db, s.slug, d, row.synced_at) || '');
+      const readMs = Date.parse(shopReadAt(db, s.slug, d, row.synced_at, row) || '');
       const extra = missingFromSnapshot(known, row.orders, Number.isFinite(readMs) ? readMs : 0);
       const dayRev = convert(row.net_revenue || 0, row.currency || s.currency, cur) + extra.reduce((t, o) => t + val(o), 0);
       const dayOrders = (row.orders || 0) + extra.length;
@@ -279,10 +272,11 @@ function visitorsNow(db, slugs, nowMs) {
 }
 
 function storeList(db) {
+  const tz = getReportingTz(db); // the clock the daily snapshots are on
   return listStores(db).map((s) => {
     let cfg = {};
     try { cfg = getStoreConfig(s.slug, db) || {}; } catch { /* default */ }
-    return { slug: s.slug, name: s.name || s.slug, currency: (cfg.currency || s.currency || 'USD').toUpperCase(), tz: cfg.timezone || 'UTC' };
+    return { slug: s.slug, name: s.name || s.slug, currency: (cfg.currency || s.currency || 'USD').toUpperCase(), tz };
   });
 }
 
@@ -290,7 +284,7 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
   ensurePulseSchema(db);
   const window = PULSE_WINDOWS.includes(query.window) ? query.window : 'today';
   const cur = PULSE_CURRENCIES.includes(String(query.currency || '').toUpperCase()) ? String(query.currency).toUpperCase() : 'USD';
-  const tz = validTz(String(query.tz || 'UTC'));
+  const tz = getReportingTz(db); // "Today" is the same day here as in every other report
   const all = storeList(db);
   const stores = query.store && query.store !== 'all' ? all.filter((s) => s.slug === query.store) : all;
   const slugs = stores.map((s) => s.slug);
@@ -317,6 +311,7 @@ export function buildPulse(db, query = {}, { nowMs = Date.now() } = {}) {
     window,
     currency: cur,
     tz,
+    tz_label: tzLabel(tz),
     label: range.label,
     prev_label: range.prevLabel,
     scope: query.store && query.store !== 'all' ? names[query.store] || query.store : 'All companies',

@@ -90,7 +90,8 @@ test('buildPulse: webhook orders roll into revenue, feed, globe and currency tog
   const odd = buildPulse(db, { window: 'nope', currency: 'XXX', tz: 'Not/AZone' }, { nowMs: now });
   assert.equal(odd.window, 'today');
   assert.equal(odd.currency, 'USD');
-  assert.equal(odd.tz, 'UTC');
+  assert.equal(odd.tz, 'America/Vancouver');
+  assert.equal(odd.tz_label, 'Vancouver time');
 });
 
 test('buildPulse: revenue is all channels (Shopify daily sales + orders since sync), not just tracked orders', () => {

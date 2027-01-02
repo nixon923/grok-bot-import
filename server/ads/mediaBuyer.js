@@ -7,7 +7,8 @@ import { getStores } from '../pnl/config.js';
 import { seasonLabel } from '../spy/signals.js';
 import { hemisphereOf, seasonFit, seasonWindow } from '../picks/season.js';
 import { beroasFor } from '../pricing.js';
-import { getAccount, yesterdayIn } from './sync.js';
+import { reportingToday } from '../lib/reportingDay.js';
+import { getAccount } from './sync.js';
 
 const r2 = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Math.round(Number(v) * 100) / 100);
 const div = (a, b) => (b > 0 ? r2(a / b) : null);
@@ -78,7 +79,7 @@ async function storeBreakEven(db, slug, month, nowIso) {
  * Build the snapshot.
  * @param {object} opts
  *   store        slug, or omit for every store
- *   days         window ending yesterday (ads time zone), default 14, max 60
+ *   days         window ending yesterday (reporting time zone), default 14, max 60
  *   to           YYYY-MM-DD end day (default: last synced day)
  *   limit        products per store (default 40, max 200), by spend
  *   product_ids  only these products (numeric Shopify ids)
@@ -121,7 +122,7 @@ export async function mediaBuyerSnapshot(db, opts = {}) {
     const account = getAccount(db, slug) || {};
     const bounds = db.prepare('SELECT MAX(date) AS max FROM ads_daily WHERE store_slug = ?').get(slug);
     // Complete days only: a Refresh can store today so far, which would read as a weak day.
-    const yday = yesterdayIn(account.ads_time_zone || 'America/Vancouver');
+    const yday = shiftDays(reportingToday(db, nowIso), -1);
     const to = opts.to || (bounds?.max && bounds.max < yday ? bounds.max : yday);
     const from = shiftDays(to, -(days - 1));
     const dates = dateList(from, to);

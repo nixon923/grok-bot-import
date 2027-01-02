@@ -1,8 +1,9 @@
 // R107: supplier invoices = exact COGS. The supplier marks the cost per order
-// (WhatsApp → PDF). Lines are matched to the order's shop-timezone day, so the
+// (WhatsApp → PDF). Lines are matched to the order's reporting day, so the
 // P&L shows invoiced days next to estimated ones.
 import zlib from 'node:zlib';
 import { dayInZone } from '../../ads/shopify.js';
+import { getReportingTz } from '../../lib/reportingDay.js';
 import { getStoreConfig } from '../config.js';
 import { ledgerOrderDays, orderKey } from './ledger.js';
 
@@ -96,14 +97,13 @@ export function pdfToText(buf) {
   return out.join('\n');
 }
 
-/** Order name → shop-timezone order day, from tracking_order_attribution. */
+/** Order name → reporting day of the order, from tracking_order_attribution. */
 export function orderDays(db, slug, names) {
   const out = new Map();
   if (!names.length) return out;
   const fromLedger = ledgerOrderDays(db, slug, names);
   for (const n of names) if (fromLedger.has(orderKey(n))) out.set(n, fromLedger.get(orderKey(n)));
-  let tz = 'UTC';
-  try { tz = getStoreConfig(slug, db).timezone || 'UTC'; } catch { /* default */ }
+  const tz = getReportingTz(db);
   try {
     const q = db.prepare('SELECT order_ts FROM tracking_order_attribution WHERE store_slug = ? AND upper(replace(order_name, \' \', \'\')) = ? LIMIT 1');
     for (const n of names) {

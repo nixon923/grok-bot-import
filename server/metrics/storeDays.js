@@ -13,6 +13,8 @@ import {
 } from './sources.js';
 import { computeDayFields, buildRollups } from './compute.js';
 import { loadMetaSpend, sumMetaSpendStore, loadServerMeta } from './channels.js';
+import { loadClockShopData, loadClockSpend } from './clockDays.js';
+import { sameDay } from '../lib/reportingDay.js';
 
 const METRICS_PROVISIONAL_HOURS = Number(process.env.METRICS_PROVISIONAL_HOURS) || 48;
 
@@ -95,7 +97,11 @@ export function zonedMidnightToUtc(dateStr, tz) {
 
 /**
  * Build computed per-day objects + rollups for one store.
- * opts: { from, to, cogsPct, fxMode, nocache, nowIso, deps, zeroFillAds, cogsResolver }
+ * opts: { from, to, cogsPct, fxMode, nocache, nowIso, deps, zeroFillAds, cogsResolver, clockTz }
+ *
+ * clockTz puts EVERYTHING (sales, refunds, disputes, tracked orders, Google spend) on days of
+ * that one zone: the desk's reports pass the reporting zone. Without it each source keeps its
+ * own day (shop data by shop day, ads by Ads-account day): the external metrics API contract.
  */
 export async function buildStoreDays(db, cfg, opts = {}) {
   const {
@@ -108,13 +114,15 @@ export async function buildStoreDays(db, cfg, opts = {}) {
     deps = {},
     zeroFillAds = false,
     cogsResolver = null,
+    clockTz = null,
   } = opts;
   const store = cfg.slug;
 
   const account = getAccount(db, store);
   const shopTz = cfg.timezone || 'UTC';
-  const adsTz = account?.ads_time_zone || shopTz || 'America/Vancouver';
-  const tz = adsTz;
+  const adsTz = account?.ads_time_zone || clockTz || shopTz || 'America/Vancouver';
+  const tz = clockTz || adsTz; // tracked orders, Google value, provisional
+  const dayTz = clockTz || shopTz; // sales, refunds, disputes
 
   // Validate Ads account currency/timezone
   const warnings = [];
@@ -163,6 +171,12 @@ export async function buildStoreDays(db, cfg, opts = {}) {
     sourceStatus.google_ads = { status: 'skipped', reason: 'currency_or_tz_mismatch' };
   }
 
+  // Google reports spend by the Ads account's day. On another clock, use the hourly spend
+  // the sync moved onto that clock.
+  const clockSpend = clockTz && gaqlData
+    ? loadClockSpend(db, store, { tz: clockTz, adsTz, shopTz, from: internalFrom, to: toDate, currency: account?.ads_currency })
+    : new Map();
+
   // ── Fetch FX ──────────────────────────────────────────────────────────────
   let fxMap = new Map();
   try {
@@ -180,11 +194,14 @@ export async function buildStoreDays(db, cfg, opts = {}) {
 
   // ── Load shop data ────────────────────────────────────────────────────────
   // R67: pass shopTz separately so live reads use the correct Shopify store timezone
-  const { shopByDay, warnings: shopWarnings, source_status: shopSourceStatus } = await loadShopData(db, store, computeFrom, toDate, {
+  const shopOpts = {
     deps: { makeGraphql: deps.makeGraphql, fetchImpl: deps.fetchImpl },
     storeCfg: { ...cfg, shopTz },
     ...(deps.shopMaxAgeMs ? { maxAgeMs: deps.shopMaxAgeMs } : {}),
-  });
+  };
+  const { shopByDay, warnings: shopWarnings } = clockTz
+    ? await loadClockShopData(db, store, computeFrom, toDate, clockTz, { ...shopOpts, nowIso })
+    : await loadShopData(db, store, computeFrom, toDate, shopOpts);
   if (shopWarnings.length) warnings.push(...shopWarnings);
 
   // ── Load disputes BEFORE building days (needed for per-day dispute map) ──
@@ -209,7 +226,7 @@ export async function buildStoreDays(db, cfg, opts = {}) {
   if (_disputeList.length > 0) {
     for (const disp of _disputeList) {
       if (!disp.initiated_at) continue;
-      const day = dayInZone(disp.initiated_at, shopTz);
+      const day = dayInZone(disp.initiated_at, dayTz);
       const existing = disputesByDay.get(day) || { count: 0, open_amount: 0, lost_amount: 0, fees: 0 };
       existing.count++;
       existing.fees += disp.fee ?? 0;
@@ -240,7 +257,7 @@ export async function buildStoreDays(db, cfg, opts = {}) {
     for (const disp of _disputeList) {
       if (!disp.initiated_at || disp.amount == null) continue;
 
-      const openDate = dayInZone(disp.initiated_at, shopTz);
+      const openDate = dayInZone(disp.initiated_at, dayTz);
       // R73: prefer order_refunded_amount (fetched independently of date range) over range-limited refund list
       const orderRefunded = disp.order_refunded_amount ?? orderRefundTotals.get(disp.order_name) ?? 0;
       const netSubtract = Math.max(0, disp.amount - orderRefunded);
@@ -310,6 +327,8 @@ export async function buildStoreDays(db, cfg, opts = {}) {
 
   // ── Load true profit ──────────────────────────────────────────────────────
   const trueProfitByDay = loadTrueProfit(db, store, computeFrom, toDate);
+  // Those runs are per shop day: on another clock they would pair a day's sales with other hours' costs.
+  if (clockTz) for (const d of [...trueProfitByDay.keys()]) if (!sameDay(d, clockTz, shopTz)) trueProfitByDay.delete(d);
 
   // ── Meta spend + server Meta (R79) ────────────────────────────────────────
   const metaByDate = new Map();
@@ -351,7 +370,9 @@ export async function buildStoreDays(db, cfg, opts = {}) {
     const trueProfit = trueProfitByDay.get(date) || { available: false };
 
     // Ads from GAQL
-    const spendEntry = gaqlData?.spendByDay.get(date);
+    let spendEntry = gaqlData?.spendByDay.get(date);
+    const moved = clockSpend.get(date);
+    if (moved) spendEntry = { ...(spendEntry || { impressions: 0 }), ...moved };
     const purchasesEntry = gaqlData?.purchasesByDay.get(date);
     const purchasesByPdEntry = gaqlData?.purchasesByPurchaseDateByDay?.get(date) ?? null;
 

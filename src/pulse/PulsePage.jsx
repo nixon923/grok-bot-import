@@ -9,7 +9,6 @@ import './pulse.css';
 const POLL_MS = 10000;
 const WINDOWS = [['today', 'Today'], ['24h', '24h'], ['48h', '48h']];
 const CCYS = ['USD', 'EUR'];
-const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } })();
 
 function useStored(key, initial) {
   const [v, setV] = useState(() => {
@@ -196,7 +195,7 @@ export function PulsePage() {
 
   const load = useCallback(async () => {
     try {
-      const q = new URLSearchParams({ window: win, currency: ccy, store, tz: TZ });
+      const q = new URLSearchParams({ window: win, currency: ccy, store });
       const body = await api(`/api/pulse?${q}`);
       setError('');
       const day = new Date().toLocaleDateString('en-CA');
@@ -322,6 +321,7 @@ export function PulsePage() {
         <div className="pl-brand"><b>MOAR</b><span>Pulse</span></div>
         <div className="pl-controls">
           <Toggle label="Time window" value={win} options={WINDOWS} onChange={setWin} />
+          {data?.tz_label ? <span className="pl-clock" title={`Today is the day in ${data.tz}, the same for every store`}>{data.tz_label}</span> : null}
           <Toggle label="Currency" value={ccy} options={CCYS.map((c) => [c, symbol(c)])} onChange={setCcy} />
           {data?.stores?.length > 1 ? (
             <select className="pl-select" value={store} aria-label="Store" onChange={(e) => setStore(e.target.value)}>
